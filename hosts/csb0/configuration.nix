@@ -19,6 +19,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   imports = [
     ../../modules/kernel-pin.nix
     ../../modules/kernel-cve-guard.nix
+    ../../modules/hostdash-status.nix # OPS-775 — same-origin board evidence
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
@@ -361,6 +362,18 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   # (OPS-116/121): hostdash-auth → hostdash → traefik, same order.
 
   environment.etc."hostdash/csb0".source = hostdashCsb0;
+
+  services.hostdash.status = {
+    enable = true;
+    host = "csb0";
+    units = [
+      "ops-alerts.timer"
+      "fleet-heartbeat.socket"
+      "compose-csb0-update.timer"
+      "docker.service"
+      "sshd.service"
+    ];
+  };
 
   # ============================================================================
   # THEMING - Managed via theme-hm.nix
