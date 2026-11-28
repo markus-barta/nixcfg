@@ -23,7 +23,7 @@ import uuid
 
 from common import (ACCEPTANCE_TIMEOUT, EXECUTOR_TERMINAL, Manual, POLL_BUDGET, POLL_INTERVAL, RESULT_SCHEMA, SSH_RETRY_TIMEOUT,
                     TERMINAL, UNIT_RUNTIME_MAX, atomic_bytes, atomic_json, blob, cache_repo,
-                    diagnostics, evidence, gate_g1, g1_catchup_paths, gate_g2, gate_g4, git, lock_pin, now,
+                    diagnostics, evidence, gate_g1, g1_catchup_plan, gate_g2, gate_g4, git, lock_pin, now,
                     parse_export, private_dir, require, revision, run, strict_json,
                     child_group_alive, controller_children, kill_group)
 
@@ -490,12 +490,14 @@ def finish(config, state, result):
     key = result["run_key"]
     catchup = (result["status"] == "manual" and result.get("reason") == "G1_extra_change"
                and result.get("g1_catchup") is True)
-    if catchup:
+    g1_alarm = catchup or result.get("g1_attended") is True
+    if g1_alarm:
         running = revision(result["running_nixcfg_rev"])
         catchup_key = "g1-catchup-" + running + "-" + revision(result["hausnetz_rev"])
         state["evaluated"] = {"main": result["nixcfg_rev"], "running": running,
                               "at": time.time(), "check_running": True}
-        if catchup_key in state.get("g1_catchup_alarmed", {}):
+        alarm_seen = catchup_key in state.get("g1_catchup_alarmed", {})
+        if catchup and alarm_seen:
             save_state(config, state)
             return  # The cache may expire or main move; this pair stays quiet.
     if result["status"] == "skipped":
@@ -602,20 +604,23 @@ def finish(config, state, result):
             state["failed"] = [rev for rev in state["failed"] if rev != target] + [target]
             atomic_json(ledger(config, "failed", target), {"status": result["status"], "at": now()})
     state["pending"] = None
-    if catchup:
+    if g1_alarm and alarm_seen:
+        save_state(config, state)
+        return
+    if g1_alarm:
         key = catchup_key
     if (key in state["reports"] and state["reports"][key]["result"]["run_id"] != result["run_id"]
             or ledger(config, "outbox", key).exists()):
         key += "-" + result["run_id"]
     state["reports"][key] = {"result": result, "ticket": False, "alarm": False, "order": order}
-    if catchup:
+    if g1_alarm:
         # Save the pair marker, report outbox and queued alarm together before
         # delivery, so a restart cannot create another report/alarm for the pair.
         state.setdefault("g1_catchup_alarmed", {})[catchup_key] = True
         queue_alarm(config, state, catchup_key, result, result["catchup_message"], pre_pair=True)
     save_state(config, state)
     report(config, state, key)
-    if infra_caused or live_disabled or catchup:
+    if infra_caused or live_disabled or g1_alarm:
         deliver_alarms(config, state)
     if result["mode"] == "live":
         acceptance_release(config)
@@ -1457,15 +1462,21 @@ def tick_owned(config, child_record):
         except (Manual, OSError, KeyError, TypeError, ValueError) as exc:
             result["reason"] = str(exc) if isinstance(exc, Manual) else "input_error"
             if result["phase"] == "G1" and result["reason"] == "G1_extra_change":
-                extra = g1_catchup_paths(repo, old, new)
-                if extra:
-                    paths = diagnostics(extra[:10])
+                plan = g1_catchup_plan(repo, old, new)
+                if plan:
+                    later = plan["after"]
+                    extra = later or plan["paths"]
+                    paths = diagnostics([rev[:9] for rev in extra[:10]] if later else extra[:10])
                     if len(extra) > 10:
                         paths.append("+" + str(len(extra) - 10) + " more")
-                    result.update(g1_catchup=True, running_nixcfg_rev=old,
-                                  changed_paths=paths,
-                                  catchup_message="hsb0 behind main on non-pin paths: " +
-                                  ", ".join(paths) + "; catch-up switch needed")
+                    message = ("attended release needed: commits after the pin " + ", ".join(paths)
+                               if later else "hsb0 behind main on non-pin paths: " + ", ".join(paths)
+                               + "; catch-up switch hsb0 to " + plan["target"][:9]
+                               + " (main minus the pin), then CD resumes")
+                    result.update(g1_catchup=not later, g1_attended=bool(later),
+                                  running_nixcfg_rev=old, catchup_target=plan["target"],
+                                  release_commit=plan["release"], changed_paths=paths,
+                                  catchup_message=message)
             if isinstance(exc, Manual) and exc.problems is not None:
                 result["problems"] = exc.problems
             if isinstance(exc, Manual) and exc.changed_paths is not None:

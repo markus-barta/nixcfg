@@ -488,13 +488,20 @@ class TestCD(unittest.TestCase):
         self.f.advance("extra.nix", "{}\n")
         self.manual()
 
-    def g1_behind(self, *, pin_extra=False, merge=True, count=1):
+    def g1_behind(self, *, pin_extra=False, merge=True, count=1, routine=False):
         self.f.git(self.f.repo, "switch", "--quiet", "-c", "catchup", self.f.old)
         for number in range(count):
             self.f.write(self.f.repo / ("unrelated-" + str(number) + ".nix"), "{}\n")
             caught_up = self.f.commit(self.f.repo)
+        if routine:
+            for path in ("flake.nix", "hosts/hsb0/docs/RUNBOOK.md"):
+                self.f.write(self.f.repo / path, (self.f.repo / path).read_text() + "# routine operator note\n")
+            caught_up = self.f.commit(self.f.repo)
         self.f.git(self.f.repo, "switch", "--quiet", "-c", "release-pin")
         self.f.pin(self.f.new_hnet, 2)
+        if routine:
+            for path in ("flake.nix", "hosts/hsb0/docs/RUNBOOK.md"):
+                self.f.write(self.f.repo / path, (self.f.repo / path).read_text() + "# routine operator note\n")
         if pin_extra:
             self.f.write(self.f.repo / "pin-extra.nix", "{}\n")
         self.f.new = self.f.commit(self.f.repo)
@@ -516,10 +523,11 @@ class TestCD(unittest.TestCase):
         self.assertFalse(self.f.events("start"))
 
     def test_g1_unrelated_change_retryable_alarm_once(self):
-        self.g1_behind()
+        target = self.g1_behind()
         self.f.tick("live")
         self.assert_g1_catchup()
-        message = "hsb0 behind main on non-pin paths: unrelated-0.nix; catch-up switch needed"
+        message = ("hsb0 behind main on non-pin paths: unrelated-0.nix; catch-up switch hsb0 to "
+                   + target[:9] + " (main minus the pin), then CD resumes")
         self.assertEqual(self.f.terminal()["catchup_message"], message)
         self.assertEqual(len(self.f.events("alarm")), 1)
         self.assertIn(message, self.f.events("alarm")[0]["text"])
@@ -535,9 +543,13 @@ class TestCD(unittest.TestCase):
         self.assertEqual(len([e for e in self.f.events("ssh") if e["action"] == "generation"]), 1)
 
     def test_g1_catchup_resumes_same_release(self):
-        caught_up = self.g1_behind()
+        caught_up = self.g1_behind(routine=True)
         self.f.tick("live")
         self.assert_g1_catchup()
+        self.assertEqual(self.f.terminal()["catchup_target"], caught_up)
+        self.assertEqual(self.f.terminal()["release_commit"], self.f.new)
+        self.assertIn("RUNBOOK.md", self.f.terminal()["catchup_message"])
+        self.assertIn("catch-up switch hsb0 to " + caught_up[:9], self.f.events("alarm")[0]["text"])
         self.f.old = caught_up
         self.f.write(self.f.root / "evidence.json", json.dumps({
             "schema": "inspr.pharos.nix-deployment-evidence.v1", "source_revision": caught_up}))
@@ -556,7 +568,8 @@ class TestCD(unittest.TestCase):
         state["evaluated"]["at"] -= 1801
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
         self.f.tick()
-        self.f.advance("another-unrelated.nix", "{}\n")
+        self.f.git(self.f.repo, "commit", "--quiet", "--allow-empty", "-m", "empty main movement")
+        self.f.new = self.f.git(self.f.repo, "rev-parse", "HEAD")
         self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
         self.f.tick()
         self.assert_g1_catchup()
@@ -580,7 +593,7 @@ class TestCD(unittest.TestCase):
         paths = self.f.terminal()["changed_paths"]
         self.assertEqual(len(paths), 11)
         self.assertEqual(paths[-1], "+3 more")
-        self.assertIn("+3 more; catch-up switch needed", self.f.events("alarm")[0]["text"])
+        self.assertIn("+3 more; catch-up switch hsb0 to ", self.f.events("alarm")[0]["text"])
         self.f.tick("live")
         self.assertEqual(len(self.f.events("alarm")), 1)
         self.assertEqual(len(self.f.events("ticket")), 1)
@@ -606,15 +619,99 @@ class TestCD(unittest.TestCase):
         self.assertEqual(len(self.f.events("alarm")), 3)
         self.assertEqual(len(self.f.events("ticket")), 3)
 
-    def test_g1_catchup_preserves_other_scope_refusals(self):
-        from common import g1_catchup_paths
+    def assert_g1_attended(self):
+        result = self.f.terminal()
+        self.assertEqual((result["status"], result["reason"]), ("manual", "G1_extra_change"))
+        self.assertFalse(result.get("g1_catchup"))
+        self.assertTrue(result.get("g1_attended"))
+        self.assertIn(self.f.key, self.f.state()["attempted"])
+        self.assertTrue(ledger(self.f.orchestrator, "attempted", self.f.key).exists())
+        self.assertTrue(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
+        self.assertFalse(self.f.events("start"))
+        self.assertEqual(len(self.f.events("alarm")), 1)
+        self.assertEqual(len(self.f.events("ticket")), 1)
+
+    def test_g1_post_pin_change_attended_alarm_once(self):
         self.g1_behind()
+        self.f.advance("after-pin.nix", "{}\n")
+        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+        self.f.tick("live")
+        self.assert_g1_attended()
+        message = "attended release needed: commits after the pin " + self.f.new[:9]
+        self.assertEqual(self.f.terminal()["catchup_message"], message)
+        self.assertIn(message, self.f.events("alarm")[0]["text"])
+        self.assertIn(message, self.f.events("ticket")[0]["text"])
+        self.f.tick()
+        self.assert_g1_attended()
+        self.f.write(self.f.root / "evidence.json", json.dumps({
+            "schema": "inspr.pharos.nix-deployment-evidence.v1",
+            "source_revision": self.f.terminal()["catchup_target"]}))
+        self.f.tick()
+        self.assert_g1_attended()  # Non-retryable even after a partial switch.
+
+    def test_g1_release_search_ignores_later_other_input_pins(self):
+        from common import g1_catchup_plan
+        target = self.g1_behind(routine=True)
+        release = self.f.new
+        for number, name in enumerate(("hostdash", "aeon")):
+            lock = json.loads((self.f.repo / "flake.lock").read_text())
+            lock["nodes"]["root"]["inputs"][name] = name
+            lock["nodes"][name] = {"locked": {"rev": str(number + 3) * 40}}
+            self.f.write(self.f.repo / "flake.lock", json.dumps(lock, indent=2) + "\n")
+            self.f.write(self.f.repo / "flake.nix", (self.f.repo / "flake.nix").read_text()
+                         + "# " + name + " pin bump\n")
+            self.f.new = self.f.commit(self.f.repo)
+        plan = g1_catchup_plan(self.f.repo, self.f.old, self.f.new)
+        self.assertTrue(plan)
+        self.assertEqual(plan["release"], release)
+        self.assertEqual(plan["target"], target)
+        self.assertEqual(len(plan["after"]), 2)
+        self.assertEqual(plan["after"][-1], self.f.new)
+        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+        self.f.tick()
+        self.assert_g1_attended()
+
+    def test_g1_post_pin_commit_list_capped(self):
+        self.g1_behind()
+        for number in range(13):
+            self.f.advance("after-pin.nix", str(number) + "\n")
+        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+        self.f.tick()
+        self.assert_g1_attended()
+        self.assertEqual(len(self.f.terminal()["changed_paths"]), 11)
+        self.assertEqual(self.f.terminal()["changed_paths"][-1], "+3 more")
+        self.assertIn("+3 more", self.f.events("alarm")[0]["text"])
+
+    def test_g1_catchup_preserves_other_scope_refusals(self):
+        from common import g1_catchup_plan
+        # All masks must still hold on the release commit's own diff.
+        self.g1_behind(merge=False)
         base = self.f.new
         for number, path in enumerate(("flake.nix", "flake.lock", "hosts/hsb0/docs/RUNBOOK.md", "tests/T99-hausnetz-hsb0.sh")):
             with self.subTest(path=path):
-                self.f.git(self.f.repo, "switch", "--quiet", "-c", "scope-" + str(number), base)
+                self.f.git(self.f.repo, "switch", "--quiet", "-c", "scope-" + str(number), base + "^1")
+                self.f.pin(self.f.new_hnet, 2)
                 self.f.advance(path, (self.f.repo / path).read_text() + "extra operation\n")
-                self.assertEqual(g1_catchup_paths(self.f.repo, self.f.old, self.f.new), [])
+                self.assertEqual(g1_catchup_plan(self.f.repo, self.f.old, self.f.new), {})
+
+    def test_g1_release_mode_add_delete_stay_manual(self):
+        from common import g1_catchup_plan
+        self.g1_behind(merge=False)
+        parent = self.f.git(self.f.repo, "rev-parse", self.f.new + "^1")
+        for variant in ("mode", "add", "delete"):
+            with self.subTest(variant=variant):
+                self.f.git(self.f.repo, "switch", "--quiet", "-c", "release-" + variant, parent)
+                doc = self.f.repo / "hosts/hsb0/docs/RUNBOOK.md"
+                if variant == "add":
+                    doc.unlink()  # Synthetic fixture only: missing at the release parent.
+                    self.f.commit(self.f.repo)
+                self.f.pin(self.f.new_hnet, 2)
+                if variant == "mode":
+                    doc.chmod(0o755)
+                elif variant == "delete":
+                    doc.unlink()
+                self.f.new = self.f.commit(self.f.repo)
+                self.assertEqual(g1_catchup_plan(self.f.repo, self.f.old, self.f.new), {})
 
     def test_g1_same_file_extra_line(self):
         path = self.f.repo / "flake.nix"
@@ -5376,6 +5473,16 @@ def mutants(only=None, start_after=None):
     # Run the same behavioral assertions against real source copies. A zero
     # exit means a guard-removal survived and this entire test must fail.
     cases = [
+        ("OPS776 release search uses latest lock change", "common.py",
+         [('        for index, pin in enumerate(commits):',
+           '        for index, pin in reversed(list(enumerate(commits))):'),
+          ('            if before != expected and after == expected:',
+           '            if after == expected:')],
+         "test_g1_release_search_ignores_later_other_input_pins"),
+        ("OPS776 post-pin split removed", "common.py",
+         [('        later = [commit for commit in commits[index + 1:]',
+           '        later = [commit for commit in []')],
+         "test_g1_post_pin_change_attended_alarm_once"),
         ("OPS776 retryable flag removed", "orchestrate.py",
          [('retryable_stop = stop_caused or stopped_revision_refusal or catchup',
            'retryable_stop = stop_caused or stopped_revision_refusal')],
