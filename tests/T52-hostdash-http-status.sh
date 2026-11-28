@@ -99,13 +99,13 @@ grep -Fq 'must use an http://127.0.0.1 or https://127.0.0.1 URL' "$module" ||
   fail evaluation_guard_missing
 grep -Fq 'keys must be container or unit names' "$module" || fail key_guard_missing
 
-# Both declared host maps must use literal loopback URLs, and every configured
-# key must be unique. This accounts for the complete NIX-343 rollout set.
-for host in hsb0 hsb1; do
+# The declared host maps must use literal loopback URLs, including optional
+# probes. Cover the NIX-343 maps and the csb1/hsb8 additions from OPS-775.
+for host in hsb0 hsb1 csb1 hsb8; do
   config="$repo_root/hosts/$host/configuration.nix"
   block=$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$config")
   [[ -n "$block" ]] || fail "$host-probe-map-missing"
-  if grep -Ev '^[[:space:]]*(httpProbes = \{|};|#|$|("?[a-zA-Z0-9_.-]+"? = "https?://127\.0\.0\.1:[0-9]+/[^\"]*";))$' <<<"$block" | grep -q .; then
+  if grep -Ev '^[[:space:]]*(httpProbes = \{|}|};|// lib\.optionalAttrs enableAdGuard \{|#|$|("?[a-zA-Z0-9_.-]+"? = "https?://127\.0\.0\.1:[0-9]+/[^\"]*";))$' <<<"$block" | grep -q .; then
     fail "$host-non-loopback-probe"
   fi
 done
@@ -114,6 +114,10 @@ done
   fail hsb0_probe_count
 [[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb1/configuration.nix" | grep -c '127\.0\.0\.1')" == 10 ]] ||
   fail hsb1_probe_count
+[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/csb1/configuration.nix" | grep -c '127\.0\.0\.1')" == 1 ]] ||
+  fail csb1_probe_count
+[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb8/configuration.nix" | grep -c '127\.0\.0\.1')" == 2 ]] ||
+  fail hsb8_probe_count
 
 expected_probes=(
   'hsb0|"adguardhome.service" = "http://127.0.0.1:3000/";'
@@ -131,6 +135,9 @@ expected_probes=(
   'hsb1|funkeykid = "http://127.0.0.1:8081/";'
   'hsb1|apprise = "http://127.0.0.1:8001/";'
   'hsb1|fritz-tripwire = "http://127.0.0.1:9000/";'
+  'csb1|pharosd = "http://127.0.0.1:8088/healthz";'
+  'hsb8|homeassistant = "http://127.0.0.1:8123/";'
+  'hsb8|"adguardhome.service" = "http://127.0.0.1:3000/";'
 )
 for expected in "${expected_probes[@]}"; do
   host=${expected%%|*}
@@ -148,4 +155,4 @@ fi
 [[ "$(grep -Fc 'run: tests/T52-hostdash-http-status.sh' "$workflow")" == 1 ]] ||
   fail ci_wiring_count
 
-printf 'hostdash_http_status=ok probes=%s\n' 15
+printf 'hostdash_http_status=ok probes=%s\n' "${#expected_probes[@]}"

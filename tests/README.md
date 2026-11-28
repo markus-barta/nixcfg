@@ -47,6 +47,28 @@ for t in tests/T*.sh; do bash "$t"; done
 bash tests/T04-markus-ssh-routes.sh
 ```
 
+## HostDash runtime status (OPS-775)
+
+csb0, csb1 and hsb8 enable the shared `hostdash-status.timer` writer, refreshing
+container and configured systemd state every minute. Each board mounts
+`/var/lib/hostdash-status:/srv/hostdash-status:ro` outside its immutable app root
+and `/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro`. The shared nginx
+alias serves `/status/status.json` with `Cache-Control: no-store`. csb0/csb1 retain
+their existing board router and Zitadel authentication for this path.
+
+hsb8 probes Home Assistant on loopback port 8123 and AdGuard on port 3000;
+its manifest binds the cards to their unit/container evidence. csb1 probes
+`pharosd` at `http://127.0.0.1:8088/healthz`. csb0 has no HTTP probes;
+Traefik's API is container-local on both csb hosts and uses container evidence.
+
+`bash tests/T52-hostdash-http-status.sh` checks the shared HTTP probe offline
+with curl stubs and a small Nix string-escaping fixture (requires Bash 4+, jq,
+Nix and a local `<nixpkgs/lib>`). It does not build or evaluate a host configuration.
+`tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest and its
+csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
+validation when only cheap local checks are authorized. Live timer freshness,
+HTTP serving and authentication still require post-deployment checks.
+
 ## AEON operator Mac kernel (T129 / OPS-737)
 
 ```bash
