@@ -74,43 +74,11 @@ in
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
-    pixdcon = {
-      image = "ghcr.io/markus-barta/pixdcon:261116181524.0.0@sha256:e410564813262575fbefe7bea1dfbcd1138c0651e2003a000f7873947628f362"; # release 261116181524.0.0 (PIXD-75)
-      container_name = "pixdcon";
-      network_mode = "host";
-      restart = "unless-stopped";
-      environment = [
-        "TZ=Europe/Vienna"
-        "MQTT_PORT=1883"
-        "LOG_LEVEL=info"
-        "PIXDCON_CONFIG_PATH=/data/config.json"
-      ];
-      env_file = [
-        "/run/agenix/hsb1-pixdcon-env" # MOSQUITTO_HOST / MOSQUITTO_USER / MOSQUITTO_PASS / SONNEN_BATTERY_HOST / SONNEN_BATTERY_API_TOKEN / SYNCBOX_BEARER_TOKEN
-      ];
-      volumes = [
-        "/home/mba/docker/mounts/pixdcon/config.json:/data/config.json" # rw — web UI saves settings
-        "/home/mba/docker/mounts/pixdcon/scenes:/data/scenes" # rw — editable scene files
-        "/home/mba/docker/mounts/pixdcon/generated-scenes:/data/generated-scenes" # rw — cloned/detached scenes
-        "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro" # funkeykid v2 images (overrides baked-in v1)
-      ];
-      labels = [
-        "com.centurylinklabs.watchtower.enable=true"
-        "com.centurylinklabs.watchtower.scope=weekly"
-        # PIXD-52: env_file content changes do not change the compose definition;
-        # this hash recreates pixdcon exactly when the encrypted env rotates.
-        ("pixdcon.env-rev=" + builtins.hashFile "sha256" ../../../secrets/hsb1-pixdcon-env.age)
-      ];
-    };
-    # PIXD-115 cutover: v2 may drive. Which display it drives is per device
-    # (`output` in its config.json) plus the v1 interlock: while the controller
-    # status stays on its own topic home/hsb1/pixdcon2-edge, v2 never drives a
-    # display that v1 still lists as enabled. v1 stays as the fallback.
-    # UI on :8082 next to v1's :8080. v1's scenes stay read-only, except the
-    # home3 history in scenes/pixoo/.state (written by the scene that drives).
-    # Digest-pinned, updated only by PR. Handover/rollback per display with
-    # hosts/hsb1/bin/pixdcon-handover.sh; whole rollback = roll back every
-    # display first, then put PIXDCON2_FORCE_SHADOW=1 back (docs/RUNBOOK.md).
+    # PIXD-117: v1 is retired; v2 serves the existing :8080 bookmark.
+    # Before switching, run bin/pixdcon-handover.sh retire ON hsb1 to stop v1
+    # and end the MQTT transition (statusBaseTopic = baseTopic, then restart).
+    # Keep v1's data directories: scenes/generated-scenes remain read-only,
+    # except home3's scenes/pixoo/.state. Digest-pinned, updated only by PR.
     pixdcon2-edge = {
       image = pixdcon2EdgeImage;
       container_name = "pixdcon2-edge";
@@ -121,7 +89,7 @@ in
         "MQTT_PORT=1883"
         "LOG_LEVEL=info"
         "PIXDCON_CONFIG_PATH=/data/config.json"
-        "WEB_PORT=8082"
+        "WEB_PORT=8080"
         "PIXDCON2_INSTANCE=pixdcon2-edge"
       ];
       env_file = [ "/run/agenix/hsb1-pixdcon-env" ];
@@ -133,7 +101,7 @@ in
         "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro"
       ];
       labels = [
-        # Same revision as v1: rotating the shared env recreates both.
+        # PIXD-52: rotating the retained env file recreates v2.
         ("pixdcon.env-rev=" + builtins.hashFile "sha256" ../../../secrets/hsb1-pixdcon-env.age)
       ];
     };

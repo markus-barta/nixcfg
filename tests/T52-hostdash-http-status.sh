@@ -139,6 +139,12 @@ for expected in "${expected_probes[@]}"; do
     fail "$host-declared-probe-missing"
 done
 
+# PIXD-117: HostDash keeps the pixdcon HTTP key; v2 now serves on :8080.
+hsb1_probes=$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb1/configuration.nix")
+if grep -Eq '= "https?://127\.0\.0\.1:8082/' <<<"$hsb1_probes"; then
+  fail retired_pixdcon_port
+fi
+
 [[ "$(grep -Fc 'run: tests/T52-hostdash-http-status.sh' "$workflow")" == 1 ]] ||
   fail ci_wiring_count
 

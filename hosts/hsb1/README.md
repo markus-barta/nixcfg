@@ -271,14 +271,17 @@ Services use host or bridge networking as declared in `docker/compose-spec.nix`:
 | **opus-stream-to-mqtt** | OPUS gateway to MQTT bridge                            | -          |
 | **opusweb**             | OPUS web application                                   | 3102       |
 | **pharos-beacon**       | Fleet observation reporter                             | -          |
-| **pixdcon**             | Pixoo display control                                  | 10829      |
-| **pixdcon2-edge**       | Pixdcon 2 shadow previews                              | 8082       |
+| **pixdcon2-edge**       | Pixdcon 2 display control                              | 8080       |
 | **plex**                | Media server                                           | 32400      |
 | **restic-cron-hetzner** | Backups to Hetzner                                     | -          |
 | **scrypted**            | Camera/NVR/HomeKit bridge                              | 10443      |
 | **smtp**                | Mail relay                                             | 25         |
 | **turbogmailify**       | Residue mail bridge: Hover INBOX → Gmail API (OPS-196) | -          |
 | **zigbee2mqtt**         | Zigbee bridge                                          | 8888       |
+
+PIXD-117 retires v1 completely. v2 keeps the existing `http://192.168.1.101:8080/`
+bookmark. Retain all `~/docker/mounts/pixdcon/` data; see the
+[retirement and rollback procedure](docs/RUNBOOK.md#pixdcon2-edge-pixd-117) before switching.
 
 ## Native Services
 
