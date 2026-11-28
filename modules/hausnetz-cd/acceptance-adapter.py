@@ -51,9 +51,11 @@ class Adapter:
         self.token = uuid.uuid4().hex
         # The guest runs via python -c without the Mac's PYTHONPATH. Inline the
         # same immutable helper that the local adapter/controller imports.
-        self.guest = Path(GUEST_FILE).read_text().replace(
-            "from process_groups import group_record, kill_group, parse_group_record",
-            Path(process_groups.__file__).read_text())
+        guest = Path(GUEST_FILE).read_text()
+        marker = "from process_groups import group_record, kill_group, parse_group_record"
+        if guest.count(marker) != 1:
+            raise RuntimeError("guest_helper_marker_count")
+        self.guest = guest.replace(marker, Path(process_groups.__file__).read_text())
         self.remote_active = False
         self.process = None
         self.deadline = None

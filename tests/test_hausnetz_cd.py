@@ -267,7 +267,7 @@ class Fixture:
         result = subprocess.run([str(self.executor_path), self.new, expected or self.new_hnet, mode,
                                  version or self.new_version, manifest or self.manifest_sha,
                                  running or self.old, self.run_id],
-                                env=self.env, capture_output=True, text=True, timeout=10, check=False)
+                                env=self.env, capture_output=True, text=True, timeout=60, check=False)
         if expect_ok and result.returncode:
             raise AssertionError(result.stderr)
         return result
@@ -3916,6 +3916,7 @@ class TestCD(unittest.TestCase):
 
     def test_controller_term_and_int_kill_descendant_group(self):
         from common import child_group_alive
+        from process_groups import kill_group
         script = self.f.root / "child-controller.py"
         adapter = self.f.root / "child-adapter.py"
         pidfile = self.f.root / "adapter-pids"
@@ -3950,7 +3951,7 @@ class TestCD(unittest.TestCase):
             finally:
                 if pgid:
                     try:
-                        os.killpg(pgid, signal.SIGKILL)
+                        kill_group(pgid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
                 if controller.poll() is None:

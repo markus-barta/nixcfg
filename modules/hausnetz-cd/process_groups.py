@@ -46,7 +46,8 @@ def kill_group(pgid, sig, *, identity=None, proc_root=Path("/proc")):
     """Signal an owned group; return a closed refusal reason, or None.
 
     Live Popen handles need no persisted identity, including after the leader
-    exits. File-derived groups MUST supply their recorded kernel start tick.
+    exits. File-derived groups MUST supply their recorded kernel start tick
+    for delivered signals. Signal-zero liveness probes need no identity.
     Valid calls preserve killpg's exceptions (including signal-zero probes).
     """
     if type(pgid) is not int:

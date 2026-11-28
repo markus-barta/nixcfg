@@ -62,18 +62,36 @@ def prune(root):
             except BlockingIOError:
                 continue
             # A live checker may outlast its SSH wrapper. Do not prune it.
-            if (path / "pgid").exists():
+            pidfile = path / "pgid"
+            if pidfile.is_symlink():
+                continue
+            if pidfile.exists():
                 try:
-                    record = parse_group_record((path / "pgid").read_text())
-                    if record is None:
-                        print("process_group: invalid_group_record", file=sys.stderr)
+                    value = pidfile.read_text()
+                    record = parse_group_record(value)
+                    # Recover a probe-only PGID from legacy or damaged v1
+                    # records. Never use this recovery for cancellation.
+                    fields = value.split()
+                    candidate = (fields[1] if len(fields) > 1 and
+                                 fields[0] == "hausnetz-cd.pgid.v1" else value.strip())
+                    try:
+                        pgid = record[0] if record else (
+                            int(candidate) if re.fullmatch(r"[0-9]+", candidate) else None)
+                    except ValueError:
+                        pgid = None
+                    if type(pgid) is int and pgid > 1:
+                        # Signal zero delivers nothing; identity is unnecessary
+                        # to prove ESRCH, and would reject already-dead leaders.
+                        kill_group(pgid, 0)
                         continue
-                    # Unverifiable ownership cannot prove that pruning is safe.
-                    kill_group(record[0], 0, identity=record[1])
-                    continue
+                    # Unprobeable records have a count bound: only the newest
+                    # three owned directories are retained (above). Locked
+                    # runs and safely probeable live groups are always kept.
                 except ProcessLookupError:
                     pass
-                except (OSError, UnicodeError):
+                except (UnicodeError, OverflowError):
+                    pass  # Unparseable/unrepresentable: same directory bound.
+                except OSError:
                     continue
             shutil.rmtree(path)
 

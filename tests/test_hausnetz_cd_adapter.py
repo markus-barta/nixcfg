@@ -114,6 +114,119 @@ else:
 '''
 
 
+# These existing tests hold the actual Popen handle, never a file-derived PID.
+# Scope every exception to its file, function and handle expression.
+OWNED_POPEN_SIGNALS = {
+    ("test_hausnetz_cd.py", "test_release_detached_from_controller_timeout", "controller"),
+    ("test_home_config.py", "test_sigkill_during_scan_or_ref_publication_does_not_block_next_run", "child"),
+    ("test_update_ai_clis.py", "start_slow_update", "process"),
+    ("test_update_ai_clis.py", "test_signal_during_staging_preserves_old_links_and_releases_lock", "process"),
+    ("docker-image-gc-realtime.py", "close", "proc"),
+    ("docker-image-gc-realtime.py", "four_acquisitions", "user"),
+    ("test_docker_image_gc.py", "test_real_shell_trapped_term_exit_requires_per_auxiliary_declaration", "proc"),
+    ("test_docker_image_gc.py", "test_real_shell_trapped_term_exit_requires_per_auxiliary_declaration", "cleanup"),
+}
+
+
+def bare_group_signals(code, filename):
+    """Find direct group-signal boundaries and statically visible bypasses."""
+    tree = ast.parse(code)
+    modules = {"os", "posix"}
+    kill_names = set()
+    forbidden_names = set()
+    values = {}
+    findings = set()
+
+    def number(node):
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.Name):
+            return values.get(node.id)
+        if isinstance(node, ast.UnaryOp):
+            value = number(node.operand)
+            if value is not None and isinstance(node.op, (ast.USub, ast.UAdd)):
+                return -value if isinstance(node.op, ast.USub) else value
+        if isinstance(node, ast.BinOp):
+            left, right = number(node.left), number(node.right)
+            if left is not None and right is not None:
+                if isinstance(node.op, ast.Add):
+                    return left + right
+                if isinstance(node.op, ast.Sub):
+                    return left - right
+                if isinstance(node.op, ast.Mult):
+                    return left * right
+        return None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.asname or alias.name for alias in node.names
+                           if alias.name in {"os", "posix"})
+        elif isinstance(node, ast.ImportFrom) and node.module in {"os", "posix", "signal"}:
+            for alias in node.names:
+                if alias.name in {"killpg", "pidfd_send_signal"}:
+                    forbidden_names.add(alias.asname or alias.name)
+                    findings.add(node.lineno)
+                elif alias.name == "kill":
+                    kill_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    values[target.id] = number(node.value)
+
+    class Scan(ast.NodeVisitor):
+        function = None
+        allowed = None
+
+        def visit_FunctionDef(self, node):
+            previous = self.function
+            self.function = node.name
+            self.generic_visit(node)
+            self.function = previous
+
+        def visit_Call(self, node):
+            func = node.func
+            previous = self.allowed
+            if isinstance(func, ast.Attribute) and func.attr == "killpg":
+                helper = (filename == "process_groups.py" and self.function == "kill_group"
+                          and ast.unparse(func) == "os.killpg"
+                          and [ast.unparse(arg) for arg in node.args] == ["pgid", "sig"])
+                arg = node.args[0] if node.args else None
+                owned = (isinstance(arg, ast.Attribute) and arg.attr == "pid"
+                         and isinstance(arg.value, ast.Name)
+                         and (filename, self.function, arg.value.id) in OWNED_POPEN_SIGNALS)
+                if helper or owned:
+                    self.allowed = func
+            if (isinstance(func, ast.Name) and func.id == "getattr" and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in {"killpg", "pidfd_send_signal"}):
+                findings.add(node.lineno)
+            kill = (isinstance(func, ast.Attribute) and func.attr == "kill"
+                    and isinstance(func.value, ast.Name) and func.value.id in modules
+                    or isinstance(func, ast.Name) and func.id in kill_names)
+            if kill and node.args:
+                arg = node.args[0]
+                value = number(arg)
+                negative = (isinstance(arg, ast.UnaryOp) and isinstance(arg.op, ast.USub)
+                            or isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Sub)
+                            and number(arg.left) == 0)
+                if negative or value is not None and value <= 0:
+                    findings.add(node.lineno)
+            self.generic_visit(node)
+            self.allowed = previous
+
+        def visit_Attribute(self, node):
+            if node is not self.allowed and node.attr in {"killpg", "pidfd_send_signal"}:
+                findings.add(node.lineno)
+            self.generic_visit(node)
+
+        def visit_Name(self, node):
+            if isinstance(node.ctx, ast.Load) and node.id in forbidden_names:
+                findings.add(node.lineno)
+
+    Scan().visit(tree)
+    return sorted(findings)
+
+
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="t125-adapter-fixture-")
@@ -186,7 +299,8 @@ class AdapterTests(unittest.TestCase):
         pidfile = self.root / "checker-pid"
         if pidfile.exists():
             try:
-                os.killpg(int(pidfile.read_text()), signal.SIGKILL)
+                process_groups.kill_group(int(pidfile.read_text()), signal.SIGKILL,
+                                          identity=98765, proc_root=self.root / "fixture-proc")
             except ProcessLookupError:
                 pass
         self.temp.cleanup()
@@ -524,34 +638,58 @@ class AdapterTests(unittest.TestCase):
         send.assert_called_once_with(2147483647, signal.SIGKILL)
 
     def test_no_bare_group_signals(self):
-        def bare_calls(code, filename):
-            tree = ast.parse(code)
-            allowed = set()
-            if filename == "process_groups.py":
-                for node in tree.body:
-                    if isinstance(node, ast.FunctionDef) and node.name == "kill_group":
-                        allowed.update(ast.walk(node))
-            result = []
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call) or node in allowed:
-                    continue
-                func = node.func
-                if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                        and func.value.id == "os"):
-                    continue
-                if func.attr == "killpg":
-                    result.append(node.lineno)
-                elif func.attr == "kill" and node.args:
-                    arg = node.args[0]
-                    if (isinstance(arg, ast.UnaryOp) and isinstance(arg.op, ast.USub)
-                            or isinstance(arg, ast.Constant) and arg.value == 0):
-                        result.append(node.lineno)
-            return result
         for path in SOURCE.rglob("*.py"):
-            self.assertEqual(bare_calls(path.read_text(), path.name), [], path.name)
-        for code in ("os.killpg(pgid, sig)", "os.kill(-pgid, sig)",
-                     "os.kill(0, sig)", "os.kill(-1, sig)"):
-            self.assertTrue(bare_calls(code, "fixture.py"), code)
+            self.assertEqual(bare_group_signals(path.read_text(), path.name), [], str(path))
+        for path in (REPO / "tests").rglob("*.py"):
+            self.assertEqual(bare_group_signals(path.read_text(), path.name), [], str(path))
+        for code in (
+            "os.killpg(pgid, sig)", "x.killpg(pgid, sig)",
+            "from os import killpg as send; send(pgid, sig)",
+            "import os as o; o.killpg(pgid, sig)",
+            "k = os.killpg", "k = x.killpg", 'getattr(os, "killpg")',
+            "import posix; posix.killpg(pgid, sig)",
+            "signal.pidfd_send_signal(fd, sig)",
+            "from signal import pidfd_send_signal as send",
+            'getattr(signal, "pidfd_send_signal")',
+            "os.kill(-pgid, sig)", "os.kill(0, sig)", "os.kill(-1, sig)",
+            "os.kill(10 - 11, sig)", "pid = 2 - 3; os.kill(pid, sig)",
+            "import os as o; o.kill(2 * -3, sig)",
+            "from posix import kill as send; send(0 - pgid, sig)",
+            "os.kill(-abs(pgid), sig)",
+        ):
+            with self.subTest(code=code):
+                self.assertTrue(bare_group_signals(code, "fixture.py"), code)
+        # Exceptions are scoped to a named test and an explicit Popen handle's
+        # .pid; replacing that expression with a file-derived int is rejected.
+        allowed = "def test_release_detached_from_controller_timeout():\n    os.killpg(controller.pid, sig)"
+        self.assertEqual(bare_group_signals(allowed, "test_hausnetz_cd.py"), [])
+        self.assertTrue(bare_group_signals(allowed.replace("controller.pid", "int(path.read_text())"),
+                                          "test_hausnetz_cd.py"))
+        self.assertTrue(bare_group_signals(allowed, "fixture.py"))
+
+    @unittest.skipUnless(sys.platform == "linux", "real /proc identity parsing requires Linux")
+    def test_real_linux_group_identity(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                                 start_new_session=True)
+        self.children.append(child)
+        start = process_groups.group_identity(child.pid)
+        self.assertIs(type(start), int)
+        self.assertGreater(start, 0)
+
+    def test_guest_helper_marker_must_occur_once(self):
+        namespace = {"__name__": "fixture", "__file__": str(self.path)}
+        code = self.path.read_text().split('if __name__ == "__main__":')[0]
+        exec(compile(code, "adapter", "exec"), namespace)
+        path = self.root / "guest.py"
+        original = path.read_text()
+        marker = "from process_groups import group_record, kill_group, parse_group_record"
+        for text in (original.replace(marker, ""), original + "\n" + marker):
+            with self.subTest(count=text.count(marker)):
+                path.write_text(text)
+                with self.assertRaisesRegex(RuntimeError, "guest_helper_marker_count"):
+                    namespace["Adapter"](self.config)
+        path.write_text(original)
+        self.assertNotIn(marker, namespace["Adapter"](self.config).guest)
 
     def test_guest_helper_is_self_contained(self):
         namespace = {"__name__": "fixture", "__file__": str(self.path)}
@@ -696,9 +834,76 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(unrelated.exists())
         self.assertTrue((root / ("run-" + "f"*32)).is_symlink())
 
+    def test_prune_dead_legacy_live_and_corrupt_records(self):
+        code = (SOURCE / "acceptance-guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        # No /proc entry for these records: identity must not gate signal zero.
+        cases = (
+            (b"hausnetz-cd.pgid.v1 2147483647 98765\n", ProcessLookupError, False, True),
+            (b"2147483647\n", ProcessLookupError, False, True),
+            (b"hausnetz-cd.pgid.v1 2147483647 damaged\n", ProcessLookupError, False, True),
+            (b"hausnetz-cd.pgid.v1 2147483647 98765\n", None, True, True),
+            (b"2147483647\n", PermissionError, True, True),
+            (b"9" * 100, OverflowError, False, True),
+            (b"garbage", None, False, False),
+            (b"\xff", None, False, False),
+            (b"0", None, False, False),
+            (b"1", None, False, False),
+            (b"-1", None, False, False),
+            (b"hausnetz-cd.pgid.v1 1 damaged\n", None, False, False),
+        )
+        for index, (record, failure, retained, probed) in enumerate(cases):
+            with self.subTest(record=record, failure=failure):
+                root = self.root / ("residue-" + str(index))
+                root.mkdir()
+                old = root / ("run-" + "a" * 32)
+                old.mkdir()
+                (old / "pgid").write_bytes(record)
+                os.utime(old, (100, 100))
+                recent = []
+                for token in range(3):
+                    path = root / ("run-" + format(token, "032x"))
+                    path.mkdir()
+                    (path / "pgid").write_text("garbage")
+                    os.utime(path, (200 + token, 200 + token))
+                    recent.append(path)
+                with mock.patch("os.killpg", side_effect=failure) as send:
+                    namespace["prune"](root)
+                    if probed:
+                        candidate = record.split()[1] if record.startswith(b"hausnetz-cd.pgid.v1 ") else record
+                        send.assert_called_once_with(int(candidate), 0)
+                    else:
+                        send.assert_not_called()
+                self.assertEqual(old.exists(), retained)
+                self.assertTrue(all(path.exists() for path in recent))
+
+    def test_prune_keeps_locked_corrupt_residue(self):
+        import fcntl
+        code = (SOURCE / "acceptance-guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        root = self.root / "locked-residue"
+        root.mkdir()
+        for token in range(4):
+            path = root / ("run-" + format(token, "032x"))
+            path.mkdir()
+            (path / "pgid").write_text("garbage")
+            (path / "control.lock").touch()
+            os.utime(path, (100 + token, 100 + token))
+        old = root / ("run-" + "0" * 32)
+        with (old / "control.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch("os.killpg") as send:
+                namespace["prune"](root)
+                send.assert_not_called()
+        self.assertEqual(len(list(root.iterdir())), 4)
+
 
 def mutants():
     cases = [
+        ("leader process group equality", "process_groups.py", ' or int(fields[2]) != pgid', '', "test_group_identity_boundary", 1),
+        ("leader session equality", "process_groups.py", ' or int(fields[3]) != pgid', '', "test_group_identity_boundary", 1),
         ("group id > 1", "process_groups.py", 'elif pgid <= 1:', 'elif False:', "test_group_id_boundary", 1),
         ("exact group int type", "process_groups.py", 'if type(pgid) is not int:\n        reason = "invalid_group_type"', 'if False:\n        reason = "invalid_group_type"', "test_group_id_boundary", 1),
         ("persisted group identity", "process_groups.py", 'elif identity is not None and (', 'elif False and (', "test_cancel_file_requires_live_identity", 1),

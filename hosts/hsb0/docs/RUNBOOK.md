@@ -1128,9 +1128,12 @@ below the controller's acceptance timeout. Git ignores global/system config,
 hooks and fsmonitor. A flushed checker-start transport marker distinguishes
 setup expiry (infra 75) from post-start expiry (FAIL 1). The transport uses the
 adapter's full remaining budget, rather than checker timeout plus two seconds.
-Run directories are removed afterwards; residue pruning keeps three recent owned
-directories and skips unrelated paths, symlinks and active or unverifiable runs,
-while file-based cancellation requires an integer PGID greater than 1 with a
+Run directories are removed afterwards; residue pruning retains the three newest
+owned directories, always skips unrelated paths, symlinks, locked runs and
+unreadable records, and uses guarded signal-zero probes without identity to keep live or permission-denied
+groups and remove dead groups (including legacy and damaged v1 records), while
+unparseable or invalid/unrepresentable-PGID residue beyond those three directories is removed;
+file-based cancellation requires an integer PGID greater than 1 with a
 matching Linux `/proc` leader, session and start time, otherwise sending no signal
 and emitting a closed reason.
 
