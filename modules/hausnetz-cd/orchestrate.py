@@ -23,7 +23,7 @@ from common import (ACCEPTANCE_TIMEOUT, EXECUTOR_TERMINAL, Manual, POLL_BUDGET, 
                     TERMINAL, UNIT_RUNTIME_MAX, atomic_bytes, atomic_json, blob, cache_repo,
                     diagnostics, evidence, gate_g1, gate_g2, gate_g4, git, lock_pin, now,
                     parse_export, private_dir, require, revision, run, strict_json,
-                    child_group_alive, controller_children)
+                    child_group_alive, controller_children, kill_group)
 
 
 # Fleet login shells are fish: every operation explicitly feeds bash. The
@@ -1054,7 +1054,7 @@ def clear_child(config, reason, *, force=False, pgid=None):
             require(type(group) is int and group > 1,
                     "clear-child: invalid pgid; cannot verify group death")
             try:
-                os.killpg(group, 0)
+                kill_group(group, 0)
             except ProcessLookupError:
                 continue
             except OSError:

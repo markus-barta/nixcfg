@@ -3194,6 +3194,7 @@ class TestCD(unittest.TestCase):
         self.assertTrue(marker.exists(), "adapter must receive TERM before KILL")
         with mock.patch("common.subprocess.Popen") as popen, mock.patch("common.os.killpg") as killpg:
             process = popen.return_value
+            process.pid = 2147483647
             process.communicate.side_effect = [subprocess.TimeoutExpired("adapter", 1),
                                                subprocess.TimeoutExpired("adapter", 3), ("", "")]
             try:
@@ -3259,6 +3260,7 @@ class TestCD(unittest.TestCase):
         import signal
         with mock.patch("common.subprocess.Popen") as popen, mock.patch("common.os.killpg") as killpg:
             process = popen.return_value
+            process.pid = 2147483647
             process.returncode = 0
             process.communicate.side_effect = [subprocess.TimeoutExpired("adapter", 1), ("", ""), ("", "")]
             with self.assertRaises(Manual):
@@ -3272,6 +3274,7 @@ class TestCD(unittest.TestCase):
         with mock.patch("common.subprocess.Popen") as popen, \
                 mock.patch("common.os.killpg", side_effect=PermissionError):
             process = popen.return_value
+            process.pid = 2147483647
             process.communicate.side_effect = [subprocess.TimeoutExpired("adapter", 1),
                                                subprocess.TimeoutExpired("adapter", 3), ("", "")]
             with self.assertRaises(Manual):
@@ -4832,6 +4835,22 @@ class TestCD(unittest.TestCase):
         self.assertGreaterEqual(kill - term, 3)
         self.assertLessEqual(kill - term, 3.1)
 
+    def test_process_group_guards(self):
+        import process_groups
+        class IntSubclass(int):
+            pass
+        with mock.patch("os.killpg") as send:
+            for pgid in (0, 1, -1, True, IntSubclass(2147483647), mock.MagicMock()):
+                self.assertIsInstance(process_groups.kill_group(pgid, signal.SIGKILL), str)
+                send.assert_not_called()
+            # Persisted ownership must match the live Linux leader identity.
+            with mock.patch.object(process_groups, "group_identity", return_value=222):
+                self.assertIsInstance(process_groups.kill_group(2147483647, signal.SIGKILL,
+                                                               identity=111), str)
+                send.assert_not_called()
+            self.assertIsNone(process_groups.kill_group(2147483647, 0))
+            send.assert_called_once_with(2147483647, 0)
+
     def test_signal_before_popen_returns_is_deferred_until_registered(self):
         import common
         record = self.f.root / "spawn-children.json"
@@ -5014,6 +5033,13 @@ def mutants(only=None, start_after=None):
     # Run the same behavioral assertions against real source copies. A zero
     # exit means a guard-removal survived and this entire test must fail.
     cases = [
+        ("OPS773 group range guard removed", "process_groups.py",
+         [('elif pgid <= 1:', 'elif False:')], "test_process_group_guards"),
+        ("OPS773 exact int guard removed", "process_groups.py",
+         [('if type(pgid) is not int:\n        reason = "invalid_group_type"',
+           'if False:\n        reason = "invalid_group_type"')], "test_process_group_guards"),
+        ("OPS773 file identity guard removed", "process_groups.py",
+         [('elif identity is not None and (', 'elif False and (')], "test_process_group_guards"),
         ("G1 extra file", "common.py", [('require(len(parts) == 2 and parts[0] == "M" and parts[1] in allowed,', 'require(True,')], "test_g1_extra_file"),
         ("G1 executable mode change", "common.py", [('require(tree_mode(repo, old, parts[1]) == tree_mode(repo, new, parts[1]),', 'require(True,')], "test_g1_mode_change_rejected"),
         ("G1 flake lines", "common.py", [('require(mask_flake(blob(repo, old, "flake.nix"), a)', 'require(True or mask_flake(blob(repo, old, "flake.nix"), a)')], "test_g1_same_file_extra_line"),
@@ -5247,8 +5273,8 @@ def mutants(only=None, start_after=None):
          [('result["failed_units_before_rollback"] = failed_units(diagnostic=True)', 'result["failed_units_before_rollback"] = []')],
          "test_failed_units_captured_before_and_after_rollback"),
         ("OPS730 child group cancellation removed", "common.py",
-         [('os.killpg(process.pid, signal.SIGTERM)', 'process.send_signal(signal.SIGTERM)'),
-          ('os.killpg(process.pid, signal.SIGKILL)', 'process.send_signal(signal.SIGKILL)')],
+         [('kill_group(process.pid, signal.SIGTERM)', 'process.send_signal(signal.SIGTERM)'),
+          ('kill_group(process.pid, signal.SIGKILL)', 'process.send_signal(signal.SIGKILL)')],
          "test_controller_term_and_int_kill_descendant_group"),
         ("OPS730 live child check removed", "orchestrate.py",
          [('alive = any(child_group_alive(entry) for entry in children)', 'alive = False')],

@@ -13,6 +13,9 @@ import tempfile
 import time
 import uuid
 
+import process_groups
+from process_groups import kill_group
+
 from common import Manual, coordinate, digest, revision, strict_json
 
 
@@ -46,7 +49,11 @@ class Adapter:
         self.config = config
         self.state = Path(config["state_dir"])
         self.token = uuid.uuid4().hex
-        self.guest = Path(GUEST_FILE).read_text()
+        # The guest runs via python -c without the Mac's PYTHONPATH. Inline the
+        # same immutable helper that the local adapter/controller imports.
+        self.guest = Path(GUEST_FILE).read_text().replace(
+            "from process_groups import group_record, kill_group, parse_group_record",
+            Path(process_groups.__file__).read_text())
         self.remote_active = False
         self.process = None
         self.deadline = None
@@ -78,7 +85,7 @@ class Adapter:
         finally:
             try:
                 if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGKILL)
+                    kill_group(process.pid, signal.SIGKILL)
                     process.wait(timeout=1)
             except (OSError, subprocess.SubprocessError):
                 # Cleanup cannot replace a completed result or CheckerTimeout.

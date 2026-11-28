@@ -1,5 +1,6 @@
 """Offline adapter boundary tests: real local bundles, fake VM and checker."""
 
+import ast
 import json
 import io
 import os
@@ -25,6 +26,10 @@ if override:
     if not resolved.startswith(os.path.realpath("/tmp") + os.sep):
         raise ValueError("unsafe mutant source")
     SOURCE = Path(resolved)
+
+
+sys.path.insert(0, str(SOURCE))
+import process_groups
 
 
 FAKE = r'''
@@ -145,6 +150,19 @@ class AdapterTests(unittest.TestCase):
         guest = guest.replace('HOME = Path("/var/lib/ci-runners/hausnetz")', "HOME = Path(" + repr(str(self.home)) + ")")
         guest = guest.replace('PATH = "/nix/var/nix/profiles/default/bin:/usr/bin:/bin"',
                               'PATH = ' + repr(str(self.bin) + ":/usr/bin:/bin"))
+        # macOS has no /proc. Supply kernel-stat fixtures only for these owned
+        # children, while exercising the unchanged production parser/checks.
+        proc_root = self.root / "fixture-proc"
+        (self.root / "process_groups.py").write_text(
+            (SOURCE / "process_groups.py").read_text().replace(
+                'proc_root=Path("/proc")', 'proc_root=Path(' + repr(str(proc_root)) + ')'))
+        guest = guest.replace('atomic(work / "pgid", group_record(child.pid))',
+            'fixture_proc = Path(' + repr(str(proc_root)) + ') / str(child.pid)\n'
+            '                fixture_proc.mkdir(parents=True)\n'
+            '                (fixture_proc / "stat").write_text(\n'
+            '                    f"{child.pid} (fixture checker) S {os.getpid()} '
+            '{os.getpgid(child.pid)} {os.getsid(child.pid)}" + " 0" * 15 + " 98765")\n'
+            '                atomic(work / "pgid", group_record(child.pid))')
         (self.root / "guest.py").write_text(guest)
         self.config = {"acceptance_url":"http://192.168.1.99/", "cache_dir":str(self.root / "cache"),
                        "state_dir":str(self.root / "state"), "git":self.git,
@@ -372,11 +390,179 @@ class AdapterTests(unittest.TestCase):
                 mock.patch.object(sys, "stdout", io.StringIO()), \
                 mock.patch.object(sys, "__stdout__", io.StringIO()) as transport, \
                 mock.patch("subprocess.check_output", side_effect=[self.rev + " refs/heads/trusted", "", "", self.rev, ""]), \
-                mock.patch("subprocess.Popen") as spawn:
+                mock.patch("subprocess.Popen") as spawn, mock.patch("os.killpg"):
+            spawn.return_value.pid = 2147483647
             status = namespace["main"]()
         self.assertEqual(status, 75)
         spawn.assert_not_called()
         self.assertEqual(transport.getvalue(), "")
+
+    def test_group_id_boundary(self):
+        class IntSubclass(int):
+            pass
+        with mock.patch("os.killpg") as send:
+            for pgid in (0, 1, -1, True, IntSubclass(2147483647), mock.MagicMock()):
+                self.assertIsInstance(process_groups.kill_group(pgid, signal.SIGKILL), str)
+                send.assert_not_called()
+            self.assertIsNone(process_groups.kill_group(2147483647, signal.SIGTERM))
+            send.assert_called_once_with(2147483647, signal.SIGTERM)
+        # Exercise a real, owned fixture group with signal zero only.
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                                 start_new_session=True)
+        self.children.append(child)
+        self.assertIsNone(process_groups.kill_group(child.pid, 0))
+        # Preserve the syscall's liveness exception for existing callers.
+        with mock.patch("os.killpg", side_effect=ProcessLookupError):
+            with self.assertRaises(ProcessLookupError):
+                process_groups.kill_group(2147483647, 0)
+
+    def proc_stat(self, pgid=2147483647, *, group=None, session=None, start=98765):
+        root = self.root / "proc"
+        path = root / str(pgid)
+        path.mkdir(parents=True, exist_ok=True)
+        # Include ')' and spaces in comm to exercise Linux stat parsing.
+        fields = ["S", "2", str(pgid if group is None else group),
+                  str(pgid if session is None else session), *(["0"] * 15), str(start)]
+        (path / "stat").write_text(f"{pgid} (checker ) name) " + " ".join(fields))
+        return root
+
+    def test_group_identity_boundary(self):
+        root = self.proc_stat()
+        self.assertEqual(process_groups.group_identity(2147483647, proc_root=root), 98765)
+        with mock.patch("os.killpg") as send:
+            self.assertIsNone(process_groups.kill_group(2147483647, 0, identity=98765, proc_root=root))
+            send.assert_called_once_with(2147483647, 0)
+            send.reset_mock()
+            for identity in (98764, 0, True, "98765", mock.MagicMock()):
+                self.assertEqual(process_groups.kill_group(2147483647, signal.SIGKILL,
+                                 identity=identity, proc_root=root), "group_identity_mismatch")
+                send.assert_not_called()
+            for changes in ({"group": 2}, {"session": 2}, {"start": 0}):
+                self.proc_stat(**changes)
+                self.assertEqual(process_groups.kill_group(2147483647, signal.SIGKILL,
+                                 identity=98765, proc_root=root), "group_identity_mismatch")
+                send.assert_not_called()
+            for data in ("", "garbage", "424243 (wrong pid) S 2 2147483647 2147483647"):
+                (root / "2147483647/stat").write_text(data)
+                self.assertIsNone(process_groups.group_identity(2147483647, proc_root=root))
+            self.assertEqual(process_groups.kill_group(2147483647, signal.SIGKILL,
+                             identity=98765, proc_root=self.root / "missing-proc"),
+                             "group_identity_mismatch")
+            send.assert_not_called()
+            with mock.patch.object(process_groups, "group_identity", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "group_identity_unverifiable"):
+                    process_groups.group_record(2147483647)
+            send.assert_not_called()
+
+    def test_cancel_file_requires_live_identity(self):
+        code = (self.root / "guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        work = self.home / "cd-acceptance" / ("run-" + "a" * 32)
+        work.mkdir(parents=True)
+        path = work / "pgid"
+        root = self.proc_stat()
+        real_identity = process_groups.group_identity
+        def identity(pgid, **_kwargs):
+            return real_identity(pgid, proc_root=root)
+        argv = ["guest", "kill", "a" * 32]
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ), \
+                mock.patch("os.killpg") as send, \
+                mock.patch.object(process_groups, "group_identity", side_effect=identity):
+            # Legacy, corrupt and broadcast records never reach the syscall.
+            for data in ("1", "", "0", "garbage", "-1", "2147483647",
+                         "hausnetz-cd.pgid.v1 1 98765\n",
+                         "hausnetz-cd.pgid.v1 0 98765\n",
+                         "hausnetz-cd.pgid.v1 2147483647 98765\nextra",
+                         "hausnetz-cd.pgid.v1 2147483647 98764\n"):
+                path.write_text(data)
+                self.assertEqual(namespace["main"](), 0)
+                send.assert_not_called()
+            path.write_bytes(b"\xff")
+            self.assertEqual(namespace["main"](), 0)
+            send.assert_not_called()
+            record = process_groups.group_record(2147483647)
+            self.assertEqual(record, "hausnetz-cd.pgid.v1 2147483647 98765\n")
+            namespace["atomic"](path, record)
+            self.assertEqual(path.read_text(), record)
+            self.assertEqual(namespace["main"](), 0)
+            send.assert_called_once_with(2147483647, signal.SIGKILL)
+            send.reset_mock()
+            (root / "2147483647/stat").unlink()
+            self.assertEqual(namespace["main"](), 0)
+            send.assert_not_called()
+
+    def test_spawn_publishes_identity_atomically(self):
+        code = (self.root / "guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        process = mock.Mock(pid=2147483647, returncode=0)
+        process.communicate.return_value = ('{"schema":"hausnetz.acceptance.v1","ok":true}', None)
+        published = []
+        real_atomic = namespace["atomic"]
+        def publish(path, value):
+            real_atomic(path, value)
+            if path.name == "pgid":
+                published.append(path.read_text())
+        namespace["atomic"] = publish
+        argv = ["guest", "run", "a" * 32, *self.args, "5", str(time.time() + 100)]
+        root = self.proc_stat()
+        real_identity = process_groups.group_identity
+        with mock.patch.dict(os.environ), mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(b"bundle"))), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "__stdout__", io.StringIO()), \
+                mock.patch("subprocess.check_output", side_effect=[self.rev + " refs/heads/trusted", "", "", self.rev, ""]), \
+                mock.patch("subprocess.Popen", return_value=process), \
+                mock.patch("os.getpgid", return_value=2147483647), \
+                mock.patch("os.getsid", return_value=2147483647), \
+                mock.patch("os.killpg") as send, \
+                mock.patch.object(process_groups, "group_identity",
+                                  side_effect=lambda pgid: real_identity(pgid, proc_root=root)):
+            self.assertEqual(namespace["main"](), 0)
+        self.assertEqual(published, ["hausnetz-cd.pgid.v1 2147483647 98765\n"])
+        send.assert_called_once_with(2147483647, signal.SIGKILL)
+
+    def test_no_bare_group_signals(self):
+        def bare_calls(code, filename):
+            tree = ast.parse(code)
+            allowed = set()
+            if filename == "process_groups.py":
+                for node in tree.body:
+                    if isinstance(node, ast.FunctionDef) and node.name == "kill_group":
+                        allowed.update(ast.walk(node))
+            result = []
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call) or node in allowed:
+                    continue
+                func = node.func
+                if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                        and func.value.id == "os"):
+                    continue
+                if func.attr == "killpg":
+                    result.append(node.lineno)
+                elif func.attr == "kill" and node.args:
+                    arg = node.args[0]
+                    if (isinstance(arg, ast.UnaryOp) and isinstance(arg.op, ast.USub)
+                            or isinstance(arg, ast.Constant) and arg.value == 0):
+                        result.append(node.lineno)
+            return result
+        for path in SOURCE.rglob("*.py"):
+            self.assertEqual(bare_calls(path.read_text(), path.name), [], path.name)
+        for code in ("os.killpg(pgid, sig)", "os.kill(-pgid, sig)",
+                     "os.kill(0, sig)", "os.kill(-1, sig)"):
+            self.assertTrue(bare_calls(code, "fixture.py"), code)
+
+    def test_guest_helper_is_self_contained(self):
+        namespace = {"__name__": "fixture", "__file__": str(self.path)}
+        code = self.path.read_text().split('if __name__ == "__main__":')[0]
+        exec(compile(code, "adapter", "exec"), namespace)
+        guest = namespace["Adapter"](self.config).guest
+        # -I excludes PYTHONPATH and the working directory: the VM receives
+        # only this command string, with no installed process_groups module.
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", guest, "kill", "a" * 32],
+                                cwd=self.root, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_exited_checker_leader_still_kills_descendants(self):
         self.scenario["orphan_after_exit"] = True
@@ -409,6 +595,7 @@ class AdapterTests(unittest.TestCase):
             exec(compile(source, "adapter", "exec"), namespace)
         adapter = namespace["Adapter"](self.config)
         process = mock.MagicMock()
+        process.pid = 2147483647
         process.poll.return_value = None
         process.communicate.side_effect = subprocess.TimeoutExpired(
             "fixture", 1, output=b'{"schema": "hausnetz-cd.checker-started.v1"}\n')
@@ -512,8 +699,11 @@ class AdapterTests(unittest.TestCase):
 
 def mutants():
     cases = [
+        ("group id > 1", "process_groups.py", 'elif pgid <= 1:', 'elif False:', "test_group_id_boundary", 1),
+        ("exact group int type", "process_groups.py", 'if type(pgid) is not int:\n        reason = "invalid_group_type"', 'if False:\n        reason = "invalid_group_type"', "test_group_id_boundary", 1),
+        ("persisted group identity", "process_groups.py", 'elif identity is not None and (', 'elif False and (', "test_cancel_file_requires_live_identity", 1),
         ("full checker budget after setup", "acceptance-guest.py", 'if deadline - time.monotonic() < timeout + 5:', 'if False:', "test_slow_setup_preserves_full_checker_budget", 1),
-        ("exited leader group cleanup", "acceptance-guest.py", 'if child is not None:\n            try:\n                try:\n                    os.killpg(child.pid, signal.SIGKILL)', 'if child is not None:\n            try:\n                try:\n                    if child.poll() is None:\n                        os.killpg(child.pid, signal.SIGKILL)', "test_exited_checker_leader_still_kills_descendants", 1),
+        ("exited leader group cleanup", "acceptance-guest.py", 'if child is not None:\n            try:\n                try:\n                    kill_group(child.pid, signal.SIGKILL)', 'if child is not None:\n            try:\n                try:\n                    if child.poll() is None:\n                        kill_group(child.pid, signal.SIGKILL)', "test_exited_checker_leader_still_kills_descendants", 1),
         ("post-start timeout cleanup preserves FAIL", "acceptance-adapter.py", 'except (OSError, subprocess.SubprocessError):', 'except ():', "test_post_start_timeout_survives_transport_cleanup_error", 1),
         ("VM ownership", "acceptance-adapter.py", 'if markers:', 'if True:', "test_running_vm_not_owned", 1),
         ("candidate exclusion", "acceptance-adapter.py", 'rev + ":refs/heads/trusted"', '"HEAD:refs/heads/trusted"', "test_stopped_vm_bundle_and_single_json", 1),

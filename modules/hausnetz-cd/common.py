@@ -15,6 +15,8 @@ import time
 from urllib.parse import quote
 import zipfile
 
+from process_groups import kill_group
+
 
 class Manual(Exception):
     """A value-free reason safe to put in deployment evidence."""
@@ -119,7 +121,7 @@ def child_group_alive(entry):
     # The leader may have exited while descendants still occupy its group.
     # Signal zero checks that exact group without inspecting command lines.
     try:
-        os.killpg(pgid, 0)
+        kill_group(pgid, 0)
         return True
     except ProcessLookupError:
         return False
@@ -160,18 +162,18 @@ def controller_children(path):
 def cancel_child(process):
     cancelled = True
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        kill_group(process.pid, signal.SIGTERM)
         # Match the timeout path's bounded three-second TERM grace. Descendants
         # which call setsid leave this group and are out of reach.
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             process.poll()  # reap the leader so signal zero can prove group exit
             try:
-                os.killpg(process.pid, 0)
+                kill_group(process.pid, 0)
             except ProcessLookupError:
                 break
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
-        os.killpg(process.pid, signal.SIGKILL)
+        kill_group(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     except OSError:
@@ -251,7 +253,7 @@ def communicate(process, timeout, data, *, return_status=False):
                 # Give VM adapters time to forward cancellation to their child.
                 def cancel_group(sig):
                     try:
-                        os.killpg(process.pid, sig)
+                        kill_group(process.pid, sig)
                     except ProcessLookupError:
                         pass
                     except OSError:

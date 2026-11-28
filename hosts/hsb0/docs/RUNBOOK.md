@@ -1128,9 +1128,11 @@ below the controller's acceptance timeout. Git ignores global/system config,
 hooks and fsmonitor. A flushed checker-start transport marker distinguishes
 setup expiry (infra 75) from post-start expiry (FAIL 1). The transport uses the
 adapter's full remaining budget, rather than checker timeout plus two seconds.
-Run directories are removed afterwards;
-crash residue pruning retains at most three inactive owned run directories and
-never touches unrelated paths, symlinks or active runs.
+Run directories are removed afterwards; residue pruning keeps three recent owned
+directories and skips unrelated paths, symlinks and active or unverifiable runs,
+while file-based cancellation requires an integer PGID greater than 1 with a
+matching Linux `/proc` leader, session and start time, otherwise sending no signal
+and emitting a closed reason.
 
 The last checker JSON object with `schema=hausnetz.acceptance.v1` is the sole
 stdout result; checker chatter and preceding objects go to stderr. Exit 0 plus

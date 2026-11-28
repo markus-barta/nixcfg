@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 
+from process_groups import group_record, kill_group, parse_group_record
+
 
 HOME = Path("/var/lib/ci-runners/hausnetz")
 PATH = "/nix/var/nix/profiles/default/bin:/usr/bin:/bin"
@@ -62,10 +64,17 @@ def prune(root):
             # A live checker may outlast its SSH wrapper. Do not prune it.
             if (path / "pgid").exists():
                 try:
-                    os.kill(int((path / "pgid").read_text()), 0)
+                    record = parse_group_record((path / "pgid").read_text())
+                    if record is None:
+                        print("process_group: invalid_group_record", file=sys.stderr)
+                        continue
+                    # Unverifiable ownership cannot prove that pruning is safe.
+                    kill_group(record[0], 0, identity=record[1])
                     continue
                 except ProcessLookupError:
                     pass
+                except (OSError, UnicodeError):
+                    continue
             shutil.rmtree(path)
 
 
@@ -95,9 +104,13 @@ def main():
             pid = work / "pgid"
             if pid.is_file() and not pid.is_symlink():
                 try:
-                    os.killpg(int(pid.read_text()), signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                    record = parse_group_record(pid.read_text())
+                    if record is None:
+                        print("process_group: invalid_group_record", file=sys.stderr)
+                    else:
+                        kill_group(record[0], signal.SIGKILL, identity=record[1])
+                except (OSError, UnicodeError):
+                    print("process_group: cancellation_unverifiable", file=sys.stderr)
         return 0
     if mode != "run" or len(args) != 6:
         return 75
@@ -143,14 +156,14 @@ def main():
                 child = subprocess.Popen(["nix", "develop", "-c", "just", "acceptance", url, version, caps],
                                          cwd=checkout, stdout=subprocess.PIPE, stderr=sys.stderr,
                                          start_new_session=True, text=True)
-                atomic(work / "pgid", str(child.pid))
+                atomic(work / "pgid", group_record(child.pid))
             try:
                 print(json.dumps({"schema": "hausnetz-cd.checker-started.v1"}),
                       file=sys.__stdout__, flush=True)
                 stdout, _ = child.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
                 try:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    kill_group(child.pid, signal.SIGKILL)
                     child.communicate(timeout=1)
                 except (OSError, subprocess.SubprocessError):
                     print("acceptance: timeout cleanup failed", file=sys.stderr)
@@ -180,7 +193,7 @@ def main():
         if child is not None:
             try:
                 try:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    kill_group(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 child.wait(timeout=1)
