@@ -59,11 +59,13 @@
       url = "github:markus-barta/joedesk/dad48e07f331562164da192106d2d11645b3c074";
       flake = false;
     };
-    # HOSTD-83: 2026 glass-LED board on every board, evidence-only status claims (hostdash #30).
-    # Before: HOSTD-80 DE/EN switch (#28), HOSTD-79 hsb9 Fernsehaufnahmen tile (#27),
-    # HOSTD-75 boards reconciled with nixcfg (#26) + HOSTD-37 (#23).
+    # HOSTD-85: hsb1 Scrypted checked by the host only (#31) + HOSTD-86: hsb1 pixdcon
+    # card follows v2 pixdcon2-edge for the v1 retirement, PIXD-117 (#32) + HOSTD-87:
+    # csb0/csb1 Traefik API cards passive, no false red from a local-only API (#33).
+    # Before: HOSTD-83 glass-LED board, evidence-only claims (#30), HOSTD-80 DE/EN (#28),
+    # HOSTD-79 hsb9 Fernsehaufnahmen tile (#27), HOSTD-75 (#26) + HOSTD-37 (#23).
     hostdash = {
-      url = "github:markus-barta/hostdash/efa4e6661901f6b75d1215442db499fefff593c3";
+      url = "github:markus-barta/hostdash/113267b393272f2944072c8d69dead1df06ec2b5";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # HNET pin 86: v261128105422.0.0 (sequence 156; hausnetz main bcdee321; annotated tag). Since 85: UX sweep 2 in
