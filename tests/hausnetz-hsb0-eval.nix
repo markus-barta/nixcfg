@@ -94,6 +94,42 @@ in
   proxySource = lib.hasSuffix "/hosts/hsb0/docker/hsb0-home-hausnetz.conf" (
     toString config.environment.etc."hsb0-home-hausnetz.conf".source
   );
+  hostdashDefaultSource = lib.hasSuffix "/modules/files/hostdash-nginx.conf" (
+    toString config.environment.etc."hostdash-nginx.conf".source
+  );
+  hostdashRestartTrigger = builtins.any (
+    trigger: lib.hasSuffix "/modules/files/hostdash-nginx.conf" (toString trigger)
+  ) config.nixcfg.composeStack.extraRestartTriggers;
+  hausnetzDns =
+    builtins.all
+      (
+        name:
+        has (
+          "||" + name + "^$dnsrewrite=NOERROR;A;192.168.1.99"
+        ) config.services.adguardhome.settings.user_rules
+      )
+      [
+        "hausnetz.lan"
+        "hausnetz"
+      ];
+  hausnetzHosts =
+    let
+      names = config.networking.hosts."192.168.1.99" or [ ];
+    in
+    builtins.all (name: has name names) [
+      "hsb0"
+      "hsb0.lan"
+      "hausnetz.lan"
+      "hausnetz"
+    ]
+    && builtins.all (
+      ip:
+      ip == "192.168.1.99"
+      || builtins.all (name: !(has name config.networking.hosts.${ip})) [
+        "hausnetz.lan"
+        "hausnetz"
+      ]
+    ) (builtins.attrNames config.networking.hosts);
   proxyRestartTriggers =
     builtins.all
       (
@@ -104,6 +140,7 @@ in
       )
       [
         "hsb0-home-hausnetz.conf"
+        "hsb0-home-hausnetz-redirect.conf"
         "hsb0-home-inflight.conf"
         "hsb0-home-videos.conf"
         "hsb0-home-pharosfleet.conf"
