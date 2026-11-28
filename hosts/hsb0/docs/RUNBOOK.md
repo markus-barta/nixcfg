@@ -308,6 +308,8 @@ origin, `http://hausnetz.lan/` (also `http://hausnetz/`), in the separate
 `docker/hsb0-home-hausnetz.conf` server mounted under nginx `conf.d/`.
 The hausnetz package, executor and native unit are unchanged.
 
+Browser-local hausnetz UI preferences (prefs, folded groups, layout, camera, map levels, plan layers and local log) are per site address and reset once on `http://hausnetz.lan/`; re-install any standalone hausnetz app from that address; server-side data is unaffected.
+
 On the **hausnetz origin**, `/ops` and `/ops/...` GET/HEAD requests return 301
 to `/` and `/...`, preserving the raw escaped path, query and browser fragment.
 Other methods are internally rewritten to the root API so a legacy POST keeps
@@ -334,7 +336,10 @@ whose CSP hash permits only its fragment-preserving
 `location.replace("http://hausnetz.lan/" + location.hash)` script. A visible
 plain link works without JavaScript. Old `http://hsb0/#/devices` bookmarks
 reach HostDash because fragments never reach nginx. Use
-`http://hausnetz.lan/#/devices`. A HostDash root hint is optional follow-up
+`http://hausnetz.lan/#/devices`. Old `/ops` and `/ops/...` bookmarks on the
+default server redirect GET/HEAD to the fixed `http://hausnetz.lan/` host,
+preserving the remaining escaped path and query; other methods return 404.
+A HostDash root hint is optional follow-up
 for P-OPS. HostDash assets and
 `/status/status.json` now live at `/`, with `/inflight/`, `/videos/` and
 `/pharosfleet/` retaining their aliases and policies. `/hostdash/` is retired.
@@ -360,9 +365,10 @@ fallback cannot resolve `.lan`. The CI VM must independently resolve the name
 through LAN DNS; hsb0's hosts file does not propagate to it.
 **Activation restarts `adguardhome`, causing a brief DNS blip.** It also
 recreates `hsb0-home` to apply the bind-mounted nginx configs. It must not
-restart hausnetz or change its package. Record the previous NixOS generation,
+restart hausnetz or change its package. Record the current NixOS generation
+(the pre-OPS-774 rollback target),
 `readlink -f /run/current-system`, and hausnetz `MainPID`, `InvocationID` and
-`readlink -f /proc/$(systemctl show hausnetz --property=MainPID --value)/exe`
+`sudo readlink -f /proc/$(systemctl show hausnetz --property=MainPID --value)/exe`
 on the OPS ticket before switching. Inspect the candidate dry-activation:
 if hausnetz would restart or unrelated changes appear, stop the switch.
 
@@ -370,9 +376,12 @@ On hsb0, capture the no-restart baseline **before** switching and retain it
 with the OPS ticket's previous-generation record:
 
 ```bash
+# Record the current generation number (marked current) and system store path.
+sudo nix-env -p /nix/var/nix/profiles/system --list-generations
+readlink -f /run/current-system
 systemctl is-active hausnetz.service
 systemctl show hausnetz.service --property=MainPID --property=InvocationID > /tmp/ops774-hausnetz.before
-readlink -f "/proc/$(systemctl show hausnetz.service --property=MainPID --value)/exe" >> /tmp/ops774-hausnetz.before
+sudo readlink -f "/proc/$(systemctl show hausnetz.service --property=MainPID --value)/exe" >> /tmp/ops774-hausnetz.before
 ```
 
 MAC-LEAD runs this verification block immediately after the hsb0 switch.
@@ -397,7 +406,7 @@ systemctl is-active adguardhome.service hausnetz.service
 systemctl status compose-hsb0.service --no-pager
 sudo docker exec hsb0-home nginx -t
 systemctl show hausnetz.service --property=MainPID --property=InvocationID > /tmp/ops774-hausnetz.after
-readlink -f "/proc/$(systemctl show hausnetz.service --property=MainPID --value)/exe" >> /tmp/ops774-hausnetz.after
+sudo readlink -f "/proc/$(systemctl show hausnetz.service --property=MainPID --value)/exe" >> /tmp/ops774-hausnetz.after
 diff -u /tmp/ops774-hausnetz.before /tmp/ops774-hausnetz.after
 # Require no diff: native hausnetz PID, invocation and executable unchanged.
 # hausnetz has no app container; hsb0-home (nginx) is intentionally recreated.
@@ -420,6 +429,13 @@ done
 curl --noproxy '*' --path-as-is -sS -D - -o /dev/null \
   'http://hausnetz.lan/ops/api/meta?check=a%2Fb&check=two'
 # Expected here only: 301, Location: /api/meta?check=a%2Fb&check=two
+curl --noproxy '*' --path-as-is -sS -D - -o /dev/null -H 'Host: hsb0' \
+  'http://192.168.1.99/ops/api/meta?check=a%2Fb&check=two'
+# Default site: 301, Location: http://hausnetz.lan/api/meta?check=a%2Fb&check=two
+curl --noproxy '*' -sI -H 'Host: hsb0' http://192.168.1.99/ops
+# HEAD: 301, Location: http://hausnetz.lan/
+curl --noproxy '*' -sS -D - -o /dev/null -X POST -H 'Host: hsb0' http://192.168.1.99/ops/
+# POST on the default site: 404, no Location header.
 for path in /config.js /status/status.json /inflight/ /videos/ /pharosfleet/; do
   curl --noproxy '*' -fsS -H 'Host: hsb0' "http://192.168.1.99$path"
 done
@@ -437,9 +453,22 @@ directly, never via the convenience page.
 The separate OPS-752 / #1359 acceptance adapter URL change belongs on that
 branch; do not enable it against the old URL for this switch.
 
-Rollback is the **previous NixOS generation**: on hsb0 run
-`sudo nixos-rebuild switch --rollback`, using the generation recorded before
-this routing-only switch. Retain that generation and `/var/lib/private/hausnetz`.
+Rollback on hsb0 must hold the deploy lock. Use
+`sudo flock -w 900 /run/hsb0-deploy.lock nixos-rebuild switch --rollback`
+**only while the current generation is still OPS-774's** and its immediately
+previous generation is the recorded pre-OPS-774 generation. Otherwise use the
+**recorded pre-OPS-774 generation number**, replacing `RECORDED_GENERATION`
+below; set the system profile and activate it under the same lock so the
+rollback also survives a reboot:
+
+```bash
+sudo flock -w 900 /run/hsb0-deploy.lock sh -eu -c '
+  nix-env -p /nix/var/nix/profiles/system --switch-generation "$1"
+  /nix/var/nix/profiles/system/bin/switch-to-configuration switch
+' sh RECORDED_GENERATION
+```
+
+Retain that generation and `/var/lib/private/hausnetz`.
 It restores the old nginx mounts, HostDash override and DNS rules; expect
 another short AdGuard DNS blip. Verify the old hausnetz root at `http://hsb0.lan/`,
 HostDash at `/hostdash/`, `dig` for existing LAN names and the unchanged hausnetz
