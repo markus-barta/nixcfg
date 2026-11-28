@@ -511,18 +511,25 @@ def mask_test(text, rev, lock):
     return text
 
 
+G1_PIN_PATHS = {"flake.nix", "flake.lock", "hosts/hsb0/docs/RUNBOOK.md", "tests/T99-hausnetz-hsb0.sh"}
+
+
 def gate_g1(repo, old, new):
     revision(old)
     revision(new)
     git(repo, "merge-base", "--is-ancestor", old, new)
     changes = git(repo, "diff", "--name-status", "--no-renames", old, new).splitlines()
-    allowed = {"flake.nix", "flake.lock", "hosts/hsb0/docs/RUNBOOK.md", "tests/T99-hausnetz-hsb0.sh"}
+    allowed = G1_PIN_PATHS
     paths = []
     for line in changes:
         parts = line.split("\t")
         require(len(parts) == 2 and parts[0] == "M" and parts[1] in allowed, "G1_extra_change")
         require(tree_mode(repo, old, parts[1]) == tree_mode(repo, new, parts[1]), "G1_mode_changed")
         paths.append(parts[1])
+    return g1_pin_scope(repo, old, new, paths)
+
+
+def g1_pin_scope(repo, old, new, paths):
     require({"flake.nix", "flake.lock"}.issubset(paths), "G1_not_a_pin_bump")
     a_text, b_text = (blob(repo, rev, "flake.lock") for rev in (old, new))
     a, a_lock = lock_pin(a_text)
@@ -539,6 +546,36 @@ def gate_g1(repo, old, new):
             require(mask_test(blob(repo, old, path), a, a_lock)
                     == mask_test(blob(repo, new, path), b, b_lock), "G1_test_scope")
     return a, b
+
+
+def g1_catchup_paths(repo, old, new):
+    # Treat the latest first-parent flake.lock change as the pin-merge candidate.
+    # Prove its complete first-parent diff is pin-only with ordinary G1, then
+    # recheck the full running..main pin-file scope. Never excuse extra paths
+    # bundled into the release itself, or another G1 refusal hidden behind them.
+    # Ambiguous/missing history fails closed to the original manual outcome.
+    try:
+        pin = revision(git(repo, "log", "--first-parent", "-1", "--format=%H", new,
+                           "--", "flake.lock").strip())
+        parent = revision(git(repo, "rev-parse", pin + "^1").strip())
+        _, b = gate_g1(repo, parent, pin)
+        require(b == lock_pin(blob(repo, new, "flake.lock"))[0], "G1_pin_commit_mismatch")
+        git(repo, "merge-base", "--is-ancestor", old, new)
+        paths, extra = [], []
+        for line in git(repo, "diff", "--name-status", "--no-renames", old, new).splitlines():
+            parts = line.split("\t")
+            require(len(parts) == 2, "G1_extra_change")
+            status, path = parts
+            if path not in G1_PIN_PATHS:
+                extra.append(path)
+                continue
+            require(status == "M", "G1_extra_change")
+            require(tree_mode(repo, old, path) == tree_mode(repo, new, path), "G1_mode_changed")
+            paths.append(path)
+        require(g1_pin_scope(repo, old, new, paths)[1] == b, "G1_pin_commit_mismatch")
+        return sorted(extra)
+    except (Manual, OSError, KeyError, TypeError, ValueError):
+        return []
 
 
 def prepare_result(stdout, returncode, expected, nar_hash, running):

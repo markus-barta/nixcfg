@@ -23,7 +23,7 @@ import uuid
 
 from common import (ACCEPTANCE_TIMEOUT, EXECUTOR_TERMINAL, Manual, POLL_BUDGET, POLL_INTERVAL, RESULT_SCHEMA, SSH_RETRY_TIMEOUT,
                     TERMINAL, UNIT_RUNTIME_MAX, atomic_bytes, atomic_json, blob, cache_repo,
-                    diagnostics, evidence, gate_g1, gate_g2, gate_g4, git, lock_pin, now,
+                    diagnostics, evidence, gate_g1, g1_catchup_paths, gate_g2, gate_g4, git, lock_pin, now,
                     parse_export, private_dir, require, revision, run, strict_json,
                     child_group_alive, controller_children, kill_group)
 
@@ -146,7 +146,8 @@ def log_line(result):
             + " failed_units_after_activation=" + json.dumps(diagnostics(result.get("failed_units_after_activation", [])), separators=(",", ":"))
             + " memory_peak_bytes=" + str(result.get("memory_peak_bytes") or "unknown")
             + " mode=" + result["mode"] + " status=" + result["status"]
-            + (" rehearsal_reason=" + json.dumps(result.get("rehearsal_reason")) if result.get("rehearsal") else ""))
+            + (" rehearsal_reason=" + json.dumps(result.get("rehearsal_reason")) if result.get("rehearsal") else "")
+            + ("; " + result["catchup_message"] if result.get("catchup_message") else ""))
 
 
 def comment(config, message):
@@ -487,6 +488,16 @@ def finish(config, state, result):
     for name in ("changed_paths", "problems"):
         result[name] = diagnostics(result.get(name))
     key = result["run_key"]
+    catchup = (result["status"] == "manual" and result.get("reason") == "G1_extra_change"
+               and result.get("g1_catchup") is True)
+    if catchup:
+        running = revision(result["running_nixcfg_rev"])
+        catchup_key = "g1-catchup-" + running + "-" + revision(result["hausnetz_rev"])
+        state["evaluated"] = {"main": result["nixcfg_rev"], "running": running,
+                              "at": time.time(), "check_running": True}
+        if catchup_key in state.get("g1_catchup_alarmed", {}):
+            save_state(config, state)
+            return  # The cache may expire or main move; this pair stays quiet.
     if result["status"] == "skipped":
         state["attempted"].pop(key, None)
         ledger(config, "attempted", key).unlink(missing_ok=True)
@@ -528,7 +539,7 @@ def finish(config, state, result):
     stopped_revision_refusal = (result["status"] == "manual"
                                 and result.get("reason") == "revision_already_attempted"
                                 and result["nixcfg_rev"] in stopped_revisions)
-    retryable_stop = stop_caused or stopped_revision_refusal
+    retryable_stop = stop_caused or stopped_revision_refusal or catchup
     infra_caused = (result.get("acceptance_infra_unavailable") is True
         and not result.get("disable_reason") and result.get("checker_verdict") != "fail"
         and ((result.get("reason") == "backup_copy_not_acknowledged" and not result.get("switched")
@@ -591,13 +602,20 @@ def finish(config, state, result):
             state["failed"] = [rev for rev in state["failed"] if rev != target] + [target]
             atomic_json(ledger(config, "failed", target), {"status": result["status"], "at": now()})
     state["pending"] = None
+    if catchup:
+        key = catchup_key
     if (key in state["reports"] and state["reports"][key]["result"]["run_id"] != result["run_id"]
             or ledger(config, "outbox", key).exists()):
         key += "-" + result["run_id"]
     state["reports"][key] = {"result": result, "ticket": False, "alarm": False, "order": order}
+    if catchup:
+        # Save the pair marker, report outbox and queued alarm together before
+        # delivery, so a restart cannot create another report/alarm for the pair.
+        state.setdefault("g1_catchup_alarmed", {})[catchup_key] = True
+        queue_alarm(config, state, catchup_key, result, result["catchup_message"], pre_pair=True)
     save_state(config, state)
     report(config, state, key)
-    if infra_caused or live_disabled:
+    if infra_caused or live_disabled or catchup:
         deliver_alarms(config, state)
     if result["mode"] == "live":
         acceptance_release(config)
@@ -1438,6 +1456,16 @@ def tick_owned(config, child_record):
             require(config["mode"] == "dry-run" or result["gates"]["G5"] == "pass", "G5_vm_test_required")
         except (Manual, OSError, KeyError, TypeError, ValueError) as exc:
             result["reason"] = str(exc) if isinstance(exc, Manual) else "input_error"
+            if result["phase"] == "G1" and result["reason"] == "G1_extra_change":
+                extra = g1_catchup_paths(repo, old, new)
+                if extra:
+                    paths = diagnostics(extra[:10])
+                    if len(extra) > 10:
+                        paths.append("+" + str(len(extra) - 10) + " more")
+                    result.update(g1_catchup=True, running_nixcfg_rev=old,
+                                  changed_paths=paths,
+                                  catchup_message="hsb0 behind main on non-pin paths: " +
+                                  ", ".join(paths) + "; catch-up switch needed")
             if isinstance(exc, Manual) and exc.problems is not None:
                 result["problems"] = exc.problems
             if isinstance(exc, Manual) and exc.changed_paths is not None:

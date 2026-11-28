@@ -488,6 +488,134 @@ class TestCD(unittest.TestCase):
         self.f.advance("extra.nix", "{}\n")
         self.manual()
 
+    def g1_behind(self, *, pin_extra=False, merge=True, count=1):
+        self.f.git(self.f.repo, "switch", "--quiet", "-c", "catchup", self.f.old)
+        for number in range(count):
+            self.f.write(self.f.repo / ("unrelated-" + str(number) + ".nix"), "{}\n")
+            caught_up = self.f.commit(self.f.repo)
+        self.f.git(self.f.repo, "switch", "--quiet", "-c", "release-pin")
+        self.f.pin(self.f.new_hnet, 2)
+        if pin_extra:
+            self.f.write(self.f.repo / "pin-extra.nix", "{}\n")
+        self.f.new = self.f.commit(self.f.repo)
+        if merge:
+            self.f.git(self.f.repo, "switch", "--quiet", "catchup")
+            self.f.git(self.f.repo, "merge", "--no-ff", "release-pin", "-m", "fixture pin merge")
+            self.f.new = self.f.git(self.f.repo, "rev-parse", "HEAD")
+        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+        return caught_up
+
+    def assert_g1_catchup(self):
+        result = self.f.terminal()
+        self.assertEqual((result["status"], result["reason"]), ("manual", "G1_extra_change"))
+        self.assertTrue(result.get("g1_catchup"))
+        self.assertFalse(self.f.state()["attempted"])
+        self.assertFalse(self.f.state()["failed"])
+        self.assertFalse(ledger(self.f.orchestrator, "attempted", self.f.key).exists())
+        self.assertFalse(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
+        self.assertFalse(self.f.events("start"))
+
+    def test_g1_unrelated_change_retryable_alarm_once(self):
+        self.g1_behind()
+        self.f.tick("live")
+        self.assert_g1_catchup()
+        message = "hsb0 behind main on non-pin paths: unrelated-0.nix; catch-up switch needed"
+        self.assertEqual(self.f.terminal()["catchup_message"], message)
+        self.assertEqual(len(self.f.events("alarm")), 1)
+        self.assertIn(message, self.f.events("alarm")[0]["text"])
+        self.assertEqual(len(self.f.events("ticket")), 1)
+        self.assertIn(message, self.f.events("ticket")[0]["text"])
+        self.assertEqual(len(self.f.state()["g1_catchup_alarmed"]), 1)
+        # No re-work on an unchanged pair, even though running evidence is read.
+        with mock.patch.dict(os.environ, self.f.env), \
+                mock.patch("orchestrate.gate_g1", side_effect=AssertionError("cache bypassed")):
+            tick(self.f.orchestrator)
+        self.assertEqual(len(self.f.events("alarm")), 1)
+        self.assertEqual(len(self.f.events("ticket")), 1)
+        self.assertEqual(len([e for e in self.f.events("ssh") if e["action"] == "generation"]), 1)
+
+    def test_g1_catchup_resumes_same_release(self):
+        caught_up = self.g1_behind()
+        self.f.tick("live")
+        self.assert_g1_catchup()
+        self.f.old = caught_up
+        self.f.write(self.f.root / "evidence.json", json.dumps({
+            "schema": "inspr.pharos.nix-deployment-evidence.v1", "source_revision": caught_up}))
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["gates"]["G1"], "pass")
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
+        self.assertEqual(len(self.f.events("start")), 1)
+
+    def test_g1_catchup_restart_and_main_movement_do_not_realarm(self):
+        self.g1_behind()
+        self.f.tick("live")
+        self.assert_g1_catchup()
+        # Each Fixture.tick starts a fresh controller process. Expire the cache
+        # to prove persistent pair dedup independently of the quiet fast path.
+        state = self.f.state()
+        state["evaluated"]["at"] -= 1801
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        self.f.tick()
+        self.f.advance("another-unrelated.nix", "{}\n")
+        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+        self.f.tick()
+        self.assert_g1_catchup()
+        self.assertEqual(len(self.f.events("alarm")), 1)
+        self.assertEqual(len(self.f.events("ticket")), 1)
+
+    def test_g1_pin_commit_extra_stays_permanent_manual(self):
+        self.g1_behind(pin_extra=True)
+        self.f.tick("live")
+        self.assertEqual(self.f.terminal()["reason"], "G1_extra_change")
+        self.assertFalse(self.f.terminal().get("g1_catchup"))
+        self.assertIn(self.f.key, self.f.state()["attempted"])
+        self.assertTrue(ledger(self.f.orchestrator, "attempted", self.f.key).exists())
+        self.assertTrue(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
+        self.assertFalse(self.f.events("alarm"))
+
+    def test_g1_catchup_squash_and_bounded_paths(self):
+        self.g1_behind(merge=False, count=13)
+        self.f.tick()
+        self.assert_g1_catchup()
+        paths = self.f.terminal()["changed_paths"]
+        self.assertEqual(len(paths), 11)
+        self.assertEqual(paths[-1], "+3 more")
+        self.assertIn("+3 more; catch-up switch needed", self.f.events("alarm")[0]["text"])
+        self.f.tick("live")
+        self.assertEqual(len(self.f.events("alarm")), 1)
+        self.assertEqual(len(self.f.events("ticket")), 1)
+
+    def test_g1_catchup_running_or_expected_change_realarms(self):
+        caught_up = self.g1_behind(count=2)
+        self.f.tick("live")
+        # Still behind, but at a different running nixcfg revision with the
+        # same hausnetz pin; the new pair warrants one fresh alarm.
+        partial = self.f.git(self.f.repo, "rev-parse", caught_up + "^1")
+        self.f.write(self.f.root / "evidence.json", json.dumps({
+            "schema": "inspr.pharos.nix-deployment-evidence.v1", "source_revision": partial}))
+        self.f.tick()
+        self.assert_g1_catchup()
+        self.assertEqual(len(self.f.events("alarm")), 2)
+        self.f.write(self.f.hnet / "app", "next release\n")
+        self.f.new_hnet = self.f.commit(self.f.hnet)
+        self.f.pin(self.f.new_hnet, 3)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+        self.f.tick()
+        self.assert_g1_catchup()
+        self.assertEqual(len(self.f.events("alarm")), 3)
+        self.assertEqual(len(self.f.events("ticket")), 3)
+
+    def test_g1_catchup_preserves_other_scope_refusals(self):
+        from common import g1_catchup_paths
+        self.g1_behind()
+        base = self.f.new
+        for number, path in enumerate(("flake.nix", "flake.lock", "hosts/hsb0/docs/RUNBOOK.md", "tests/T99-hausnetz-hsb0.sh")):
+            with self.subTest(path=path):
+                self.f.git(self.f.repo, "switch", "--quiet", "-c", "scope-" + str(number), base)
+                self.f.advance(path, (self.f.repo / path).read_text() + "extra operation\n")
+                self.assertEqual(g1_catchup_paths(self.f.repo, self.f.old, self.f.new), [])
+
     def test_g1_same_file_extra_line(self):
         path = self.f.repo / "flake.nix"
         self.f.advance("flake.nix", path.read_text().replace('follows = "nixpkgs"', 'follows = "evil"'))
@@ -5248,6 +5376,18 @@ def mutants(only=None, start_after=None):
     # Run the same behavioral assertions against real source copies. A zero
     # exit means a guard-removal survived and this entire test must fail.
     cases = [
+        ("OPS776 retryable flag removed", "orchestrate.py",
+         [('retryable_stop = stop_caused or stopped_revision_refusal or catchup',
+           'retryable_stop = stop_caused or stopped_revision_refusal')],
+         "test_g1_unrelated_change_retryable_alarm_once"),
+        ("OPS776 alarm dedup removed", "orchestrate.py",
+         [('catchup_key = "g1-catchup-" + running + "-" + revision(result["hausnetz_rev"])',
+           'catchup_key = "g1-catchup-" + running + "-" + revision(result["hausnetz_rev"]) + "-" + result["run_id"]')],
+         "test_g1_catchup_restart_and_main_movement_do_not_realarm"),
+        ("OPS776 pin commit scope removed", "common.py",
+         [('        _, b = gate_g1(repo, parent, pin)',
+           '        b = lock_pin(blob(repo, pin, "flake.lock"))[0]')],
+         "test_g1_pin_commit_extra_stays_permanent_manual"),
         ("OPS773 group range guard removed", "process_groups.py",
          [('elif pgid <= 1:', 'elif False:')], "test_process_group_guards"),
         ("OPS773 exact int guard removed", "process_groups.py",
@@ -5361,7 +5501,10 @@ def mutants(only=None, start_after=None):
         ("pre-pair old source failure is retryable", "orchestrate.py", [('            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)\n            return', '            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_missing_old_source_retries_without_tombstone"),
         ("executor gated baseline", "execute.py", [('require(old_rev == gated_running,', 'require(True,')], "test_executor_rejects_changed_gated_baseline"),
         ("G2 running release checker", "common.py", [('git(repo, "checkout", "--quiet", "--detach", old)', 'git(repo, "checkout", "--quiet", "--detach", new)')], "test_prepare_exact_command"),
-        ("G2 independent ancestry", "common.py", [('        git(repo, "merge-base", "--is-ancestor", old, new)', '        pass')], "test_prepare_rejects_non_descendant_before_app"),
+        ("G2 independent ancestry", "common.py",
+         [('    try:\n        git(repo, "merge-base", "--is-ancestor", old, new)\n    except Manual as exc:',
+           '    try:\n        pass\n    except Manual as exc:')],
+         "test_prepare_rejects_non_descendant_before_app"),
         ("duplicate run refusal terminal", "execute.py", [('result.update(status="manual", phase="complete", reason=reason,', 'result.update(status="running", phase="complete", reason=reason,')], "test_duplicate_run_has_terminal_refusal_without_overwriting_original"),
         ("revision refusal terminal", "execute.py", [('result.update(status="manual", phase="complete", reason=reason,', 'result.update(status="running", phase="complete", reason=reason,')], "test_revision_refusal_is_terminal_before_lock"),
         ("missing lock refusal terminal", "execute.py", [('result.update(status="manual", phase="complete", reason=reason,', 'result.update(status="running", phase="complete", reason=reason,')], "test_missing_deploy_lock_is_terminal_manual"),

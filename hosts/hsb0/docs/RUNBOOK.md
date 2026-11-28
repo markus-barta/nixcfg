@@ -581,6 +581,24 @@ The gates compare with the **running** `source_revision` from
   preflight/fetches remain retryable and do not populate this cache.
   An executor failed-unit preflight refusal backs off for 30 minutes for the
   same main/running pair; either revision changing triggers immediate evaluation.
+  `G1_extra_change` is retryable only when the latest first-parent commit changing
+  `flake.lock` (the pin merge or squash) passes ordinary G1 against its first
+  parent, ends at the expected hausnetz pin, and the full running-to-main range
+  still passes every pin-file content/mode check. Extra non-pin paths in that
+  release commit, ambiguous history, and every other G1 refusal stay permanently
+  manual. This proves the release itself is pin-only before treating unrelated
+  paths since hsb0's last switch as a catch-up condition.
+  The controller reports `hsb0 behind main on non-pin paths: <paths>; catch-up switch needed`
+  once on the release ticket and through the existing alarm routes (including
+  Telegram, even in dry-run), with at most ten paths and a `+N more` suffix. Its
+  persistent marker deduplicates by (running nixcfg revision, expected hausnetz
+  pin), including across restarts and main-only changes. No attempted/failed
+  tombstone is written. Unchanged main/running pairs use the evaluated cache;
+  running evidence is checked each tick so a catch-up resumes immediately.
+  On this alarm, **MAC-LEAD or OPS performs a normal attended hsb0 switch to
+  main HEAD**, including backup, dry-activate and deployment-evidence/running
+  package read-back. The orchestrator then resumes on its own; if the attended
+  switch already installed the expected pin, the next tick is a silent no-op.
 - The Mac maintains and fetches a **full-history working clone** under
   `~/.local/share/hausnetz-cd/hausnetz`. Nix must be on PATH. G2 runs
   `nix run --offline --no-write-lock-file "git+file://<percent-encoded-clone>?rev=<running>#cd-prepare" -- --repo <clone> --rev <new> --running <running>` (600 s budget).
