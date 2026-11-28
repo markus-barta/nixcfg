@@ -300,6 +300,7 @@ in
     extraAfter = [ "inspr-edge-config.service" ];
     extraRestartTriggers = [
       hostdashCsb1
+      ../../modules/files/hostdash-nginx.conf
       config.age.secrets.traefik-variables.file
       config.age.secrets.csb1-inspr-auth-env.file
       # INSPR-576: rerun Compose on admin credential rotation; Compose hashes
@@ -1121,14 +1122,16 @@ in
     ];
 
   # csb1-hostdash lived here — SUPERSEDED by composeStack postRecreate
-  # (OPS-116/122): hostdash-auth → hostdash → traefik, same order.
+  # (OPS-116/122): hostdash-auth → hostdash; Traefik follows container events.
 
   services.hostdash.status = {
     enable = true;
     host = "csb1";
     units = [
       "aeon-watch.timer"
-      "aithema-workspace.service"
+    ]
+    ++ lib.optional sharedFlow.active "aithema-workspace.service"
+    ++ [
       "hausv-alerts.timer"
       "compose-csb1-update.timer"
       "aeon-postgres-backup-snapshot.timer"

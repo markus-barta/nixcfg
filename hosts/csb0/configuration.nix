@@ -62,6 +62,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     ];
     extraRestartTriggers = [
       hostdashCsb0
+      ../../modules/files/hostdash-nginx.conf
       inputs.joedesk
     ];
     # Safe HERE: all project-csb0 containers are declared in the spec

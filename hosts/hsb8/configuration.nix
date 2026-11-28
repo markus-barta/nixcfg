@@ -116,7 +116,10 @@ in
     # /nix/store compose-file dir ("path /nix/store/restic-cron not found").
     projectDirectory = "/home/mba/Code/nixcfg/hosts/hsb8/docker";
     postRecreate = [ "hsb8-home" ];
-    extraRestartTriggers = [ hostdashHsb8 ];
+    extraRestartTriggers = [
+      hostdashHsb8
+      ../../modules/files/hostdash-nginx.conf
+    ];
     # Safe HERE: all 5 project-docker containers are declared in the spec
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
@@ -772,14 +775,15 @@ in
   services.hostdash.status = {
     enable = true;
     host = "hsb8";
-    units = [
-      "adguardhome.service"
+    units = lib.optional enableAdGuard "adguardhome.service" ++ [
       "compose-hsb8-update.timer"
       "docker.service"
       "sshd.service"
     ];
     httpProbes = {
       homeassistant = "http://127.0.0.1:8123/";
+    }
+    // lib.optionalAttrs enableAdGuard {
       "adguardhome.service" = "http://127.0.0.1:3000/";
     };
   };
