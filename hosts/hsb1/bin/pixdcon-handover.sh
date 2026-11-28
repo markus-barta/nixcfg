@@ -124,7 +124,33 @@ def all_driving(port, status, names, ended=False, expected_base=None):
         require(desired['output'] == 'drive' and not desired.get('outputProblem')
                 and desired['enabled'] is True
                 and device['health']['state'] in ('online', 'idle'), 'device_not_driving')
+        require(desired['mode']['value'] == 'play'
+                and isinstance(device['effective']['scene'], str) and device['effective']['scene']
+                and device['effective']['phase'] in ('running', 'builtin'), 'device_not_playing')
     return views
+
+
+def verify_rollback(names, expected_base):
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        try:
+            port, status = discover_v2()
+            require(port == 8082, 'rollback_requires_v2_8082')
+            namespace = status['controller']['mqttNamespace']
+            require(namespace['transition'] is True and status['v1']['transition'] is True
+                    and namespace['baseTopic'] == expected_base
+                    and namespace['statusBaseTopic'] != expected_base, 'rollback_transition_not_on')
+            v1 = status['v1']
+            connection = status['mqtt']['connection']
+            require(v1['known'] is True and v1['devices'] == []
+                    and type(connection) is int and connection > 0
+                    and v1['connection'] == connection, 'rollback_v1_list_not_current_and_empty')
+            all_driving(port, status, names)
+            require(container_state('pixdcon') == 'running', 'rollback_v1_not_running')
+            return
+        except (Refused, OSError, ValueError, KeyError, TypeError):
+            require(time.monotonic() < deadline, 'rollback_verification_timeout')
+            time.sleep(2)
 
 
 def status_report():
@@ -225,13 +251,22 @@ def load_backup(directory=None):
 
 
 def recovery(directory):
-    print('Recovery: if v2 is on :8080 or v1 is absent, first switch to the recorded '
-          'pre-PIXD-117 system generation (restores v1 and v2 :8082).', file=sys.stderr)
+    print('Recovery: if v2 is on :8080 or v1 is absent, first restore the recorded '
+          'pre-PIXD-117 system generation ON hsb1: '
+          'sudo nix-env -p /nix/var/nix/profiles/system --set <recorded-system-path> && '
+          'sudo <recorded-system-path>/bin/switch-to-configuration switch. '
+          'Setting the profile makes rollback survive reboot (restores v1 and v2 :8082); '
+          'then revert the PR on main before the next deploy.', file=sys.stderr)
     if directory is not None:
-        print('Then ON hsb1: bash ' + SCRIPT + ' rollback ' + shlex.quote(str(directory)), file=sys.stderr)
+        print("Next from the reviewed workstation checkout: ssh mba@hsb1.lan 'bash -s' -- rollback "
+              + shlex.quote(str(directory)) + ' < ' + SCRIPT, file=sys.stderr)
         print('This atomically restores ' + str(directory / 'config.json') + ' to ' + str(CONFIG)
-              + ' with its original owner/mode, then runs docker start pixdcon; '
-              'docker restart --time 10 pixdcon2-edge.', file=sys.stderr)
+              + ' with its original owner/mode, then runs docker restart --time 10 pixdcon2-edge; '
+              'docker update --restart=unless-stopped pixdcon; docker restart pixdcon '
+              '(docker start pixdcon if stopped). v1 must publish its empty list LAST. '
+              'Rollback must verify transition=on, a known empty v1 list on the current MQTT '
+              'connection, and every configured device driving and playing; '
+              'no verified rollback means recovery is incomplete.', file=sys.stderr)
     else:
         print('No retirement change made; resolve the preflight failure before retrying.', file=sys.stderr)
 
@@ -253,6 +288,7 @@ def retire():
         print('backup=' + str(directory), flush=True)
         docker('stop', '--time', '10', 'pixdcon')
         require(container_state('pixdcon') == 'exited', 'v1_not_stopped')
+        docker('update', '--restart=no', 'pixdcon')
         metadata = load_backup(directory)[2]
         config['mqtt']['statusBaseTopic'] = config['mqtt']['baseTopic']
         atomic_config((json.dumps(config, indent=2) + '\n').encode(), metadata, expected=raw)
@@ -299,9 +335,15 @@ def rollback(directory=None):
             require(status['controller']['instance'] != 'pixdcon2-edge' or port == 8082,
                     'restore_previous_generation_before_rollback')
         atomic_config(raw, metadata)
-        docker('start', 'pixdcon')
+        _, config, names = read_config()
         docker('restart', '--time', '10', 'pixdcon2-edge')
-        print('rollback=restored v1=started v2=restarted backup=' + str(directory))
+        docker('update', '--restart=unless-stopped', 'pixdcon')
+        # v2's old process flushes its full retained list on stop. Publish v1's
+        # empty list LAST, including when compose already started v1 at switch-back.
+        docker('restart' if container_state('pixdcon') == 'running' else 'start', 'pixdcon')
+        verify_rollback(names, config['mqtt']['baseTopic'])
+        print('rollback=verified transition=on v1_list=current_empty all_devices=driving '
+              'playback=active backup=' + str(directory))
     except Exception:
         recovery(directory)
         raise

@@ -698,15 +698,21 @@ on hsb1 first; the tool uses `sudo -n` and never prompts.
    It backs up the complete v2 config to a unique UTC-timestamped
    `/home/mba/backups/pixdcon/pixd117-*/config.json` (root-owned, 0600, directory
    0700), with original uid/gid/mode and digest in protected metadata. Record
-   the printed backup directory. It then stops v1, atomically sets
+   the printed backup directory. It then stops v1 and runs
+   `docker update --restart=no pixdcon` to prevent Docker's restart policy
+   reviving it at reboot. It atomically sets
    `mqtt.statusBaseTopic = mqtt.baseTopic` in v2's config with the original
    owner/mode, and restarts v2. JSON is validated before replacement. It polls
    for up to 90 seconds (plus one bounded HTTP pass) for transition ended and
-   all configured devices driving. A failure exits nonzero and prints recovery.
+   all configured devices driving, in play mode with an active scene.
+   A failure exits nonzero and prints recovery.
 
 3. Only after `retired=yes transition=ended all_devices=driving`, perform the
    normal reviewed nixcfg update and `just switch` ON hsb1. This moves v2 to
-   :8080 and removes v1. Preserve the existing per-device output settings.
+   :8080 and removes v1. Switch straight after retirement: the old compose
+   specification can still start or recreate v1 during a weekly compose run,
+   despite its disabled Docker restart policy. Preserve the existing per-device
+   output settings.
 4. Re-run `status` through the reviewed tool. Require `v1_container=absent`,
    `v2_api_port=8080 transition=ended`, `retirement_verified=yes`, and each
    device's resolved output `drive`. Check the saved bookmark and HostDash
@@ -727,20 +733,44 @@ ssh mba@hsb1.lan 'bash -s' -- rollback < hosts/hsb1/bin/pixdcon-handover.sh
 ```
 
 This restores the newest complete PIXD-117 backup atomically with its original
-uid/gid/mode, starts v1 (`docker start pixdcon`) and restarts v2
-(`docker restart --time 10 pixdcon2-edge`). An optional backup directory after
-`rollback` selects the exact backup printed by a failed `retire`. No v1 data
-is changed: its device list remains empty, and displays remain assigned to v2.
-This restores the transition/port arrangement, not per-device ownership to v1.
+uid/gid/mode, then **restarts v2 first**
+(`docker restart --time 10 pixdcon2-edge`), so it starts with the transition on.
+It restores v1's restart policy (`docker update --restart=unless-stopped pixdcon`),
+then restarts running v1 (`docker restart pixdcon`) or starts stopped v1
+(`docker start pixdcon`). v1 must publish its empty retained device list last:
+the previous v2 process flushes its own full list to the same retained topic
+on shutdown. Starting v1 before restarting v2 can leave every display in shadow.
 
-After the switch, **first activate the recorded pre-PIXD-117 system generation**
-on hsb1 using `<recorded-system-path>/bin/switch-to-configuration switch` via
-sudo. This restores v1's service and moves v2 back to :8082. Then run the same
-`rollback` command and `status`. The tool refuses rollback while the rendered
-compose still assigns :8080 to v2, or v1's container is absent, preventing a
-port collision. It can restore the backup even if v2's API is unavailable.
-Re-running rollback is safe. Keep the reviewed retirement tool available when
-rolling the system generation back; do not restore config with an in-place copy.
+Rollback polls v2's API for up to 90 seconds (plus one bounded HTTP pass).
+Success requires transition on, a known empty v1 device list received on the
+current MQTT connection, and every configured device resolved to drive,
+healthy and playing an active scene. Require
+`rollback=verified transition=on v1_list=current_empty all_devices=driving playback=active`.
+An unavailable API or failed proof exits nonzero with the exact workstation
+retry command; recovery remains incomplete until the proof passes. An optional
+backup directory after `rollback` selects the backup printed by a failed `retire`.
+No v1 data is changed: its device list remains empty and displays stay assigned
+to v2. This restores the transition/port arrangement, not per-device ownership to v1.
+
+After the switch, **first restore the recorded pre-PIXD-117 system generation**
+on hsb1 (replace `<recorded-system-path>` with the saved closure):
+
+```bash
+sudo nix-env -p /nix/var/nix/profiles/system --set <recorded-system-path>
+sudo <recorded-system-path>/bin/switch-to-configuration switch
+```
+
+Setting the system profile before activation makes the rollback survive reboot;
+activation alone leaves the profile pointing at the retired generation. This
+restores v1's service and moves v2 back to :8082. Then run the workstation
+`rollback` command above and require its verified result; **then revert the PR
+on main** before the next deploy, so `just switch` cannot re-apply retirement.
+The tool refuses rollback while the rendered compose still assigns :8080 to
+v2, or v1's container is absent, preventing a port collision. It can restore
+and restart with an initially unavailable API, but must obtain API proof to
+succeed. Re-running rollback is safe. Keep the reviewed workstation checkout
+available while rolling the system generation back; stream its tool over SSH
+as above because hsb1's old checkout may contain the per-device tool.
 
 v2's `/home/mba/docker/mounts/pixdcon2-edge` directory is mounted at `/data` so
 config saves can replace `config.json` atomically. v1's `scenes` and
