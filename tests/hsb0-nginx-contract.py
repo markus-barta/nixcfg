@@ -279,13 +279,13 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     rejected = subprocess.run(bad_command + ["-t"], text=True, capture_output=True)
     assert rejected.returncode != 0 and '"server" directive is not allowed here' in rejected.stderr, rejected.stderr
 
-    def request(endpoint, method="GET", path="/__ops774_host_probe", host="hsb0"):
-        # HTTP/1.0 permits missing/empty Host; HTTP/1.1 rejects them with 400.
+    def request(endpoint, method="GET", path="/__ops774_host_probe", host="hsb0", http_version="1.0"):
+        # An absent HTTP/1.0 Host selects the default server; nginx rejects an empty Host with 400.
         header = "" if host is None else f"Host: {host}\r\n"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(3)
             client.connect(str(endpoint))
-            client.sendall(f"{method} {path} HTTP/1.0\r\n{header}Content-Length: 0\r\n\r\n".encode())
+            client.sendall(f"{method} {path} HTTP/{http_version}\r\n{header}Connection: close\r\nContent-Length: 0\r\n\r\n".encode())
             response = b""
             while chunk := client.recv(65536):
                 response += chunk
@@ -311,7 +311,14 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                 server.wait(timeout=5)
 
     def check_requests(endpoint):
-        for host in ("hsb0", "hsb0.lan", "192.168.1.99", "unknown.invalid", "", None,
+        # An empty HTTP/1.1 Host is a protocol error, never an app request.
+        status, _, body = request(endpoint, host="", http_version="1.1")
+        assert status == 400 and "hausnetz" not in body, (status, body)
+        # An empty HTTP/1.0 Host is also a protocol error.
+        status, _, body = request(endpoint, host="", http_version="1.0")
+        assert status == 400 and "hausnetz" not in body, (status, body)
+        # Retain the absent HTTP/1.0 Host probe for default-server routing.
+        for host in ("hsb0", "hsb0.lan", "192.168.1.99", "unknown.invalid", None,
                      "hausnetz.lan", "hausnetz", "HAUSNETZ.LAN", "HAUSNETZ.LAN:80", "hausnetz.lan."):
             expected = "hausnetz" if host in ("hausnetz.lan", "hausnetz", "HAUSNETZ.LAN", "HAUSNETZ.LAN:80", "hausnetz.lan.") else "HostDash"
             status, _, body = request(endpoint, host=host)
@@ -334,10 +341,9 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     serve_and_check(configs, prefix / "requests", check_requests)
 
     def reject_wrong_default(endpoint):
-        # Prove the empty/absent Host cases detect default_server on the app.
-        for host in ("", None):
-            status, _, body = request(endpoint, host=host)
-            assert (status, body) == (200, "hausnetz"), (host, status, body)
+        # Prove an absent Host detects default_server on the app.
+        status, _, body = request(endpoint, host=None)
+        assert (status, body) == (200, "hausnetz"), (None, status, body)
 
     serve_and_check(default_app, prefix / "wrong-default", reject_wrong_default)
 print("OPS-774 volume-derived nginx config/nested-server rejection, native Host routing and GET/HEAD-only legacy redirects: OK")
