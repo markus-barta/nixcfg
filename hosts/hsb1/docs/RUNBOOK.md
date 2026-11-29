@@ -1274,6 +1274,15 @@ docker start nodered
 
 ## Local home configuration history (OPS-158)
 
+Automatic history triggers are **paused** for OPS-158 while Markus decides
+1/2/3: `historyPaused = true` in `hosts/hsb1/home-config.nix` removes target
+activation of the snapshot path/timer, GC timer and freshness-watch timer across
+switches and boots. All units remain defined; a paused run can still be started
+by hand with `sudo systemctl start hsb1-home-config.service`, with the existing
+secret gate enforced. To resume after the decision and authorized credential
+remediation, set `historyPaused = false`, switch hsb1 through its normal approved
+workflow, then start the first run with that same command and check its journal.
+
 `hsb1-home-config.service` snapshots approved Node-RED and Home Assistant
 configuration into **`/home/mba/home-config`**, a local Git repository with no
 remote. It only reads the live directories and never calls Docker or restarts
