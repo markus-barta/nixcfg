@@ -193,6 +193,12 @@ for route in ("inflight", "videos", "pharosfleet"):
     assert f"/{route}/" in blocks(extras[route], "location")
 
 redirect_locations = blocks(redirect, "location")
+for path in ("= /hostdash", "= /hostdash/"):
+    assert 'try_files "" @hostdash_redirect ;' in redirect_locations[path]
+hostdash_redirect = redirect_locations["@hostdash_redirect"]
+assert 'if ($request_method !~ ^(GET|HEAD)$) { return 404 ; }' in hostdash_redirect
+assert "absolute_redirect off ;" in hostdash_redirect
+assert "return 301 / ;" in hostdash_redirect
 for path in ("= /ops", "/ops/"):
     assert 'try_files "" @hausnetz_legacy_redirect ;' in redirect_locations[path]
 legacy = redirect_locations["@hausnetz_legacy_redirect"]
@@ -234,7 +240,7 @@ script, = script_parser.scripts
 assert '<a href="http://hausnetz.lan/">' in page
 assert not re.search(r"<(?:link|img|iframe)|\bsrc=|\bstyle=|\bon\w+=", page)
 digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-policy = re.search(r'add_header Content-Security-Policy "([^"]+)" always;', redirect)[1]
+policy = re.search(r'add_header Content-Security-Policy "([^"]+)" always ;', redirect_locations["@hausnetz_redirect"])[1]
 assert f"script-src 'sha256-{digest}';" in policy
 assert "default-src 'none';" in policy and "unsafe-inline" not in policy
 assert "base-uri 'none';" in policy and "frame-ancestors 'none'" in policy
@@ -366,6 +372,31 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                 assert status in (404, 421) and "Location" not in headers, (method, path, status, headers)
         assert request(endpoint, path="/opss")[0] == 404
 
+        # OPS-780: only the two old dashboard entrypoints redirect, on the
+        # default server; queries are deliberately dropped and Host is unused.
+        for path in ("/hostdash", "/hostdash/", "/hostdash?x=a%2Fb&x=two", "/hostdash/?next=//evil.invalid/"):
+            for host in ("hsb0", "hsb0.lan", "evil.invalid", None):
+                for method in ("GET", "HEAD"):
+                    status, headers, body = request(endpoint, method, path, host=host)
+                    assert status == 301 and headers.get("Location") == "/", (method, path, host, status, headers)
+                    assert headers.get("Cache-Control") == "no-store", headers
+                    assert headers.get("Content-Security-Policy") == "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", headers
+                    if method == "HEAD":
+                        assert body == ""
+            for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+                status, headers, _ = request(endpoint, method, path)
+                assert status == 404 and "Location" not in headers, (method, path, status, headers)
+                assert headers.get("Cache-Control") == "no-store", headers
+                assert "default-src 'none'" in headers.get("Content-Security-Policy", ""), headers
+            for method in ("GET", "HEAD", "POST"):
+                status, headers, _ = request(endpoint, method, path, host="hausnetz.lan")
+                # The Unix socket is outside the app's LAN allowlist.
+                assert status == 403 and "Location" not in headers, (method, path, status, headers)
+        for path in ("/hostdash/anything", "/hostdash/api/meta?x=1", "/hostdash//evil.invalid/", "/hostdashboard"):
+            for method in ("GET", "HEAD", "POST"):
+                status, headers, _ = request(endpoint, method, path)
+                assert status == 404 and "Location" not in headers, (method, path, status, headers)
+
     serve_and_check(configs, prefix / "requests", check_requests)
 
     def reject_wrong_default(endpoint):
@@ -375,3 +406,4 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
 
     serve_and_check(default_app, prefix / "wrong-default", reject_wrong_default)
 print("OPS-774 volume-derived nginx config/nested-server rejection, native Host routing and GET/HEAD-only legacy redirects: OK")
+print("OPS-780 exact HostDash GET/HEAD 301s, relative Location/query drop, headers, method/path negatives and hausnetz isolation: OK")

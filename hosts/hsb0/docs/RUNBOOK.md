@@ -342,7 +342,9 @@ preserving the remaining escaped path and query; other methods return 404.
 A HostDash root hint is optional follow-up
 for P-OPS. HostDash assets and
 `/status/status.json` now live at `/`, with `/inflight/`, `/videos/` and
-`/pharosfleet/` retaining their aliases and policies. `/hostdash/` is retired.
+`/pharosfleet/` retaining their aliases and policies. OPS-780: `curl -I http://hsb0.lan/hostdash/`
+and `curl -I http://hsb0.lan/hostdash` must return 301 with `Location: /`;
+queries are dropped, other methods and deeper paths return 404 on HostDash only.
 The local HostDash package override sets the hausnetz card to
 `url: "http://hausnetz.lan/", sameHost: false, path: "/"`; P-OPS still owns
 the corresponding change in the upstream board source.
