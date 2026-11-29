@@ -798,6 +798,12 @@ The gates compare with the **running** `source_revision` from
   process, or fix the pin PR.
   **Never use main HEAD as the catch-up target:** it already includes the pin
   and would install the release outside those CD gates.
+  The operator's decision of 2026-11-29 (Desk
+  `3ff56b59-03fb-4dc4-baaa-46317fb1af47`) makes hsb0 the sole exception to
+  the 2026-11-28 standing rule that private hosts switch to current main, even
+  with drift, only while a hausnetz release is pending (an open CD pause).
+  During that pause, hsb0 catch-up switches to exactly `<release>^1`; without
+  a pending hausnetz release, the current-main rule applies to hsb0 too.
   For G1 tombstones written before this retryable behavior, OPS first checks
   the reason and release diff, then uses the existing attended
   `hausnetz-cd --clear-failed <hausnetz-rev> --reason 'operator verified G1 recovery'`
