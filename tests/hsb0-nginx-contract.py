@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,7 +203,34 @@ for path in ("= /hausnetz", "= /hausnetz/"):
     assert 'try_files "" @hausnetz_redirect ;' in redirect_locations[path]
 assert "default_type text/html ;" in redirect_locations["@hausnetz_redirect"]
 page = re.search(r"return 200 '([^']+)';", redirect)[1]
-script, = re.findall(r"<script>(.*?)</script>", page)
+
+
+class ScriptParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.scripts = []
+        self.in_script = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            assert not attrs, "script element must have no attributes"
+            self.scripts.append("")
+            self.in_script = True
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.in_script = False
+
+    def handle_data(self, data):
+        if self.in_script:
+            self.scripts[-1] += data
+
+
+script_parser = ScriptParser()
+script_parser.feed(page)
+script_parser.close()
+assert len(script_parser.scripts) == 1 and not script_parser.in_script
+script, = script_parser.scripts
 assert '<a href="http://hausnetz.lan/">' in page
 assert not re.search(r"<(?:link|img|iframe)|\bsrc=|\bstyle=|\bon\w+=", page)
 digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
