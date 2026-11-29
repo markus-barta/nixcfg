@@ -517,7 +517,7 @@ Updates now run declaratively:
 |             |                                                                                   |
 | ----------- | --------------------------------------------------------------------------------- |
 | Unit        | `compose-hsb8-update.service` (OPS-125) — pulls newer images, converges the stack |
-| Schedule    | `compose-hsb8-update.timer`, weekly (Sat ~05:05)                                  |
+| Schedule    | `compose-hsb8-update.timer`, weekly (Sat ~05:00)                                  |
 | Declared in | `hosts/hsb8/configuration.nix` → `composeStack.autoUpdate.enable = true`          |
 
 ```bash

@@ -64,7 +64,10 @@ Traefik's API is container-local on both csb hosts and uses container evidence.
 
 `bash tests/T52-hostdash-http-status.sh` checks the shared HTTP probe offline
 with curl stubs and a small Nix string-escaping fixture (requires Bash 4+, jq,
-Nix and a local `<nixpkgs/lib>`). It does not build or evaluate a host configuration.
+Nix and a local `<nixpkgs/lib>`). It also checks the HTTP round's single delayed
+recheck, timing limits, malformed responses and literal arguments using probe,
+clock and sleep stubs, with must-fail controls for the retry and 10-second guard.
+It does not build or evaluate a host configuration.
 `tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest and its
 csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,
