@@ -44,8 +44,8 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main f93c611 (PIXD-121 AWTRIX NG driver, #43; for the KG Ulanzi on AWTRIX NG, OPS-653); updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-f93c611@sha256:fef22de9464dbb93883ec1cca3aeb0d87885833a4c505ab411ec65bed9588713";
+  # pixdcon main 8f3db2e (PIXD-126 ä ö ü ß in the 3×5 font, #45; funkeykid words like "Bär"); updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-8f3db2e@sha256:c4c1df934644ed7bf6fc3e9531f85cbd37d12ec1537098fe1097b538d9506c42";
 in
 {
   services = {
