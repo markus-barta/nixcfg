@@ -89,7 +89,7 @@ elif name == 'nix':
     event('checker', head=subprocess.check_output([str(root / 'real-git'),'rev-parse','HEAD'], text=True).strip(),
           home=os.environ['HOME'], path=os.environ['PATH'],
           demand=(root / 'ci-state/acceptance-demand').exists())
-    assert args[:5] == ['develop','-c','just','acceptance','http://192.168.1.99/']
+    assert args[:5] == ['develop','-c','just','acceptance','http://hausnetz.lan/']
     candidate = (root / 'candidate-rev').read_text()
     assert subprocess.run([str(root / 'real-git'), 'cat-file', '-e', candidate], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0, 'bundle included the candidate'
     (root / 'checker-pid').write_text(str(os.getpid()))
@@ -277,7 +277,7 @@ class AdapterTests(unittest.TestCase):
             '{os.getpgid(child.pid)} {os.getsid(child.pid)}" + " 0" * 15 + " 98765")\n'
             '                atomic(work / "pgid", group_record(child.pid))')
         (self.root / "guest.py").write_text(guest)
-        self.config = {"acceptance_url":"http://192.168.1.99/", "cache_dir":str(self.root / "cache"),
+        self.config = {"acceptance_url":"http://hausnetz.lan/", "cache_dir":str(self.root / "cache"),
                        "state_dir":str(self.root / "state"), "git":self.git,
                        "demand_stamp":str(self.root / "ci-state/acceptance-demand"),
                        "colima":str(self.bin / "colima"), "ci_vm":str(self.bin / "ci-vm"), "timeout":5, "budget":600}
