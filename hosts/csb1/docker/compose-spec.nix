@@ -299,7 +299,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261125091704.0.0@sha256:45ea7b829da550bcd13d80db0f101a2945ac6a3bdb414e801ca4c9a63b9500d6"; # release 154 Dreamy Digit (AEON-2568): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261128094349.0.0-cli@sha256:5abb668dbd75475a0ae81cfeced804015f333b8cc3a637aa2f12adafc2f464a2"; # release 155 Emerald Elevon (AEON-2611), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       environment = [
@@ -806,6 +806,9 @@ in
       ];
       volumes = [
         "/etc/hostdash/csb1/share/hostdash-csb1:/usr/share/nginx/html:ro"
+        # Outside the immutable app root; nginx aliases it at /status/.
+        "/var/lib/hostdash-status:/srv/hostdash-status:ro"
+        "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
       ];
       networks = [
         "traefik"

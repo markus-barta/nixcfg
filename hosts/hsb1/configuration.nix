@@ -285,8 +285,6 @@ in
     project = "docker";
     stackName = "hsb1";
     reconcile = true;
-    # Wants + After: a failed edge seed must not prevent v1's reconciliation.
-    extraAfter = [ "pixdcon2-edge-seed.service" ];
     # OPS-141: restic-cron builds from ./restic-cron and binds its scripts
     # relatively (repo is truth per hsb1 doctrine) — without this the build
     # context resolves against the /nix/store compose-file dir (hsb8 lesson).
@@ -300,10 +298,8 @@ in
       # Bind-mounted nginx snippet needs container recreation after a switch (OPS-461).
       ./docker/hsb1-home-kig.conf
     ];
-    # Safe HERE as of 2026-09-01: all 17 project-docker services are declared
-    # in the spec (verified live; /home/mba/docker remains a runtime-data root,
-    # but its legacy compose file is absent and health-pixoo never ran here) —
-    # reaps the retired watchtower.
+    # All project-docker services are declared here. PIXD-117: also removes
+    # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;
     autoUpdate.enable = true;
     # OPS-430 (eMudhra): these images carry their own certifi bundle, which still trusts
@@ -348,38 +344,8 @@ in
       s // { services = lib.mapAttrs (name: svc: withKeyboard name (withBundle name svc)) s.services; };
   };
 
-  # PIXD-103: seed only a NEW edge config. v1's live file is read-only.
-  # composeStack.extraAfter uses Wants, never Requires. If migration fails,
-  # the edge container has no config and logs that error; v1 is unaffected.
-  systemd.services.pixdcon2-edge-seed = {
-    description = "Seed pixdcon2-edge from the live pixdcon v1 config in shadow mode";
-    wantedBy = [ "compose-hsb1.service" ];
-    before = [ "compose-hsb1.service" ];
-    after = [
-      "docker.service"
-      "systemd-tmpfiles-setup.service"
-    ];
-    wants = [
-      "docker.service"
-      "systemd-tmpfiles-setup.service"
-    ];
-    unitConfig.ConditionPathExists = "!/home/mba/docker/mounts/pixdcon2-edge/config.json";
-    serviceConfig = {
-      Type = "oneshot";
-      # Bound a stalled image pull too; v1 must eventually proceed.
-      TimeoutStartSec = "300";
-    };
-    script = ''
-      ${config.virtualisation.docker.package}/bin/docker run --rm \
-        --mount type=bind,src=/home/mba/docker/mounts/pixdcon/config.json,dst=/seed/v1-config.json,readonly \
-        --volume /home/mba/docker/mounts/pixdcon2-edge:/data \
-        --volume /home/mba/docker/mounts/pixdcon/scenes:/data/scenes:ro \
-        --volume /home/mba/docker/mounts/pixdcon/generated-scenes:/data/generated-scenes:ro \
-        ${lib.escapeShellArg config.nixcfg.composeStack.spec.services.pixdcon2-edge.image} \
-        node src/config/migrate-v1.js /seed/v1-config.json /data \
-          --output shadow --status-base-topic home/hsb1/pixdcon2-edge
-    '';
-  };
+  # PIXD-117: no v1 shadow seed after retirement. Recover a missing v2 config
+  # from its protected backup; v1's empty config cannot recreate live devices.
 
   # Enable FLIRC IR-USB-Module
   # NOTE: receiver RETURNED to hsb1 (2026-06-05) — IR bridge in ./ir-bridge.nix.

@@ -116,6 +116,9 @@
       ];
       volumes = [
         "/etc/hostdash/hsb8/share/hostdash-hsb8:/usr/share/nginx/html:ro"
+        # Outside the immutable app root; nginx aliases it at /status/.
+        "/var/lib/hostdash-status:/srv/hostdash-status:ro"
+        "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=true"

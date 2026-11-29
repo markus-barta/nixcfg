@@ -64,7 +64,7 @@ assert o["localMailboxCommand"] == "/fixture/home/.local/bin/mbx"
 assert c["hostSettings"] == {"enable": True, "allowLive": True}
 h = c["homeSettings"]
 assert h["enable"] is True and h["mode"] == "live"
-assert h["acceptanceUrl"] == "http://192.168.1.99/"
+assert h["acceptanceUrl"] == "http://hausnetz.lan/"
 assert h["acceptanceCommand"] == ["/fixture/runner/bin/hausnetz-cd-acceptance", "{trusted_rev}", "{url}", "{version}", "{caps_sha256}"]
 live = json.loads(c["liveSettings"])
 assert c["liveAgent"]["enable"] is True and live["enabled"] is True and live["mode"] == "live"

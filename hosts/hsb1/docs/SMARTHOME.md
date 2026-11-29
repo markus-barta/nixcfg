@@ -240,8 +240,7 @@ HA connects to the `mosquitto` container on `localhost:1883`.
 | **opus-stream-to-mqtt** | N/A        | OPUS/EnOcean to MQTT bridge                            | 🟢 Low   |
 | **opusweb**             | 3102       | OPUS web application                                   | 🟡 Med   |
 | **pharos-beacon**       | N/A        | Fleet observation reporter                             | 🟡 Med   |
-| **pixdcon**             | 10829      | Pixoo display control                                  | 🟡 Med   |
-| **pixdcon2-edge**       | 8082       | Pixdcon 2 shadow previews                              | 🟢 Low   |
+| **pixdcon2-edge**       | 8080       | Pixdcon 2 display control                              | 🟡 Med   |
 | **plex**                | 32400      | Media server                                           | 🟡 Med   |
 | **restic-cron-hetzner** | N/A        | Backups                                                | 🟠 High  |
 | **scrypted**            | 10443      | Camera/HomeKit bridge                                  | 🔴 Yes   |

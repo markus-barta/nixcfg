@@ -102,7 +102,7 @@ in
     "{version}"
     "{caps_sha256}"
   ];
-  inspr.hausnetzCdOrchestrator.acceptanceUrl = "http://192.168.1.99/";
+  inspr.hausnetzCdOrchestrator.acceptanceUrl = "http://hausnetz.lan/";
   inspr.hausnetzCdOrchestrator.releaseTicket = "HNET-570";
   inspr.hausnetzCdOrchestrator.alarmTicket = "OPS-705";
   # mbp2607-personal-userkey minted 2026-07-03, registered on markus-barta
