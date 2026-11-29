@@ -24,9 +24,10 @@ def read(path):
     return (ROOT / path).read_text()
 
 
-def blocks(text, directive):
+def blocks(text, directive, unique=True):
     """Read balanced nginx blocks, ignoring braces inside strings/comments."""
     tokens = re.findall(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|#[^\n]*|[{};]|[^\s{};]+', text)
+    tokens = [token for token in tokens if not token.startswith("#")]
     result = []
     for i, token in enumerate(tokens):
         if token != directive:
@@ -38,12 +39,17 @@ def blocks(text, directive):
             depth += (tokens[closing] == "{") - (tokens[closing] == "}")
             closing += 1
         result.append((" ".join(tokens[i + 1:opening]), " ".join(tokens[opening + 1:closing - 1])))
-    return dict(result)
+    return dict(result) if unique else result
 
 
 def check_proxy_contract(config):
     """Freeze the pre-OPS-774 peer/header contract, separately for every location."""
-    locations = blocks(config, "location")
+    servers = [body for _, body in blocks(config, "server", unique=False)]
+    assert len(servers) == 2
+    server, short = servers
+    assert re.findall(r"\bserver_name\s+([^;]+?)\s*;", server) == ["hausnetz.lan"]
+    assert re.findall(r"\bserver_name\s+([^;]+?)\s*;", short) == ["hausnetz"]
+    locations = blocks(server, "location")
     upstreams = {
         "/": "http://host.docker.internal:8377/",
         "= /api/import": "http://host.docker.internal:8377/api/import",
@@ -71,10 +77,23 @@ def check_proxy_contract(config):
             for directive in ("proxy_http_version 1.1 ;", "proxy_buffering off ;", "proxy_cache off ;"):
                 assert directive in body, (path, directive)
     # No server-scope overrides or includes may silently change inheritance.
-    server, = blocks(config, "server").values()
     assert len(re.findall(header_pattern, server)) == 2 * len(headers)
     assert len(re.findall(upstream_pattern, server)) == 2
     assert not re.search(r"\binclude\s", server)
+    short_locations = blocks(short, "location")
+    assert set(short_locations) == {"/", "@hausnetz_short_redirect"}
+    assert short_locations["/"] == 'allow 192.168.1.0/24 ; deny all ; try_files "" @hausnetz_short_redirect ;'
+    target = short_locations["@hausnetz_short_redirect"]
+    assert 'if ($request_method !~ ^(GET|HEAD)$) { return 404 ; }' in target
+    assert target.endswith("return 301 http://hausnetz.lan$request_uri ;")
+    assert not re.search(r"\b(?:proxy_pass|include)\s", short)
+    for header in (
+        'Cache-Control "no-store"',
+        'X-Robots-Tag "noindex, nofollow"',
+        'Referrer-Policy "no-referrer"',
+        'Content-Security-Policy "default-src \'none\'; base-uri \'none\'; form-action \'none\'; frame-ancestors \'none\'"',
+    ):
+        assert f"add_header {header} always ;" in target
 
 
 shared = read("modules/files/hostdash-nginx.conf")
@@ -90,6 +109,9 @@ for before, after in (
     ("proxy_set_header Host $host;", "proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr;"),
     ("host.docker.internal:8377/api/import;", "host.docker.internal:8378/api/import;"),
     ("host.docker.internal:8377/;", "127.0.0.1:8377/;"),
+    ("server_name  hausnetz.lan;", "server_name  hausnetz.lan hausnetz;"),
+    ("http://hausnetz.lan$request_uri;", "http://hausnetz.lan/;"),
+    ("http://hausnetz.lan$request_uri;", "http://hausnetz.lan$uri;"),
 ):
     assert before in app
     try:
@@ -168,8 +190,10 @@ extra_config = mounted_configs(volumes + [
 ])
 default_app = dict(configs)
 default_app["/etc/nginx/conf.d/hausnetz.conf"] = re.sub(r"listen\s+80;", "listen 80 default_server;", app, count=1)
+default_short = dict(configs)
+default_short["/etc/nginx/conf.d/hausnetz.conf"] = app.replace("server_name  hausnetz;", "listen 80 default_server; server_name hausnetz;", 1)
 assert default_app != configs
-for label, changed in (("nested server", nested), ("extra conf.d", extra_config), ("app default_server", default_app)):
+for label, changed in (("nested server", nested), ("extra conf.d", extra_config), ("app default_server", default_app), ("short default_server", default_short)):
     try:
         check_layout(changed)
     except AssertionError:
@@ -180,9 +204,10 @@ for label, changed in (("nested server", nested), ("extra conf.d", extra_config)
 # Static declaration checks; actual Host selection is tested by native nginx
 # below, rather than by selecting a server in Python from its own server_name.
 assert list(blocks(shared, "server")) == [""]
-assert list(blocks(app, "server")) == [""]
+assert [name for name, _ in blocks(app, "server", unique=False)] == ["", ""]
 assert re.search(r"server_name\s+_;", shared)
-assert re.search(r"server_name\s+hausnetz\.lan\s+hausnetz;", app)
+assert re.search(r"server_name\s+hausnetz\.lan;", app)
+assert re.search(r"server_name\s+hausnetz;", app)
 locations = blocks(shared, "location")
 assert "try_files $uri $uri/ =404 ;" in locations["/"]
 assert re.search(r"root\s+/usr/share/nginx/html;", shared)
@@ -268,7 +293,7 @@ if nginx is None:
 with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporary:
     prefix = Path(temporary)
 
-    def render(mounted, directory, probes=False):
+    def render(mounted, directory, probes=False, lan=False):
         directory.mkdir()
         endpoint = directory / "http.sock"
         for destination, source in mounted.items():
@@ -277,22 +302,33 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
             # Collapse IPv4/IPv6 listeners onto one shared Unix listener, keeping
             # default_server semantics. All file destinations come from volumes.
             listeners = re.findall(r"(?m)^\s*listen\s+([^;]+);", source)
-            content = re.sub(r"(?m)^\s*listen\s+[^;]+;", "", source)
+            # Each server gets its own listener, including the short-host server.
+            content = re.sub(
+                r"(?m)^\s*listen\s+(80|\[::\]:80)([^;]*);",
+                lambda match: f"\n    listen unix:{endpoint}{match[2]};" if match[1] == "80" else "",
+                source,
+            )
             if listeners:
-                options = " default_server" if any("default_server" in line for line in listeners) else ""
-                content = content.replace("server {", f"server {{\n    listen unix:{endpoint}{options};", 1)
                 if probes:
                     site = "hausnetz" if destination == "/etc/nginx/conf.d/hausnetz.conf" else "HostDash"
                     # A test-only exact location exposes nginx's server selection
                     # without involving LAN access policy or a live hausnetz peer.
                     content = content.replace("server {", f'server {{\n    location = /__ops774_host_probe {{ return 200 "{site}"; }}', 1)
             content = content.replace("/etc/nginx/", str(directory / "etc/nginx") + "/")
-            content = content.replace("host.docker.internal", "127.0.0.1")
+            # A local Unix upstream exercises the actual proxy locations without
+            # contacting hausnetz. Only this fixture can treat Unix clients as LAN.
+            content = content.replace("host.docker.internal:8377", "ops783_hausnetz")
+            if lan:
+                content = content.replace("allow 192.168.1.0/24;", "allow unix:;")
             target.write_text(content)
         wrapper = directory / "nginx.conf"
         wrapper.write_text(
             f'daemon off;\nmaster_process off;\nerror_log stderr;\npid "{directory}/nginx.pid";\nevents {{}}\nhttp {{\naccess_log off;\n'
             + "".join(f'{kind}_temp_path "{directory}/{kind}";\n' for kind in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
+            + f'upstream ops783_hausnetz {{ server unix:{directory}/upstream.sock; }}\n'
+            + f'server {{ listen unix:{directory}/upstream.sock;\n'
+            + 'location / { return 200 "$request_method $request_uri $http_host [$http_connection] [$http_upgrade]"; }\n'
+            + 'location = /api/events { default_type text/event-stream; return 200 "data: fixture\\n\\n"; }\n}\n'
             + f'include "{directory}/etc/nginx/conf.d/*.conf";\n}}\n'
         )
         return [nginx, "-e", str(directory / "error.log"), "-p", str(directory) + "/", "-c", str(wrapper)], endpoint
@@ -313,13 +349,13 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     rejected = subprocess.run(bad_command + ["-t"], text=True, capture_output=True)
     assert rejected.returncode != 0 and '"server" directive is not allowed here' in rejected.stderr, rejected.stderr
 
-    def request(endpoint, method="GET", path="/__ops774_host_probe", host="hsb0", http_version="1.0"):
+    def request(endpoint, method="GET", path="/__ops774_host_probe", host="hsb0", http_version="1.0", extra_headers=""):
         # An absent HTTP/1.0 Host selects the default server; nginx rejects an empty Host with 400.
         header = "" if host is None else f"Host: {host}\r\n"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(3)
             client.connect(str(endpoint))
-            client.sendall(f"{method} {path} HTTP/{http_version}\r\n{header}Connection: close\r\nContent-Length: 0\r\n\r\n".encode())
+            client.sendall(f"{method} {path} HTTP/{http_version}\r\n{header}Connection: close\r\n{extra_headers}Content-Length: 0\r\n\r\n".encode())
             response = b""
             while chunk := client.recv(65536):
                 response += chunk
@@ -328,8 +364,8 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
         headers = dict(line.split(": ", 1) for line in lines[1:] if ": " in line)
         return int(lines[0].split()[1]), headers, body.decode()
 
-    def serve_and_check(mounted, directory, check):
-        command, endpoint = render(mounted, directory, probes=True)
+    def serve_and_check(mounted, directory, check, lan=False):
+        command, endpoint = render(mounted, directory, probes=True, lan=lan)
         with (directory / "server.log").open("w+") as log:
             server = subprocess.Popen(command, stdout=log, stderr=log)
             try:
@@ -353,8 +389,8 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
         assert status == 400 and "hausnetz" not in body, (status, body)
         # Retain the absent HTTP/1.0 Host probe for default-server routing.
         for host in ("hsb0", "hsb0.lan", "192.168.1.99", "unknown.invalid", None,
-                     "hausnetz.lan", "hausnetz", "HAUSNETZ.LAN", "HAUSNETZ.LAN:80", "hausnetz.lan."):
-            expected = "hausnetz" if host in ("hausnetz.lan", "hausnetz", "HAUSNETZ.LAN", "HAUSNETZ.LAN:80", "hausnetz.lan.") else "HostDash"
+                     "hausnetz.lan", "HAUSNETZ.LAN", "HAUSNETZ.LAN:80", "hausnetz.lan."):
+            expected = "hausnetz" if host in ("hausnetz.lan", "HAUSNETZ.LAN", "HAUSNETZ.LAN:80", "hausnetz.lan.") else "HostDash"
             status, _, body = request(endpoint, host=host)
             assert (status, body) == (200, expected), (host, status, body)
         for path, suffix in (
@@ -397,7 +433,46 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                 status, headers, _ = request(endpoint, method, path)
                 assert status == 404 and "Location" not in headers, (method, path, status, headers)
 
+        # Production allow/deny remains intact: Unix clients are outside the LAN.
+        # A supplied forwarding header must not grant access to either vhost.
+        for host in ("hausnetz", "hausnetz.lan"):
+            for path in ("/", "/api/meta?x=1", "/%2Ftest?q=2", "/ops", "/api/events", "/api/ws"):
+                for method in ("GET", "HEAD", "POST", "PUT", "DELETE"):
+                    status, headers, _ = request(endpoint, method, path, host, extra_headers="X-Forwarded-For: 192.168.1.42\r\n")
+                    assert status == 403 and "Location" not in headers, (host, method, path, status, headers)
+
     serve_and_check(configs, prefix / "requests", check_requests)
+
+    def check_lan_requests(endpoint):
+        for host in ("hausnetz", "HAUSNETZ", "hausnetz:80", "hausnetz."):
+            for path in ("/", "/api/meta?x=1", "/%2Ftest?q=2", "/ops/api/meta?x=a%2Fb&x=two", "//evil.invalid/%2F?q=2"):
+                for method in ("GET", "HEAD"):
+                    status, headers, body = request(endpoint, method, path, host)
+                    assert status == 301 and headers.get("Location") == "http://hausnetz.lan" + path, (host, method, path, status, headers)
+                    assert headers.get("Cache-Control") == "no-store", headers
+                    assert headers.get("X-Robots-Tag") == "noindex, nofollow", headers
+                    assert headers.get("Referrer-Policy") == "no-referrer", headers
+                    assert headers.get("Content-Security-Policy") == "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'", headers
+                    if method == "HEAD":
+                        assert body == ""
+                for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
+                    status, headers, _ = request(endpoint, method, path, host)
+                    assert status == 404 and "Location" not in headers, (method, path, status, headers)
+                    assert headers.get("Cache-Control") == "no-store", headers
+        for path in ("/", "/api/meta?x=1", "/api/ws"):
+            for method in ("GET", "HEAD"):
+                status, headers, body = request(endpoint, method, path, "hausnetz.lan")
+                assert status == 200 and "Location" not in headers, (method, path, status, headers)
+                assert headers.get("Cache-Control") == "no-store", headers
+                assert body == (f"GET {path} hausnetz.lan [] []" if method == "GET" else ""), body
+        # The existing proxy deliberately omits WebSocket Upgrade/Connection.
+        status, headers, body = request(endpoint, path="/api/ws", host="hausnetz.lan", extra_headers="Upgrade: websocket\r\n")
+        assert status == 200 and body == "GET /api/ws hausnetz.lan [] []", (status, headers, body)
+        status, headers, body = request(endpoint, path="/api/events", host="hausnetz.lan")
+        assert status == 200 and headers.get("Content-Type") == "text/event-stream", (status, headers)
+        assert headers.get("Cache-Control") == "no-store" and body == "data: fixture\n\n", (headers, body)
+
+    serve_and_check(configs, prefix / "lan", check_lan_requests, lan=True)
 
     def reject_wrong_default(endpoint):
         # Prove an absent Host detects default_server on the app.
@@ -407,3 +482,4 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     serve_and_check(default_app, prefix / "wrong-default", reject_wrong_default)
 print("OPS-774 volume-derived nginx config/nested-server rejection, native Host routing and GET/HEAD-only legacy redirects: OK")
 print("OPS-780 exact HostDash GET/HEAD 301s, relative Location/query drop, headers, method/path negatives and hausnetz isolation: OK")
+print("OPS-783 short-host GET/HEAD 301s, raw path/query, headers, method/access negatives and canonical app/SSE/WebSocket contracts: OK")
