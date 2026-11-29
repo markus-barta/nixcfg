@@ -733,20 +733,44 @@ The gates compare with the **running** `source_revision` from
   tombstone. The controller sends exactly
   `hausnetz-cd paused: G1 <reason>, running <short rev>, main <short rev>, expected pin <short pin>; operator: RUNBOOK §catch-up`
   once on the release ticket and through the existing alarm routes, including
-  Telegram even in dry-run. A persistent, bounded marker set deduplicates by
-  (running nixcfg revision, main HEAD, G1 reason), including across restarts.
-  A change to any key part permits a new alarm. Unchanged main/running pairs use
+  Telegram. G1 refusals in dry-run/trial mode are local output only: no alarm,
+  ticket line, reminder or marker. A persistent marker set (newest 200 entries)
+  deduplicates by (running nixcfg revision, expected pin, G1 reason), including
+  across restarts. A change to any key part permits a new alarm; main movement
+  alone does not. While the same pause remains open, one reminder per 24 hours
+  goes to the same channels and the release ticket:
+  `hausnetz-cd still paused since <UTC time of first alarm>: G1 <reason>, main moved <N> commits since; running <short rev>, expected pin <short pin>; operator: RUNBOOK §catch-up`
+  The first-alarm time/main and last-reminder time survive restarts. N counts
+  first-parent commits since that main revision (bounded to `1000+`; `?` if Git
+  fails or times out). The off switch, operator stop and unknown/safety latch
+  suppress G1 notifications, including queued ones. Stable IDs live in queue
+  and receipt metadata; text-only transports cannot carry them separately, so
+  indistinguishable duplicates after a delivery-before-receipt crash are accepted.
+  Unchanged main/running pairs use
   the evaluated cache; running evidence is checked each tick so an attended
   switch triggers re-evaluation immediately. The controller computes no
   catch-up target.
 
-  ### catch-up
+  #### catch-up
 
   On a "paused: G1 …" alarm, a **human decides** how to proceed.
+  A "still paused since …" reminder means the same pause remains unresolved;
+  inspect its reason and running revision and follow the matching route below.
+  - Pin-scope/extra/mode refusals: a human decides between safe catch-up and
+    an attended release, or fixes the pin PR.
+  - `command_failed`: usually the running rev is not an ancestor of main;
+    check hsb0's actual running revision before choosing a recovery route.
+  - `command_unavailable_or_timeout`, `unreadable_json`,
+    `unsafe_state_directory`, `input_error`: local/transient failures; the next
+    ticks re-check automatically. Investigate locally if reminders persist.
+
   Commits after the pin, being two or more releases behind, or a pin PR carrying
   extras require an attended release through the normal process, or fixing the
-  pin PR. For other cases, identify the release commit and inspect its first
-  parent (`<release>^1`). If that parent holds the running hausnetz pin,
+  pin PR. The **release commit** is the **first-parent commit on main that moves
+  the pin**. For other cases, identify it and inspect its first parent
+  (`<release>^1`). If that parent equals hsb0's running revision, there is nothing
+  to catch up: use an attended release or fix the pin PR.
+  If that parent holds the running hausnetz pin,
   MAC-LEAD or OPS may
   perform a normal attended hsb0 catch-up switch to **exactly `<release>^1`**,
   including backup, dry-activate and deployment-evidence/running package

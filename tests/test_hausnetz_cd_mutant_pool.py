@@ -189,8 +189,8 @@ class MutantPoolTests(unittest.TestCase):
         self.assertEqual(len(sequential), 5)
         labels = [case[0] for case in pooled + sequential]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual(len(labels), 289)  # 283 existing + six OPS776 retry/alarm guards.
-        self.assertIn("T125: 289 guard-removal mutants killed", out.getvalue())
+        self.assertEqual(len(labels), 294)  # 283 existing + eleven OPS776 retry/alarm guards.
+        self.assertIn("T125: 294 guard-removal mutants killed", out.getvalue())
         self.assertTrue({"OPS773 group range guard removed", "OPS773 exact int guard removed",
                          "OPS773 file identity guard removed"}.issubset({case[0] for case in pooled}))
         for failure in (RuntimeError("sequential crash"), subprocess.TimeoutExpired("fixture", 45)):

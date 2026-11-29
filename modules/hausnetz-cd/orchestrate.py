@@ -128,6 +128,12 @@ def remote(config, action, rev="", expected="", mode="", digest="", run_id="",
 
 
 def g1_pause_message(result):
+    if result.get("g1_reminder"):
+        return ("hausnetz-cd still paused since " + result["g1_since"]
+                + ": G1 " + result["reason"] + ", main moved " + result["g1_main_moved"]
+                + " commits since; running " + result["running_nixcfg_rev"][:9]
+                + ", expected pin " + result["hausnetz_rev"][:9]
+                + "; operator: RUNBOOK §catch-up")
     return ("hausnetz-cd paused: G1 " + result["reason"]
             + ", running " + result["running_nixcfg_rev"][:9]
             + ", main " + result["nixcfg_rev"][:9]
@@ -428,10 +434,20 @@ def queue_alarm(config, state, key, result, label, *, pre_pair=False):
     save_state(config, state)
 
 
+def g1_notifications_allowed(config, state, result):
+    return (config["mode"] == "live" and result["mode"] == "live"
+            and not config.get("manual_dry_run") and "operator_stop" not in state
+            and "disabled" not in state and read_disable(config) is None)
+
+
 def deliver_alarms(config, state):
     # Stable alarm IDs allow operator-side deduplication if a process dies after
-    # delivery but before its receipt is saved. Completed ticks never resend.
+    # delivery but before its receipt is saved. G1 IDs remain in queue/receipt
+    # metadata: the text-only transports cannot carry them without changing the
+    # required text. Indistinguishable G1 crash-window duplicates are accepted.
     for key, entry in list(state.get("pending_alarms", {}).items()):
+        if entry["result"].get("g1_retryable") and not g1_notifications_allowed(config, state, entry["result"]):
+            continue
         if entry["label"] == "awaiting attended ack" and (
                 "operator_stop" in state or read_disable(config) is not None):
             state["pending_alarms"].pop(key)
@@ -441,7 +457,15 @@ def deliver_alarms(config, state):
         if not receipt.exists():
             if not alarm(config, entry["result"], entry["label"], pre_pair=entry.get("pre_pair", False)):
                 continue
-            atomic_json(receipt, {"at": now()})
+            receipt_data = {"at": now(), "alarm_id": key}
+            if entry["result"].get("g1_episode"):
+                receipt_data["g1_episode"] = entry["result"]["g1_episode"]
+                # Keep the original receipt current when compact markers prune
+                # this episode, including its most recent reserved reminder.
+                original = entry["result"]["g1_alarm_key"]
+                if original != key:
+                    atomic_json(ledger(config, "alarms", original), {**receipt_data, "alarm_id": original})
+            atomic_json(receipt, receipt_data)
         state["pending_alarms"].pop(key)
         save_state(config, state)
 
@@ -454,6 +478,8 @@ def report(config, state, key):
         reported.add(key)
     entry = state["reports"][key]
     result = entry["result"]
+    if result.get("g1_retryable") and not g1_notifications_allowed(config, state, result):
+        return
     stopped_rehearsal = (result.get("rehearsal") and result.get("operator_disabled")
                          and result.get("reason") == "operator_disabled"
                          and result.get("rollback", "not_required") == "not_required")
@@ -501,18 +527,46 @@ def finish(config, state, result):
     key = result["run_key"]
     g1_pause = result["status"] == "manual" and result.get("g1_retryable") is True
     if g1_pause:
+        if not g1_notifications_allowed(config, state, result):
+            print(g1_pause_message(result), flush=True)
+            return  # Trial/dry-run refusals are output only; reserve no markers.
         running = revision(result["running_nixcfg_rev"])
         main = revision(result["nixcfg_rev"])
+        expected = revision(result["hausnetz_rev"])
         alarm_key = "g1-paused-" + hashlib.sha256(json.dumps(
-            [running, main, result["reason"]], separators=(",", ":")).encode()).hexdigest()
+            [running, expected, result["reason"]], separators=(",", ":")).encode()).hexdigest()
         state["evaluated"] = {"main": main, "running": running,
                               "at": time.time(), "check_running": True}
         alarm_seen = (alarm_key in state.get("g1_paused_alarmed", {})
                       or alarm_key in state.get("pending_alarms", {})
                       or ledger(config, "alarms", alarm_key).exists())
         if alarm_seen:
-            save_state(config, state)
-            return  # Existing queue/receipts also deduplicate keys pruned from state.
+            episode = state.get("g1_paused_alarmed", {}).get(alarm_key)
+            if not isinstance(episode, dict):
+                queued = [e["result"]["g1_episode"] for e in state.get("pending_alarms", {}).values()
+                          if e["result"].get("g1_alarm_key") == alarm_key
+                          and e["result"].get("g1_episode")]
+                if queued:
+                    episode = max(queued, key=lambda e: e["last_reminder_at"])
+                else:
+                    episode = strict_json(ledger(config, "alarms", alarm_key).read_bytes()).get("g1_episode")
+            if (isinstance(episode, dict)
+                    and time.time() - episode["last_reminder_at"] >= 24 * 60 * 60):
+                episode = {**episode, "last_reminder_at": time.time()}
+                result.update(g1_reminder=True, g1_since=episode["first_at"],
+                              g1_main_moved=g1_main_moved(config, episode["first_main"], main))
+                alarm_key += "-reminder-" + str(int(episode["last_reminder_at"]))
+            else:
+                if isinstance(episode, dict):
+                    state["evaluated"]["g1_last_reminder_at"] = episode["last_reminder_at"]
+                save_state(config, state)
+                return  # Queue/receipts also deduplicate keys pruned from state.
+        else:
+            at = time.time()
+            episode = {"first_at": datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat(timespec="seconds"),
+                       "first_main": main, "last_reminder_at": at}
+        result.update(g1_episode=episode, g1_alarm_key=alarm_key.split("-reminder-", 1)[0])
+        state["evaluated"]["g1_last_reminder_at"] = episode["last_reminder_at"]
     if result["status"] == "skipped":
         state["attempted"].pop(key, None)
         ledger(config, "attempted", key).unlink(missing_ok=True)
@@ -626,8 +680,9 @@ def finish(config, state, result):
     if g1_pause:
         # Reserve the marker, report and queue in one state save before delivery.
         markers = state.setdefault("g1_paused_alarmed", {})
-        markers[alarm_key] = order
-        state["g1_paused_alarmed"] = dict(sorted(markers.items(), key=lambda item: item[1])[-200:])
+        markers[result["g1_alarm_key"]] = {**episode, "order": order}
+        state["g1_paused_alarmed"] = dict(sorted(markers.items(), key=lambda item: (
+            item[1]["order"] if isinstance(item[1], dict) else item[1]))[-200:])
         queue_alarm(config, state, alarm_key, result, g1_pause_message(result), pre_pair=True)
     save_state(config, state)
     report(config, state, key)
@@ -635,6 +690,16 @@ def finish(config, state, result):
         deliver_alarms(config, state)
     if result["mode"] == "live":
         acceptance_release(config)
+
+
+def g1_main_moved(config, first, current):
+    try:
+        commits = run("git", ["-C", str(Path(config["cache_dir"]) / "nixcfg.git"),
+                      "rev-list", "--first-parent", "--max-count=1001", first + ".." + current],
+                      timeout=2).splitlines()
+        return "1000+" if len(commits) > 1000 else str(len(commits))
+    except (Manual, OSError, ValueError):
+        return "?"  # A diagnostic must never block an alarm or a controller tick.
 
 
 def fixture_limit(config, name, default):
@@ -1421,6 +1486,7 @@ def tick_owned(config, child_record):
             evaluated = state.get("evaluated", {})
             old = evidence(remote(config, "evidence")) if evaluated.get("check_running") else None
             if (evaluated.get("main") == new and time.time() - evaluated.get("at", 0) < 30 * 60
+                    and time.time() - evaluated.get("g1_last_reminder_at", time.time()) < 24 * 60 * 60
                     and (not evaluated.get("check_running") or evaluated.get("running") == old)
                     and not state.get("pre_pair_failure") and not config.get("manual_dry_run")):
                 revision(evaluated["running"])
@@ -1495,7 +1561,7 @@ def tick_owned(config, child_record):
                     queue_alarm(config, state, alarm_id, result, "VM-TEST WAIT EXCEEDED")
                     outage["alarmed"] = True
                     deliver_alarms(config, state)
-            else:
+            elif not result.get("g1_retryable"):
                 evaluated_tick()
             result["trial"] = bool(config.get("manual_dry_run"))
             finish(config, state, result)
