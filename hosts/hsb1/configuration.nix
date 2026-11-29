@@ -295,6 +295,7 @@ in
     postRecreate = [ "hsb1-home" ];
     extraRestartTriggers = [
       hostdashHsb1
+      ../../modules/files/hostdash-nginx.conf
       # Bind-mounted nginx snippet needs container recreation after a switch (OPS-461).
       ./docker/hsb1-home-kig.conf
     ];
