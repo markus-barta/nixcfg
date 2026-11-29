@@ -295,6 +295,7 @@ in
     postRecreate = [ "hsb1-home" ];
     extraRestartTriggers = [
       hostdashHsb1
+      ../../modules/files/hostdash-nginx.conf
       # Bind-mounted nginx snippet needs container recreation after a switch (OPS-461).
       ./docker/hsb1-home-kig.conf
     ];
@@ -676,6 +677,7 @@ in
   services.hostdash.status = {
     enable = true;
     host = "hsb1";
+    # OPS-766 / HOSTD-91 — nightlight UI
     httpProbes = {
       scrypted = "https://127.0.0.1:10443/";
       homeassistant = "http://127.0.0.1:8123/";
@@ -687,6 +689,7 @@ in
       funkeykid = "http://127.0.0.1:8081/";
       apprise = "http://127.0.0.1:8001/";
       fritz-tripwire = "http://127.0.0.1:9000/";
+      nachtlicht = "http://127.0.0.1:8765/";
     };
     units = [
       "babycam-watchdog.timer" # NIX-151 — the babycam's guardian
@@ -696,8 +699,14 @@ in
       "apc-to-mqtt.timer"
       "docker.service"
       "sshd.service"
-      "zfs-scrub-media.timer"
-      "zfs-scrub-tm.timer"
+      "zfs-scrub.timer" # OPS-766 — replace the not-found per-pool timers
+      # OPS-766 — additional units verified live on hsb1
+      "ir-bridge.service"
+      "ir-bridge-watch.timer"
+      "compose-hsb1-update.timer"
+      "samba-smbd.service"
+      "tm-watch.timer"
+      "aqara-nightlight.service" # HOSTD-91 — nightlight controller
     ];
     # The babycam's health is the richest signal on this host — decoder counters that
     # prove frames and audio are actually MOVING, not a socket poke. Carried through to
