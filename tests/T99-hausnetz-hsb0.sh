@@ -243,10 +243,21 @@ for location in (redirect, legacy):
     assert not re.search(r'^\s*return\s', location, re.M)
     assert 'try_files "" @hausnetz_ops_redirect;' in location
 assert 'client_max_body_size 257m;' in legacy
-assert 'if ($request_method !~ ^(GET|HEAD)$)' in proxy
-assert 'rewrite ^/ops(?:/(.*))?$ /$1 last;' in proxy
-assert 'if ($request_uri ~ "^/ops(?:/+)?(.*)$")' in proxy
-assert 'return 301 /$1;' in proxy
+# Read the named block with balanced braces, including its nested if blocks.
+# A matching guard in the short-host vhost must not satisfy this assertion.
+tokens = re.findall(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|#[^\n]*|[{};]|[^\s{};]+', proxy)
+tokens = [token for token in tokens if not token.startswith('#')]
+start = tokens.index('@hausnetz_ops_redirect')
+# Earlier try_files references carry a trailing semicolon token.
+while tokens[start + 1] != '{':
+    start = tokens.index('@hausnetz_ops_redirect', start + 1)
+depth, end = 1, start + 2
+while depth:
+    depth += (tokens[end] == '{') - (tokens[end] == '}')
+    end += 1
+ops_redirect = ' '.join(tokens[start + 2:end - 1])
+assert 'if ($request_method !~ ^(GET|HEAD)$) { rewrite ^/ops(?:/(.*))?$ /$1 last ; }' in ops_redirect
+assert 'if ($request_uri ~ "^/ops(?:/+)?(.*)$" ) { return 301 /$1 ; }' in ops_redirect
 assert 'client_max_body_size 13m;' in app
 assert 'client_max_body_size 257m;' in archive
 assert 'proxy_pass http://host.docker.internal:8377/;' in app

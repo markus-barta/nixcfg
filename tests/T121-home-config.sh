@@ -12,6 +12,8 @@ full | --module-only | --local-only) ;;
 esac
 
 export PYTHONDONTWRITEBYTECODE=1
+# Check scanner scope first, independently of Linux setgid snapshot fixtures.
+python3 "${repo}/tests/test_home_config.py" ScannerTests
 python3 "${repo}/tests/test_home_config.py"
 python3 "${repo}/tests/test_home_config.py" --mutants
 nix-instantiate --parse "${repo}/hosts/hsb1/home-config.nix" >/dev/null
@@ -28,15 +30,18 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 repo = Path(sys.argv[1])
 source = os.environ.get("HOME_CONFIG_TEST_NIXPKGS")
 
 
-def evaluate(full_host):
+def evaluate(full_host, module=None):
     expression = "import ./tests/home-config-eval.nix { fullHost = " + ("true" if full_host else "false") + ";"
     if source:
         expression += " nixpkgs = builtins.toPath " + json.dumps(source) + ";"
+    if module:
+        expression += " homeConfigModule = builtins.toPath " + json.dumps(str(module)) + ";"
     expression += " }"
     result = subprocess.run(["nix", "eval", "--offline", "--no-write-lock-file", "--option", "allow-import-from-derivation", "false",
                              "--impure", "--json", "--expr", expression],
@@ -47,7 +52,24 @@ def evaluate(full_host):
     return json.loads(result.stdout)
 
 
-def verify(result):
+def verify_triggers(result, paused):
+    expected = {
+        "hsb1-home-config.path": ["multi-user.target"],
+        "hsb1-home-config.timer": ["timers.target"],
+        "hsb1-home-config-gc.timer": ["timers.target"],
+        "home-config-watch.timer": ["timers.target"],
+    }
+    assert set(result["triggerTargets"]) == set(expected)
+    for name, targets in expected.items():
+        trigger = result["triggerTargets"][name]
+        assert trigger["enable"] is True, name
+        assert trigger["wantedBy"] == ([] if paused else targets), name
+        assert trigger["requiredBy"] == [], name
+    assert not any(result["targetWants"].values()), "targets must not explicitly want these triggers"
+
+
+def verify(result, paused=False):
+    verify_triggers(result, paused)
     unit = result["service"]["serviceConfig"]
     destination = "/home/mba/home-config"
     nr = "/home/mba/docker/mounts/nodered/data"
@@ -115,8 +137,26 @@ def verify(result):
     assert "OnUnitActiveSec=10min" in result["units"]["witnessTimer"]
 
 
-verify(evaluate(False))
+scoped = evaluate(False)
+verify(scoped)
 print("T121: real scoped NixOS module, rendered units and restic coverage evaluated")
+module = repo / "hosts/hsb1/home-config.nix"
+text = module.read_text()
+assert text.count("historyPaused = false;") == 1, "expected one resume switch"
+# Keep relative imports beside the original module; never change the live source.
+with tempfile.NamedTemporaryFile(mode="w", suffix=".nix", prefix=".T121-paused-", dir=module.parent) as mutant:
+    mutant.write(text.replace("historyPaused = false;", "historyPaused = true;"))
+    mutant.flush()
+    paused = evaluate(False, mutant.name)
+verify(paused, paused=True)
+try:
+    verify_triggers(paused, paused=False)
+except AssertionError:
+    print("T121: must-fail resume control rejected paused triggers; pause switch preserved")
+else:
+    raise AssertionError("resume assertions accepted historyPaused = true")
+for name in ("service", "maintenance", "witness"):
+    assert paused[name] == scoped[name], name + " must remain unchanged when paused"
 if sys.argv[2] == "--module-only":
     print("T121: full hsb1 evaluation explicitly omitted (required before release)")
 else:

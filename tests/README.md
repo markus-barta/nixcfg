@@ -53,7 +53,8 @@ csb0, csb1 and hsb8 enable the shared `hostdash-status.timer` writer, refreshing
 container and configured systemd state every minute. Each board mounts
 `/var/lib/hostdash-status:/srv/hostdash-status:ro` outside its immutable app root
 and `/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro`. The shared nginx
-alias serves `/status/status.json` with `Cache-Control: no-store`. csb0/csb1 retain
+config serves board pages/assets and `/status/status.json` with `Cache-Control: no-store`;
+board pages/assets also disable ETag and If-Modified-Since validation (OPS-784). csb0/csb1 retain
 their existing board router and Zitadel authentication for this path.
 
 hsb8 probes Home Assistant on loopback port 8123 and AdGuard on port 3000;

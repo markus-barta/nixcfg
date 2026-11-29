@@ -6,6 +6,7 @@
   ...
 }:
 let
+  historyPaused = false; # OPS-158: resumed 2026-11-29 after Markus's decision; keep switch to pause again.
   repo = "/home/mba/home-config";
   nodered = "/home/mba/docker/mounts/nodered/data";
   homeassistant = "/home/mba/docker/mounts/homeassistant";
@@ -101,7 +102,7 @@ in
 
   systemd.paths.hsb1-home-config = {
     description = "Observe home automation configuration edits (OPS-158)";
-    wantedBy = [ "multi-user.target" ];
+    wantedBy = lib.optionals (!historyPaused) [ "multi-user.target" ];
     pathConfig = {
       Unit = "hsb1-home-config.service";
       # Parent directories catch atomic replacement; the service waits for 20 s
@@ -134,7 +135,7 @@ in
 
   systemd.timers.hsb1-home-config = {
     description = "Catch nested/dashboard changes and missed home-config events (OPS-158)";
-    wantedBy = [ "timers.target" ];
+    wantedBy = lib.optionals (!historyPaused) [ "timers.target" ];
     timerConfig = {
       OnBootSec = "2min";
       OnUnitInactiveSec = "15min";
@@ -159,7 +160,7 @@ in
   };
   systemd.timers.hsb1-home-config-gc = {
     description = "Weekly local configuration history maintenance (OPS-158)";
-    wantedBy = [ "timers.target" ];
+    wantedBy = lib.optionals (!historyPaused) [ "timers.target" ];
     timerConfig = {
       OnCalendar = "weekly";
       RandomizedDelaySec = "1h";
@@ -207,7 +208,7 @@ in
   };
   systemd.timers.home-config-watch = {
     description = "Independent local configuration history freshness witness (OPS-158)";
-    wantedBy = [ "timers.target" ];
+    wantedBy = lib.optionals (!historyPaused) [ "timers.target" ];
     timerConfig = {
       OnBootSec = "10min";
       OnUnitActiveSec = "10min";

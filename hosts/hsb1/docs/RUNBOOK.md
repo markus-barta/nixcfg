@@ -677,6 +677,24 @@ container `pixdcon2-edge`. The old
 `docker/mounts/hsb1-home/index.html` is not served: nginx mounts the HostDash
 package at `/etc/hostdash/hsb1/share/hostdash-hsb1`.
 
+**OPS-782 — funkeykid scene, final split:** the dual-mount transition is over.
+pixdcon2-edge mounts
+`/home/mba/docker/mounts/funkeykid-scene` at `/data/scenes/funkeykid:ro` and
+`/home/mba/docker/mounts/funkeykid/images` at `/data/scenes/funkeykid/images:ro`,
+after the parent scenes bind. The nested mountpoints must already exist on the
+host: `/home/mba/docker/mounts/pixdcon/scenes/funkeykid/` and
+`/home/mba/docker/mounts/funkeykid-scene/images/`. The scene config path is
+`/data/scenes/funkeykid/funkeykid.js`; only the new scene and images binds remain,
+alongside the existing data, scenes, state and generated-scenes binds. The old
+`/app/assets/pixoo/funkeykid` images bind is removed.
+Rollback restores the previous system generation, or adds the old
+`/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro` bind back
+before using the old scene config path and matching image.
+The historical repo copy `docker/mounts/pixdcon/config.json` is removed; nothing
+deployed it. Live v2 configuration remains in `~/docker/mounts/pixdcon2-edge/`.
+The funkeykid container never mounts `funkeykid-scene`: its writable app data
+must not let it place code that pixdcon2-edge executes.
+
 **MAC-OPS retirement sequence (operator only):** first finish the code review
 and normal release checks. No switch may precede successful retirement.
 Do not save settings in the web UI during retirement. Cache sudo authorization
@@ -1274,6 +1292,30 @@ docker start nodered
 
 ## Local home configuration history (OPS-158)
 
+The OPS-158 pause is **lifted in configuration** on 2026-11-29 after Markus's
+decision: `historyPaused = false` restores automatic history triggers on the
+next approved switch. The dead Node-RED node containing the literal credential
+was deleted, and the narrow entity-id exception below handles the HA false
+positive. After switching hsb1 through its normal approved workflow, start and
+verify the first run:
+
+```bash
+sudo systemctl start hsb1-home-config.service
+sudo journalctl -u hsb1-home-config.service -n 50 --no-pager
+git -C /home/mba/home-config log -5 --oneline
+```
+
+Confirm the journal reports success and Git has the expected snapshot (or an
+unchanged-content result). Configuration alone is not evidence of a live resume.
+To pause again, set `historyPaused = true` in `hosts/hsb1/home-config.nix` and
+switch through the normal approved workflow. This removes target activation of
+the snapshot path/timer, GC timer and freshness-watch timer across switches and
+boots. For already active triggers, the operator must also stop
+`hsb1-home-config.path`, `hsb1-home-config.timer`, `hsb1-home-config-gc.timer`
+and `home-config-watch.timer` with `sudo systemctl stop`; verify they are
+inactive. All units remain defined; a paused run can still be started by hand
+with `sudo systemctl start hsb1-home-config.service`, with the secret gate enforced.
+
 `hsb1-home-config.service` snapshots approved Node-RED and Home Assistant
 configuration into **`/home/mba/home-config`**, a local Git repository with no
 remote. It only reads the live directories and never calls Docker or restarts
@@ -1343,7 +1385,14 @@ Git receives its contents, then scans an export of the exact staged blobs
 before each commit. Findings log **rule, relative filename and line only**;
 scanner stdout/stderr and credential values never enter the journal. Inline
 `gitleaks:allow` comments and source-side scanner configuration cannot bypass
-the gate. The unquoted-YAML rule covers compound keys such as `wifi_password`,
+the gate. The OPS-158 scanner exception applies only to `generic-api-key`, only
+at the exact snapshot-relative path `homeassistant/.storage/core.entity_registry`,
+and only when the extracted secret matches
+`^meter_consumption_1_2_[a-z0-9_]{1,32}$`. These Sonnenbatterie `translation_key`
+values identify meter entities; they are not credentials. Path and secret checks
+are joined with AND. Other paths, other key patterns and all other rules remain
+gated, including literal credentials or query tokens containing the same value.
+The unquoted-YAML rule covers compound keys such as `wifi_password`,
 `client_secret`, `api_password` and `access_token`, including inline mappings.
 YAML `!secret`/`!env_var` references are excluded from that rule. Scanner failure
 aborts too. This rule only scans `.yaml`/`.yml` files, so JavaScript expressions

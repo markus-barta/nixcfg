@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""OPS-366: restrict SSO to the operator domain; OPS-512: request a refresh token.
+"""OPS-366: restrict SSO to the operator domain; OPS-512: no session renewal.
 
-Offline by default."""
+Pin a 90-day cookie and openid/email/profile scope without refresh tokens.
+Offline by default; encrypted runtime env_files are deliberately not inspected.
+"""
 
 from __future__ import annotations
 
@@ -30,8 +32,15 @@ REQUIRED = {
     "hosts/csb1/docker/compose-spec.nix:hostdash-auth",
 }
 UNVERIFIED = "--insecure-oidc-allow-unverified-email"
-SCOPE = "--scope=openid email profile offline_access"
-SCOPES = {"openid", "email", "profile", "offline_access"}
+SCOPE = "--scope=openid email profile"
+SCOPES = {"openid", "email", "profile"}
+EXPIRE = "--cookie-expire=2160h"
+SESSION_ENV = {
+    "OAUTH2_PROXY_COOKIE_REFRESH",
+    "OAUTH2_PROXY_COOKIE_EXPIRE",
+    "OAUTH2_PROXY_SCOPE",
+    "OAUTH2_PROXY_CONFIG",
+}
 
 
 def require(condition: bool, message: str) -> None:
@@ -54,6 +63,7 @@ def load_services() -> tuple[dict, int]:
             image = service.image or "";
             command = service.command or [];
             entrypoint = service.entrypoint or [];
+            environment = service.environment or [];
           }) spec.services
         """ % json.dumps(str(spec))
         result = subprocess.run(
@@ -109,9 +119,28 @@ def check_services(services: dict) -> int:
         )
         if name in REQUIRED:
             require(domains == ["barta.com"], f"{name}: operator domain must be barta.com")
-            # OPS-512: without offline_access Zitadel issues no refresh token and the
-            # session dies with its 12 h token, whatever --cookie-expire says.
-            scopes = [arg for arg in args if arg == "--scope" or arg.startswith("--scope=")]
+            # OPS-512: use canonical CLI settings only. A config file could hide
+            # renewal settings; runtime env_files remain outside this offline test.
+            flags = [arg.split("=", 1)[0].lstrip("-") for arg in args]
+            require("cookie-refresh" not in flags, f"{name}: cookie-refresh is forbidden")
+            require("config" not in flags, f"{name}: opaque config file is forbidden")
+            environment = service.get("environment", [])
+            require(isinstance(environment, (dict, list)), f"{name}: invalid environment")
+            keys = (
+                environment.keys()
+                if isinstance(environment, dict)
+                else [item.split("=", 1)[0] for item in arguments(environment)]
+            )
+            require(
+                not SESSION_ENV.intersection(keys),
+                f"{name}: session environment override is forbidden",
+            )
+            expires = [
+                arg for arg in args
+                if arg.lstrip("-").split("=", 1)[0] == "cookie-expire"
+            ]
+            require(expires == [EXPIRE], f"{name}: cookie expiry must be exactly '{EXPIRE}'")
+            scopes = [arg for arg in args if arg.lstrip("-").split("=", 1)[0] == "scope"]
             require(scopes == [SCOPE], f"{name}: scope must be exactly '{SCOPE}'")
             require(set(SCOPE.split("=", 1)[1].split()) == SCOPES, "scope anchor drift")
     require(REQUIRED <= seen, "required HostDash oauth2-proxy service missing")
@@ -182,15 +211,16 @@ def mutations(services: dict) -> int:
                 count += 1
             else:
                 raise AssertionError(f"{name}: unsafe mutation accepted")
-    # OPS-512: a session that cannot refresh must not pass.
+    # OPS-512: renewal, refresh-token scopes and noncanonical expiry must fail.
     for name in sorted(REQUIRED):
         for replacement in (
             [],
-            ["--scope=openid email profile"],
+            ["--scope=openid email profile offline_access"],
             ["--scope=offline_access"],
-            ["--scope", "openid email profile offline_access"],
+            ["--scope", "openid email profile"],
             [SCOPE, SCOPE],
-            [SCOPE, "--scope=openid email profile"],
+            [SCOPE, "--scope=openid email profile offline_access"],
+            [SCOPE, "-scope=offline_access"],
         ):
             candidate = copy.deepcopy(services)
             args = candidate[name]["command"]
@@ -201,7 +231,54 @@ def mutations(services: dict) -> int:
             except AssertionError:
                 count += 1
             else:
-                raise AssertionError(f"{name}: non-refreshing scope accepted")
+                raise AssertionError(f"{name}: noncanonical scope accepted")
+        for replacement in (
+            [],
+            ["--cookie-expire=12h"],
+            ["--cookie-expire", "2160h"],
+            [EXPIRE, EXPIRE],
+            [EXPIRE, "--cookie-expire=12h"],
+        ):
+            candidate = copy.deepcopy(services)
+            args = candidate[name]["command"]
+            index = args.index(EXPIRE)
+            args[index : index + 1] = replacement
+            try:
+                check_services(candidate)
+            except AssertionError:
+                count += 1
+            else:
+                raise AssertionError(f"{name}: noncanonical expiry accepted")
+        for field in ("command", "entrypoint"):
+            for addition in (
+                ["--cookie-refresh"],
+                ["--cookie-refresh=1h"],
+                ["--cookie-refresh", "1h"],
+                ["--cookie-refresh=0"],
+                ["--cookie-refresh", "0"],
+                ["-cookie-refresh=1h"],
+                ["--config=/opaque/oauth2-proxy.cfg"],
+                ["--config", "/opaque/oauth2-proxy.cfg"],
+                ["-config=/opaque/oauth2-proxy.cfg"],
+            ):
+                candidate = copy.deepcopy(services)
+                candidate[name][field] = arguments(candidate[name][field]) + addition
+                try:
+                    check_services(candidate)
+                except AssertionError:
+                    count += 1
+                else:
+                    raise AssertionError(f"{name}: session override accepted in {field}")
+        for key in sorted(SESSION_ENV):
+            for environment in ([key + "=0"], [key], {key: "0"}, {key: None}):
+                candidate = copy.deepcopy(services)
+                candidate[name]["environment"] = environment
+                try:
+                    check_services(candidate)
+                except AssertionError:
+                    count += 1
+                else:
+                    raise AssertionError(f"{name}: session environment override accepted")
     # A proxy on a newly discovered host must also satisfy the generic rule.
     for args in ([], ["--email-domain=*"], ["--email-domain=barta.com", UNVERIFIED]):
         candidate = copy.deepcopy(services)

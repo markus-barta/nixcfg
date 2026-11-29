@@ -11,11 +11,13 @@ fi
 # An alternate repo root lets must-fail checks use isolated source copies.
 repo_root=${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 python3 -B - "$repo_root" <<'PY'
+import copy
 import json
+import posixpath
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 repo = Path(sys.argv[1]).resolve()
 host = repo / "hosts/hsb1"
@@ -45,6 +47,7 @@ let
   };
 in {
   service = builtins.removeAttrs service [ "labels" ];
+  funkeykidVolumes = services.funkeykid.volumes;
   hasV1 = services ? pixdcon;
   serviceNames = builtins.attrNames services;
   hasSeed = host.systemd.services ? pixdcon2-edge-seed;
@@ -78,11 +81,81 @@ require(service["env_file"] == ["/run/agenix/hsb1-pixdcon-env"], "retained env f
 data = "/home/mba/docker/mounts/pixdcon2-edge:/data"
 scenes = "/home/mba/docker/mounts/pixdcon/scenes:/data/scenes:ro"
 generated = "/home/mba/docker/mounts/pixdcon/generated-scenes:/data/generated-scenes:ro"
-images = "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro"
+old_images = "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro"
+scene = "/home/mba/docker/mounts/funkeykid-scene:/data/scenes/funkeykid:ro"
+scene_images = "/home/mba/docker/mounts/funkeykid/images:/data/scenes/funkeykid/images:ro"
 state = "/home/mba/docker/mounts/pixdcon/scenes/pixoo/.state:/data/scenes/pixoo/.state"
-require(set(service["volumes"]) == {data, scenes, state, generated, images},
-        "/data must be a directory mount, scenes/generated-scenes/images read-only, only scenes/pixoo/.state read-write")
-require(len(service["volumes"]) == 5, "unexpected duplicate mounts")
+final_volumes = [data, scenes, scene, scene_images, state, generated]
+
+
+def check_scene_mounts(contract):
+    volumes = contract["service"]["volumes"]
+    # OPS-782: the final scene path replaces the old asset bind.
+    require(old_images not in volumes, "retired /app/assets/pixoo/funkeykid bind must be absent")
+    require(volumes == final_volumes,
+            "expected exactly six ordered binds: data, scenes, scene, images, state, generated-scenes")
+    require(volumes.index(scenes) < volumes.index(scene) < volumes.index(scene_images),
+            "parent scenes bind must precede scene bind, then nested images bind")
+
+    scene_path = PurePosixPath("/home/mba/docker/mounts/funkeykid-scene")
+    for volume in contract["funkeykidVolumes"]:
+        if isinstance(volume, str):
+            source = volume.split(":", 1)[0] if ":" in volume else ""
+        else:
+            require(isinstance(volume, dict), "unrecognized funkeykid volume syntax")
+            source = volume.get("source", "")
+        require(isinstance(source, str), "funkeykid volume source must be a string")
+        if not source.startswith("/"):
+            continue
+        source_path = PurePosixPath(posixpath.normpath("/" + source.lstrip("/")))
+        require(source_path != scene_path and scene_path not in source_path.parents
+                and source_path not in scene_path.parents,
+                f"funkeykid must never mount the scene directory or expose it through a parent: {source}")
+
+
+check_scene_mounts(contract)
+# Must-fail controls exercise this same checker on bad evaluated inputs.
+mutants = {}
+for bind in final_volumes:
+    mutant = copy.deepcopy(contract)
+    mutant["service"]["volumes"].remove(bind)
+    mutants[f"missing {bind}"] = mutant
+mutant = copy.deepcopy(contract)
+mutant["service"]["volumes"].append(old_images)
+mutants["retired asset bind restored"] = mutant
+mutant = copy.deepcopy(contract)
+mutant["service"]["volumes"].append(scene_images)
+mutants["duplicate scene images bind"] = mutant
+for bind in (scene, scene_images):
+    for mode in (":rw", ""):
+        mutant = copy.deepcopy(contract)
+        volumes = mutant["service"]["volumes"]
+        volumes[volumes.index(bind)] = bind.removesuffix(":ro") + mode
+        mutants[f"writable {bind} ({mode or 'implicit rw'})"] = mutant
+for parent, child in ((scenes, scene), (scene, scene_images)):
+    mutant = copy.deepcopy(contract)
+    volumes = mutant["service"]["volumes"]
+    first, second = volumes.index(parent), volumes.index(child)
+    volumes[first], volumes[second] = volumes[second], volumes[first]
+    mutants[f"wrong mount order {child}"] = mutant
+for source in ("/home/mba/docker/mounts/funkeykid-scene",
+               "/home/mba/docker/mounts/funkeykid-scene/images",
+               "/home/mba/docker/mounts/funkeykid/../funkeykid-scene",
+               "/home/mba/docker/mounts"):
+    for syntax in ("short", "long"):
+        mutant = copy.deepcopy(contract)
+        volume = f"{source}:/scene:ro" if syntax == "short" else {
+            "type": "bind", "source": source, "target": "/scene", "read_only": True,
+        }
+        mutant["funkeykidVolumes"].append(volume)
+        mutants[f"funkeykid {syntax} {source}"] = mutant
+for name, mutant in mutants.items():
+    try:
+        check_scene_mounts(mutant)
+    except SystemExit:
+        continue
+    raise SystemExit(f"T120 self-check failed: mutant {name!r} was accepted")
+
 require(re.fullmatch(r"ghcr\.io/markus-barta/pixdcon2:[^@]+@sha256:[0-9a-f]{64}",
                      service["image"]), "edge image must be pinned by @sha256:")
 require(len(re.findall(r"\bpixdcon2EdgeImage\s*=", compose)) == 1, "one image pin binding")
@@ -111,6 +184,6 @@ sys.path.insert(0, str(repo / "tests"))
 import compose_stack_gate as gate
 gate.rendered_spec = lambda host: {"services": dict.fromkeys(contract["serviceNames"], {})}
 require(gate.check_hsb1_documentation(), "hsb1 documentation inventories")
-print("T120 passed: v1/seed retired, v2 pinned on :8080, retained data mounts and env revision")
+print(f"T120 passed: v1/seed retired, v2 pinned on :8080, six final mounts, old asset bind absent, funkeykid isolated ({len(mutants)} mutants rejected), retained env revision")
 PY
 python3 -B -m unittest discover -s "$repo_root/tests" -p test_pixdcon_retirement.py

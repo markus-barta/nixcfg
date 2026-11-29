@@ -118,6 +118,79 @@ def install_linux_suid_sgid_filter():
         library.seccomp_release(context)
 
 
+def meter_entities():
+    """Synthetic HA entity objects, one per line as in the live registry."""
+    return [json.dumps({"entity_id": "sensor.sonnenbatterie_meter_consumption_1_2_" + suffix,
+                        "platform": "sonnenbatterie", "translation_key": "meter_consumption_1_2_" + suffix})
+            for unit in ("a", "v", "w") for suffix in [unit + "_" + phase for phase in ("l1", "l2", "l3", "total")]]
+
+
+class ScannerTests(unittest.TestCase):
+    """Exercise the real config without the Linux snapshot permission contract."""
+    registry = "homeassistant/.storage/core.entity_registry"
+    meter_key = "meter_consumption_1_2_w_l1"
+    other_key = "Q7tX4aK2vR9pL6zN8bC5wH3sJ1dF0yE2mA8uV6rT9"
+
+    def scan(self, path, content, *, rules=(), default_only=False):
+        self.assertTrue(GITLEAKS, "Gitleaks is required; no mock scanner substitutes for the secret gate")
+        with tempfile.TemporaryDirectory(prefix="ops158-scanner-") as temporary:
+            root = Path(temporary).resolve()
+            tree = root / "tree"
+            put(tree, path, content)
+            config = SCANNER_CONFIG
+            if default_only:
+                config = root / "defaults.toml"
+                config.write_text("[extend]\nuseDefault = true\n")
+            report = root / "report.json"
+            result = subprocess.run(
+                [GITLEAKS, "dir", str(tree), "--config", str(config), "--no-banner", "--no-color",
+                 "--redact=100", "--ignore-gitleaks-allow", "--gitleaks-ignore-path", str(root),
+                 "--max-target-megabytes", "0", "--report-format", "json", "--report-path", str(report),
+                 "--exit-code", "23", "--timeout", "60"],
+                cwd=tree, capture_output=True, timeout=75)
+            # Never include scanner stdout/stderr or matched values in assertions.
+            self.assertEqual(result.returncode, 23 if rules else 0, "unexpected scanner exit status")
+            self.assertTrue(report.is_file(), "scanner report missing")
+            findings = json.loads(report.read_text())
+            self.assertEqual({finding["RuleID"] for finding in findings}, set(rules))
+            return [(finding["RuleID"], finding["StartLine"]) for finding in findings]
+
+    def test_meter_translation_keys_pass_only_in_entity_registry(self):
+        content = "\n".join(meter_entities()) + "\n"
+        baseline = self.scan(self.registry, content, rules=("generic-api-key",), default_only=True)
+        self.assertEqual(sorted(line for _, line in baseline), list(range(1, 13)))
+        self.scan(self.registry, content)
+
+    def test_generic_finding_is_translation_key_not_entity_id(self):
+        self.scan(self.registry, json.dumps({"entity_id": "sensor.sonnenbatterie_" + self.meter_key}), default_only=True)
+        self.scan(self.registry, json.dumps({"translation_key": self.meter_key}),
+                  rules=("generic-api-key",), default_only=True)
+
+    def test_meter_key_in_other_paths_is_rejected(self):
+        for path in ("homeassistant/.storage/core.device_registry", "nodered/flows.json",
+                     "otherhomeassistant/.storage/core.entity_registry", self.registry + ".bak"):
+            with self.subTest(path=path):
+                self.scan(path, json.dumps({"translation_key": self.meter_key}), rules=("generic-api-key",))
+
+    def test_unrelated_api_key_in_entity_registry_is_rejected(self):
+        content = json.dumps({"api_key": self.other_key})
+        self.scan(self.registry, content, rules=("generic-api-key",), default_only=True)
+        self.scan(self.registry, content, rules=("home-config-literal-credential",))
+
+    def test_other_translation_key_content_is_rejected(self):
+        for value in (self.other_key, "other_" + self.meter_key, self.meter_key + "_A1",
+                      "meter_consumption_1_2_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q"):
+            with self.subTest(length=len(value)):
+                self.scan(self.registry, json.dumps({"translation_key": value}), rules=("generic-api-key",))
+
+    def test_meter_key_under_other_rules_is_rejected(self):
+        for content, rule in ((json.dumps({"api_key": self.meter_key}), "home-config-literal-credential"),
+                              (json.dumps({"url": "https://example.invalid/?token=" + self.meter_key}), "home-config-query-token"),
+                              (json.dumps({"authorization": "Bearer " + self.meter_key}), "home-config-authorization-literal")):
+            with self.subTest(rule=rule):
+                self.scan(self.registry, content, rules=(rule,))
+
+
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.assertTrue(GITLEAKS, "Gitleaks is required; no mock scanner substitutes for the secret gate")
@@ -490,6 +563,13 @@ class SnapshotTests(unittest.TestCase):
                 self.assertIn("file=" + ("nodered/" if root == self.nr else "homeassistant/") + name, output)
                 self.assertFalse(self.head())
                 put(root, name, previous)
+
+    def test_meter_registry_passes_both_snapshot_scans(self):
+        put(self.ha, ".storage/core.entity_registry", '{"data":{"entities":[\n' + ",\n".join(meter_entities()) + '\n]}}\n')
+        with mock.patch.object(implementation, "scan_tree", wraps=implementation.scan_tree) as scanner:
+            self.run_snapshot()
+            self.assertEqual(scanner.call_count, 2)
+        self.assertIn("homeassistant/.storage/core.entity_registry", self.tree())
 
     def test_candidate_and_exact_index_export_are_both_scanned(self):
         wrapper = self.root / "scanner-wrapper"
