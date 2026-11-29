@@ -82,6 +82,20 @@ let
       TMP="$(mktemp "${statusDir}/.status.XXXXXX")"
       trap 'rm -f "$TMP"' EXIT
 
+      # --- host-side HTTP checks (NIX-343) -----------------------------------
+      # Browser no-cors probes cannot read status codes. Probe the service over
+      # loopback so this measures application health rather than the viewer's
+      # network path; the helper is bounded and maps no response to code 0.
+      # Run first so containers recreated during the recheck are read afterwards.
+      http_json="{}"
+      ${lib.optionalString (cfg.httpProbes != { }) ''
+        http_json="$(hostdash-http-round ${
+          lib.concatStringsSep " " (
+            lib.mapAttrsToList (key: url: "${lib.escapeShellArg key} ${lib.escapeShellArg url}") cfg.httpProbes
+          )
+        })"
+      ''}
+
       # --- containers ---------------------------------------------------------
       # `docker ps` is ground truth the browser can never see. On hsb1 this alone
       # recovers 7 of the 9 services that have no HTTP endpoint and so were never
@@ -142,19 +156,6 @@ let
             fi
           '') cfg.mqttExtras
         )}
-      ''}
-
-      # --- host-side HTTP checks (NIX-343) -----------------------------------
-      # Browser no-cors probes cannot read status codes. Probe the service over
-      # loopback so this measures application health rather than the viewer's
-      # network path; the helper is bounded and maps no response to code 0.
-      http_json="{}"
-      ${lib.optionalString (cfg.httpProbes != { }) ''
-        http_json="$(hostdash-http-round ${
-          lib.concatStringsSep " " (
-            lib.mapAttrsToList (key: url: "${lib.escapeShellArg key} ${lib.escapeShellArg url}") cfg.httpProbes
-          )
-        })"
       ''}
 
       # --- assemble -----------------------------------------------------------

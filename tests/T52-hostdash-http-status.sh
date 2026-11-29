@@ -100,6 +100,39 @@ round_oracle() {
 
 round_source=$(<"$round")
 round_oracle "$round_source" || fail round_behaviour
+
+# Exercise the executable entrypoint as well as the sourced function. Both
+# probes answer immediately; an accidental sleep is logged and fails the check.
+process_dir=$(mktemp -d)
+# Trash owned fixtures where supported without masking the test's exit status.
+cleanup_process_dir() {
+  if ! command -v trash >/dev/null 2>&1 || ! trash "$process_dir" 2>/dev/null; then
+    printf 'hostdash_http_fixtures_retained=%s\n' "$process_dir" >&2
+  fi
+}
+trap cleanup_process_dir EXIT
+cat >"$process_dir/hostdash-http-probe" <<'SH'
+#!/usr/bin/env bash
+printf 'probe:%s\n' "$1" >&3
+case "$1" in
+http://127.0.0.1:8001/) printf '{"code":200,"ms":11}\n' ;;
+http://127.0.0.1:8002/) printf '{"code":503,"ms":7}\n' ;;
+*) exit 1 ;;
+esac
+SH
+cat >"$process_dir/sleep" <<'SH'
+#!/usr/bin/env bash
+printf 'unexpected_sleep:%s\n' "$*" >&3
+exit 1
+SH
+chmod +x "$process_dir/hostdash-http-probe" "$process_dir/sleep"
+round_process_oracle() {
+  local script=$1 actual
+  actual=$(PATH="$process_dir:$PATH" "$BASH" "$script" \
+    z http://127.0.0.1:8001/ a http://127.0.0.1:8002/ 3>&1) || return 1
+  [[ "$actual" == $'probe:http://127.0.0.1:8001/\nprobe:http://127.0.0.1:8002/\n{"z":{"code":200,"ms":11},"a":{"code":503,"ms":7}}' ]]
+}
+round_process_oracle "$round" || fail round_entrypoint
 retry_condition='${#retry_keys[@]} > 0 && now - started < 10'
 without_retry=${round_source/"$retry_condition"/0}
 without_guard=${round_source/' && now - started < 10'/}
@@ -110,7 +143,14 @@ fi
 if round_oracle "$without_guard" >/dev/null 2>&1; then
   fail removed_fast_round_guard_accepted
 fi
-printf 'hostdash_http_round=ok controls=2\n'
+entrypoint=$'if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then\n  hostdash_http_round "$@"\nfi'
+without_entrypoint=${round_source/"$entrypoint"/}
+[[ "$without_entrypoint" != "$round_source" ]] || fail entrypoint_mutation_not_applied
+printf '%s\n' "$without_entrypoint" >"$process_dir/without-entrypoint.sh"
+if round_process_oracle "$process_dir/without-entrypoint.sh" >/dev/null 2>&1; then
+  fail removed_entrypoint_accepted
+fi
+printf 'hostdash_http_round=ok controls=3\n'
 
 # Drive the real helper with a shell-function curl stub. This keeps the oracle
 # offline while proving the exact success, 5xx, no-response and malformed-output
@@ -170,6 +210,31 @@ grep -Fq 'type = lib.types.attrsOf lib.types.str;' "$module" || fail option_not_
 grep -Fq 'hostdash-http-probe.sh' "$module" || fail tested_helper_not_consumed
 grep -Fq 'hostdash-http-round.sh' "$module" || fail tested_round_not_packaged
 grep -Fq 'http_json="$(hostdash-http-round ' "$module" || fail tested_round_not_consumed
+http_precedes_containers() {
+  local source=$1 http_line docker_line
+  http_line=$(grep -nF 'http_json="$(hostdash-http-round ' <<<"$source") || return 1
+  docker_line=$(grep -nF 'containers="$(docker ps ' <<<"$source") || return 1
+  [[ "$http_line" != *$'\n'* && "$docker_line" != *$'\n'* ]] || return 1
+  ((${http_line%%:*} < ${docker_line%%:*}))
+}
+module_source=$(<"$module")
+http_precedes_containers "$module_source" || fail http_round_after_containers
+# Swap the complete HTTP block with the container/unit/extras blocks in memory.
+http_marker='      # --- host-side HTTP checks'
+container_marker='      # --- containers'
+assembly_marker='      # --- assemble'
+before_http=${module_source%%"$http_marker"*}
+http_and_after=${module_source#*"$http_marker"}
+http_block="$http_marker${http_and_after%%"$container_marker"*}"
+containers_and_after=${module_source#*"$container_marker"}
+status_blocks="$container_marker${containers_and_after%%"$assembly_marker"*}"
+assembly="$assembly_marker${module_source#*"$assembly_marker"}"
+swapped_source="$before_http$status_blocks$http_block$assembly"
+[[ "$swapped_source" != "$module_source" ]] || fail order_mutation_not_applied
+if http_precedes_containers "$swapped_source"; then
+  fail swapped_http_container_order_accepted
+fi
+printf 'hostdash_http_order=ok controls=1\n'
 grep -Fq 'lib.optionalString (cfg.httpProbes != { })' "$module" || fail empty_map_runs_round
 grep -Fq '${lib.escapeShellArg url}' "$module" ||
   fail generator_url_not_shell_escaped
@@ -318,7 +383,7 @@ observed_pairs=$(ESCAPED_PAIRS="$escaped_pairs" "$BASH" -c '
   hostdash-http-round() { printf "%s\n" "$@"; }
   eval "hostdash-http-round $ESCAPED_PAIRS"
 ')
-[[ "$observed_pairs" == "key'\$(printf injected); *"$'\n'"$quoted_url" ]] ||
+[[ "$observed_pairs" == "key'\$(printf injected); *"$'\n'"$quoted_url"$'\nsecond-key\nhttp://127.0.0.1:8002/?a=1&b=2' ]] ||
   fail generated_shell_argument_injection
 
 printf 'hostdash_http_status=ok probes=%s\n' "${#expected_probes[@]}"
