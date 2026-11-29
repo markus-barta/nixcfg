@@ -527,16 +527,17 @@ def finish(config, state, result):
     key = result["run_key"]
     g1_pause = result["status"] == "manual" and result.get("g1_retryable") is True
     if g1_pause:
-        if not g1_notifications_allowed(config, state, result):
-            print(g1_pause_message(result), flush=True)
-            return  # Trial/dry-run refusals are output only; reserve no markers.
         running = revision(result["running_nixcfg_rev"])
         main = revision(result["nixcfg_rev"])
         expected = revision(result["hausnetz_rev"])
+        state["evaluated"] = {"main": main, "running": running, "mode": result["mode"],
+                              "at": time.time(), "check_running": True}
+        if not g1_notifications_allowed(config, state, result):
+            save_state(config, state)  # Preserve preflight recovery and cache, without notifications.
+            print(g1_pause_message(result), flush=True)
+            return  # Trial/dry-run refusals are output only; reserve no markers.
         alarm_key = "g1-paused-" + hashlib.sha256(json.dumps(
             [running, expected, result["reason"]], separators=(",", ":")).encode()).hexdigest()
-        state["evaluated"] = {"main": main, "running": running,
-                              "at": time.time(), "check_running": True}
         alarm_seen = (alarm_key in state.get("g1_paused_alarmed", {})
                       or alarm_key in state.get("pending_alarms", {})
                       or ledger(config, "alarms", alarm_key).exists())
@@ -549,7 +550,10 @@ def finish(config, state, result):
                 if queued:
                     episode = max(queued, key=lambda e: e["last_reminder_at"])
                 else:
-                    episode = strict_json(ledger(config, "alarms", alarm_key).read_bytes()).get("g1_episode")
+                    try:
+                        episode = strict_json(ledger(config, "alarms", alarm_key).read_bytes()).get("g1_episode")
+                    except (OSError, Manual):
+                        episode = None  # Keep deduplication; retry the receipt after cache expiry.
             if (isinstance(episode, dict)
                     and time.time() - episode["last_reminder_at"] >= 24 * 60 * 60):
                 episode = {**episode, "last_reminder_at": time.time()}
@@ -1486,6 +1490,7 @@ def tick_owned(config, child_record):
             evaluated = state.get("evaluated", {})
             old = evidence(remote(config, "evidence")) if evaluated.get("check_running") else None
             if (evaluated.get("main") == new and time.time() - evaluated.get("at", 0) < 30 * 60
+                    and evaluated.get("mode", config["mode"]) == config["mode"]
                     and time.time() - evaluated.get("g1_last_reminder_at", time.time()) < 24 * 60 * 60
                     and (not evaluated.get("check_running") or evaluated.get("running") == old)
                     and not state.get("pre_pair_failure") and not config.get("manual_dry_run")):

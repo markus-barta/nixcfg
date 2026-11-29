@@ -743,12 +743,14 @@ The gates compare with the **running** `source_revision` from
   preflight/fetches remain retryable and do not populate this cache.
   An executor failed-unit preflight refusal backs off for 30 minutes for the
   same main/running pair; either revision changing triggers immediate evaluation.
-  Every G1 refusal is retryable: it writes no attempted reservation or failed
-  tombstone. The controller sends exactly
+  Every controller G1 refusal is retryable: it writes no attempted reservation
+  or failed tombstone. The controller sends exactly
   `hausnetz-cd paused: G1 <reason>, running <short rev>, main <short rev>, expected pin <short pin>; operator: RUNBOOK §catch-up`
   once on the release ticket and through the existing alarm routes, including
   Telegram. G1 refusals in dry-run/trial mode are local output only: no alarm,
-  ticket line, reminder or marker. A persistent marker set (newest 200 entries)
+  ticket line, reminder or marker; they still save preflight recovery and the
+  evaluated cache, and a change from dry-run to live forces re-evaluation.
+  A persistent marker set (newest 200 entries)
   deduplicates by (running nixcfg revision, expected pin, G1 reason), including
   across restarts. A change to any key part permits a new alarm; main movement
   alone does not. While the same pause remains open, one reminder per 24 hours
@@ -764,6 +766,8 @@ The gates compare with the **running** `source_revision` from
   the evaluated cache; running evidence is checked each tick so an attended
   switch triggers re-evaluation immediately. The controller computes no
   catch-up target.
+  The executor's own baseline/G1 recheck still writes attempted/failed
+  tombstones on refusal; the controller's retryable behavior does not apply there.
 
   #### catch-up
 
@@ -796,14 +800,24 @@ The gates compare with the **running** `source_revision` from
   G2/G4, acceptance, the data guard and rollback.
   If that parent does not hold the running pin, use the normal attended release
   process, or fix the pin PR.
-  **Never use main HEAD as the catch-up target:** it already includes the pin
-  and would install the release outside those CD gates.
+  **While a release is pending, never use main HEAD as the catch-up target:**
+  it already includes the pin and would install the release outside those CD gates.
   The operator's decision of 2026-11-29 (Desk
   `3ff56b59-03fb-4dc4-baaa-46317fb1af47`) makes hsb0 the sole exception to
   the 2026-11-28 standing rule that private hosts switch to current main, even
-  with drift, only while a hausnetz release is pending (an open CD pause).
-  During that pause, hsb0 catch-up switches to exactly `<release>^1`; without
+  with drift, only while a hausnetz release is pending: main's hausnetz pin
+  differs from the pin hsb0 runs, whatever the reason (G1 pause, G2 refusal,
+  waiting for or past an attended ack, or manual handling by decision).
+  While pending, hsb0 catch-up switches to exactly `<release>^1`; without
   a pending hausnetz release, the current-main rule applies to hsb0 too.
+  After G1/G4 pass, a release changing the acceptance checker or another
+  non-inert path (for example r88's `scripts/qa-acceptance.mjs`) is refused at G2 with
+  `G2_prepare_exit_1`: the controller writes attempted + failed with status
+  `manual`, one ticket line, no alarm and no ack; the lead switches it by hand,
+  and if main later pins that same revision again while hsb0 runs another one,
+  it stays skipped until `--clear-failed`.
+  If a G1-paused release is rolled back by hand, revert the pin or run
+  `--disable` so a later catch-up cannot make CD deploy it again.
   For G1 tombstones written before this retryable behavior, OPS first checks
   the reason and release diff, then uses the existing attended
   `hausnetz-cd --clear-failed <hausnetz-rev> --reason 'operator verified G1 recovery'`

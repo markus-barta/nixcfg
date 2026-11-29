@@ -1,5 +1,6 @@
 """The real T125 --mutants entry point must fail closed across worker futures."""
 
+import ast
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import importlib.util
@@ -59,6 +60,19 @@ def negative_control(mode):
             mock.patch.object(subprocess, "run", side_effect=capped_run), \
             mock.patch.object(sys, "argv", [str(SUITE), "--mutants"]):
         suite.main()
+
+
+def mutant_inventory(suite):
+    # Derive the complete inventory from its construction, including generated
+    # cases, independently of the filtering and pool/sequential dispatch.
+    function = ast.parse(inspect.getsource(suite.mutants)).body[0]
+    selection = next(i for i, node in enumerate(function.body)
+                     if isinstance(node, ast.If) and ast.unparse(node.test) == "only is not None")
+    function.body = function.body[:selection] + [ast.Return(value=ast.Name(id="cases", ctx=ast.Load()))]
+    namespace = dict(suite.__dict__)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
+                 str(SUITE), "exec"), namespace)
+    return namespace["mutants"]()
 
 
 class MutantPoolTests(unittest.TestCase):
@@ -189,8 +203,9 @@ class MutantPoolTests(unittest.TestCase):
         self.assertEqual(len(sequential), 5)
         labels = [case[0] for case in pooled + sequential]
         self.assertEqual(len(labels), len(set(labels)))
-        self.assertEqual(len(labels), 294)  # 283 existing + eleven OPS776 retry/alarm guards.
-        self.assertIn("T125: 294 guard-removal mutants killed", out.getvalue())
+        inventory = mutant_inventory(suite)
+        self.assertCountEqual(labels, [case[0] for case in inventory])
+        self.assertIn(f"T125: {len(inventory)} guard-removal mutants killed", out.getvalue())
         self.assertTrue({"OPS773 group range guard removed", "OPS773 exact int guard removed",
                          "OPS773 file identity guard removed"}.issubset({case[0] for case in pooled}))
         for failure in (RuntimeError("sequential crash"), subprocess.TimeoutExpired("fixture", 45)):
