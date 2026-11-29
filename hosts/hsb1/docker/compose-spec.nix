@@ -44,8 +44,8 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 92f8a95 (PIXD-126 ä ö ü ß in the 3×5 font, #45; PIXD-129 /app/tools/render-scene.js for scene tests in other repos, #46); updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-92f8a95@sha256:0648c2c6a562ac2ada1d577bae1630bfb93301731a6f1f5d219c0379bc7a8dde";
+  # pixdcon main 8c198cb (PIXD-128: funkeykid scene and pictures removed from the image, #47); updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-8c198cb@sha256:46e40455a4a9372ee0a0d90c916bb608beb19027c76df4d057da5e5e81d8ae56";
 in
 {
   services = {
@@ -96,12 +96,12 @@ in
       volumes = [
         "/home/mba/docker/mounts/pixdcon2-edge:/data" # directory: v2 replaces config.json atomically
         "/home/mba/docker/mounts/pixdcon/scenes:/data/scenes:ro"
-        # OPS-782: host mountpoints scenes/funkeykid/ and funkeykid-scene/images/ must exist.
-        "/home/mba/docker/mounts/funkeykid-scene:/data/scenes/funkeykid:ro" # FUNK-owned scene (OPS split, step 1 dual mount)
+        # OPS-782: final nested scene/image binds follow the parent scenes bind.
+        # Host mountpoints scenes/funkeykid/ and funkeykid-scene/images/ must exist.
+        "/home/mba/docker/mounts/funkeykid-scene:/data/scenes/funkeykid:ro" # FUNK-owned scene
         "/home/mba/docker/mounts/funkeykid/images:/data/scenes/funkeykid/images:ro" # pictures
         "/home/mba/docker/mounts/pixdcon/scenes/pixoo/.state:/data/scenes/pixoo/.state" # rw: home3 boiler history once v2 drives pixoo-159
         "/home/mba/docker/mounts/pixdcon/generated-scenes:/data/generated-scenes:ro"
-        "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro" # OPS-782: step 2 drops this after PIXD switches the config path
       ];
       labels = [
         # PIXD-52: rotating the retained env file recreates v2.
