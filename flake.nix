@@ -59,11 +59,11 @@
       url = "github:markus-barta/joedesk/dad48e07f331562164da192106d2d11645b3c074";
       flake = false;
     };
-    # HOSTD-92: hsb0 forwards old hausnetz bookmarks (#/devices …) to hausnetz.lan (#37).
-    # Before: HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
+    # HOSTD-93: boards say when the sign-in expired; csb1 stops browser-probing Pharos and PAIMOS site (#38).
+    # Before: HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
     # HOSTD-89 (#34), HOSTD-85/86/87 (#31-#33), HOSTD-83 glass-LED board (#30).
     hostdash = {
-      url = "github:markus-barta/hostdash/1cf65d97239584945482d50e7dd2137d20c15afe";
+      url = "github:markus-barta/hostdash/92e672800aefb547b9e1891598df066d21760508";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # HNET pin 87: v261128145301.0.0 (sequence 157; hausnetz main 694421c0; annotated tag). Since 86: Devices hide
