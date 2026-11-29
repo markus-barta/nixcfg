@@ -1,0 +1,949 @@
+"""Offline adapter boundary tests: real local bundles, fake VM and checker."""
+
+import ast
+import json
+import io
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+
+REPO = Path(__file__).resolve().parents[1]
+SOURCE = REPO / "modules/hausnetz-cd"
+override = os.environ.get("T125_ADAPTER_MUTANT")
+if override:
+    import re
+    if not re.fullmatch(r"t125-adapter-[A-Za-z0-9_-]+", override):
+        raise ValueError("unsafe mutant")
+    resolved = os.path.realpath(Path("/tmp") / override)
+    if not resolved.startswith(os.path.realpath("/tmp") + os.sep):
+        raise ValueError("unsafe mutant source")
+    SOURCE = Path(resolved)
+
+
+sys.path.insert(0, str(SOURCE))
+import process_groups
+
+
+FAKE = r'''
+import json, os, pathlib, shlex, subprocess, sys, time
+root = pathlib.Path(__file__).resolve().parent.parent
+name = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+scenario = json.loads((root / 'scenario').read_text())
+def event(kind, **kw):
+    with (root / 'events').open('a') as out:
+        out.write(json.dumps(dict(kind=kind, args=args, **kw)) + '\n')
+if name == 'colima':
+    if args == ['list', '--json']:
+        print(json.dumps({'name':'ci', 'status':'Running' if (root / 'running').exists() else 'Stopped'}))
+    else:
+        assert args[:4] == ['--profile','ci','ssh','--']
+        remote = shlex.split(args[4])
+        assert remote[:5] == ['sudo','-n','-u','ci-hausnetz','--']
+        if remote[5] == '/bin/sh':
+            event('probe')
+            raise SystemExit(75 if scenario.get('probe_fail') else 0)
+        assert remote[5:7] == ['/usr/bin/python3', '-c']
+        event('remote-' + remote[8])
+        if scenario.get('ssh_fail'):
+            raise SystemExit(1)  # Actual Colima transport errors collapse here.
+        if remote[8] == 'run' and scenario.get('setup_hang'):
+            time.sleep(20)
+        if remote[8] == 'run' and scenario.get('transport_hang_after_start'):
+            print('{"schema": "hausnetz-cd.checker-started.v1"}', flush=True)
+            time.sleep(20)
+        result = subprocess.run([sys.executable, *remote[6:]])
+        raise SystemExit(1 if result.returncode else 0)
+elif name == 'ci-vm':
+    event('ci-vm')
+    if args == ['start','--provision-only']:
+        if scenario.get('busy'):
+            raise SystemExit(75)
+        if scenario.get('start_fail'):
+            raise SystemExit(1)
+        (root / 'running').touch()
+    elif args == ['stop']:
+        time.sleep(scenario.get('stop_delay', 0))
+        (root / 'running').unlink(missing_ok=True)
+    else:
+        raise AssertionError(args)
+elif name == 'git':
+    event('guest-git', global_config=os.environ.get('GIT_CONFIG_GLOBAL'),
+          nosystem=os.environ.get('GIT_CONFIG_NOSYSTEM'))
+    if args[-2:] == ['status','--porcelain'] and scenario.get('dirty'):
+        print('?? injected')
+        raise SystemExit(0)
+    if args[-2:] == ['rev-parse','HEAD'] and scenario.get('head_mismatch'):
+        print('b' * 40)
+    else:
+        raise SystemExit(subprocess.run([str(root / 'real-git'), *args]).returncode)
+elif name == 'nix':
+    event('checker', head=subprocess.check_output([str(root / 'real-git'),'rev-parse','HEAD'], text=True).strip(),
+          home=os.environ['HOME'], path=os.environ['PATH'],
+          demand=(root / 'ci-state/acceptance-demand').exists())
+    assert args[:5] == ['develop','-c','just','acceptance','http://hausnetz.lan/']
+    candidate = (root / 'candidate-rev').read_text()
+    assert subprocess.run([str(root / 'real-git'), 'cat-file', '-e', candidate], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0, 'bundle included the candidate'
+    (root / 'checker-pid').write_text(str(os.getpid()))
+    if scenario.get('orphan_after_exit'):
+        orphan = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (root / 'orphan-pid').write_text(str(orphan.pid))
+    if scenario.get('hang'):
+        time.sleep(20)
+    print('checker chatter')
+    print('checker stderr', file=sys.stderr)
+    if scenario.get('no_json'):
+        raise SystemExit(0)
+    if scenario.get('duplicate_json'):
+        print('{"schema":"hausnetz.acceptance.v1","ok":false,"ok":true}')
+        raise SystemExit(0)
+    print(json.dumps({'schema':'hausnetz.acceptance.v1','ok':False,'old':True}))
+    print(json.dumps({'schema':'hausnetz.acceptance.v1','ok':not scenario.get('red')}))
+    raise SystemExit(scenario.get('checker_exit', 1 if scenario.get('red') else 0))
+else:
+    raise AssertionError(name)
+'''
+
+
+# These existing tests hold the actual Popen handle, never a file-derived PID.
+# Scope every exception to its file, function and handle expression.
+OWNED_POPEN_SIGNALS = {
+    ("test_hausnetz_cd.py", "test_release_detached_from_controller_timeout", "controller"),
+    ("test_home_config.py", "test_sigkill_during_scan_or_ref_publication_does_not_block_next_run", "child"),
+    ("test_update_ai_clis.py", "start_slow_update", "process"),
+    ("test_update_ai_clis.py", "test_signal_during_staging_preserves_old_links_and_releases_lock", "process"),
+    ("docker-image-gc-realtime.py", "close", "proc"),
+    ("docker-image-gc-realtime.py", "four_acquisitions", "user"),
+    ("test_docker_image_gc.py", "test_real_shell_trapped_term_exit_requires_per_auxiliary_declaration", "proc"),
+    ("test_docker_image_gc.py", "test_real_shell_trapped_term_exit_requires_per_auxiliary_declaration", "cleanup"),
+}
+
+
+def bare_group_signals(code, filename):
+    """Find direct group-signal boundaries and statically visible bypasses."""
+    tree = ast.parse(code)
+    modules = {"os", "posix"}
+    kill_names = set()
+    forbidden_names = set()
+    values = {}
+    findings = set()
+
+    def number(node):
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.Name):
+            return values.get(node.id)
+        if isinstance(node, ast.UnaryOp):
+            value = number(node.operand)
+            if value is not None and isinstance(node.op, (ast.USub, ast.UAdd)):
+                return -value if isinstance(node.op, ast.USub) else value
+        if isinstance(node, ast.BinOp):
+            left, right = number(node.left), number(node.right)
+            if left is not None and right is not None:
+                if isinstance(node.op, ast.Add):
+                    return left + right
+                if isinstance(node.op, ast.Sub):
+                    return left - right
+                if isinstance(node.op, ast.Mult):
+                    return left * right
+        return None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.asname or alias.name for alias in node.names
+                           if alias.name in {"os", "posix"})
+        elif isinstance(node, ast.ImportFrom) and node.module in {"os", "posix", "signal"}:
+            for alias in node.names:
+                if alias.name in {"killpg", "pidfd_send_signal"}:
+                    forbidden_names.add(alias.asname or alias.name)
+                    findings.add(node.lineno)
+                elif alias.name == "kill":
+                    kill_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    values[target.id] = number(node.value)
+
+    class Scan(ast.NodeVisitor):
+        function = None
+        allowed = None
+
+        def visit_FunctionDef(self, node):
+            previous = self.function
+            self.function = node.name
+            self.generic_visit(node)
+            self.function = previous
+
+        def visit_Call(self, node):
+            func = node.func
+            previous = self.allowed
+            if isinstance(func, ast.Attribute) and func.attr == "killpg":
+                helper = (filename == "process_groups.py" and self.function == "kill_group"
+                          and ast.unparse(func) == "os.killpg"
+                          and [ast.unparse(arg) for arg in node.args] == ["pgid", "sig"])
+                arg = node.args[0] if node.args else None
+                owned = (isinstance(arg, ast.Attribute) and arg.attr == "pid"
+                         and isinstance(arg.value, ast.Name)
+                         and (filename, self.function, arg.value.id) in OWNED_POPEN_SIGNALS)
+                if helper or owned:
+                    self.allowed = func
+            if (isinstance(func, ast.Name) and func.id == "getattr" and len(node.args) > 1
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in {"killpg", "pidfd_send_signal"}):
+                findings.add(node.lineno)
+            kill = (isinstance(func, ast.Attribute) and func.attr == "kill"
+                    and isinstance(func.value, ast.Name) and func.value.id in modules
+                    or isinstance(func, ast.Name) and func.id in kill_names)
+            if kill and node.args:
+                arg = node.args[0]
+                value = number(arg)
+                negative = (isinstance(arg, ast.UnaryOp) and isinstance(arg.op, ast.USub)
+                            or isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Sub)
+                            and number(arg.left) == 0)
+                if negative or value is not None and value <= 0:
+                    findings.add(node.lineno)
+            self.generic_visit(node)
+            self.allowed = previous
+
+        def visit_Attribute(self, node):
+            if node is not self.allowed and node.attr in {"killpg", "pidfd_send_signal"}:
+                findings.add(node.lineno)
+            self.generic_visit(node)
+
+        def visit_Name(self, node):
+            if isinstance(node.ctx, ast.Load) and node.id in forbidden_names:
+                findings.add(node.lineno)
+
+    Scan().visit(tree)
+    return sorted(findings)
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="t125-adapter-fixture-")
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.repo = self.root / "cache/hausnetz"
+        self.repo.mkdir(parents=True)
+        self.git = shutil.which("git")
+        (self.root / "real-git").symlink_to(self.git)
+        def git(*args):
+            return subprocess.check_output([self.git, "-C", str(self.repo), *args], stderr=subprocess.DEVNULL,
+                                           text=True).strip()
+        git("init", "--quiet")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@invalid")
+        git("config", "commit.gpgsign", "false")
+        (self.repo / "justfile").write_text("acceptance url version caps:\n    true\n")
+        git("add", "justfile")
+        git("commit", "--quiet", "-m", "trusted")
+        self.rev = git("rev-parse", "HEAD")
+        (self.repo / "candidate").write_text("must not run")
+        git("add", "candidate")
+        git("commit", "--quiet", "-m", "candidate")
+        (self.root / "candidate-rev").write_text(git("rev-parse", "HEAD"))
+        self.scenario = {}
+        self.home = self.root / "guest-home"
+        self.home.mkdir()
+        for name in ("colima", "ci-vm", "git", "nix"):
+            path = self.bin / name
+            path.write_text("#!" + sys.executable + "\n" + FAKE)
+            path.chmod(0o700)
+        guest = (SOURCE / "acceptance-guest.py").read_text()
+        guest = guest.replace('HOME = Path("/var/lib/ci-runners/hausnetz")', "HOME = Path(" + repr(str(self.home)) + ")")
+        guest = guest.replace('PATH = "/nix/var/nix/profiles/default/bin:/usr/bin:/bin"',
+                              'PATH = ' + repr(str(self.bin) + ":/usr/bin:/bin"))
+        # macOS has no /proc. Supply kernel-stat fixtures only for these owned
+        # children, while exercising the unchanged production parser/checks.
+        proc_root = self.root / "fixture-proc"
+        (self.root / "process_groups.py").write_text(
+            (SOURCE / "process_groups.py").read_text().replace(
+                'proc_root=Path("/proc")', 'proc_root=Path(' + repr(str(proc_root)) + ')'))
+        guest = guest.replace('atomic(work / "pgid", group_record(child.pid))',
+            'fixture_proc = Path(' + repr(str(proc_root)) + ') / str(child.pid)\n'
+            '                fixture_proc.mkdir(parents=True)\n'
+            '                (fixture_proc / "stat").write_text(\n'
+            '                    f"{child.pid} (fixture checker) S {os.getpid()} '
+            '{os.getpgid(child.pid)} {os.getsid(child.pid)}" + " 0" * 15 + " 98765")\n'
+            '                atomic(work / "pgid", group_record(child.pid))')
+        (self.root / "guest.py").write_text(guest)
+        self.config = {"acceptance_url":"http://hausnetz.lan/", "cache_dir":str(self.root / "cache"),
+                       "state_dir":str(self.root / "state"), "git":self.git,
+                       "demand_stamp":str(self.root / "ci-state/acceptance-demand"),
+                       "colima":str(self.bin / "colima"), "ci_vm":str(self.bin / "ci-vm"), "timeout":5, "budget":600}
+        self.path = self.root / "adapter.py"
+        self.path.write_text((SOURCE / "acceptance-adapter.py").read_text()
+                             .replace("@CONFIG@", str(self.root / "config"))
+                             .replace("@GUEST@", str(self.root / "guest.py")))
+        self.env = dict(os.environ, PYTHONPATH=str(SOURCE), PYTHONDONTWRITEBYTECODE="1")
+        self.args = [self.rev, self.config["acceptance_url"], "261127164749.0.0", "a" * 64]
+        self.children = []
+
+    def tearDown(self):
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+        # A deliberate remote-kill mutant can leave this fixture's checker in
+        # its own session. Contain that owned test process before deleting it.
+        pidfile = self.root / "checker-pid"
+        if pidfile.exists():
+            try:
+                process_groups.kill_group(int(pidfile.read_text()), signal.SIGKILL,
+                                          identity=98765, proc_root=self.root / "fixture-proc")
+            except ProcessLookupError:
+                pass
+        self.temp.cleanup()
+
+    def save(self):
+        (self.root / "scenario").write_text(json.dumps(self.scenario))
+        (self.root / "config").write_text(json.dumps(self.config))
+
+    def run_adapter(self, args=None):
+        self.save()
+        result = subprocess.run([sys.executable, "-B", str(self.path), *(self.args if args is None else args)],
+                                env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout + result.stderr)
+        value = json.loads(result.stdout)
+        self.assertIsInstance(value, dict)
+        return result, value
+
+    def events(self, name):
+        path = self.root / "events"
+        return [v for v in map(json.loads, path.read_text().splitlines()) if v["kind"] == name] if path.exists() else []
+
+    def test_arguments(self):
+        for index, bad in ((0,"A"*40),(0,"a"*39),(1,"http://wrong.invalid/"),
+                           (2,"26.11.27"),(2,"260229164749.0.0"),(3,"z"*64),(3,"a"*63)):
+            with self.subTest(index=index, bad=bad):
+                args = list(self.args)
+                args[index] = bad
+                result, value = self.run_adapter(args)
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(value["ok"])
+        self.assertEqual(self.run_adapter([])[0].returncode, 2)
+        self.assertEqual(self.run_adapter(["--preflight", "http://wrong.invalid/"])[0].returncode, 2)
+        self.assertFalse(self.events("probe"))
+
+    def test_stopped_vm_bundle_and_single_json(self):
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(value["ok"])
+        self.assertNotIn("old", value)
+        self.assertIn("checker chatter", result.stderr)
+        self.assertIn("checker stderr", result.stderr)
+        self.assertEqual([e["args"] for e in self.events("ci-vm")], [["start","--provision-only"],["stop"]])
+        checker, = self.events("checker")
+        self.assertEqual(checker["head"], self.rev)
+        self.assertEqual(checker["home"], str(self.home))
+        self.assertFalse(list((self.home / "cd-acceptance").glob("run-*")))
+
+    def test_running_vm_not_owned(self):
+        (self.root / "running").touch()
+        self.assertEqual(self.run_adapter()[0].returncode, 0)
+        self.assertFalse(self.events("ci-vm"))
+
+    def test_busy_lock(self):
+        self.scenario["busy"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75)
+        self.assertEqual(value["infra"], "unavailable")
+        self.assertEqual(value["reason"], "heavy_lock_busy")
+        self.assertFalse(self.events("remote-run"))
+        self.assertEqual([e["args"] for e in self.events("ci-vm")], [["start","--provision-only"]])
+
+    def test_preflight_release_and_lease_transfer(self):
+        self.assertEqual(self.run_adapter(["--preflight", self.args[1]])[0].returncode, 0)
+        self.assertTrue((self.root / "running").exists())
+        self.assertEqual(len(list((self.root / "state").glob("vm-*.json"))), 1)
+        self.assertFalse(self.events("checker"))
+        self.assertEqual(self.run_adapter()[0].returncode, 0)
+        self.assertFalse((self.root / "running").exists())
+        self.assertEqual(self.run_adapter(["--preflight", self.args[1]])[0].returncode, 0)
+        self.assertEqual(self.run_adapter(["--release"])[0].returncode, 0)
+        self.assertFalse((self.root / "running").exists())
+
+    def test_head_mismatch(self):
+        self.scenario["head_mismatch"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75)
+        self.assertFalse(value["ok"])
+        self.assertFalse(self.events("checker"))
+        self.assertFalse(list((self.home / "cd-acceptance").glob("run-*")))
+
+    def test_missing_commit(self):
+        self.args[0] = "a" * 40
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75)
+        self.assertFalse(value["ok"])
+        self.assertFalse(self.events("remote-run"))
+
+    def test_ssh_start_and_probe_failures(self):
+        for key in ("ssh_fail", "start_fail", "probe_fail"):
+            self.scenario = {key:True}
+            result, value = self.run_adapter()
+            self.assertEqual(result.returncode, 75, key)
+            self.assertEqual(value["infra"], "unavailable")
+
+    def test_missing_json_fails_closed(self):
+        self.scenario["no_json"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(value["ok"])
+
+    def test_duplicate_checker_keys_fail_closed(self):
+        self.scenario["duplicate_json"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(value["ok"])
+
+    def test_real_red_exit_forwarded(self):
+        self.scenario["red"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(value, {"schema":"hausnetz.acceptance.v1", "ok":False})
+
+    def test_checker_status_survives_colima_exit_collapse(self):
+        self.scenario.update(red=True, checker_exit=42)
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(value["ok"])
+
+    def test_sigterm_remote_kill_and_stop(self):
+        self.scenario["hang"] = True
+        self.save()
+        process = subprocess.Popen([sys.executable, "-B", str(self.path), *self.args],
+                                   env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   start_new_session=True)
+        self.children.append(process)
+        deadline = time.monotonic() + 5
+        while not (self.root / "checker-pid").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue((self.root / "checker-pid").exists())
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=3)
+        self.assertNotEqual(process.returncode, 0, stderr)
+        self.assertEqual(len(stdout.splitlines()), 1)
+        self.assertTrue(self.events("remote-kill"))
+        deadline = time.monotonic() + 3
+        while (self.root / "running").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse((self.root / "running").exists())
+        pid = int((self.root / "checker-pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_setup_expiry_returns_infra_before_slow_vm_stop(self):
+        self.config["budget"] = 0.8
+        self.scenario.update(setup_hang=True, stop_delay=1.5)
+        started = time.monotonic()
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75)
+        self.assertEqual(value["infra"], "unavailable")
+        self.assertLess(time.monotonic() - started, 1.9)
+        self.assertTrue(self.events("remote-kill"))
+        deadline = time.monotonic() + 4
+        while (self.root / "running").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse((self.root / "running").exists())
+
+    def test_sigterm_during_stop_still_emits_json_and_releases(self):
+        self.scenario["stop_delay"] = 2
+        self.save()
+        process = subprocess.Popen([sys.executable, "-B", str(self.path), *self.args],
+                                   env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   start_new_session=True)
+        self.children.append(process)
+        deadline = time.monotonic() + 5
+        while not any(e["args"] == ["stop"] for e in self.events("ci-vm")) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(any(e["args"] == ["stop"] for e in self.events("ci-vm")))
+        self.scenario["stop_delay"] = 0
+        self.save()
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=3)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertEqual(len(stdout.splitlines()), 1)
+        self.assertTrue(json.loads(stdout)["ok"])
+        deadline = time.monotonic() + 3
+        while (self.root / "running").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse((self.root / "running").exists())
+
+    def test_checker_timeout_is_fail(self):
+        self.config["timeout"] = 0.1
+        self.scenario["hang"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(value["reason"], "checker_timeout")
+        self.assertNotIn("infra", value)
+
+    def test_slow_setup_preserves_full_checker_budget(self):
+        code = (self.root / "guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__":"fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        # 91 of the 100 seconds are spent on setup. The 5-second checker and
+        # its 5-second exit margin no longer fit, so no marker may be emitted.
+        clock = mock.Mock()
+        clock.time.return_value = 1000
+        clock.monotonic.side_effect = [2000, 2091]
+        namespace["time"] = clock
+        argv = ["guest", "run", "a" * 32, *self.args, "5", "1100"]
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(b"bundle"))), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "__stdout__", io.StringIO()) as transport, \
+                mock.patch("subprocess.check_output", side_effect=[self.rev + " refs/heads/trusted", "", "", self.rev, ""]), \
+                mock.patch("subprocess.Popen") as spawn, mock.patch("os.killpg"):
+            spawn.return_value.pid = 2147483647
+            status = namespace["main"]()
+        self.assertEqual(status, 75)
+        spawn.assert_not_called()
+        self.assertEqual(transport.getvalue(), "")
+
+    def test_group_id_boundary(self):
+        class IntSubclass(int):
+            pass
+        with mock.patch("os.killpg") as send:
+            for pgid in (0, 1, -1, True, IntSubclass(2147483647), mock.MagicMock()):
+                self.assertIsInstance(process_groups.kill_group(pgid, signal.SIGKILL), str)
+                send.assert_not_called()
+            self.assertIsNone(process_groups.kill_group(2147483647, signal.SIGTERM))
+            send.assert_called_once_with(2147483647, signal.SIGTERM)
+        # Exercise a real, owned fixture group with signal zero only.
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                                 start_new_session=True)
+        self.children.append(child)
+        self.assertIsNone(process_groups.kill_group(child.pid, 0))
+        # Preserve the syscall's liveness exception for existing callers.
+        with mock.patch("os.killpg", side_effect=ProcessLookupError):
+            with self.assertRaises(ProcessLookupError):
+                process_groups.kill_group(2147483647, 0)
+
+    def proc_stat(self, pgid=2147483647, *, group=None, session=None, start=98765):
+        root = self.root / "proc"
+        path = root / str(pgid)
+        path.mkdir(parents=True, exist_ok=True)
+        # Include ')' and spaces in comm to exercise Linux stat parsing.
+        fields = ["S", "2", str(pgid if group is None else group),
+                  str(pgid if session is None else session), *(["0"] * 15), str(start)]
+        (path / "stat").write_text(f"{pgid} (checker ) name) " + " ".join(fields))
+        return root
+
+    def test_group_identity_boundary(self):
+        root = self.proc_stat()
+        self.assertEqual(process_groups.group_identity(2147483647, proc_root=root), 98765)
+        with mock.patch("os.killpg") as send:
+            self.assertIsNone(process_groups.kill_group(2147483647, 0, identity=98765, proc_root=root))
+            send.assert_called_once_with(2147483647, 0)
+            send.reset_mock()
+            for identity in (98764, 0, True, "98765", mock.MagicMock()):
+                self.assertEqual(process_groups.kill_group(2147483647, signal.SIGKILL,
+                                 identity=identity, proc_root=root), "group_identity_mismatch")
+                send.assert_not_called()
+            for changes in ({"group": 2}, {"session": 2}, {"start": 0}):
+                self.proc_stat(**changes)
+                self.assertEqual(process_groups.kill_group(2147483647, signal.SIGKILL,
+                                 identity=98765, proc_root=root), "group_identity_mismatch")
+                send.assert_not_called()
+            for data in ("", "garbage", "424243 (wrong pid) S 2 2147483647 2147483647"):
+                (root / "2147483647/stat").write_text(data)
+                self.assertIsNone(process_groups.group_identity(2147483647, proc_root=root))
+            self.assertEqual(process_groups.kill_group(2147483647, signal.SIGKILL,
+                             identity=98765, proc_root=self.root / "missing-proc"),
+                             "group_identity_mismatch")
+            send.assert_not_called()
+            with mock.patch.object(process_groups, "group_identity", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "group_identity_unverifiable"):
+                    process_groups.group_record(2147483647)
+            send.assert_not_called()
+
+    def test_cancel_file_requires_live_identity(self):
+        code = (self.root / "guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        work = self.home / "cd-acceptance" / ("run-" + "a" * 32)
+        work.mkdir(parents=True)
+        path = work / "pgid"
+        root = self.proc_stat()
+        real_identity = process_groups.group_identity
+        def identity(pgid, **_kwargs):
+            return real_identity(pgid, proc_root=root)
+        argv = ["guest", "kill", "a" * 32]
+        with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ), \
+                mock.patch("os.killpg") as send, \
+                mock.patch.object(process_groups, "group_identity", side_effect=identity):
+            # Legacy, corrupt and broadcast records never reach the syscall.
+            for data in ("1", "", "0", "garbage", "-1", "2147483647",
+                         "hausnetz-cd.pgid.v1 1 98765\n",
+                         "hausnetz-cd.pgid.v1 0 98765\n",
+                         "hausnetz-cd.pgid.v1 2147483647 98765\nextra",
+                         "hausnetz-cd.pgid.v1 2147483647 98764\n"):
+                path.write_text(data)
+                self.assertEqual(namespace["main"](), 0)
+                send.assert_not_called()
+            path.write_bytes(b"\xff")
+            self.assertEqual(namespace["main"](), 0)
+            send.assert_not_called()
+            record = process_groups.group_record(2147483647)
+            self.assertEqual(record, "hausnetz-cd.pgid.v1 2147483647 98765\n")
+            namespace["atomic"](path, record)
+            self.assertEqual(path.read_text(), record)
+            self.assertEqual(namespace["main"](), 0)
+            send.assert_called_once_with(2147483647, signal.SIGKILL)
+            send.reset_mock()
+            (root / "2147483647/stat").unlink()
+            self.assertEqual(namespace["main"](), 0)
+            send.assert_not_called()
+
+    def test_spawn_publishes_identity_atomically(self):
+        code = (self.root / "guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        process = mock.Mock(pid=2147483647, returncode=0)
+        process.communicate.return_value = ('{"schema":"hausnetz.acceptance.v1","ok":true}', None)
+        published = []
+        real_atomic = namespace["atomic"]
+        def publish(path, value):
+            real_atomic(path, value)
+            if path.name == "pgid":
+                published.append(path.read_text())
+        namespace["atomic"] = publish
+        argv = ["guest", "run", "a" * 32, *self.args, "5", str(time.time() + 100)]
+        root = self.proc_stat()
+        real_identity = process_groups.group_identity
+        with mock.patch.dict(os.environ), mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(b"bundle"))), \
+                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "__stdout__", io.StringIO()), \
+                mock.patch("subprocess.check_output", side_effect=[self.rev + " refs/heads/trusted", "", "", self.rev, ""]), \
+                mock.patch("subprocess.Popen", return_value=process), \
+                mock.patch("os.getpgid", return_value=2147483647), \
+                mock.patch("os.getsid", return_value=2147483647), \
+                mock.patch("os.killpg") as send, \
+                mock.patch.object(process_groups, "group_identity",
+                                  side_effect=lambda pgid: real_identity(pgid, proc_root=root)):
+            self.assertEqual(namespace["main"](), 0)
+        self.assertEqual(published, ["hausnetz-cd.pgid.v1 2147483647 98765\n"])
+        send.assert_called_once_with(2147483647, signal.SIGKILL)
+
+    def test_no_bare_group_signals(self):
+        for path in SOURCE.rglob("*.py"):
+            self.assertEqual(bare_group_signals(path.read_text(), path.name), [], str(path))
+        for path in (REPO / "tests").rglob("*.py"):
+            self.assertEqual(bare_group_signals(path.read_text(), path.name), [], str(path))
+        for code in (
+            "os.killpg(pgid, sig)", "x.killpg(pgid, sig)",
+            "from os import killpg as send; send(pgid, sig)",
+            "import os as o; o.killpg(pgid, sig)",
+            "k = os.killpg", "k = x.killpg", 'getattr(os, "killpg")',
+            "import posix; posix.killpg(pgid, sig)",
+            "signal.pidfd_send_signal(fd, sig)",
+            "from signal import pidfd_send_signal as send",
+            'getattr(signal, "pidfd_send_signal")',
+            "os.kill(-pgid, sig)", "os.kill(0, sig)", "os.kill(-1, sig)",
+            "os.kill(10 - 11, sig)", "pid = 2 - 3; os.kill(pid, sig)",
+            "import os as o; o.kill(2 * -3, sig)",
+            "from posix import kill as send; send(0 - pgid, sig)",
+            "os.kill(-abs(pgid), sig)",
+        ):
+            with self.subTest(code=code):
+                self.assertTrue(bare_group_signals(code, "fixture.py"), code)
+        # Exceptions are scoped to a named test and an explicit Popen handle's
+        # .pid; replacing that expression with a file-derived int is rejected.
+        allowed = "def test_release_detached_from_controller_timeout():\n    os.killpg(controller.pid, sig)"
+        self.assertEqual(bare_group_signals(allowed, "test_hausnetz_cd.py"), [])
+        self.assertTrue(bare_group_signals(allowed.replace("controller.pid", "int(path.read_text())"),
+                                          "test_hausnetz_cd.py"))
+        self.assertTrue(bare_group_signals(allowed, "fixture.py"))
+
+    @unittest.skipUnless(sys.platform == "linux", "real /proc identity parsing requires Linux")
+    def test_real_linux_group_identity(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+                                 start_new_session=True)
+        self.children.append(child)
+        start = process_groups.group_identity(child.pid)
+        self.assertIs(type(start), int)
+        self.assertGreater(start, 0)
+
+    def test_guest_helper_marker_must_occur_once(self):
+        namespace = {"__name__": "fixture", "__file__": str(self.path)}
+        code = self.path.read_text().split('if __name__ == "__main__":')[0]
+        exec(compile(code, "adapter", "exec"), namespace)
+        path = self.root / "guest.py"
+        original = path.read_text()
+        marker = "from process_groups import group_record, kill_group, parse_group_record"
+        for text in (original.replace(marker, ""), original + "\n" + marker):
+            with self.subTest(count=text.count(marker)):
+                path.write_text(text)
+                with self.assertRaisesRegex(RuntimeError, "guest_helper_marker_count"):
+                    namespace["Adapter"](self.config)
+        path.write_text(original)
+        self.assertNotIn(marker, namespace["Adapter"](self.config).guest)
+
+    def test_guest_helper_is_self_contained(self):
+        namespace = {"__name__": "fixture", "__file__": str(self.path)}
+        code = self.path.read_text().split('if __name__ == "__main__":')[0]
+        exec(compile(code, "adapter", "exec"), namespace)
+        guest = namespace["Adapter"](self.config).guest
+        # -I excludes PYTHONPATH and the working directory: the VM receives
+        # only this command string, with no installed process_groups module.
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", guest, "kill", "a" * 32],
+                                cwd=self.root, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_exited_checker_leader_still_kills_descendants(self):
+        self.scenario["orphan_after_exit"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(value["ok"])
+        pid = int((self.root / "orphan-pid").read_text())
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_transport_expiry_after_start_is_fail(self):
+        self.config["budget"] = 1.2
+        self.scenario["transport_hang_after_start"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(value["reason"], "checker_timeout")
+        self.assertNotIn("infra", value)
+
+    def test_post_start_timeout_survives_transport_cleanup_error(self):
+        namespace = {"__name__":"fixture", "__file__":str(self.path)}
+        source = self.path.read_text().split('if __name__ == "__main__":')[0]
+        with mock.patch.object(sys, "path", [str(SOURCE), *sys.path]):
+            exec(compile(source, "adapter", "exec"), namespace)
+        adapter = namespace["Adapter"](self.config)
+        process = mock.MagicMock()
+        process.pid = 2147483647
+        process.poll.return_value = None
+        process.communicate.side_effect = subprocess.TimeoutExpired(
+            "fixture", 1, output=b'{"schema": "hausnetz-cd.checker-started.v1"}\n')
+        error = None
+        with mock.patch("subprocess.Popen", return_value=process), \
+                mock.patch("os.killpg", side_effect=ProcessLookupError), mock.patch("sys.stderr") as stderr:
+            try:
+                adapter.command(["fixture"], checker_transport=True)
+            except BaseException as exc:
+                error = exc
+        self.assertIsInstance(error, namespace["CheckerTimeout"])
+        self.assertIsNone(adapter.process)
+        self.assertTrue(stderr.write.called)
+
+    def test_checker_75_is_fail(self):
+        self.scenario.update(checker_exit=75, red=True)
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("infra", value)
+
+    def test_cleanup_errors_preserve_verdict(self):
+        guest = self.root / "guest.py"
+        guest.write_text(guest.read_text().replace('shutil.rmtree(work)',
+                         '(_ for _ in ()).throw(OSError("fixture cleanup"))'))
+        for red, code in ((False, 0), (True, 1)):
+            self.scenario["red"] = red
+            result, value = self.run_adapter()
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(value["ok"], not red)
+            self.assertIn("directory cleanup failed", result.stderr)
+
+    def test_second_communicate_error_preserves_timeout(self):
+        guest = self.root / "guest.py"
+        guest.write_text(guest.read_text().replace('child.communicate(timeout=1)',
+                         '(_ for _ in ()).throw(subprocess.TimeoutExpired("fixture", 1))'))
+        self.config["timeout"] = 0.1
+        self.scenario["hang"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(value["reason"], "checker_timeout")
+        self.assertNotIn("infra", value)
+
+    def test_dirty_checkout_refuses_before_checker(self):
+        self.scenario["dirty"] = True
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75)
+        self.assertFalse(self.events("checker"))
+
+    def test_git_ignores_shared_config(self):
+        result, _ = self.run_adapter()
+        self.assertEqual(result.returncode, 0)
+        for event in self.events("guest-git"):
+            self.assertEqual(event["global_config"], "/dev/null")
+            self.assertEqual(event["nosystem"], "1")
+            self.assertEqual(event["args"][:4], ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+        self.assertTrue(self.events("guest-git"))
+
+    def test_lease_retains_dispatcher_drain(self):
+        result, _ = self.run_adapter(["--preflight", self.args[1]])
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(Path(self.config["demand_stamp"]).exists())
+        source = (REPO / "hosts/mbp2607/files/ci-vm/dispatcher.sh").read_text()
+        active = source[source.index("acceptance_active() {"):source.index("worker_cap_reached() {")]
+        stop = source[source.index("stop_if_idle() {"):source.index("vm_status() {")]
+        script = ('state=$1\nlog() { :; }\nworker_cap_reached() { return 1; }\n'
+                  'guest_status() { echo drained; }\nstop_now() { echo stopped; }\n'
+                  + active + stop + 'local_worker_active || exit 2\nstop_if_idle fixture; test "$?" = 3\n')
+        checked = subprocess.run(["/bin/bash", "-c", script, "fixture", str(Path(self.config["demand_stamp"]).parent)],
+                                 capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertNotIn("stopped", checked.stdout)
+        self.assertEqual(self.run_adapter()[0].returncode, 0)
+        self.assertTrue(self.events("checker")[0]["demand"])
+        self.assertFalse(Path(self.config["demand_stamp"]).exists())
+
+    def test_preflight_has_no_system_just_probe(self):
+        result, _ = self.run_adapter(["--preflight", self.args[1]])
+        self.assertEqual(result.returncode, 0)
+        probe = self.events("probe")[0]["args"][-1]
+        self.assertIn("command -v nix", probe)
+        self.assertNotIn("command -v just", probe)
+        self.run_adapter(["--release"])
+
+    def test_prune_only_owned_directories(self):
+        root = self.home / "cd-acceptance"
+        root.mkdir()
+        unrelated = root / "keep-me"
+        unrelated.mkdir()
+        for index in range(7):
+            (root / ("run-" + format(index,"032x"))).mkdir()
+        (root / ("run-" + "f"*32)).symlink_to(unrelated, target_is_directory=True)
+        # Run the production pruning function against this fixture's root.
+        code = (self.root / "guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__":"fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        namespace["prune"](root)
+        self.assertEqual(len([p for p in root.glob("run-*") if not p.is_symlink()]), 3)
+        self.assertTrue(unrelated.exists())
+        self.assertTrue((root / ("run-" + "f"*32)).is_symlink())
+
+    def test_prune_dead_legacy_live_and_corrupt_records(self):
+        code = (SOURCE / "acceptance-guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        # No /proc entry for these records: identity must not gate signal zero.
+        cases = (
+            (b"hausnetz-cd.pgid.v1 2147483647 98765\n", ProcessLookupError, False, True),
+            (b"2147483647\n", ProcessLookupError, False, True),
+            (b"hausnetz-cd.pgid.v1 2147483647 damaged\n", ProcessLookupError, False, True),
+            (b"hausnetz-cd.pgid.v1 2147483647 98765\n", None, True, True),
+            (b"2147483647\n", PermissionError, True, True),
+            (b"9" * 100, OverflowError, False, True),
+            (b"garbage", None, False, False),
+            (b"\xff", None, False, False),
+            (b"0", None, False, False),
+            (b"1", None, False, False),
+            (b"-1", None, False, False),
+            (b"hausnetz-cd.pgid.v1 1 damaged\n", None, False, False),
+        )
+        for index, (record, failure, retained, probed) in enumerate(cases):
+            with self.subTest(record=record, failure=failure):
+                root = self.root / ("residue-" + str(index))
+                root.mkdir()
+                old = root / ("run-" + "a" * 32)
+                old.mkdir()
+                (old / "pgid").write_bytes(record)
+                os.utime(old, (100, 100))
+                recent = []
+                for token in range(3):
+                    path = root / ("run-" + format(token, "032x"))
+                    path.mkdir()
+                    (path / "pgid").write_text("garbage")
+                    os.utime(path, (200 + token, 200 + token))
+                    recent.append(path)
+                with mock.patch("os.killpg", side_effect=failure) as send:
+                    namespace["prune"](root)
+                    if probed:
+                        candidate = record.split()[1] if record.startswith(b"hausnetz-cd.pgid.v1 ") else record
+                        send.assert_called_once_with(int(candidate), 0)
+                    else:
+                        send.assert_not_called()
+                self.assertEqual(old.exists(), retained)
+                self.assertTrue(all(path.exists() for path in recent))
+
+    def test_prune_keeps_locked_corrupt_residue(self):
+        import fcntl
+        code = (SOURCE / "acceptance-guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        root = self.root / "locked-residue"
+        root.mkdir()
+        for token in range(4):
+            path = root / ("run-" + format(token, "032x"))
+            path.mkdir()
+            (path / "pgid").write_text("garbage")
+            (path / "control.lock").touch()
+            os.utime(path, (100 + token, 100 + token))
+        old = root / ("run-" + "0" * 32)
+        with (old / "control.lock").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch("os.killpg") as send:
+                namespace["prune"](root)
+                send.assert_not_called()
+        self.assertEqual(len(list(root.iterdir())), 4)
+
+
+def mutants():
+    cases = [
+        ("leader process group equality", "process_groups.py", ' or int(fields[2]) != pgid', '', "test_group_identity_boundary", 1),
+        ("leader session equality", "process_groups.py", ' or int(fields[3]) != pgid', '', "test_group_identity_boundary", 1),
+        ("group id > 1", "process_groups.py", 'elif pgid <= 1:', 'elif False:', "test_group_id_boundary", 1),
+        ("exact group int type", "process_groups.py", 'if type(pgid) is not int:\n        reason = "invalid_group_type"', 'if False:\n        reason = "invalid_group_type"', "test_group_id_boundary", 1),
+        ("persisted group identity", "process_groups.py", 'elif identity is not None and (', 'elif False and (', "test_cancel_file_requires_live_identity", 1),
+        ("full checker budget after setup", "acceptance-guest.py", 'if deadline - time.monotonic() < timeout + 5:', 'if False:', "test_slow_setup_preserves_full_checker_budget", 1),
+        ("exited leader group cleanup", "acceptance-guest.py", 'if child is not None:\n            try:\n                try:\n                    kill_group(child.pid, signal.SIGKILL)', 'if child is not None:\n            try:\n                try:\n                    if child.poll() is None:\n                        kill_group(child.pid, signal.SIGKILL)', "test_exited_checker_leader_still_kills_descendants", 1),
+        ("post-start timeout cleanup preserves FAIL", "acceptance-adapter.py", 'except (OSError, subprocess.SubprocessError):', 'except ():', "test_post_start_timeout_survives_transport_cleanup_error", 1),
+        ("VM ownership", "acceptance-adapter.py", 'if markers:', 'if True:', "test_running_vm_not_owned", 1),
+        ("candidate exclusion", "acceptance-adapter.py", 'rev + ":refs/heads/trusted"', '"HEAD:refs/heads/trusted"', "test_stopped_vm_bundle_and_single_json", 1),
+        ("transport 75 mapping", "acceptance-adapter.py", 'if rc == 75:', 'if False:', "test_head_mismatch", 2),
+        ("post-start timeout becomes infra", "acceptance-adapter.py", 'rc, value = 1, error("checker_timeout", infra=False)', 'rc, value = 75, error("checker_timeout")', "test_transport_expiry_after_start_is_fail", 1),
+        ("checker timeout becomes infra", "acceptance-guest.py", '"reason": "checker_timeout"}))\n                return 1', '"reason": "checker_timeout"}))\n                return 75', "test_checker_timeout_is_fail", 1),
+        ("clean worktree check", "acceptance-guest.py", 'if git("-C", checkout, "status", "--porcelain"):', 'if False:', "test_dirty_checkout_refuses_before_checker", 1),
+        ("URL check", "acceptance-adapter.py", 'if args[1] != config["acceptance_url"]:', 'if False:', "test_arguments", 2),
+        ("HEAD verification", "acceptance-guest.py", 'if git("-C", checkout, "rev-parse", "HEAD") != rev:', 'if False:', "test_head_mismatch", 1),
+        ("lock busy fail closed", "acceptance-adapter.py", 'raise Unavailable("heavy_lock_busy")', 'rc = 0', "test_busy_lock", 1),
+        ("single JSON", "acceptance-adapter.py", 'print(json.dumps(value, allow_nan=False))', 'print(json.dumps(value)); print(json.dumps(value))', "test_stopped_vm_bundle_and_single_json", 1),
+        ("SIGTERM remote kill", "acceptance-adapter.py", 'self.command(self.ssh("kill"), timeout=1)', 'None', "test_sigterm_remote_kill_and_stop", 1),
+    ]
+    for name, filename, before, after, test, count in cases:
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="t125-adapter-", dir="/tmp") as tmp:
+            source = Path(tmp)
+            for path in SOURCE.glob("*.py"):
+                shutil.copyfile(path, source / path.name)
+            path = source / filename
+            code = path.read_text()
+            if code.count(before) != count:
+                raise AssertionError("mutant no longer matches: " + name)
+            path.write_text(code.replace(before, after))
+            result = subprocess.run([sys.executable, "-B", __file__, "AdapterTests." + test],
+                                    env=dict(os.environ, T125_ADAPTER_MUTANT=source.name),
+                                    capture_output=True, text=True, timeout=20)
+            if result.returncode == 0 or "FAIL: " not in result.stderr:
+                raise AssertionError("survived or invalid mutant: " + name + "\n" + result.stderr)
+            assertion = next(line for line in result.stderr.splitlines() if line.startswith("AssertionError:"))
+            print(f"must-fail adapter mutant killed: {name} ({time.monotonic() - started:.3f}s) — {assertion}", flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--mutants"]:
+        mutants()
+    else:
+        unittest.main(verbosity=2)

@@ -15,6 +15,8 @@ import time
 from urllib.parse import quote
 import zipfile
 
+from process_groups import kill_group
+
 
 class Manual(Exception):
     """A value-free reason safe to put in deployment evidence."""
@@ -119,7 +121,7 @@ def child_group_alive(entry):
     # The leader may have exited while descendants still occupy its group.
     # Signal zero checks that exact group without inspecting command lines.
     try:
-        os.killpg(pgid, 0)
+        kill_group(pgid, 0)
         return True
     except ProcessLookupError:
         return False
@@ -160,18 +162,18 @@ def controller_children(path):
 def cancel_child(process):
     cancelled = True
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        kill_group(process.pid, signal.SIGTERM)
         # Match the timeout path's bounded three-second TERM grace. Descendants
         # which call setsid leave this group and are out of reach.
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             process.poll()  # reap the leader so signal zero can prove group exit
             try:
-                os.killpg(process.pid, 0)
+                kill_group(process.pid, 0)
             except ProcessLookupError:
                 break
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
-        os.killpg(process.pid, signal.SIGKILL)
+        kill_group(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
     except OSError:
@@ -227,7 +229,7 @@ def child_process(argv, **kwargs):
                 record.unlink(missing_ok=True)
 
 
-def run(executable, args, *, timeout=60, data=None, binary=False):
+def run(executable, args, *, timeout=60, data=None, binary=False, return_status=False):
     # Keep the executable separate from data arguments. Production callers
     # select it from literals, the Nix-baked config, or a proved store output.
     # Diagnostics can contain credential-bearing URLs; never return them.
@@ -235,12 +237,12 @@ def run(executable, args, *, timeout=60, data=None, binary=False):
         with child_process([str(executable), *[str(a) for a in args]],
                               stdin=subprocess.PIPE if data is not None else None,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not binary) as process:
-            return communicate(process, timeout, data)
+            return communicate(process, timeout, data, return_status=return_status)
     except OSError as exc:
         raise Manual("command_unavailable_or_timeout") from exc
 
 
-def communicate(process, timeout, data):
+def communicate(process, timeout, data, *, return_status=False):
     cancelled = False
     try:
         try:
@@ -251,7 +253,7 @@ def communicate(process, timeout, data):
                 # Give VM adapters time to forward cancellation to their child.
                 def cancel_group(sig):
                     try:
-                        os.killpg(process.pid, sig)
+                        kill_group(process.pid, sig)
                     except ProcessLookupError:
                         pass
                     except OSError:
@@ -280,6 +282,8 @@ def communicate(process, timeout, data):
                     # our ends must never wait for that descendant to exit.
                     pass
                 raise Manual("command_unavailable_or_timeout") from exc
+            if return_status:
+                return stdout, process.returncode
             require(process.returncode == 0, "command_failed")
             return stdout
         finally:
