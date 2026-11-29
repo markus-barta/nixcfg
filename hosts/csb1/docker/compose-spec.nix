@@ -763,9 +763,10 @@ in
         "--http-address=0.0.0.0:4180"
         "--provider=oidc"
         "--oidc-issuer-url=https://auth.inspr.at"
-        # OPS-512: Zitadel issues a refresh token only for offline_access; without it
-        # the session dies when the 12 h token expires, despite --cookie-expire.
-        "--scope=openid email profile offline_access"
+        # OPS-512: Sessions last until logout or 90 days, even for disabled accounts.
+        # Renewal is off: forwardAuth does not deliver renewed cookies to the browser,
+        # and concurrent requests race over one-time refresh tokens.
+        "--scope=openid email profile"
         "--redirect-url=https://cs1.barta.cm/oauth2/callback"
         "--email-domain=barta.com"
         "--cookie-domain=.barta.cm"
@@ -773,7 +774,6 @@ in
         "--cookie-secure=true"
         "--cookie-samesite=lax"
         "--cookie-expire=2160h" # 90 days; session lasts until explicit Logout
-        "--cookie-refresh=1h"
         "--reverse-proxy=true"
         "--trusted-proxy-ip=172.16.0.0/12"
         "--set-xauthrequest=true"
