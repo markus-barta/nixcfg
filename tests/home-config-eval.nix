@@ -2,6 +2,7 @@
 {
   nixpkgs ? (builtins.getFlake (toString ../.)).inputs.nixpkgs.outPath,
   fullHost ? false,
+  homeConfigModule ? ../hosts/hsb1/home-config.nix,
 }:
 let
   system =
@@ -13,7 +14,7 @@ let
       import (nixpkgs + "/nixos/lib/eval-config.nix") {
         system = "x86_64-linux";
         modules = [
-          ../hosts/hsb1/home-config.nix
+          homeConfigModule
           # Only the existing agenix lookup is stubbed for scoped evaluation;
           # every systemd option and rendered unit uses the real NixOS modules.
           (
@@ -28,6 +29,12 @@ let
         ];
       };
   cfg = system.config;
+  triggers = [
+    "hsb1-home-config.path"
+    "hsb1-home-config.timer"
+    "hsb1-home-config-gc.timer"
+    "home-config-watch.timer"
+  ];
   host = import ../hosts/hsb1/configuration.nix {
     pkgs = { };
     lib = { };
@@ -42,6 +49,17 @@ let
 in
 assert builtins.elem ../hosts/hsb1/home-config.nix host.imports;
 {
+  triggerTargets = builtins.listToAttrs (
+    map (name: {
+      inherit name;
+      value = {
+        inherit (cfg.systemd.units.${name}) enable wantedBy requiredBy;
+      };
+    }) triggers
+  );
+  targetWants = builtins.mapAttrs (
+    _: target: builtins.filter (name: builtins.elem name triggers) target.wants
+  ) cfg.systemd.targets;
   service = {
     inherit (cfg.systemd.services.hsb1-home-config)
       serviceConfig
