@@ -5,6 +5,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import socket
@@ -105,7 +106,36 @@ def check_proxy_contract(config):
         assert f"add_header {header} always ;" in target
 
 
+def check_board_cache(config):
+    locations = blocks(config, "location")
+    root = locations["/"]
+    assert not blocks(root, "location"), "board root must not contain nested locations"
+    for directive in ("etag off ;", "if_modified_since off ;",
+                      'add_header Cache-Control "no-store" always ;'):
+        assert directive in root, directive
+    assert 'add_header Cache-Control "no-store" always ;' in locations["/status/"]
+
+
 shared = read("modules/files/hostdash-nginx.conf")
+check_board_cache(shared)
+# Each directive must be in the board root, not merely elsewhere in the file.
+cache_mutants = []
+for directive in ("etag off;", "if_modified_since off;",
+                  'add_header Cache-Control "no-store" always;'):
+    removed = shared.replace(directive, "", 1)
+    cache_mutants.append((f"removed {directive}", removed))
+    cache_mutants.append((f"moved {directive}", removed.replace(
+        "location /status/ {", f"location /status/ {{\n        {directive}", 1)))
+cache_mutants.append(("no-cache instead of no-store", shared.replace(
+    'Cache-Control "no-store"', 'Cache-Control "no-cache"', 1)))
+for label, changed in cache_mutants:
+    try:
+        check_board_cache(changed)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"board cache checker accepted {label}")
+print("OPS-784 board cache scope/status contract and 7 cache mutants: OK", flush=True)
 app = read("hosts/hsb0/docker/hsb0-home-hausnetz.conf")
 check_proxy_contract(app)
 ops_guard = """if ($request_method !~ ^(GET|HEAD)$) {
@@ -323,6 +353,16 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
 
     def render(mounted, directory, probes=False, lan=False):
         directory.mkdir()
+        # Reproduce immutable Nix-store validators: epoch mtime and fixed sizes.
+        web = directory / "html"
+        web.mkdir()
+        for name, content in (("index.html", "board fixture\n"), ("config.js", "window.config = {};\n")):
+            asset = web / name
+            asset.write_text(content)
+            os.utime(asset, (0, 0))
+        status = directory / "status"
+        status.mkdir()
+        (status / "status.json").write_text('{"fixture": true}\n')
         endpoint = directory / "http.sock"
         for destination, source in mounted.items():
             target = directory / destination.lstrip("/")
@@ -343,6 +383,8 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                     # without involving LAN access policy or a live hausnetz peer.
                     content = content.replace("server {", f'server {{\n    location = /__ops774_host_probe {{ return 200 "{site}"; }}', 1)
             content = content.replace("/etc/nginx/", str(directory / "etc/nginx") + "/")
+            content = content.replace("/usr/share/nginx/html", str(web))
+            content = content.replace("/srv/hostdash-status/", str(status) + "/")
             # A local Unix upstream exercises the actual proxy locations without
             # contacting hausnetz. Only this fixture can treat Unix clients as LAN.
             content = content.replace("host.docker.internal:8377", "ops783_hausnetz")
@@ -410,6 +452,18 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                 server.wait(timeout=5)
 
     def check_requests(endpoint):
+        for path, content in (("/", "board fixture\n"), ("/config.js", "window.config = {};\n")):
+            # nginx's former ETag was the hex mtime plus the hex byte length.
+            old_etag = f'"0-{len(content.encode()):x}"'
+            for conditional in ("", f"If-None-Match: {old_etag}\r\n",
+                                "If-Modified-Since: Thu, 01 Jan 1970 00:00:00 GMT\r\n",
+                                f"If-None-Match: {old_etag}\r\nIf-Modified-Since: Thu, 01 Jan 1970 00:00:00 GMT\r\n"):
+                status, headers, body = request(endpoint, path=path, extra_headers=conditional)
+                assert status == 200 and body == content, (path, conditional, status, body)
+                assert headers.get("Cache-Control") == "no-store", (path, headers)
+                assert "ETag" not in headers, (path, headers)
+        status, headers, _ = request(endpoint, path="/status/status.json")
+        assert status == 200 and headers.get("Cache-Control") == "no-store", (status, headers)
         # An empty HTTP/1.1 Host is a protocol error, never an app request.
         status, _, body = request(endpoint, host="", http_version="1.1")
         assert status == 400 and "hausnetz" not in body, (status, body)
@@ -519,3 +573,4 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
 print("OPS-774 volume-derived nginx config/nested-server rejection, native Host routing and GET/HEAD-only legacy redirects: OK")
 print("OPS-780 exact HostDash GET/HEAD 301s, relative Location/query drop, headers, method/path negatives and hausnetz isolation: OK")
 print("OPS-783 short-host GET/HEAD 301s, raw path/query, headers, method/access negatives and canonical app/SSE/WebSocket contracts: OK")
+print("OPS-784 board/config.js 200/no-store/no-ETag with old validators, status no-store: OK")
