@@ -677,6 +677,18 @@ container `pixdcon2-edge`. The old
 `docker/mounts/hsb1-home/index.html` is not served: nginx mounts the HostDash
 package at `/etc/hostdash/hsb1/share/hostdash-hsb1`.
 
+**OPS-782 — funkeykid scene, step 1 dual mount:** pixdcon2-edge mounts
+`/home/mba/docker/mounts/funkeykid-scene` at `/data/scenes/funkeykid:ro` and
+`/home/mba/docker/mounts/funkeykid/images` at `/data/scenes/funkeykid/images:ro`,
+after the parent scenes bind. The nested mountpoints must already exist on the
+host: `/home/mba/docker/mounts/pixdcon/scenes/funkeykid/` and
+`/home/mba/docker/mounts/funkeykid-scene/images/`. Step 1 keeps the old
+`/app/assets/pixoo/funkeykid` images bind; PIXD switches the scene config path to
+`/data/scenes/funkeykid/funkeykid.js` before step 2 drops that old bind.
+Rollback uses the old scene config path and `/app/assets/pixoo/funkeykid` images.
+The funkeykid container never mounts `funkeykid-scene`: its writable app data
+must not let it place code that pixdcon2-edge executes.
+
 **MAC-OPS retirement sequence (operator only):** first finish the code review
 and normal release checks. No switch may precede successful retirement.
 Do not save settings in the web UI during retirement. Cache sudo authorization

@@ -304,8 +304,14 @@ real locked inputs after authenticated prefetch, on each installed Nix pin.
 OPS-774 restores HostDash at `http://hsb0/`, `http://hsb0.lan/` and
 `http://192.168.1.99/`, using the standard `modules/files/hostdash-nginx.conf`.
 Unknown Host headers also reach that default server. hausnetz moves to its own
-origin, `http://hausnetz.lan/` (also `http://hausnetz/`), in the separate
+origin, `http://hausnetz.lan/`, in the separate
 `docker/hsb0-home-hausnetz.conf` server mounted under nginx `conf.d/`.
+OPS-783: bare `http://hausnetz/` redirects LAN GET/HEAD requests with 301 to
+`http://hausnetz.lan$request_uri`, preserving the raw escaped path and query;
+the browser retains the fragment. Other methods return 404. Non-LAN clients
+receive 403 before any redirect. This keeps browser-local settings on one origin;
+AdGuard's bare-name DNS rewrite remains in place.
+Settings stored under `http://hausnetz/` are not migrated; reload any tab still open at that address.
 The hausnetz package, executor and native unit are unchanged.
 
 Browser-local hausnetz UI preferences (prefs, folded groups, layout, camera, map levels, plan layers and local log) are per site address and reset once on `http://hausnetz.lan/`; re-install any standalone hausnetz app from that address; server-side data is unaffected.
@@ -388,8 +394,10 @@ sudo readlink -f "/proc/$(systemctl show hausnetz.service --property=MainPID --v
 
 MAC-LEAD runs this verification block immediately after the hsb0 switch.
 Run each section in its labelled context; resolver checks must all report
-`192.168.1.99`. App root HEAD requests must return 200 without a Location
-header; do not follow redirects. These readbacks do not replace acceptance.
+`192.168.1.99`. App root HEAD requests on `hausnetz.lan` must return 200 without
+a Location header; bare `hausnetz` must return 301 to the canonical host,
+keeping the path and query. Do not follow redirects. These readbacks do not
+replace acceptance.
 
 ```bash
 # From an IPv4 LAN Mac: authoritative DNS and the Mac system resolver.
@@ -398,7 +406,11 @@ dig @192.168.1.99 hausnetz A +short
 dig @192.168.1.99 +search +domain=lan hausnetz A +short
 dscacheutil -q host -a name hausnetz
 curl -sI http://hausnetz.lan/
+# 200, no Location header.
 curl -sI http://hausnetz/
+# 301, Location: http://hausnetz.lan/
+curl --noproxy '*' --path-as-is -sI 'http://hausnetz/%2Ftest?q=2'
+# 301, Location: http://hausnetz.lan/%2Ftest?q=2 (encoded path and query unchanged).
 # From the Mac: Chromium's CI VM must resolve the direct acceptance hostname.
 COLIMA_HOME=$HOME/.config/colima colima --profile ci ssh -- getent hosts hausnetz.lan
 
