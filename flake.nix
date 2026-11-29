@@ -59,12 +59,11 @@
       url = "github:markus-barta/joedesk/dad48e07f331562164da192106d2d11645b3c074";
       flake = false;
     };
-    # HOSTD-89: csb1 board drops 7 cards for retired services, ships with OPS-775's
-    # status writer on csb0/csb1/hsb8 (#34).
-    # Before: HOSTD-85 hsb1 Scrypted host-only (#31), HOSTD-86 pixdcon v2 (#32), HOSTD-87
-    # csb Traefik cards passive (#33), HOSTD-83 glass-LED board (#30), HOSTD-80 DE/EN (#28).
+    # HOSTD-91: hsb1 Nachtlicht card (#35). HOSTD-90: csb1 WEG Portal card shows the pause
+    # page that runs (#36). Before: HOSTD-89 csb1 drops 7 retired cards (#34, with OPS-775's
+    # status writers), HOSTD-85/86/87 (#31-#33), HOSTD-83 glass-LED board (#30).
     hostdash = {
-      url = "github:markus-barta/hostdash/cace77ac4288b2db4de13322853fb07bea45ed65";
+      url = "github:markus-barta/hostdash/d1ad4fc2fbe4bc6e8e2286e6efc4a98495592724";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # HNET pin 87: v261128145301.0.0 (sequence 157; hausnetz main 694421c0; annotated tag). Since 86: Devices hide
