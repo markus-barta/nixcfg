@@ -81,20 +81,19 @@ require(service["env_file"] == ["/run/agenix/hsb1-pixdcon-env"], "retained env f
 data = "/home/mba/docker/mounts/pixdcon2-edge:/data"
 scenes = "/home/mba/docker/mounts/pixdcon/scenes:/data/scenes:ro"
 generated = "/home/mba/docker/mounts/pixdcon/generated-scenes:/data/generated-scenes:ro"
-images = "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro"
+old_images = "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro"
 scene = "/home/mba/docker/mounts/funkeykid-scene:/data/scenes/funkeykid:ro"
 scene_images = "/home/mba/docker/mounts/funkeykid/images:/data/scenes/funkeykid/images:ro"
 state = "/home/mba/docker/mounts/pixdcon/scenes/pixoo/.state:/data/scenes/pixoo/.state"
+final_volumes = [data, scenes, scene, scene_images, state, generated]
 
 
 def check_scene_mounts(contract):
     volumes = contract["service"]["volumes"]
-    # OPS-782: exact binds retain the old image path during step 1.
-    for bind in (images, scene, scene_images):
-        require(bind in volumes, f"step 1 requires read-only bind {bind}")
-    require(set(volumes) == {data, scenes, state, generated, images, scene, scene_images},
-            "/data must be a directory mount, scenes/generated-scenes/images read-only, only scenes/pixoo/.state read-write")
-    require(len(volumes) == 7, "unexpected duplicate mounts")
+    # OPS-782: the final scene path replaces the old asset bind.
+    require(old_images not in volumes, "retired /app/assets/pixoo/funkeykid bind must be absent")
+    require(volumes == final_volumes,
+            "expected exactly six ordered binds: data, scenes, scene, images, state, generated-scenes")
     require(volumes.index(scenes) < volumes.index(scene) < volumes.index(scene_images),
             "parent scenes bind must precede scene bind, then nested images bind")
 
@@ -117,10 +116,16 @@ def check_scene_mounts(contract):
 check_scene_mounts(contract)
 # Must-fail controls exercise this same checker on bad evaluated inputs.
 mutants = {}
-for bind in (images, scene, scene_images):
+for bind in final_volumes:
     mutant = copy.deepcopy(contract)
     mutant["service"]["volumes"].remove(bind)
     mutants[f"missing {bind}"] = mutant
+mutant = copy.deepcopy(contract)
+mutant["service"]["volumes"].append(old_images)
+mutants["retired asset bind restored"] = mutant
+mutant = copy.deepcopy(contract)
+mutant["service"]["volumes"].append(scene_images)
+mutants["duplicate scene images bind"] = mutant
 for bind in (scene, scene_images):
     for mode in (":rw", ""):
         mutant = copy.deepcopy(contract)
@@ -179,6 +184,6 @@ sys.path.insert(0, str(repo / "tests"))
 import compose_stack_gate as gate
 gate.rendered_spec = lambda host: {"services": dict.fromkeys(contract["serviceNames"], {})}
 require(gate.check_hsb1_documentation(), "hsb1 documentation inventories")
-print(f"T120 passed: v1/seed retired, v2 pinned on :8080, read-only dual scene mounts, funkeykid isolated ({len(mutants)} mutants rejected), retained env revision")
+print(f"T120 passed: v1/seed retired, v2 pinned on :8080, six final mounts, old asset bind absent, funkeykid isolated ({len(mutants)} mutants rejected), retained env revision")
 PY
 python3 -B -m unittest discover -s "$repo_root/tests" -p test_pixdcon_retirement.py
