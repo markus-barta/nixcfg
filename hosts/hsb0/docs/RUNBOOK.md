@@ -311,6 +311,7 @@ OPS-783: bare `http://hausnetz/` redirects LAN GET/HEAD requests with 301 to
 the browser retains the fragment. Other methods return 404. Non-LAN clients
 receive 403 before any redirect. This keeps browser-local settings on one origin;
 AdGuard's bare-name DNS rewrite remains in place.
+Settings stored under `http://hausnetz/` are not migrated; reload any tab still open at that address.
 The hausnetz package, executor and native unit are unchanged.
 
 Browser-local hausnetz UI preferences (prefs, folded groups, layout, camera, map levels, plan layers and local log) are per site address and reset once on `http://hausnetz.lan/`; re-install any standalone hausnetz app from that address; server-side data is unaffected.

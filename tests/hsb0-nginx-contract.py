@@ -80,6 +80,15 @@ def check_proxy_contract(config):
     assert len(re.findall(header_pattern, server)) == 2 * len(headers)
     assert len(re.findall(upstream_pattern, server)) == 2
     assert not re.search(r"\binclude\s", server)
+    ops_redirect = locations["@hausnetz_ops_redirect"]
+    # Scope the write-preserving guard to this location: the short-host guard
+    # must never hide its removal or a change to the methods that reach 301.
+    assert blocks(ops_redirect, "if", unique=False)[0] == (
+        "($request_method !~ ^(GET|HEAD)$)",
+        "rewrite ^/ops(?:/(.*))?$ /$1 last ;",
+    )
+    # Rendering collapses these onto a Unix socket, so freeze both real listeners.
+    assert re.findall(r"\blisten\s+([^;]+?)\s*;", short) == ["80", "[::]:80"]
     short_locations = blocks(short, "location")
     assert set(short_locations) == {"/", "@hausnetz_short_redirect"}
     assert short_locations["/"] == 'allow 192.168.1.0/24 ; deny all ; try_files "" @hausnetz_short_redirect ;'
@@ -99,6 +108,17 @@ def check_proxy_contract(config):
 shared = read("modules/files/hostdash-nginx.conf")
 app = read("hosts/hsb0/docker/hsb0-home-hausnetz.conf")
 check_proxy_contract(app)
+ops_guard = """if ($request_method !~ ^(GET|HEAD)$) {
+            rewrite ^/ops(?:/(.*))?$ /$1 last;
+        }"""
+short_access = """server_name  hausnetz;
+
+    location / {
+        allow 192.168.1.0/24;
+        deny all;"""
+short_guard = """if ($request_method !~ ^(GET|HEAD)$) {
+            return 404;
+        }"""
 # Negative fixtures ensure header/peer drift cannot pass the contract checker.
 for before, after in (
     ("proxy_set_header Host $host;", "proxy_set_header Host $proxy_host;"),
@@ -112,6 +132,14 @@ for before, after in (
     ("server_name  hausnetz.lan;", "server_name  hausnetz.lan hausnetz;"),
     ("http://hausnetz.lan$request_uri;", "http://hausnetz.lan/;"),
     ("http://hausnetz.lan$request_uri;", "http://hausnetz.lan$uri;"),
+    # App legacy POST protection: remove, widen, or always match the guard.
+    (ops_guard, ""),
+    (ops_guard, ops_guard.replace("GET|HEAD", "GET|HEAD|POST")),
+    (ops_guard, ops_guard.replace("!~ ^(GET|HEAD)$", "~ ^")),
+    # Target the short vhost only; the app retains its own access/method rules.
+    (short_access, short_access.replace("allow 192.168.1.0/24;\n        deny all;", "")),
+    (short_guard, short_guard.replace("GET|HEAD", "GET|HEAD|POST")),
+    ("listen  [::]:80;\n    server_name  hausnetz;", "server_name  hausnetz;"),
 ):
     assert before in app
     try:
@@ -349,13 +377,14 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     rejected = subprocess.run(bad_command + ["-t"], text=True, capture_output=True)
     assert rejected.returncode != 0 and '"server" directive is not allowed here' in rejected.stderr, rejected.stderr
 
-    def request(endpoint, method="GET", path="/__ops774_host_probe", host="hsb0", http_version="1.0", extra_headers=""):
+    def request(endpoint, method="GET", path="/__ops774_host_probe", host="hsb0", http_version="1.0", extra_headers="", body=""):
         # An absent HTTP/1.0 Host selects the default server; nginx rejects an empty Host with 400.
         header = "" if host is None else f"Host: {host}\r\n"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(3)
             client.connect(str(endpoint))
-            client.sendall(f"{method} {path} HTTP/{http_version}\r\n{header}Connection: close\r\n{extra_headers}Content-Length: 0\r\n\r\n".encode())
+            payload = body.encode()
+            client.sendall(f"{method} {path} HTTP/{http_version}\r\n{header}Connection: close\r\n{extra_headers}Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
             response = b""
             while chunk := client.recv(65536):
                 response += chunk
@@ -444,6 +473,13 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     serve_and_check(configs, prefix / "requests", check_requests)
 
     def check_lan_requests(endpoint):
+        # The canonical host strips /ops for reads, but internally rewrites
+        # legacy POSTs so they reach the app with their original method.
+        status, headers, body = request(endpoint, path="/ops/x?q=1", host="hausnetz.lan")
+        assert status == 301 and headers.get("Location") == "/x?q=1", (status, headers, body)
+        status, headers, body = request(endpoint, "POST", "/ops/api/x", "hausnetz.lan", body="legacy-body")
+        assert status == 200 and "Location" not in headers, (status, headers, body)
+        assert body == "POST /api/x hausnetz.lan [] []", body
         for host in ("hausnetz", "HAUSNETZ", "hausnetz:80", "hausnetz."):
             for path in ("/", "/api/meta?x=1", "/%2Ftest?q=2", "/ops/api/meta?x=a%2Fb&x=two", "//evil.invalid/%2F?q=2"):
                 for method in ("GET", "HEAD"):
