@@ -101,23 +101,33 @@ grep -Fq 'keys must be container or unit names' "$module" || fail key_guard_miss
 
 # The declared host maps must use literal loopback URLs, including optional
 # probes. Cover the NIX-343 maps and the csb1/hsb8 additions from OPS-775.
-for host in hsb0 hsb1 csb1 hsb8; do
-  config="$repo_root/hosts/$host/configuration.nix"
-  block=$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$config")
-  [[ -n "$block" ]] || fail "$host-probe-map-missing"
-  if grep -Ev '^[[:space:]]*(httpProbes = \{|}|};|// lib\.optionalAttrs enableAdGuard \{|#.*|$|("?[a-zA-Z0-9_.-]+"? = "https?://127\.0\.0\.1:[0-9]+/[^\"]*";))$' <<<"$block" | grep -q .; then
-    fail "$host-non-loopback-probe"
-  fi
-done
-
-[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb0/configuration.nix" | grep -c '127\.0\.0\.1')" == 5 ]] ||
-  fail hsb0_probe_count
-[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb1/configuration.nix" | grep -c '127\.0\.0\.1')" == 11 ]] ||
-  fail hsb1_probe_count
-[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/csb1/configuration.nix" | grep -c '127\.0\.0\.1')" == 1 ]] ||
-  fail csb1_probe_count
-[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb8/configuration.nix" | grep -c '127\.0\.0\.1')" == 2 ]] ||
-  fail hsb8_probe_count
+probe_map() {
+  # Strip full-line comments before selecting the map, counting or matching
+  # declarations, so disabled probes cannot satisfy any presence check.
+  sed '/^[[:space:]]*#/d' | sed -n '/httpProbes = {/,/^[[:space:]]*};/p'
+}
+probe_map_is_loopback() {
+  ! grep -Ev '^[[:space:]]*(httpProbes = \{|}|};|// lib\.optionalAttrs enableAdGuard \{|#|$|("?[a-zA-Z0-9_.-]+"? = "https?://127\.0\.0\.1:[0-9]+/[^\"]*";))$' <<<"$1" | grep -q .
+}
+probe_count_is_verified() {
+  local host=$1 block=$2 count
+  case "$host" in
+  hsb0) count=5 ;;
+  hsb1) count=11 ;;
+  csb1) count=1 ;;
+  hsb8) count=2 ;;
+  *) return 1 ;;
+  esac
+  [[ "$(grep -c '127\.0\.0\.1' <<<"$block")" == "$count" ]]
+}
+probe_declarations_are_verified() {
+  local host=$1 block=$2 expected declaration
+  for expected in "${expected_probes[@]}"; do
+    [[ "${expected%%|*}" == "$host" ]] || continue
+    declaration=${expected#*|}
+    sed -n 's/^[[:space:]]*//p' <<<"$block" | grep -Fqx "$declaration" || return 1
+  done
+}
 
 expected_probes=(
   'hsb0|"adguardhome.service" = "http://127.0.0.1:3000/";'
@@ -140,11 +150,31 @@ expected_probes=(
   'hsb8|homeassistant = "http://127.0.0.1:8123/";'
   'hsb8|"adguardhome.service" = "http://127.0.0.1:3000/";'
 )
-for expected in "${expected_probes[@]}"; do
-  host=${expected%%|*}
-  declaration=${expected#*|}
-  grep -Fq "$declaration" "$repo_root/hosts/$host/configuration.nix" ||
-    fail "$host-declared-probe-missing"
+for host in hsb0 hsb1 csb1 hsb8; do
+  config="$repo_root/hosts/$host/configuration.nix"
+  block=$(probe_map <"$config")
+  [[ -n "$block" ]] || fail "$host-probe-map-missing"
+  probe_map_is_loopback "$block" || fail "$host-non-loopback-probe"
+  probe_count_is_verified "$host" "$block" || fail "${host}_probe_count"
+  probe_declarations_are_verified "$host" "$block" || fail "$host-declared-probe-missing"
+
+  # Must-fail controls use the same stripped map and oracles as real configs.
+  for expected in "${expected_probes[@]}"; do
+    [[ "${expected%%|*}" == "$host" ]] || continue
+    declaration=${expected#*|}
+    commented_block=$(probe_map <<<"${block/"$declaration"/# "$declaration"}")
+    if probe_count_is_verified "$host" "$commented_block"; then
+      fail "$host-commented-probe-count-accepted"
+    fi
+    if probe_declarations_are_verified "$host" "$commented_block"; then
+      fail "$host-commented-probe-declaration-accepted"
+    fi
+    lan_block=${block/127.0.0.1/192.168.1.2}
+    if probe_map_is_loopback "$lan_block"; then
+      fail "$host-lan-probe-accepted"
+    fi
+    break
+  done
 done
 
 # OPS-766: exact allowlist preserves existing units, requires every live-verified
@@ -169,7 +199,7 @@ hsb1_units=$(sed -n '/services.hostdash.status = {/,/^  };/p' "$repo_root/hosts/
   sed -n '/units = \[/,/^[[:space:]]*];/p')
 hsb1_units_are_verified() {
   local source=$1
-  [[ "$(sed -nE 's/^[[:space:]]*"([^"]+)".*/\1/p' <<<"$source" | LC_ALL=C sort)" == "$(printf '%s\n' "${expected_hsb1_units[@]}" | LC_ALL=C sort)" ]]
+  [[ "$(sed -e '/^[[:space:]]*#/d' -e 's/#.*//' <<<"$source" | grep -oE '"[^"]+"' | tr -d '"' | LC_ALL=C sort)" == "$(printf '%s\n' "${expected_hsb1_units[@]}" | LC_ALL=C sort)" ]]
 }
 hsb1_units_are_verified "$hsb1_units" || fail hsb1_units_not_verified
 
@@ -186,8 +216,13 @@ for unit in unknown.service zfs-scrub-media.timer zfs-scrub-tm.timer; do
   fi
 done
 
+# LOW-1: a second quoted unit on an existing line must not be hidden.
+if hsb1_units_are_verified "${hsb1_units/\"ir-bridge.service\"/\"ir-bridge.service\" \"unknown.service\"}"; then
+  fail hsb1_second_unit_on_line_accepted
+fi
+
 # PIXD-117: HostDash keeps the pixdcon HTTP key; v2 now serves on :8080.
-hsb1_probes=$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb1/configuration.nix")
+hsb1_probes=$(probe_map <"$repo_root/hosts/hsb1/configuration.nix")
 if grep -Eq '= "https?://127\.0\.0\.1:8082/' <<<"$hsb1_probes"; then
   fail retired_pixdcon_port
 fi

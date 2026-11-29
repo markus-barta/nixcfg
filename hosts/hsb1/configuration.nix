@@ -676,6 +676,7 @@ in
   services.hostdash.status = {
     enable = true;
     host = "hsb1";
+    # OPS-766 / HOSTD-91 — nightlight UI
     httpProbes = {
       scrypted = "https://127.0.0.1:10443/";
       homeassistant = "http://127.0.0.1:8123/";
@@ -687,7 +688,6 @@ in
       funkeykid = "http://127.0.0.1:8081/";
       apprise = "http://127.0.0.1:8001/";
       fritz-tripwire = "http://127.0.0.1:9000/";
-      # OPS-766 / HOSTD-91 — nightlight UI
       nachtlicht = "http://127.0.0.1:8765/";
     };
     units = [
