@@ -56,6 +56,16 @@ let
     text = builtins.readFile ./files/hostdash-http-probe.sh;
   };
 
+  httpRound = pkgs.writeShellApplication {
+    name = "hostdash-http-round";
+    runtimeInputs = with pkgs; [
+      coreutils
+      jq
+      httpProbe
+    ];
+    text = builtins.readFile ./files/hostdash-http-round.sh;
+  };
+
   generator = pkgs.writeShellApplication {
     name = "hostdash-status";
     runtimeInputs = with pkgs; [
@@ -65,7 +75,7 @@ let
       jq
       mosquitto
       gnugrep
-      httpProbe
+      httpRound
     ];
     text = ''
       OUT="${statusDir}/status.json"
@@ -139,15 +149,13 @@ let
       # loopback so this measures application health rather than the viewer's
       # network path; the helper is bounded and maps no response to code 0.
       http_json="{}"
-      ${lib.concatStringsSep "\n" (
-        lib.mapAttrsToList (key: url: ''
-          probe="$(hostdash-http-probe ${lib.escapeShellArg url})"
-          http_json="$(
-            jq -c --arg key ${lib.escapeShellArg key} --argjson probe "$probe" \
-              '. + {($key): $probe}' <<<"$http_json"
-          )"
-        '') cfg.httpProbes
-      )}
+      ${lib.optionalString (cfg.httpProbes != { }) ''
+        http_json="$(hostdash-http-round ${
+          lib.concatStringsSep " " (
+            lib.mapAttrsToList (key: url: "${lib.escapeShellArg key} ${lib.escapeShellArg url}") cfg.httpProbes
+          )
+        })"
+      ''}
 
       # --- assemble -----------------------------------------------------------
       jq -n \
