@@ -66,14 +66,14 @@
       url = "github:markus-barta/hostdash/92e672800aefb547b9e1891598df066d21760508";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 87: v261128145301.0.0 (sequence 157; hausnetz main 694421c0; annotated tag). Since 86: Devices hide
-    # columns behind a count at the head's right end, connect handle on hover (HNET-647); Settings steppers, sort
-    # arrows and type remove as SVG icons (HNET-646); QA scripts, smoke baselines, release data. Host-inert against
-    # 86: no Go, nix/, flake, dependency, capability-manifest or acceptance-checker change. Manual switch (OPS-767,
-    # release HNET-651; CD go-live later on 11-29). Rollback: previous generation (pin 86); a re-pin below 65 must
-    # drop homeAssistant.
+    # HNET pin 88: v261129174139.0.0 (sequence 159; hausnetz main 08e3cf4c; annotated tag). Since 87: Overview and
+    # device details say what made a device Slow, Activity groups flapping devices, 24-hour clock times (web/src);
+    # QA scripts, smoke baselines, a nightly workflow, release data. No Go, nix/, flake, dependency or
+    # capability-manifest change. NOT host-inert for the CD: scripts/qa-acceptance.mjs changed, so this is a manual
+    # switch without attended ack (OPS-785, release HNET-667). Rollback: previous generation (pin 87); a re-pin
+    # below 65 must drop homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=694421c035b9461fba848c89d40ff69bc8634731";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=08e3cf4c1d944c8369eb0e20f1f394b29b0e341e";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
