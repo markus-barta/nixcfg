@@ -137,6 +137,15 @@ def check(host: str) -> bool:
     notes: list[str] = []
 
     services = actual.get("services") or {}
+    if host == "hsb1":
+        if "pixdcon" in services:
+            failures.append("PIXD-117: retired pixdcon v1 service returned")
+        edge = services.get("pixdcon2-edge", {})
+        environment = edge.get("environment", [])
+        if isinstance(environment, list):
+            environment = dict(item.split("=", 1) for item in environment)
+        if str(environment.get("WEB_PORT")) != "8080":
+            failures.append("PIXD-117: pixdcon2-edge must own port 8080")
     host_net = [n for n, s in services.items() if (s or {}).get("network_mode") == "host"]
     other = [n for n, s in services.items() if (s or {}).get("network_mode") != "host"]
 

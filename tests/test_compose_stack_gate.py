@@ -57,7 +57,18 @@ class ComposeStackGateTest(unittest.TestCase):
             with self.subTest(name=name), patch.object(gate, "original_spec", return_value=expected), patch.object(
                 gate, "rendered_spec", return_value=spec
             ), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(gate.check("hsb1"), name == "valid")
+                self.assertEqual(gate.check("fixture"), name == "valid")
+
+    def test_hsb1_retirement_rejects_v1_and_wrong_v2_port(self):
+        for port, v1, valid in ((8080, False, True), (8082, False, False), (8080, True, False)):
+            services = {"pixdcon2-edge": {"environment": [f"WEB_PORT={port}"]}}
+            if v1:
+                services["pixdcon"] = {"image": "retired"}
+            spec = {"services": services}
+            with self.subTest(port=port, v1=v1), patch.object(
+                gate, "original_spec", return_value=spec
+            ), patch.object(gate, "rendered_spec", return_value=spec), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.check("hsb1"), valid)
 
 
 if __name__ == "__main__":
