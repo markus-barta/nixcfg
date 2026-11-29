@@ -230,14 +230,15 @@ ssh mba@hsb0.lan
 
 ## HostDash
 
-**URL**: http://hsb0/hostdash/ or http://hsb0.lan/hostdash/
-**Container**: `hsb0-home` | **Unit**: `hsb0-home-dashboard` | **Source**: `github.com/markus-barta/hostdash`
+**URL**: http://hsb0/ or http://hsb0.lan/ or http://192.168.1.99/
+**Container**: `hsb0-home` | **Unit**: `compose-hsb0.service` | **Source**: `github.com/markus-barta/hostdash`
 
 The dashboard is mounted from `/etc/hostdash/hsb0/share/hostdash-hsb0` and
-reconciled by NixOS. Restart it without touching the rest of the compose stack:
+reconciled by `compose-hsb0.service`. Nginx config changes trigger its
+`postRecreate = [ "hsb0-home" ]` hook during a switch. Check the reconcile unit:
 
 ```bash
-sudo systemctl restart hsb0-home-dashboard
+sudo systemctl status compose-hsb0.service
 ```
 
 ### CI access to Paimos inputs (OPS-480)
@@ -300,37 +301,182 @@ real locked inputs after authenticated prefetch, on each installed Nix pin.
 
 ### hausnetz (OPS-207)
 
-After HNET-237 activation, hausnetz is the front page at `http://hsb0.lan/`.
-The host-local `docker/front-page-nginx.conf` replaces the shared vhost only
-on this host. The existing container, host-gateway mapping and mounts remain.
-`/ops` and `/ops/...` GET/HEAD requests return 301 to `/` and `/...`, preserving
-the raw escaped path, query and browser fragment. Non-GET/HEAD requests are
-internally rewritten to the root API so a legacy POST retains its method and
-body; legacy imports reach the same exact `/api/import` location as new ones.
-Both root hausnetz and old-prefix entrypoints retain the IPv4 LAN-only
-`192.168.1.0/24` policy. Tailnet, IPv6 and same-host/bridge clients receive
-403 by design; redirects run after access checks. The app keeps its 13 MiB
-limit and `/api/import` keeps 257 MiB for the raw ZIP capped at 256 MiB.
-SSE buffering/cache stay disabled, the read timeout stays one hour, and nginx
-still emits no-store, noindex/nofollow and no-referrer.
+OPS-774 restores HostDash at `http://hsb0/`, `http://hsb0.lan/` and
+`http://192.168.1.99/`, using the standard `modules/files/hostdash-nginx.conf`.
+Unknown Host headers also reach that default server. hausnetz moves to its own
+origin, `http://hausnetz.lan/` (also `http://hausnetz/`), in the separate
+`docker/hsb0-home-hausnetz.conf` server mounted under nginx `conf.d/`.
+The hausnetz package, executor and native unit are unchanged.
 
-HostDash remains at `/hostdash/`, including its relative `config.js`, optional
-`manifest.json` and `status/status.json`. `/status/status.json`, `/config.js`
-and `/manifest.json` remain available for old consumers and already-open
-boards. `/inflight/` and `/videos/` keep their existing aliases and policies.
-Other hosts continue using the shared HostDash vhost at `/`.
+Browser-local hausnetz UI preferences (prefs, folded groups, layout, camera, map levels, plan layers and local log) are per site address and reset once on `http://hausnetz.lan/`; re-install any standalone hausnetz app from that address; server-side data is unaffected.
 
-OPS-413 activated the root route on 2026-10-21. Verify subsequent hausnetz
-releases at `/`; `/ops/` remains a legacy redirect and compatibility test.
-Keep the prior NixOS generation and pinned hausnetz revision as the rollback
-path: revert this routing commit through a review PR and rebuild using that
-pin, preserving `/var/lib/private/hausnetz`. A cached 301 still lands at `/`
-after rollback, so verify both entrypoints during rollback. Archive the live
-nginx config, previous NixOS generation and exact pin on the OPS ticket before
-activation. This draft does not update the hausnetz release pin or deploy.
+On the **hausnetz origin**, `/ops` and `/ops/...` GET/HEAD requests return 301
+to `/` and `/...`, preserving the raw escaped path, query and browser fragment.
+Other methods are internally rewritten to the root API so a legacy POST keeps
+its method/body; imports still reach the exact `/api/import` location.
+Root and old-prefix entrypoints retain the IPv4 LAN-only `192.168.1.0/24`
+policy. Tailnet, IPv6 and same-host/bridge clients receive 403 by design;
+redirects run after access checks. The app keeps its 13 MiB limit and
+`/api/import` keeps 257 MiB for the raw ZIP capped at 256 MiB. SSE buffering
+and cache stay disabled, the read timeout stays one hour, and nginx still
+emits no-store, noindex/nofollow and no-referrer.
 
-HostDash's hsb0 package override keeps the hausnetz card's URL and same-host
-path at `/`. Runtime status adds `hausnetz.service`, `ncps-warmer.timer`,
+The trusted TCP peer remains `hsb0-home` on `docker_default`
+(`172.18.0.0/16`, in `services.hausnetz.allowFrom`); both proxy locations still
+dial `host.docker.internal:8377`. In the pinned hausnetz source,
+`internal/server/audit.go` trusts the rightmost X-Forwarded-For hop only after
+`allowPeer` accepts the TCP peer. The new vhost stays in the same container
+and preserves `Host $host`, `X-Forwarded-For $proxy_add_x_forwarded_for` and
+`X-Forwarded-Proto $scheme`, with an empty `Connection` for HTTP/1.1 SSE.
+Neither old location set `X-Real-IP` or `Upgrade`; those remain absent.
+The peer allowlist controls TCP access independently of forwarded headers.
+
+On the **HostDash origin**, `/hausnetz` and `/hausnetz/` serve a static page
+whose CSP hash permits only its fragment-preserving
+`location.replace("http://hausnetz.lan/" + location.hash)` script. A visible
+plain link works without JavaScript. Old `http://hsb0/#/devices` bookmarks
+reach HostDash because fragments never reach nginx. Use
+`http://hausnetz.lan/#/devices`. Old `/ops` and `/ops/...` bookmarks on the
+default server redirect GET/HEAD to the fixed `http://hausnetz.lan/` host,
+preserving the remaining escaped path and query; other methods return 404.
+A HostDash root hint is optional follow-up
+for P-OPS. HostDash assets and
+`/status/status.json` now live at `/`, with `/inflight/`, `/videos/` and
+`/pharosfleet/` retaining their aliases and policies. `/hostdash/` is retired.
+The local HostDash package override sets the hausnetz card to
+`url: "http://hausnetz.lan/", sameHost: false, path: "/"`; P-OPS still owns
+the corresponding change in the upstream board source.
+
+**`/hausnetz/` is a human-only convenience and never an acceptance target.**
+Every acceptance invocation must use `http://hausnetz.lan/` directly. The
+Chromium checker uses the system resolver and rejects redirects by design
+(`known-bad-redirect`), including the JavaScript redirect page.
+
+#### OPS-774 attended switch and rollback
+
+MAC-LEAD switches separately after r87's manual acceptance, at a quiet moment.
+AdGuard's declarative `user_rules` rewrites `hausnetz.lan` and bare `hausnetz`
+to `192.168.1.99`. DHCP option 15 already supplies the `lan` search domain;
+the bare-name rule covers clients sending single-label DNS queries directly.
+hsb0's existing `networking.hosts."192.168.1.99"` list preserves `hsb0` and
+`hsb0.lan` and adds `hausnetz.lan` and `hausnetz`. Its system resolver can
+therefore find hausnetz while AdGuard is unavailable; the public `1.1.1.1`
+fallback cannot resolve `.lan`. The CI VM must independently resolve the name
+through LAN DNS; hsb0's hosts file does not propagate to it.
+**Activation restarts `adguardhome`, causing a brief DNS blip.** It also
+recreates `hsb0-home` to apply the bind-mounted nginx configs. It must not
+restart hausnetz or change its package. Record the current NixOS generation
+(the pre-OPS-774 rollback target),
+`readlink -f /run/current-system`, and hausnetz `MainPID`, `InvocationID` and
+`sudo readlink -f /proc/$(systemctl show hausnetz --property=MainPID --value)/exe`
+on the OPS ticket before switching. Inspect the candidate dry-activation:
+if hausnetz would restart or unrelated changes appear, stop the switch.
+
+On hsb0, capture the no-restart baseline **before** switching and retain it
+with the OPS ticket's previous-generation record:
+
+```bash
+# Record the current generation number (marked current) and system store path.
+sudo nix-env -p /nix/var/nix/profiles/system --list-generations
+readlink -f /run/current-system
+systemctl is-active hausnetz.service
+systemctl show hausnetz.service --property=MainPID --property=InvocationID > /tmp/ops774-hausnetz.before
+sudo readlink -f "/proc/$(systemctl show hausnetz.service --property=MainPID --value)/exe" >> /tmp/ops774-hausnetz.before
+```
+
+MAC-LEAD runs this verification block immediately after the hsb0 switch.
+Run each section in its labelled context; resolver checks must all report
+`192.168.1.99`. App root HEAD requests must return 200 without a Location
+header; do not follow redirects. These readbacks do not replace acceptance.
+
+```bash
+# From an IPv4 LAN Mac: authoritative DNS and the Mac system resolver.
+dig @192.168.1.99 hausnetz.lan A +short
+dig @192.168.1.99 hausnetz A +short
+dig @192.168.1.99 +search +domain=lan hausnetz A +short
+dscacheutil -q host -a name hausnetz
+curl -sI http://hausnetz.lan/
+curl -sI http://hausnetz/
+# From the Mac: Chromium's CI VM must resolve the direct acceptance hostname.
+COLIMA_HOME=$HOME/.config/colima colima --profile ci ssh -- getent hosts hausnetz.lan
+
+# On hsb0: /etc/hosts provides resolution independently of AdGuard.
+getent hosts hausnetz.lan
+systemctl is-active adguardhome.service hausnetz.service
+systemctl status compose-hsb0.service --no-pager
+sudo docker exec hsb0-home nginx -t
+systemctl show hausnetz.service --property=MainPID --property=InvocationID > /tmp/ops774-hausnetz.after
+sudo readlink -f "/proc/$(systemctl show hausnetz.service --property=MainPID --value)/exe" >> /tmp/ops774-hausnetz.after
+diff -u /tmp/ops774-hausnetz.before /tmp/ops774-hausnetz.after
+# Require no diff: native hausnetz PID, invocation and executable unchanged.
+# hausnetz has no app container; hsb0-home (nginx) is intentionally recreated.
+
+# From the IPv4 LAN Mac: HostDash and human-only redirect convenience.
+curl -sI http://192.168.1.99/
+curl -sI http://hsb0/hausnetz/
+# The latter serves the HTML redirect page (200), never an acceptance target.
+for host in hsb0 hsb0.lan 192.168.1.99 unknown.invalid; do
+  curl --noproxy '*' -fsS -H "Host: $host" http://192.168.1.99/
+done
+# Each response must be HostDash, including the unknown Host.
+curl --noproxy '*' -fsS http://hausnetz.lan/
+curl --noproxy '*' -fsS http://hausnetz.lan/api/meta
+for path in /hausnetz /hausnetz/; do
+  curl --noproxy '*' -fsS -H 'Host: hsb0' "http://192.168.1.99$path"
+done
+# Both return the HTML redirect page, its hash-authorized script and plain link.
+# Human-only legacy compatibility probe; not a checker invocation.
+curl --noproxy '*' --path-as-is -sS -D - -o /dev/null \
+  'http://hausnetz.lan/ops/api/meta?check=a%2Fb&check=two'
+# Expected here only: 301, Location: /api/meta?check=a%2Fb&check=two
+curl --noproxy '*' --path-as-is -sS -D - -o /dev/null -H 'Host: hsb0' \
+  'http://192.168.1.99/ops/api/meta?check=a%2Fb&check=two'
+# Default site: 301, Location: http://hausnetz.lan/api/meta?check=a%2Fb&check=two
+curl --noproxy '*' -sI -H 'Host: hsb0' http://192.168.1.99/ops
+# HEAD: 301, Location: http://hausnetz.lan/
+curl --noproxy '*' -sS -D - -o /dev/null -X POST -H 'Host: hsb0' http://192.168.1.99/ops/
+# POST on the default site: 404, no Location header.
+for path in /config.js /status/status.json /inflight/ /videos/ /pharosfleet/; do
+  curl --noproxy '*' -fsS -H 'Host: hsb0' "http://192.168.1.99$path"
+done
+# In a LAN browser, open http://hausnetz.lan/ and perform an audited action.
+# In Activity, "client" must show that Mac's real LAN IP, not nginx's bridge IP.
+# Record the observed LAN/client addresses on OPS-774; mismatch blocks sign-off.
+```
+
+Compare hausnetz's PID, invocation ID and executable to the pre-switch record;
+all must be unchanged. Check `adguardhome` and `compose-hsb0` are healthy and
+`docker exec hsb0-home nginx -t` succeeds. From a LAN browser, verify
+the human-only `/hausnetz/#/devices` convenience reaches
+`http://hausnetz.lan/#/devices`. Run acceptance at `http://hausnetz.lan/`
+directly, never via the convenience page.
+The separate OPS-752 / #1359 acceptance adapter URL change belongs on that
+branch; do not enable it against the old URL for this switch.
+
+Rollback on hsb0 must hold the deploy lock. Use
+`sudo flock -w 900 /run/hsb0-deploy.lock nixos-rebuild switch --rollback`
+**only while the current generation is still OPS-774's** and its immediately
+previous generation is the recorded pre-OPS-774 generation. Otherwise use the
+**recorded pre-OPS-774 generation number**, replacing `RECORDED_GENERATION`
+below; set the system profile and activate it under the same lock so the
+rollback also survives a reboot:
+
+```bash
+sudo flock -w 900 /run/hsb0-deploy.lock sh -eu -c '
+  nix-env -p /nix/var/nix/profiles/system --switch-generation "$1"
+  /nix/var/nix/profiles/system/bin/switch-to-configuration switch
+' sh RECORDED_GENERATION
+```
+
+Retain that generation and `/var/lib/private/hausnetz`.
+It restores the old nginx mounts, HostDash override and DNS rules; expect
+another short AdGuard DNS blip. Verify the old hausnetz root at `http://hsb0.lan/`,
+HostDash at `/hostdash/`, `dig` for existing LAN names and the unchanged hausnetz
+PID/invocation/executable. No hausnetz release rollback or state restore is
+needed. Revert the routing change through the normal review path before any
+later forward switch. Preparing this branch does not switch or deploy it.
+
+Runtime status adds `hausnetz.service`, `ncps-warmer.timer`,
 `ib-gateway-session.timer`, `uptime-kuma.service`, `compose-hsb0-update.timer`
 and `lg-devmode-renew.timer` to `services.hostdash.status.units`. Uptime Kuma
 is a native NixOS service here, not a compose container. These are lifecycle
@@ -340,8 +486,8 @@ generator already enumerates. Its HTTP check probes `http://127.0.0.1:80/infligh
 under `http.hsb0-home`, measuring the page separately from nginx's container state.
 No MQTT extra is needed.
 
-After switching, GET `/config.js` (also `/hostdash/config.js`): hausnetz must
-declare `url: "http://hsb0.lan/"` and `path: "/"`, and In flight must declare
+After switching, GET HostDash `/config.js`: hausnetz must declare
+`url: "http://hausnetz.lan/", sameHost: false, path: "/"`, and In flight must declare
 `container: "hsb0-home"`. After the next status tick (normally within 70 seconds),
 GET `/status/status.json`: check the six `units` entries above, the existing
 `containers.hsb0-home` entry and `http.hsb0-home` with the page's actual HTTP code.
@@ -369,8 +515,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `bcdee32176f77f69c13e65e39c14c6efbdbbfd7d`
-(`v261128105422.0.0`, HNET pin 86, release sequence 156; OPS-765).
+The private flake input is pinned to `694421c035b9461fba848c89d40ff69bc8634731`
+(`v261128145301.0.0`, HNET pin 87, release sequence 157; OPS-767).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
@@ -452,7 +598,9 @@ and fixture. Keep `smarthomeFile` and `hausnetz-smarthome`; pin 59 supports them
 Repeat the same root-build-before-switch sequence. Retain `/var/lib/private/hausnetz` and
 download a state backup from `GET /api/export` (legacy `GET /ops/api/export` redirects) on the LAN before activation;
 reverting a source pin does not undo imported data. The nginx snippets
-(`hsb0-home-hausnetz.conf`, `hsb0-home-inflight.conf`, `hsb0-home-videos.conf` and `hsb0-home-pharosfleet.conf`) are compose restart
+(`hsb0-home-hausnetz.conf`, `hsb0-home-hausnetz-redirect.conf`,
+`hsb0-home-inflight.conf`, `hsb0-home-videos.conf`, `hsb0-home-pharosfleet.conf`
+and the shared `modules/files/hostdash-nginx.conf`) are compose restart
 triggers, so a normal switch recreates `hsb0-home` when any of them changes.
 
 For OPS's first attended switch, start from the reviewed, merged clean `main`
@@ -996,8 +1144,10 @@ aborts rehearsal and latches after a switch under the readback safety rules.
 
 The checker belongs to hausnetz (HNET-611); nixcfg supplies only the call and
 rollback contract. Configure `acceptanceCommand` as an argv array for the Mac's
-CI-VM adapter, and `acceptanceUrl` as the service URL. Defaults are `[]` and an
-empty URL: live mode refuses before starting an executor. A missing acceptance
+CI-VM adapter, and `acceptanceUrl` as `http://hausnetz.lan/` directly.
+`/hausnetz/` is human-only; redirects fail the checker (`known-bad-redirect`).
+Defaults are `[]` and an empty URL: live mode refuses before starting an
+executor. A missing acceptance
 entry point in the trusted revision uses the same 30-minute evaluation shortcut
 as other refusals; a changed main revision triggers fresh checks. The array must
 include `{trusted_rev}`, `{url}`, `{version}` and `{caps_sha256}` placeholders.
@@ -1006,7 +1156,7 @@ and G2, persisted in the pending run, never the candidate revision. The VM
 adapter must materialize that exact trusted revision in the Mac CI VM and run:
 
 ```text
-just acceptance <url> <version> <caps_sha256>
+just acceptance http://hausnetz.lan/ <version> <caps_sha256>
 ```
 
 Before a live switch, the controller checks the running trusted revision's
@@ -1091,8 +1241,15 @@ TODO (outside v1): rehearse restoring an export in a throwaway hausnetz **only
 in the workstation Colima VM**, after HNET supplies its import contract.
 Never run the restore drill on a fleet host.
 
-Local contracts: `bash tests/T125-hausnetz-cd.sh`, `bash tests/T99-hausnetz-hsb0.sh` and, under Bash 5,
-`bash tests/T14-pharos-system-update.sh`. OPS runs this exact CI command from
+Local contracts: `bash tests/T125-hausnetz-cd.sh`,
+`nix-shell -p python3 nginx nodejs --run "bash tests/T99-hausnetz-hsb0.sh"`
+(the offline T99 harness needs nginx and Node on PATH) and, under Bash 5,
+`bash tests/T14-pharos-system-update.sh`. If the Codex macOS sandbox denies
+nginx startup (`sysctlbyname` EPERM), record the full run as blocked and use
+`bash tests/T99-hausnetz-hsb0.sh --static-only` for offline declarations,
+rendered-file assertions and the Node fragment/CSP check. That mode explicitly
+skips native nginx validation; CI and switch-day `nginx -t` remain required.
+OPS runs this exact CI command from
 the clean committed checkout, with network/private-input access (root on hsb0
 after activation, or the CI-specific key and pinned known_hosts above):
 
@@ -1104,11 +1261,15 @@ nix eval --impure --no-update-lock-file --json .#nixosConfigurations.hsb0 \
 
 The source-path contract uses `lib.hasSuffix` so checkout/store roots may
 differ. Before accepting a deployment,
-verify `/`, its assets, API reads/writes and `/api/events` from the LAN.
+verify `http://hausnetz.lan/`, its assets, API reads/writes and `/api/events`
+from the LAN; all app checks below use that origin.
+The legacy redirect probes below are manual compatibility checks, outside
+the Chromium acceptance invocation.
 Check `GET /ops/api/meta?check=a%2Fb&check=two` returns a 301 Location of
 `/api/meta?check=a%2Fb&check=two`, and `/ops/?check=1#/devices` reaches
-`/?check=1#/devices`. Verify `/hostdash/`, `/hostdash/config.js`,
-`/hostdash/status/status.json`, `/status/status.json`, `/inflight/` and `/videos/`.
+`/?check=1#/devices` on hausnetz. On `http://hsb0/`, verify `/`, `/config.js`,
+`/status/status.json`, `/inflight/`, `/videos/` and `/pharosfleet/`, plus both
+`/hausnetz` redirect entrypoints.
 Confirm both root and old-prefix app requests are refused off-LAN and direct
 LAN connections to port 8377 still fail. POST an invalid `application/zip`
 body larger than 13 MiB to both `/api/import?dry_run=1` and

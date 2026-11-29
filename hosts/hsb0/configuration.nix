@@ -15,14 +15,14 @@ let
   joeHouseholdV2StageEnabled = true;
   # JOED-102: stager-only receipt-scan checkpoint; must match compose-spec.nix and the contract tests.
   joeStageCheckpointDir = "/var/lib/joe-household-v2-stage-checkpoint";
-  # HNET-236/237: keep the pinned board aligned with this host's routes and status.
+  # OPS-774 / HNET-236: keep the pinned board aligned with this host's routes and status.
   hostdashHsb0 =
     inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.hsb0.overrideAttrs
       (old: {
         postInstall = (old.postInstall or "") + ''
           substituteInPlace "$out/share/hostdash-hsb0/config.js" \
             --replace-fail 'url: "http://hsb0.lan/ops/", sameHost: true, path: "/ops/"' \
-                           'url: "http://hsb0.lan/", sameHost: true, path: "/"' \
+                           'url: "http://hausnetz.lan/", sameHost: false, path: "/"' \
             --replace-fail 'name: "In flight", purpose:' \
                            'name: "In flight", container: "hsb0-home", purpose:'
         '';
@@ -97,6 +97,9 @@ let
   dnsRewrites = [
     "||csb0^$dnsrewrite=NOERROR;CNAME;cs0.barta.cm"
     "||csb1^$dnsrewrite=NOERROR;CNAME;cs1.barta.cm"
+    "||hausnetz.lan^$dnsrewrite=NOERROR;A;192.168.1.99"
+    # DHCP option 15 supplies lan, but direct single-label DNS queries need a rule too.
+    "||hausnetz^$dnsrewrite=NOERROR;A;192.168.1.99"
   ];
 in
 assert joeSet.pusher != null && joeSet.executor != null;
@@ -341,7 +344,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
       hostdashHsb0
       joeBoardPusherSource
       # Bind-mounted nginx configuration needs container recreation after a switch.
-      ./docker/front-page-nginx.conf
+      ../../modules/files/hostdash-nginx.conf
+      ./docker/hsb0-home-hausnetz-redirect.conf
       ./docker/hsb0-home-hausnetz.conf
       ./docker/hsb0-home-inflight.conf
       ./docker/hsb0-home-videos.conf
@@ -1089,6 +1093,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
       "192.168.1.99" = [
         "hsb0"
         "hsb0.lan"
+        # OPS-774: system-resolver acceptance must survive an AdGuard restart.
+        "hausnetz.lan"
+        "hausnetz"
       ];
       # Home automation server + MQTT broker - runs Node-RED, Home Assistant, cameras, notifications + MQTT for IoT devices
       "192.168.1.101" = [
@@ -1474,8 +1481,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
   environment.etc."hsb0-home-videos.conf".source = ./docker/hsb0-home-videos.conf;
   # OPS-508: /pharosfleet/ location (Pharos fleet overview), same pattern as /videos/.
   environment.etc."hsb0-home-pharosfleet.conf".source = ./docker/hsb0-home-pharosfleet.conf;
-  # HNET-237: only this host moves the front page; other HostDash boards keep /.
-  environment.etc."hostdash-nginx.conf".source = lib.mkForce ./docker/front-page-nginx.conf;
+  # OPS-774: use the shared HostDash default server; hausnetz has its own conf.d vhost.
+  environment.etc."hsb0-home-hausnetz-redirect.conf".source =
+    ./docker/hsb0-home-hausnetz-redirect.conf;
   environment.etc."hsb0-home-hausnetz.conf".source = ./docker/hsb0-home-hausnetz.conf;
 
   # ============================================================================
