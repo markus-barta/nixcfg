@@ -1,6 +1,8 @@
 """Offline transactions and guard-removal mutants for OPS-705."""
 
+import ast
 import copy
+import datetime
 from contextlib import redirect_stdout, redirect_stderr
 import io
 import fcntl
@@ -46,6 +48,36 @@ from orchestrate import REMOTE, ledger, save_state, tick, validate_result
 from execute import execute as execute_transaction, health
 sys.path.insert(0, str(REPO / "tests/fixtures"))
 import hausnetz_cd_http
+
+
+def g1_refusal_reasons():
+    """Collect literal Manual/require reasons through G1's local call graph.
+
+    Include shared revision, ancestry/command, input-mask and JSON failures,
+    rather than freezing only today's G1_* strings into the retry tests.
+    """
+    tree = ast.parse((SOURCE / "common.py").read_text())
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    pending, seen, reasons = ["gate_g1"], set(), set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for node in ast.walk(functions[name]):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            if node.func.id in functions:
+                pending.append(node.func.id)
+            index = {"require": 1, "Manual": 0}.get(node.func.id)
+            if index is not None and len(node.args) > index:
+                reason = node.args[index]
+                if isinstance(reason, ast.Constant) and isinstance(reason.value, str):
+                    reasons.add(reason.value)
+    # The controller's G1 phase adds a lock agreement check and maps non-Manual
+    # input exceptions, outside common.gate_g1's call graph.
+    reasons.update({"expected_revision_disagrees_with_lock", "input_error"})
+    return sorted(reasons)
 
 
 class Fixture:
@@ -359,8 +391,8 @@ class TestCD(unittest.TestCase):
         self.assertEqual(state_path(state / "results" / ("f" * 32 + ".json")),
                          state / "results" / ("f" * 32 + ".json"))
 
-    def manual(self):
-        self.f.tick()
+    def manual(self, mode=None):
+        self.f.tick(mode)
         self.assertEqual(self.f.terminal()["status"], "manual")
         self.assertFalse(self.f.events("switch"))
 
@@ -481,22 +513,461 @@ class TestCD(unittest.TestCase):
         # Point the synthetic origin's main at this new history.
         self.f.git(self.f.repo, "update-ref", "refs/heads/main", "HEAD")
         self.f.new = self.f.git(self.f.repo, "rev-parse", "HEAD")
-        self.manual()
+        self.manual("live")
         self.assertFalse(self.f.events("start"))
 
     def test_g1_extra_file(self):
         self.f.advance("extra.nix", "{}\n")
-        self.manual()
+        self.manual("live")
+
+    def g1_behind(self, *, pin_extra=False, merge=True, routine=False):
+        self.f.git(self.f.repo, "switch", "--quiet", "-c", "catchup", self.f.old)
+        self.f.write(self.f.repo / "unrelated.nix", "{}\n")
+        caught_up = self.f.commit(self.f.repo)
+        if routine:
+            for path in ("flake.nix", "hosts/hsb0/docs/RUNBOOK.md"):
+                self.f.write(self.f.repo / path, (self.f.repo / path).read_text() + "# routine operator note\n")
+            caught_up = self.f.commit(self.f.repo)
+        self.f.git(self.f.repo, "switch", "--quiet", "-c", "release-pin")
+        self.f.pin(self.f.new_hnet, 2)
+        if routine:
+            for path in ("flake.nix", "hosts/hsb0/docs/RUNBOOK.md"):
+                self.f.write(self.f.repo / path, (self.f.repo / path).read_text() + "# routine operator note\n")
+        if pin_extra:
+            self.f.write(self.f.repo / "pin-extra.nix", "{}\n")
+        self.f.new = self.f.commit(self.f.repo)
+        if merge:
+            self.f.git(self.f.repo, "switch", "--quiet", "catchup")
+            self.f.git(self.f.repo, "merge", "--no-ff", "release-pin", "-m", "fixture pin merge")
+            self.f.new = self.f.git(self.f.repo, "rev-parse", "HEAD")
+        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+        return caught_up
+
+    def g1_refusal_tick(self, reason, mode="live"):
+        self.f.orchestrator["mode"] = mode
+        if mode == "live" and not Path(self.f.orchestrator["state_file"]).exists():
+            self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
+        self.f.save()
+        refusal = ({"return_value": (self.f.old_hnet, "0" * 40)}
+                   if reason == "expected_revision_disagrees_with_lock" else
+                   {"side_effect": ValueError("fixture input failure") if reason == "input_error" else Manual(reason)})
+        with mock.patch.dict(os.environ, self.f.env), \
+                mock.patch("orchestrate.gate_g1", **refusal) as gate:
+            tick(self.f.orchestrator)
+        return gate
+
+    def expire_g1_cache(self):
+        state = self.f.state()
+        state["evaluated"]["at"] -= 1801
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+
+    def set_running_nixcfg(self, rev):
+        self.f.write(self.f.root / "evidence.json", json.dumps({
+            "schema": "inspr.pharos.nix-deployment-evidence.v1", "source_revision": rev}))
+
+    def assert_g1_retryable(self, reason):
+        result = self.f.terminal()
+        self.assertEqual((result["status"], result["reason"]), ("manual", reason))
+        self.assertTrue(result.get("g1_retryable"))
+        self.assertFalse(self.f.state()["attempted"])
+        self.assertFalse(self.f.state()["failed"])
+        for kind in ("attempted", "failed"):
+            self.assertFalse(list(ledger(self.f.orchestrator, kind, "unused").parent.glob("*.json")))
+        self.assertFalse(self.f.events("start"))
+
+    def assert_g1_notifications(self, reason, count, running=None):
+        message = ("hausnetz-cd paused: G1 " + reason + ", running " + (running or self.f.old)[:9]
+                   + ", main " + self.f.new[:9] + ", expected pin " + self.f.new_hnet[:9]
+                   + "; operator: RUNBOOK §catch-up")
+        for route in ("alarm", "secondary-telegram", "ticket"):
+            events = self.f.events(route)
+            self.assertEqual(len(events), count, route)
+            self.assertEqual(events[-1]["text"], message, route)
+        self.assertEqual(len(self.f.events("mailbox")), 2 * count)
+        self.assertEqual(len(self.f.state()["g1_paused_alarmed"]), count)
+        self.assertNotIn("catchup_target", self.f.terminal())
+        self.assertNotIn("release_commit", self.f.terminal())
+
+    def test_g1_refusals_retryable_table(self):
+        # Exercise the real tick/finish/report/queued-alarm path for EVERY
+        # source-derived reason. The only substitution is G1's refusal itself.
+        for count, reason in enumerate(g1_refusal_reasons(), 1):
+            with self.subTest(reason=reason):
+                if count > 1:
+                    self.expire_g1_cache()
+                self.g1_refusal_tick(reason).assert_called_once()
+                self.assert_g1_retryable(reason)
+                self.assert_g1_notifications(reason, count)
+                generation_reads = len([e for e in self.f.events("ssh") if e["action"] == "generation"])
+                for _ in range(3):
+                    self.g1_refusal_tick(reason).assert_not_called()
+                # Restart in a new process: unchanged pairs stay quiet before G1.
+                self.f.tick()
+                self.assert_g1_notifications(reason, count)
+                self.assertEqual(len([e for e in self.f.events("ssh") if e["action"] == "generation"]),
+                                 generation_reads)
+                # Re-evaluation after cache expiry must still deduplicate.
+                self.expire_g1_cache()
+                self.g1_refusal_tick(reason).assert_called_once()
+                self.assert_g1_retryable(reason)
+                self.assert_g1_notifications(reason, count)
+
+    def test_g1_alarm_key_parts_table(self):
+        start = time.time()
+        reason, running = "G1_extra_change", self.f.old
+        since = datetime.datetime.fromtimestamp(start, datetime.timezone.utc).isoformat(timespec="seconds")
+        # Counts include first alarms and reminders. Each row reloads state;
+        # a separate controller process restarts immediately after every row.
+        rows = (
+            ("first", 0, 1), ("same", 1, 1), ("main", 2, 1),
+            ("early", 86399, 1), ("reminder", 86400, 2),
+            ("same reminder", 86401, 2), ("reason", 86402, 3),
+            ("pin", 86403, 4), ("running", 86404, 5),
+        )
+        for action, seconds, count in rows:
+            with self.subTest(action=action):
+                if action == "main":
+                    # A merge adds one first-parent commit, even though its PR
+                    # branch has two commits. Count only main's first parents.
+                    self.f.git(self.f.repo, "switch", "--quiet", "-c", "reminder-pr")
+                    for number in range(2):
+                        self.f.git(self.f.repo, "commit", "--quiet", "--allow-empty", "-m", str(number))
+                    self.f.git(self.f.repo, "switch", "--quiet", "main")
+                    self.f.git(self.f.repo, "merge", "--no-ff", "reminder-pr", "-m", "main merge")
+                    self.f.new = self.f.git(self.f.repo, "rev-parse", "HEAD")
+                elif action == "reason":
+                    reason = "G1_flake_scope"
+                    self.expire_g1_cache()
+                elif action == "pin":
+                    self.f.new_hnet = "e" * 40
+                    self.f.pin(self.f.new_hnet, 3)
+                    self.f.new = self.f.commit(self.f.repo)
+                elif action == "running":
+                    running = self.f.git(self.f.repo, "commit-tree", self.f.old + "^{tree}",
+                                         "-p", self.f.old, "-m", "new running")
+                    self.set_running_nixcfg(running)
+                with mock.patch("orchestrate.time.time", return_value=start + seconds):
+                    self.g1_refusal_tick(reason)
+                for route in ("alarm", "secondary-telegram", "ticket"):
+                    self.assertEqual(len(self.f.events(route)), count, route)
+                if action in {"reminder", "same reminder"}:
+                    message = ("hausnetz-cd still paused since " + since + ": G1 " + reason
+                               + ", main moved 1 commits since; running " + running[:9]
+                               + ", expected pin " + self.f.new_hnet[:9] + "; operator: RUNBOOK §catch-up")
+                    for route in ("alarm", "secondary-telegram", "ticket"):
+                        self.assertEqual(self.f.events(route)[-1]["text"], message)
+                elif action in {"first", "reason", "pin", "running"}:
+                    message = ("hausnetz-cd paused: G1 " + reason + ", running " + running[:9]
+                               + ", main " + self.f.new[:9] + ", expected pin " + self.f.new_hnet[:9]
+                               + "; operator: RUNBOOK §catch-up")
+                    self.assertEqual(self.f.events("alarm")[-1]["text"], message)
+                self.f.tick()
+                self.assertEqual(len(self.f.events("alarm")), count)
+                self.assertEqual(len(self.f.events("ticket")), count)
+        self.assertEqual(len(self.f.state()["g1_paused_alarmed"]), 4)
+
+    def test_g1_reminders_repeat_only_after_24h_table(self):
+        start = time.time()
+        for seconds, count in ((0, 1), (86400, 2), (86401, 2), (172799, 2),
+                               (172800, 3), (259199, 3), (259200, 4)):
+            with self.subTest(seconds=seconds), mock.patch("orchestrate.time.time", return_value=start + seconds):
+                self.g1_refusal_tick("G1_extra_change")
+                self.assertEqual(len(self.f.events("alarm")), count)
+                self.assertEqual(len(self.f.events("ticket")), count)
+                if count > 1:
+                    self.assertIn("main moved 0 commits since", self.f.events("alarm")[-1]["text"])
+
+    def test_g1_dry_run_refusal_output_only_table(self):
+        start = time.time()
+        for trial in (False, True):
+            for seconds in (0, 86400, 172800):
+                with self.subTest(trial=trial, seconds=seconds), \
+                        mock.patch("orchestrate.time.time", return_value=start + seconds):
+                    self.f.orchestrator["manual_dry_run"] = trial
+                    self.g1_refusal_tick("G1_extra_change", mode="dry-run")
+                    for route in ("alarm", "secondary-telegram", "ticket", "mailbox"):
+                        self.assertFalse(self.f.events(route))
+                    state_path = Path(self.f.orchestrator["state_file"])
+                    state = self.f.state() if state_path.exists() else {}
+                    for name in ("g1_paused_alarmed", "pending_alarms", "reports", "attempted", "failed"):
+                        self.assertFalse(state.get(name), name)
+                    for kind in ("alarms", "outbox", "attempted", "failed"):
+                        self.assertFalse(list(ledger(self.f.orchestrator, kind, "unused").parent.glob("*.json")))
+        self.f.orchestrator.pop("manual_dry_run", None)
+        self.g1_refusal_tick("G1_extra_change")
+        self.assert_g1_notifications("G1_extra_change", 1)
+
+    def test_g1_dry_run_refusal_saves_recovery_and_cache(self):
+        start = time.time()
+        state = copy.deepcopy(self.f.live_state)
+        state["pre_pair_failure"] = {"since": start - 6 * 3600, "alarmed": False}
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        with mock.patch("orchestrate.time.time", return_value=start):
+            self.g1_refusal_tick("G1_extra_change", mode="dry-run").assert_called_once()
+            self.assertNotIn("pre_pair_failure", self.f.state())
+            self.assertEqual(self.f.state()["evaluated"]["main"], self.f.new)
+            self.assertEqual(self.f.state()["evaluated"]["running"], self.f.old)
+            for _ in range(3):
+                self.g1_refusal_tick("G1_extra_change", mode="dry-run").assert_not_called()
+        self.assertEqual(len([e for e in self.f.events("ssh") if e["action"] == "generation"]), 1)
+        # A later source outage starts a fresh six-hour window.
+        with mock.patch.dict(os.environ, self.f.env), \
+                mock.patch("orchestrate.time.time", return_value=start + 1), \
+                mock.patch("orchestrate.cache_repo", side_effect=Manual("command_failed")):
+            tick(self.f.orchestrator)
+        self.assertEqual(self.f.state()["pre_pair_failure"]["since"], start + 1)
+        self.assertFalse(self.f.state()["pre_pair_failure"]["alarmed"])
+        for route in ("alarm", "secondary-telegram", "ticket", "mailbox"):
+            self.assertFalse(self.f.events(route), route)
+        for name in ("g1_paused_alarmed", "pending_alarms", "reports", "attempted", "failed"):
+            self.assertFalse(self.f.state().get(name), name)
+
+    def test_g1_reminder_count_bounded_and_failure_table(self):
+        import orchestrate
+        for output, failure, expected in (("a\n" * 1000, None, "1000"),
+                                          ("a\n" * 1001, None, "1000+"),
+                                          ("", Manual("command_failed"), "?"),
+                                          ("", Manual("command_unavailable_or_timeout"), "?"),
+                                          ("", OSError("fixture git unavailable"), "?")):
+            with self.subTest(expected=expected), mock.patch("orchestrate.run", return_value=output,
+                                                            side_effect=failure) as command:
+                self.assertEqual(orchestrate.g1_main_moved(self.f.orchestrator, self.f.old, self.f.new), expected)
+                args = command.call_args.args[1]
+                self.assertIn("--first-parent", args)
+                self.assertIn("--max-count=1001", args)
+                self.assertEqual(command.call_args.kwargs["timeout"], 2)
+        start = time.time()
+        with mock.patch("orchestrate.time.time", return_value=start):
+            self.g1_refusal_tick("G1_extra_change")
+        with mock.patch("orchestrate.time.time", return_value=start + 86400), \
+                mock.patch("orchestrate.g1_main_moved", return_value="?"):
+            self.g1_refusal_tick("G1_extra_change")
+        self.assertIn("main moved ? commits since", self.f.events("alarm")[-1]["text"])
+        self.assertEqual(len(self.f.events("ticket")), 2)
+
+    def test_g1_queued_notifications_suppressed_table(self):
+        import orchestrate
+        start = time.time()
+        with mock.patch("orchestrate.time.time", return_value=start):
+            self.g1_refusal_tick("G1_extra_change")
+        # Reserve a reminder and its ticket line, then crash before either send.
+        real_report = orchestrate.report
+        def crash_on_reminder(config, state, key):
+            if state["reports"][key]["result"].get("g1_reminder"):
+                raise RuntimeError("fixture restart")
+            return real_report(config, state, key)
+        with mock.patch("orchestrate.time.time", return_value=start + 86400), \
+                mock.patch("orchestrate.report", side_effect=crash_on_reminder):
+            with self.assertRaisesRegex(RuntimeError, "fixture restart"):
+                self.g1_refusal_tick("G1_extra_change")
+        saved = self.f.state()
+        self.assertEqual(len(saved["pending_alarms"]), 1)
+        for path in ("operator_stop", "unknown", "off", "dry-run", "trial"):
+            with self.subTest(path=path):
+                state, config = copy.deepcopy(saved), dict(self.f.orchestrator)
+                if path == "operator_stop":
+                    state["operator_stop"] = {"operator": True}
+                elif path == "unknown":
+                    state["disabled"] = {"reason": "remote_result_unknown"}
+                elif path == "dry-run":
+                    config["mode"] = "dry-run"
+                elif path == "trial":
+                    config["manual_dry_run"] = True
+                marker = {"operator": True} if path == "off" else None
+                with mock.patch("orchestrate.read_disable", return_value=marker), \
+                        mock.patch("orchestrate.alarm") as alarm, mock.patch("orchestrate.comment") as comment:
+                    orchestrate.deliver_alarms(config, state)
+                    for key in state["reports"]:
+                        orchestrate.report(config, state, key)
+                    alarm.assert_not_called()
+                    comment.assert_not_called()
+                    self.assertEqual(state["pending_alarms"], saved["pending_alarms"])
+        # Reload the reserved state in a separate process. The reminder keeps
+        # its first timestamp and stable ID; only one ticket and alarm go out.
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(saved))
+        self.f.tick()
+        self.f.tick()
+        for route in ("alarm", "secondary-telegram", "ticket"):
+            self.assertEqual(len(self.f.events(route)), 2, route)
+        reminder = next(e for e in self.f.state()["reports"].values() if e["result"].get("g1_reminder"))
+        result = reminder["result"]
+        self.assertEqual(result["g1_episode"]["first_main"], self.f.new)
+        self.assertEqual(result["g1_episode"]["last_reminder_at"], start + 86400)
+        receipt = ledger(self.f.orchestrator, "alarms", result["g1_alarm_key"])
+        self.assertEqual(json.loads(receipt.read_text())["g1_episode"], result["g1_episode"])
+        alarm_result = json.loads(Path(self.f.orchestrator["alarm_file"]).read_text())["result"]
+        reminder_id = alarm_result["alarm_id"]
+        self.assertTrue(reminder_id.startswith(result["g1_alarm_key"] + "-reminder-"))
+        receipt_data = json.loads(ledger(self.f.orchestrator, "alarms", reminder_id).read_text())
+        self.assertEqual(receipt_data["alarm_id"], reminder_id)
+
+    def test_g1_reminder_receipt_survives_marker_pruning(self):
+        start = time.time()
+        for seconds in (0, 86400):
+            with mock.patch("orchestrate.time.time", return_value=start + seconds):
+                self.g1_refusal_tick("G1_extra_change")
+        state = self.f.state()
+        # A pruned marker must recover both the first timestamp/main and the
+        # most recent reminder time from the durable receipt.
+        state["g1_paused_alarmed"] = {}
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        for seconds, count in ((86401, 2), (172799, 2), (172800, 3)):
+            with self.subTest(seconds=seconds), mock.patch("orchestrate.time.time", return_value=start + seconds):
+                self.g1_refusal_tick("G1_extra_change")
+                self.assertEqual(len(self.f.events("alarm")), count)
+                self.assertEqual(len(self.f.events("ticket")), count)
+
+    def test_g1_unreadable_receipt_defers_reminder(self):
+        start = time.time()
+        with mock.patch("orchestrate.time.time", return_value=start):
+            self.g1_refusal_tick("G1_extra_change")
+        state = self.f.state()
+        key = next(iter(state["g1_paused_alarmed"]))
+        receipt = ledger(self.f.orchestrator, "alarms", key)
+        state["g1_paused_alarmed"] = {}
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        read_bytes = Path.read_bytes
+        def unreadable(path):
+            if path == receipt:
+                raise PermissionError("fixture receipt unavailable")
+            return read_bytes(path)
+        with mock.patch("orchestrate.time.time", return_value=start + 86400), \
+                mock.patch.object(Path, "read_bytes", unreadable):
+            self.g1_refusal_tick("G1_extra_change").assert_called_once()
+            self.g1_refusal_tick("G1_extra_change").assert_not_called()
+        for route in ("alarm", "secondary-telegram", "ticket"):
+            self.assertEqual(len(self.f.events(route)), 1, route)
+        self.assertFalse(self.f.state().get("pending_alarms"))
+        self.assertFalse(self.f.state()["g1_paused_alarmed"])
+        with mock.patch("orchestrate.time.time", return_value=start + 86400 + 1801):
+            self.g1_refusal_tick("G1_extra_change").assert_called_once()
+        self.assertEqual(len(self.f.events("alarm")), 2)
+
+    def test_g1_same_release_resumes_table(self):
+        for reason in g1_refusal_reasons():
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory(prefix="t125-g1-resume-") as temporary:
+                fixture = Fixture(Path(temporary))
+                with mock.patch.object(self, "f", fixture):
+                    try:
+                        target = self.g1_behind(routine=True)
+                        self.f.orchestrator["mode"] = "live"
+                        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
+                        self.g1_refusal_tick(reason)
+                        self.assert_g1_retryable(reason)
+                        self.assert_g1_notifications(reason, 1)
+                        # The HUMAN supplies new running evidence. Ordinary G1
+                        # must pass from there; no catch-up plan executes code.
+                        self.assertEqual(gate_g1(self.f.repo, target, self.f.new),
+                                         (self.f.old_hnet, self.f.new_hnet))
+                        self.set_running_nixcfg(target)
+                        self.f.old = target
+                        self.f.tick("live")
+                        self.assertEqual(self.f.terminal()["gates"]["G1"], "pass")
+                        self.assertEqual(self.f.terminal()["status"], "succeeded")
+                        self.assertEqual(len(self.f.events("start")), 1)
+                        self.assertEqual(len(self.f.events("alarm")), 1)
+                        self.assertEqual(len(self.f.events("ticket")), 2)
+                    finally:
+                        fixture.stop()
+
+    def test_g1_real_refusals_remain_strict_and_retryable(self):
+        # Real history shapes, with no mocked G1: before/after-pin changes and
+        # extras bundled into either merge or squash releases all stay paused.
+        for variant in ("before", "after", "squash_extra", "merge_extra", "pin_files_only"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory(prefix="t125-g1-real-") as temporary:
+                fixture = Fixture(Path(temporary))
+                with mock.patch.object(self, "f", fixture):
+                    try:
+                        if variant == "pin_files_only":
+                            path = "flake.nix"
+                            self.f.advance(path, (self.f.repo / path).read_text() + "# unrelated note\n")
+                        else:
+                            self.g1_behind(pin_extra=variant.endswith("extra"), merge=variant != "squash_extra")
+                            if variant == "after":
+                                self.f.advance("post-pin.nix", "{}\n")
+                        self.f.git(self.f.repo, "update-ref", "refs/heads/main", self.f.new)
+                        with self.assertRaises(Manual) as refusal:
+                            gate_g1(self.f.repo, self.f.old, self.f.new)
+                        reason = str(refusal.exception)
+                        self.f.tick("live")
+                        self.assert_g1_retryable(reason)
+                        self.assert_g1_notifications(reason, 1)
+                        self.expire_g1_cache()
+                        self.f.tick()
+                        self.assert_g1_notifications(reason, 1)
+                    finally:
+                        fixture.stop()
+
+    def test_g1_marker_saved_before_delivery_and_restart(self):
+        self.g1_behind()
+        self.f.orchestrator["mode"] = "live"
+        import orchestrate
+        real_report, real_deliver = orchestrate.report, orchestrate.deliver_alarms
+        observed = []
+        def inspect_saved(config, state, *args):
+            if not state.get("g1_paused_alarmed"):
+                return
+            disk = json.loads(Path(config["state_file"]).read_text())
+            self.assertEqual(disk["g1_paused_alarmed"], state["g1_paused_alarmed"])
+            self.assertTrue(disk["pending_alarms"])
+            self.assertTrue(disk["reports"])
+            observed.append(True)
+        def report_saved(config, state, key):
+            inspect_saved(config, state)
+            return real_report(config, state, key)
+        def crash_before_alarm(config, state):
+            inspect_saved(config, state)
+            if state.get("g1_paused_alarmed"):
+                raise RuntimeError("simulated restart before delivery")
+            return real_deliver(config, state)
+        self.f.save()
+        with mock.patch.dict(os.environ, self.f.env), \
+                mock.patch("orchestrate.report", side_effect=report_saved), \
+                mock.patch("orchestrate.deliver_alarms", side_effect=crash_before_alarm):
+            with self.assertRaisesRegex(RuntimeError, "simulated restart"):
+                tick(self.f.orchestrator)
+        self.assertGreaterEqual(len(observed), 2)
+        self.assertEqual(len(self.f.events("ticket")), 1)
+        self.assertFalse(self.f.events("alarm"))
+        self.f.tick()
+        self.assert_g1_retryable("G1_extra_change")
+        self.assert_g1_notifications("G1_extra_change", 1)
+        self.expire_g1_cache()
+        self.f.tick()
+        self.assert_g1_notifications("G1_extra_change", 1)
+
+    def test_g1_markers_prune_oldest_keys(self):
+        self.g1_refusal_tick("G1_extra_change")
+        state = self.f.state()
+        original = next(iter(state["g1_paused_alarmed"]))
+        state["sequence"] = 251
+        state["g1_paused_alarmed"].update({"old-" + str(n): n for n in range(2, 252)})
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        self.expire_g1_cache()
+        self.g1_refusal_tick("G1_flake_scope")
+        markers = self.f.state()["g1_paused_alarmed"]
+        self.assertEqual(len(markers), 200)
+        self.assertNotIn(original, markers)
+        self.assertNotIn("old-52", markers)
+        self.assertIn("old-53", markers)
+        self.assertIn(252, [v["order"] if isinstance(v, dict) else v for v in markers.values()])
+        # The existing durable alarm receipt still owns an evicted key. A
+        # return to it must not create a ticket without a corresponding alarm.
+        self.expire_g1_cache()
+        self.g1_refusal_tick("G1_extra_change")
+        self.assertEqual(len(self.f.events("alarm")), 2)
+        self.assertEqual(len(self.f.events("ticket")), 2)
+        self.assertEqual(len(self.f.state()["g1_paused_alarmed"]), 200)
 
     def test_g1_same_file_extra_line(self):
         path = self.f.repo / "flake.nix"
         self.f.advance("flake.nix", path.read_text().replace('follows = "nixpkgs"', 'follows = "evil"'))
-        self.manual()
+        self.manual("live")
 
     def test_g1_lock_other_node(self):
         text = (self.f.repo / "flake.lock").read_text().replace('"0' + "0" * 39 + '"', '"1' + "0" * 39 + '"')
         self.f.advance("flake.lock", text)
-        self.manual()
+        self.manual("live")
 
     def test_g1_docs_and_tests_not_whole_file_allowlisted(self):
         for path in ("hosts/hsb0/docs/RUNBOOK.md", "tests/T99-hausnetz-hsb0.sh"):
@@ -509,7 +980,7 @@ class TestCD(unittest.TestCase):
     def test_g1_mode_change_rejected(self):
         (self.f.repo / "flake.nix").chmod(0o755)
         self.f.new = self.f.commit(self.f.repo)
-        self.manual()
+        self.manual("live")
 
     def test_g2_app_unavailable(self):
         self.f.scenario["prepare_missing"] = True
@@ -758,9 +1229,11 @@ class TestCD(unittest.TestCase):
     def test_unchanged_running_pin_is_silent(self):
         self.f.pin(self.f.old_hnet, 3)
         self.f.advance("unrelated.nix", "{}\n")
+        self.f.tick("live")
         self.f.tick()
-        self.f.tick()
-        self.assertFalse(self.f.events("ticket"))
+        for route in ("alarm", "secondary-telegram", "mailbox", "ticket"):
+            self.assertFalse(self.f.events(route), route)
+        self.assertFalse(self.f.state().get("g1_paused_alarmed"))
         self.assertFalse(self.f.events("start"))
         self.assertIn("evaluated", self.f.state())
         self.assert_no_delivery()
@@ -1547,6 +2020,9 @@ class TestCD(unittest.TestCase):
 
     def test_hausnetz_fetch_failure_is_distinct_and_retryable(self):
         from common import cache_repo
+        self.f.orchestrator["mode"] = "live"
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
+        self.f.save()
         def fetch(*args, **kwargs):
             if kwargs.get("worktree"):
                 raise Manual("command_failed")
@@ -1563,7 +2039,7 @@ class TestCD(unittest.TestCase):
         self.assertFalse(list((Path(self.f.orchestrator["state_file"]).parent / "hausnetz-cd-ledger/failed").glob("*")))
         self.assertEqual(len(self.f.events("ticket")), 1)
         self.f.tick()
-        self.assertEqual(self.f.terminal()["status"], "dry-run")
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
         self.assertEqual(len(self.f.events("start")), 1)
 
     def test_pre_pair_failure_alarms_once_after_six_hours_even_dry_run(self):
@@ -5248,6 +5724,62 @@ def mutants(only=None, start_after=None):
     # Run the same behavioral assertions against real source copies. A zero
     # exit means a guard-removal survived and this entire test must fail.
     cases = [
+        ("OPS776 G1 ledger written again", "orchestrate.py",
+         [('retryable_stop = stop_caused or stopped_revision_refusal or g1_pause',
+           'retryable_stop = stop_caused or stopped_revision_refusal')],
+         "test_g1_refusals_retryable_table"),
+        ("OPS776 G1 alarm dedup removed", "orchestrate.py",
+         [('        if alarm_seen:', '        if False:')],
+         "test_g1_refusals_retryable_table"),
+        ("OPS776 G1 running key dropped", "orchestrate.py",
+         [('[running, expected, result["reason"]]', '[expected, result["reason"]]')],
+         "test_g1_alarm_key_parts_table"),
+        ("OPS776 G1 expected pin key dropped", "orchestrate.py",
+         [('[running, expected, result["reason"]]', '[running, result["reason"]]')],
+         "test_g1_alarm_key_parts_table"),
+        ("OPS776 G1 reason key dropped", "orchestrate.py",
+         [('[running, expected, result["reason"]]', '[running, expected]')],
+         "test_g1_alarm_key_parts_table"),
+        ("OPS776 G1 marker pruning removed", "orchestrate.py",
+         [('else item[1]))[-200:]', 'else item[1]))[:]')],
+         "test_g1_markers_prune_oldest_keys"),
+        ("OPS776 G1 queue receipt fallback removed", "orchestrate.py",
+         [('or alarm_key in state.get("pending_alarms", {})\n                      or ledger(config, "alarms", alarm_key).exists()',
+           'or False')], "test_g1_markers_prune_oldest_keys"),
+        ("OPS776 G1 reminder removed", "orchestrate.py",
+         [('and time.time() - episode["last_reminder_at"] >= 24 * 60 * 60', 'and False')],
+         "test_g1_reminders_repeat_only_after_24h_table"),
+        ("OPS776 G1 reminder unbounded", "orchestrate.py",
+         [('and time.time() - episode["last_reminder_at"] >= 24 * 60 * 60', 'and True')],
+         "test_g1_reminders_repeat_only_after_24h_table"),
+        ("OPS776 G1 main back in key", "orchestrate.py",
+         [('[running, expected, result["reason"]]', '[running, expected, main, result["reason"]]')],
+         "test_g1_alarm_key_parts_table"),
+        ("OPS776 G1 dry run sends", "orchestrate.py",
+         [('return (config["mode"] == "live" and result["mode"] == "live"', 'return (True')],
+         "test_g1_dry_run_refusal_output_only_table"),
+        ("OPS776 G1 dry run recovery save removed", "orchestrate.py",
+         [('            save_state(config, state)  # Preserve preflight recovery and cache, without notifications.',
+           '            pass  # Lost preflight recovery and cache.')],
+         "test_g1_dry_run_refusal_saves_recovery_and_cache"),
+        ("OPS776 G1 mode cache invalidation removed", "orchestrate.py",
+         [('and evaluated.get("mode", config["mode"]) == config["mode"]', 'and True')],
+         "test_g1_dry_run_refusal_output_only_table"),
+        ("OPS776 G1 operator stop notification guard removed", "orchestrate.py",
+         [('and not config.get("manual_dry_run") and "operator_stop" not in state',
+           'and not config.get("manual_dry_run")')],
+         "test_g1_queued_notifications_suppressed_table"),
+        ("OPS776 G1 latch notification guard removed", "orchestrate.py",
+         [('and "disabled" not in state and read_disable(config) is None)',
+           'and read_disable(config) is None)')],
+         "test_g1_queued_notifications_suppressed_table"),
+        ("OPS776 G1 off switch notification guard removed", "orchestrate.py",
+         [('and "disabled" not in state and read_disable(config) is None)',
+           'and "disabled" not in state)')],
+         "test_g1_queued_notifications_suppressed_table"),
+        ("OPS776 G1 reminder cache bypass removed", "orchestrate.py",
+         [('and time.time() - evaluated.get("g1_last_reminder_at", time.time()) < 24 * 60 * 60',
+           'and True')], "test_g1_reminders_repeat_only_after_24h_table"),
         ("OPS773 group range guard removed", "process_groups.py",
          [('elif pgid <= 1:', 'elif False:')], "test_process_group_guards"),
         ("OPS773 exact int guard removed", "process_groups.py",
@@ -5361,7 +5893,9 @@ def mutants(only=None, start_after=None):
         ("pre-pair old source failure is retryable", "orchestrate.py", [('            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)\n            return', '            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_missing_old_source_retries_without_tombstone"),
         ("executor gated baseline", "execute.py", [('require(old_rev == gated_running,', 'require(True,')], "test_executor_rejects_changed_gated_baseline"),
         ("G2 running release checker", "common.py", [('git(repo, "checkout", "--quiet", "--detach", old)', 'git(repo, "checkout", "--quiet", "--detach", new)')], "test_prepare_exact_command"),
-        ("G2 independent ancestry", "common.py", [('        git(repo, "merge-base", "--is-ancestor", old, new)', '        pass')], "test_prepare_rejects_non_descendant_before_app"),
+        ("G2 independent ancestry", "common.py",
+         [('        git(repo, "merge-base", "--is-ancestor", old, new)', '        pass')],
+         "test_prepare_rejects_non_descendant_before_app"),
         ("duplicate run refusal terminal", "execute.py", [('result.update(status="manual", phase="complete", reason=reason,', 'result.update(status="running", phase="complete", reason=reason,')], "test_duplicate_run_has_terminal_refusal_without_overwriting_original"),
         ("revision refusal terminal", "execute.py", [('result.update(status="manual", phase="complete", reason=reason,', 'result.update(status="running", phase="complete", reason=reason,')], "test_revision_refusal_is_terminal_before_lock"),
         ("missing lock refusal terminal", "execute.py", [('result.update(status="manual", phase="complete", reason=reason,', 'result.update(status="running", phase="complete", reason=reason,')], "test_missing_deploy_lock_is_terminal_manual"),

@@ -743,6 +743,86 @@ The gates compare with the **running** `source_revision` from
   preflight/fetches remain retryable and do not populate this cache.
   An executor failed-unit preflight refusal backs off for 30 minutes for the
   same main/running pair; either revision changing triggers immediate evaluation.
+  Every controller G1 refusal is retryable: it writes no attempted reservation
+  or failed tombstone. The controller sends exactly
+  `hausnetz-cd paused: G1 <reason>, running <short rev>, main <short rev>, expected pin <short pin>; operator: RUNBOOK §catch-up`
+  once on the release ticket and through the existing alarm routes, including
+  Telegram. G1 refusals in dry-run/trial mode are local output only: no alarm,
+  ticket line, reminder or marker; they still save preflight recovery and the
+  evaluated cache, and a change from dry-run to live forces re-evaluation.
+  A persistent marker set (newest 200 entries)
+  deduplicates by (running nixcfg revision, expected pin, G1 reason), including
+  across restarts. A change to any key part permits a new alarm; main movement
+  alone does not. While the same pause remains open, one reminder per 24 hours
+  goes to the same channels and the release ticket:
+  `hausnetz-cd still paused since <UTC time of first alarm>: G1 <reason>, main moved <N> commits since; running <short rev>, expected pin <short pin>; operator: RUNBOOK §catch-up`
+  The first-alarm time/main and last-reminder time survive restarts. N counts
+  first-parent commits since that main revision (bounded to `1000+`; `?` if Git
+  fails or times out). The off switch, operator stop and unknown/safety latch
+  suppress G1 notifications, including queued ones. Stable IDs live in queue
+  and receipt metadata; text-only transports cannot carry them separately, so
+  indistinguishable duplicates after a delivery-before-receipt crash are accepted.
+  Unchanged main/running pairs use
+  the evaluated cache; running evidence is checked each tick so an attended
+  switch triggers re-evaluation immediately. The controller computes no
+  catch-up target.
+  The executor's own baseline/G1 recheck still writes attempted/failed
+  tombstones on refusal; the controller's retryable behavior does not apply there.
+
+  #### catch-up
+
+  On a "paused: G1 …" alarm, a **human decides** how to proceed.
+  A "still paused since …" reminder means the same pause remains unresolved;
+  inspect its reason and running revision and follow the matching route below.
+  - Pin-scope/extra/mode refusals: a human decides between safe catch-up and
+    an attended release, or fixes the pin PR.
+  - `command_failed`: usually the running rev is not an ancestor of main;
+    check hsb0's actual running revision before choosing a recovery route.
+  - `command_unavailable_or_timeout`, `unreadable_json`,
+    `unsafe_state_directory`, `input_error`: local/transient failures; the next
+    ticks re-check automatically. Investigate locally if reminders persist.
+
+  Commits after the pin, being two or more releases behind, or a pin PR carrying
+  extras require an attended release through the normal process, or fixing the
+  pin PR. The **release commit** is the **first-parent commit on main that moves
+  the pin**. For other cases, identify it and inspect its first parent
+  (`<release>^1`). If that parent equals hsb0's running revision, there is nothing
+  to catch up: use an attended release or fix the pin PR.
+  If that parent holds the running hausnetz pin,
+  MAC-LEAD or OPS may
+  perform a normal attended hsb0 catch-up switch to **exactly `<release>^1`**,
+  including backup, dry-activate and deployment-evidence/running package
+  read-back. Before activation, the closure diff against the running system
+  must show **NO hausnetz store path change: all hausnetz paths must be SAME**.
+  **If any hausnetz path differs, STOP** and arrange an attended release through
+  the normal release process. After a safe catch-up switch, the next tick
+  re-evaluates the same release through ordinary strict G1 over running..main,
+  G2/G4, acceptance, the data guard and rollback.
+  If that parent does not hold the running pin, use the normal attended release
+  process, or fix the pin PR.
+  **While a release is pending, never use main HEAD as the catch-up target:**
+  it already includes the pin and would install the release outside those CD gates.
+  The operator's decision of 2026-11-29 (Desk
+  `3ff56b59-03fb-4dc4-baaa-46317fb1af47`) makes hsb0 the sole exception to
+  the 2026-11-28 standing rule that private hosts switch to current main, even
+  with drift, only while a hausnetz release is pending: main's hausnetz pin
+  differs from the pin hsb0 runs, whatever the reason (G1 pause, G2 refusal,
+  waiting for or past an attended ack, or manual handling by decision).
+  While pending, hsb0 catch-up switches to exactly `<release>^1`; without
+  a pending hausnetz release, the current-main rule applies to hsb0 too.
+  After G1/G4 pass, a release changing the acceptance checker or another
+  non-inert path (for example r88's `scripts/qa-acceptance.mjs`) is refused at G2 with
+  `G2_prepare_exit_1`: the controller writes attempted + failed with status
+  `manual`, one ticket line, no alarm and no ack; the lead switches it by hand,
+  and if main later pins that same revision again while hsb0 runs another one,
+  it stays skipped until `--clear-failed`.
+  If a G1-paused release is rolled back by hand, revert the pin or run
+  `--disable` so a later catch-up cannot make CD deploy it again.
+  For G1 tombstones written before this retryable behavior, OPS first checks
+  the reason and release diff, then uses the existing attended
+  `hausnetz-cd --clear-failed <hausnetz-rev> --reason 'operator verified G1 recovery'`
+  recovery command if appropriate; old tombstones are not migrated automatically.
+
 - The Mac maintains and fetches a **full-history working clone** under
   `~/.local/share/hausnetz-cd/hausnetz`. Nix must be on PATH. G2 runs
   `nix run --offline --no-write-lock-file "git+file://<percent-encoded-clone>?rev=<running>#cd-prepare" -- --repo <clone> --rev <new> --running <running>` (600 s budget).
