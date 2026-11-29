@@ -10,6 +10,7 @@ done
 
 # Evaluate the actual host declarations and compose service without fetching
 # inputs or realizing derivations. Stub external artifacts for restart triggers.
+# shellcheck disable=SC2016 # Python assertions intentionally contain literal dollar signs.
 nix-instantiate --eval --strict --json --expr '
   let
     # HNET-45: the Shelly recovery credentials are agenix runtime paths.
@@ -22,7 +23,9 @@ nix-instantiate --eval --strict --json --expr '
         value.path = "/run/agenix/hsb0-hausnetz-" + n;
       }) runtimeSecrets);
       pkgs.stdenv.hostPlatform.system = "fixture";
-      inputs.hostdash.packages.fixture.hsb0.overrideAttrs = _: "hostdash-fixture";
+      inputs.hostdash.packages.fixture.hsb0.overrideAttrs = f: (f {}) // {
+        __toString = _: "hostdash-fixture";
+      };
       lib.mkBefore = x: x;
       lib.mkForce = x: x;
       lib.cleanSourceWith = _: "pusher-fixture";
@@ -34,8 +37,15 @@ nix-instantiate --eval --strict --json --expr '
     firewall = host.networking.firewall;
     ssh = host.programs.ssh;
     proxySource = toString host.environment.etc."hsb0-home-hausnetz.conf".source;
-    frontPageSource = toString host.environment.etc."hostdash-nginx.conf".source;
+    # The shared module supplies the default config; hsb0 must not override it.
+    hasFrontPageOverride = host.environment.etc ? "hostdash-nginx.conf";
+    redirectSource = toString host.environment.etc."hsb0-home-hausnetz-redirect.conf".source;
+    dnsRules = host.services.adguardhome.settings.user_rules;
+    hosts = host.networking.hosts;
+    dhcpOptions = host.services.adguardhome.settings.dhcp.dhcpv4.options;
+    postRecreate = host.nixcfg.composeStack.postRecreate;
     restartTriggers = map toString host.nixcfg.composeStack.extraRestartTriggers;
+    hostdashPostInstall = (builtins.head host.nixcfg.composeStack.extraRestartTriggers).postInstall;
     home = compose.services.hsb0-home;
     hostdashStatus = host.services.hostdash.status;
     healSecretModes = builtins.listToAttrs (map (n: {
@@ -65,14 +75,26 @@ assert fw["enable"] and 8377 not in fw["allowedTCPPorts"] and all(p not in fw["a
 assert c["limits"] == {"MemoryMax": "512M", "CPUQuota": "50%", "Nice": 10}
 assert home.get("network_mode", "bridge") == "bridge"
 assert home["extra_hosts"] == ["host.docker.internal:host-gateway"]
-assert "/etc/hsb0-home-hausnetz.conf:/etc/nginx/hostdash-extra/hausnetz.conf:ro" in home["volumes"]
+assert "/etc/hsb0-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro" in home["volumes"]
+assert "/etc/hsb0-home-hausnetz-redirect.conf:/etc/nginx/hostdash-extra/hausnetz-redirect.conf:ro" in home["volumes"]
+assert "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro" in home["volumes"]
 assert "/var/lib/videos:/srv/videos:ro" in home["volumes"]  # OPS-380
 assert "/etc/hsb0-home-videos.conf:/etc/nginx/hostdash-extra/videos.conf:ro" in home["volumes"]
 assert "/var/lib/pharosfleet:/srv/pharosfleet:ro" in home["volumes"]  # OPS-508
 assert "/etc/hsb0-home-pharosfleet.conf:/etc/nginx/hostdash-extra/pharosfleet.conf:ro" in home["volumes"]
 assert c["proxySource"].endswith("/hosts/hsb0/docker/hsb0-home-hausnetz.conf")
-assert c["frontPageSource"].endswith("/docker/front-page-nginx.conf")
-for snippet in ("front-page-nginx.conf", "hsb0-home-hausnetz.conf", "hsb0-home-inflight.conf", "hsb0-home-videos.conf", "hsb0-home-pharosfleet.conf"):
+assert c["hasFrontPageOverride"] is False
+assert c["redirectSource"].endswith("/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf")
+assert any(t.endswith("/modules/files/hostdash-nginx.conf") for t in c["restartTriggers"])
+assert c["postRecreate"] == ["hsb0-home"]
+assert "url: \"http://hausnetz.lan/\", sameHost: false, path: \"/\"" in c["hostdashPostInstall"]
+for name in ("hausnetz.lan", "hausnetz"):
+    assert f"||{name}^$dnsrewrite=NOERROR;A;192.168.1.99" in c["dnsRules"]
+assert c["hosts"]["192.168.1.99"] == ["hsb0", "hsb0.lan", "hausnetz.lan", "hausnetz"]
+for name in ("hausnetz.lan", "hausnetz"):
+    assert [ip for ip, names in c["hosts"].items() if name in names] == ["192.168.1.99"]
+assert "15 text lan" in c["dhcpOptions"]
+for snippet in ("hsb0-home-hausnetz-redirect.conf", "hsb0-home-hausnetz.conf", "hsb0-home-inflight.conf", "hsb0-home-videos.conf", "hsb0-home-pharosfleet.conf"):
     assert any(t.endswith("/hosts/hsb0/docker/" + snippet) for t in c["restartTriggers"]), snippet
 ssh = c["ssh"]
 assert "Match host github.com localuser root" in ssh["extraConfig"]
@@ -123,8 +145,12 @@ fixture = {
         'seed': None, 'extraArgs': [], 'starlink': True, 'discovery': {
             'leasesFile': '/var/lib/AdGuardHome/data/leases.json', 'openFirewallMdns': True, 'mdnsInterfaces': ['enp2s0f0'],
             'openFirewallSsdp': True, 'ssdpPort': 1901, 'ssdpInterfaces': ['enp2s0f0'],
-            'passive': True, 'passiveInterfaces': ['enp2s0f0'], 'webCheck': True}}},
-    'networking': {'nftables': {'enable': False}, 'firewall': {
+            'passive': True, 'passiveInterfaces': ['enp2s0f0'], 'webCheck': True}},
+        'adguardhome': {'settings': {'user_rules': [
+            '||hausnetz.lan^$dnsrewrite=NOERROR;A;192.168.1.99',
+            '||hausnetz^$dnsrewrite=NOERROR;A;192.168.1.99']}}},
+    'networking': {'hosts': {'192.168.1.99': ['hsb0', 'hsb0.lan', 'hausnetz.lan', 'hausnetz']},
+        'nftables': {'enable': False}, 'firewall': {
         'enable': True, 'trustedInterfaces': [], 'allowedTCPPorts': [], 'allowedTCPPortRanges': [],
         'allowedUDPPorts': [], 'allowedUDPPortRanges': [], 'interfaces': {
             'br-+': {'allowedTCPPorts': [8377]}, 'docker0': {'allowedTCPPorts': [8377]},
@@ -133,10 +159,14 @@ fixture = {
         'StateDirectory': 'hausnetz', 'ExecStart': '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.18.0.0/16" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--passive" "--passive-interfaces" "enp2s0f0"',
         'RestrictAddressFamilies': ['AF_INET', 'AF_INET6', 'AF_NETLINK', 'AF_PACKET', 'AF_UNIX'],
         'MemoryMax': '512M', 'CPUQuota': '50%', 'Nice': 10, 'SupplementaryGroups': ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets']}}}},
-    'environment': {'etc': {'hsb0-home-hausnetz.conf': {'source': '/hosts/hsb0/docker/hsb0-home-hausnetz.conf'}}},
+    'environment': {'etc': {
+        'hostdash-nginx.conf': {'source': '/modules/files/hostdash-nginx.conf'},
+        'hsb0-home-hausnetz.conf': {'source': '/hosts/hsb0/docker/hsb0-home-hausnetz.conf'},
+        'hsb0-home-hausnetz-redirect.conf': {'source': '/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf'}}},
     'nixcfg': {'composeStack': {'extraRestartTriggers': [
         '/hosts/hsb0/docker/hsb0-home-hausnetz.conf', '/hosts/hsb0/docker/hsb0-home-inflight.conf',
-        '/hosts/hsb0/docker/hsb0-home-videos.conf', '/hosts/hsb0/docker/hsb0-home-pharosfleet.conf']}},
+        '/hosts/hsb0/docker/hsb0-home-videos.conf', '/hosts/hsb0/docker/hsb0-home-pharosfleet.conf',
+        '/modules/files/hostdash-nginx.conf', '/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf']}},
 }
 
 def check_fixture(config):
@@ -180,6 +210,15 @@ for path, value, failed_check in (
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--passive" "--passive-interfaces" "enp2s0f0"', 'allowFromArgument'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.17.0.0/16,172.18.0.0/16" "--ssdp-port" "1901"', 'allowFromArgument'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'RestrictAddressFamilies'), ['AF_INET', 'AF_NETLINK', 'AF_UNIX'], 'packetAllowed'),
+    (('environment', 'etc', 'hostdash-nginx.conf', 'source'), '/hosts/hsb0/docker/front-page-nginx.conf', 'hostdashDefaultSource'),
+    (('services', 'adguardhome', 'settings', 'user_rules'), [], 'hausnetzDns'),
+    (('networking', 'hosts'), {}, 'hausnetzHosts'),
+    (('networking', 'hosts', '192.168.1.99'), ['hsb0', 'hsb0.lan', 'hausnetz'], 'hausnetzHosts'),
+    (('networking', 'hosts', '192.168.1.99'), ['hsb0', 'hsb0.lan', 'hausnetz.lan'], 'hausnetzHosts'),
+    (('networking', 'hosts', '192.168.1.99'), ['hausnetz.lan', 'hausnetz'], 'hausnetzHosts'),
+    (('networking', 'hosts', '192.168.1.100'), ['hausnetz.lan'], 'hausnetzHosts'),
+    (('nixcfg', 'composeStack', 'extraRestartTriggers'), fixture['nixcfg']['composeStack']['extraRestartTriggers'][:-1], 'proxyRestartTriggers'),
+    (('nixcfg', 'composeStack', 'extraRestartTriggers'), fixture['nixcfg']['composeStack']['extraRestartTriggers'][:-2] + fixture['nixcfg']['composeStack']['extraRestartTriggers'][-1:], 'hostdashRestartTrigger'),
     (('nixcfg', 'composeStack', 'extraRestartTriggers'), ['/hosts/hsb0/docker/hsb0-home-hausnetz.conf'], 'proxyRestartTriggers'),
     (('nixcfg', 'composeStack', 'extraRestartTriggers'), ['/hosts/hsb0/docker/hsb0-home-inflight.conf'], 'proxyRestartTriggers'),
     (('nixcfg', 'composeStack', 'extraRestartTriggers'), ['/hosts/hsb0/docker/hsb0-home-hausnetz.conf', '/hosts/hsb0/docker/hsb0-home-inflight.conf'], 'proxyRestartTriggers'),
@@ -220,13 +259,7 @@ for location in (app, archive):
                       'proxy_cache off;', 'proxy_hide_header Cache-Control;',
                       'add_header Cache-Control "no-store" always;'):
         assert directive in location, directive
-vhost_path, = Path('hosts').glob('*/docker/front-page-nginx.conf')
-vhost = vhost_path.read_text()
-for route in ('/hostdash/', '/hostdash/status/', '/status/', '= /config.js', '= /manifest.json'):
-    assert 'location ' + route in vhost
-assert 'location / {' not in vhost  # only the included app snippet owns the root
-assert 'include /etc/nginx/hostdash-extra/*.conf;' in vhost
-assert 'include /etc/nginx/hostdash-extra/*.conf;' in Path('modules/files/hostdash-nginx.conf').read_text()
+# OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
 pin = '694421c035b9461fba848c89d40ff69bc8634731'  # HNET pin 87 (v261128145301.0.0); repo in inspr-at
 assert f'git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}' in Path('flake.nix').read_text()
@@ -385,3 +418,5 @@ command = '\n'.join(line[10:] for line in step.split('        run: |\n', 1)[1].s
 assert command in Path('hosts/hsb0/docs/RUNBOOK.md').read_text(), 'runbook must carry the exact CI command'
 print('OPS-207 proxy and CI contracts: OK')
 PY
+
+python3 tests/hsb0-nginx-contract.py "$@"

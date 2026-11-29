@@ -462,7 +462,9 @@
         # OPS-508: the Pharos fleet overview page, same pattern as /videos/.
         "/var/lib/pharosfleet:/srv/pharosfleet:ro"
         "/etc/hsb0-home-pharosfleet.conf:/etc/nginx/hostdash-extra/pharosfleet.conf:ro"
-        "/etc/hsb0-home-hausnetz.conf:/etc/nginx/hostdash-extra/hausnetz.conf:ro"
+        # OPS-774: server blocks belong at http scope, outside HostDash's location include.
+        "/etc/hsb0-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro"
+        "/etc/hsb0-home-hausnetz-redirect.conf:/etc/nginx/hostdash-extra/hausnetz-redirect.conf:ro"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=true"

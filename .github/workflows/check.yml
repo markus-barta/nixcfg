@@ -230,7 +230,7 @@ jobs:
 
       - name: Verify hsb0 hausnetz isolation and proxy (OPS-207)
         if: steps.pin.outputs.pin_only != 'true'
-        run: bash tests/T99-hausnetz-hsb0.sh
+        run: nix-shell -p python3 nginx nodejs --run "bash tests/T99-hausnetz-hsb0.sh"
 
       - name: Verify offline hausnetz CD guards and must-fail mutants (OPS-705)
         if: steps.pin.outputs.pin_only != 'true'
