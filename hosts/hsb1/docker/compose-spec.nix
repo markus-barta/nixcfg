@@ -44,8 +44,8 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 8f3db2e (PIXD-126 ä ö ü ß in the 3×5 font, #45; funkeykid words like "Bär"); updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-8f3db2e@sha256:c4c1df934644ed7bf6fc3e9531f85cbd37d12ec1537098fe1097b538d9506c42";
+  # pixdcon main 92f8a95 (PIXD-126 ä ö ü ß in the 3×5 font, #45; PIXD-129 /app/tools/render-scene.js for scene tests in other repos, #46); updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-92f8a95@sha256:0648c2c6a562ac2ada1d577bae1630bfb93301731a6f1f5d219c0379bc7a8dde";
 in
 {
   services = {
