@@ -230,7 +230,7 @@ jobs:
 
       - name: Verify hsb0 hausnetz isolation and proxy (OPS-207)
         if: steps.pin.outputs.pin_only != 'true'
-        run: bash tests/T99-hausnetz-hsb0.sh
+        run: nix-shell -p python3 nginx nodejs --run "bash tests/T99-hausnetz-hsb0.sh"
 
       - name: Verify CI guest nix-daemon delegates no cpuset (OPS-719)
         if: steps.pin.outputs.pin_only != 'true'
@@ -337,7 +337,7 @@ jobs:
           HOME_CONFIG_TEST_SECCOMP_LIBRARY = "${libseccomp.lib}/lib/libseccomp.so.2";
           }' --run "bash tests/T121-home-config.sh"
 
-      - name: Verify hsb1 pixdcon2 edge shadow contract (PIXD-103)
+      - name: Verify hsb1 pixdcon2 retirement contract (PIXD-117)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 --run "bash tests/T120-pixdcon2-edge.sh"
 

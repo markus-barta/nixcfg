@@ -59,20 +59,22 @@
       url = "github:markus-barta/joedesk/dad48e07f331562164da192106d2d11645b3c074";
       flake = false;
     };
-    # HOSTD-80: DE/EN language switch on every board, shared localStorage key hostdash.lang,
-    # German texts for hsb9 (hostdash #28). Before: HOSTD-79 hsb9 Fernsehaufnahmen tile (#27),
-    # HOSTD-75 boards reconciled with nixcfg (#26) + HOSTD-37 (#23).
+    # HOSTD-89: csb1 board drops 7 cards for retired services, ships with OPS-775's
+    # status writer on csb0/csb1/hsb8 (#34).
+    # Before: HOSTD-85 hsb1 Scrypted host-only (#31), HOSTD-86 pixdcon v2 (#32), HOSTD-87
+    # csb Traefik cards passive (#33), HOSTD-83 glass-LED board (#30), HOSTD-80 DE/EN (#28).
     hostdash = {
-      url = "github:markus-barta/hostdash/7e4896dcedbe083db8aa96e82587e4da28c2c8cd";
+      url = "github:markus-barta/hostdash/cace77ac4288b2db4de13322853fb07bea45ed65";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 86: v261128105422.0.0 (sequence 156; hausnetz main bcdee321; annotated tag). Since 85: UX sweep 2 in
-    # Activity, Overview, Settings and the Inbox (HNET-643; web/src), new smoke baselines, a QA script, release data.
-    # Host-inert against 85: no Go, nix/, flake, dependency, capability-manifest or acceptance-checker change.
-    # Manual switch (OPS-765, release HNET-648; the CD go-live window moved to 11-29).
-    # Rollback: previous generation (pin 85); a re-pin below 65 must drop the homeAssistant block.
+    # HNET pin 87: v261128145301.0.0 (sequence 157; hausnetz main 694421c0; annotated tag). Since 86: Devices hide
+    # columns behind a count at the head's right end, connect handle on hover (HNET-647); Settings steppers, sort
+    # arrows and type remove as SVG icons (HNET-646); QA scripts, smoke baselines, release data. Host-inert against
+    # 86: no Go, nix/, flake, dependency, capability-manifest or acceptance-checker change. Manual switch (OPS-767,
+    # release HNET-651; CD go-live later on 11-29). Rollback: previous generation (pin 86); a re-pin below 65 must
+    # drop homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=bcdee32176f77f69c13e65e39c14c6efbdbbfd7d";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=694421c035b9461fba848c89d40ff69bc8634731";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
@@ -107,7 +109,7 @@
     # NIX-583: reviewed recovery, lifetime fences and managed Codex usage (AEON-233).
     # NIX-588/589: release 12 (stable107) brings `aeon-agentd pair`; its signed
     # darwin agentd asset is pinned in pkgs/aeon-agentd-signed (same tag).
-    aeon.url = "github:inspr-at/paimos/v261125091704.0.0"; # 08199a733a31a2bc8f6cdcbc005cd721c3930ab0 (R154, AEON-2568)
+    aeon.url = "github:inspr-at/paimos/v261128094349.0.0"; # 3eb60f449dcf9ed67680a9476f5c79760d76eb3a (R155, AEON-2611)
     # INSPR atelier — public Home Manager + NixOS modules (atelier-pattern
     # graduation; INSPR-27/28). The shared atelier (this library) holds the
     # workstation-side primitives that used to live in modules/shared/ here.

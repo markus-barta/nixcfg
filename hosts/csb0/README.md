@@ -365,3 +365,13 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
 ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub
 ```
+
+## HostDash runtime status (OPS-775)
+
+`hostdash-status.timer` refreshes same-origin `/status/status.json` every minute. It
+reports Docker containers and the configured systemd units; no host HTTP probes are
+configured. The existing Zitadel board authentication also protects this status path.
+
+The board mounts `/var/lib/hostdash-status:/srv/hostdash-status:ro` outside the
+immutable app root and the shared `/etc/hostdash-nginx.conf` as nginx `default.conf`;
+its `/status/` alias serves JSON with `Cache-Control: no-store`.

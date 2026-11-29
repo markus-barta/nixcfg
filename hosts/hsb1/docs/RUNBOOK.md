@@ -665,79 +665,126 @@ ssh mba@192.168.1.101 "zpool status"
 
 ## Docker Services
 
-### pixdcon2-edge (PIXD-103, PIXD-115)
+### pixdcon2-edge (PIXD-117)
 
-`pixdcon2-edge` runs pixdcon 2 alongside v1 with live inputs. Since PIXD-115 it
-may drive displays (no `PIXDCON2_FORCE_SHADOW`). Which displays it drives is
-decided per device by `output` in its own `config.json` plus the v1 interlock:
-while controller status stays on `home/hsb1/pixdcon2-edge` (the transition),
-v2 never drives a display that v1 still lists, and it never writes the
-overlay blob. Its UI is at `http://hsb1.lan:8082`, next to v1 on `:8080`.
+`pixdcon2-edge` is the sole display controller, serving `http://hsb1.lan:8080/`
+and the existing `http://192.168.1.101:8080/` bookmark. v1 is retired completely;
+`removeOrphans = true` removes its stopped container at the switch. Keep every
+folder under `~/docker/mounts/pixdcon/` on disk. The v2 container name stays
+`pixdcon2-edge`; the HTTP probe key stays `pixdcon` on port 8080. The separate
+HostDash card change (HOSTD-86) uses `httpKey: "pixdcon"` while watching
+container `pixdcon2-edge`. The old
+`docker/mounts/hsb1-home/index.html` is not served: nginx mounts the HostDash
+package at `/etc/hostdash/hsb1/share/hostdash-hsb1`.
 
-**Handover, one display at a time** (from the nixcfg checkout on a workstation;
-order used in PIXD-115: ulanzi-56, ulanzi-57, pixoo-189, pixoo-159):
+**MAC-OPS retirement sequence (operator only):** first finish the code review
+and normal release checks. No switch may precede successful retirement.
+Do not save settings in the web UI during retirement. Cache sudo authorization
+on hsb1 first; the tool uses `sudo -n` and never prompts.
+
+1. On hsb1, record the exact previous system path with
+   `readlink -f /run/current-system` in the deployment record. Retain it for rollback.
+2. From the reviewed nixcfg checkout on a workstation, inspect status, then retire:
+
+   ```bash
+   ssh mba@hsb1.lan 'bash -s' -- status < hosts/hsb1/bin/pixdcon-handover.sh
+   ssh mba@hsb1.lan 'bash -s' -- retire < hosts/hsb1/bin/pixdcon-handover.sh
+   ```
+
+   `retire` requires v1 running on :8080 with an empty effective `/api/config`
+   device list and no render loops in `/api/status`, and v2 on :8082 driving
+   every configured device. It refuses shadow output, offline/disabled devices,
+   invalid config, pending namespace restart, missing or ambiguous API evidence.
+   It backs up the complete v2 config to a unique UTC-timestamped
+   `/home/mba/backups/pixdcon/pixd117-*/config.json` (root-owned, 0600, directory
+   0700), with original uid/gid/mode and digest in protected metadata. Record
+   the printed backup directory. It then stops v1 and runs
+   `docker update --restart=no pixdcon` to prevent Docker's restart policy
+   reviving it at reboot. It atomically sets
+   `mqtt.statusBaseTopic = mqtt.baseTopic` in v2's config with the original
+   owner/mode, and restarts v2. JSON is validated before replacement. It polls
+   for up to 90 seconds (plus one bounded HTTP pass) for transition ended and
+   all configured devices driving, in play mode with an active scene.
+   A failure exits nonzero and prints recovery.
+
+3. Only after `retired=yes transition=ended all_devices=driving`, perform the
+   normal reviewed nixcfg update and `just switch` ON hsb1. This moves v2 to
+   :8080 and removes v1. Switch straight after retirement: the old compose
+   specification can still start or recreate v1 during a weekly compose run,
+   despite its disabled Docker restart policy. Preserve the existing per-device
+   output settings.
+4. Re-run `status` through the reviewed tool. Require `v1_container=absent`,
+   `v2_api_port=8080 transition=ended`, `retirement_verified=yes`, and each
+   device's resolved output `drive`. Check the saved bookmark and HostDash
+   HTTP result under key `pixdcon` for container `pixdcon2-edge`, then confirm
+   the physical displays.
+
+`status` makes no changes and prints only container state, MQTT status topic,
+device count/names/output, and interlock/verification state. It discovers the
+v2 API on :8082 or :8080 without reading secrets or container environments.
+Unavailable API evidence prints `retirement_verified=no`; this is not a pass.
+The historical script filename is retained; `handover <device>` and the old
+per-device `rollback <device>` no longer exist.
+
+**Rollback of retirement:** before the switch, run:
 
 ```bash
-ssh mba@hsb1.lan 'bash -s' -- status             < hosts/hsb1/bin/pixdcon-handover.sh
-ssh mba@hsb1.lan 'bash -s' -- handover ulanzi-56 < hosts/hsb1/bin/pixdcon-handover.sh
-ssh mba@hsb1.lan 'bash -s' -- rollback ulanzi-56 < hosts/hsb1/bin/pixdcon-handover.sh
+ssh mba@hsb1.lan 'bash -s' -- rollback < hosts/hsb1/bin/pixdcon-handover.sh
 ```
 
-`handover` refuses to start unless v2 runs without FORCE_SHADOW with the
-transition on, is not the blob writer, has v1's device list from its current
-MQTT connection, the device is enabled with mode `play` in v2, the addresses
-match, and no retained overlay blob or `enabled` overlay exists. It saves the
-pre-cutover v1 config once to
-`/home/mba/backups/pixdcon/pixd115-original-v1-config.json`, backs up both
-configs per step, sets v2 `output=drive` (v2 stays shadow while v1 lists the
-device), then removes the device from v1's `config.json`. Removing it, not
-`enabled:false`, keeps v1 from driving it in every path, also when v1 starts
-without MQTT. It finishes only when v2 drives the device with the panel on and
-frames advance. Never use the MQTT `overlay/device/<n>/enabled` topic for
-this: v2 reads it too. Keep the overlay blob unused while v1 and v2 share the
-displays: a blob with full device entries would add a device back into v1.
+This restores the newest complete PIXD-117 backup atomically with its original
+uid/gid/mode, then **restarts v2 first**
+(`docker restart --time 10 pixdcon2-edge`), so it starts with the transition on.
+It restores v1's restart policy (`docker update --restart=unless-stopped pixdcon`),
+then restarts running v1 (`docker restart pixdcon`) or starts stopped v1
+(`docker start pixdcon`). v1 must publish its empty retained device list last:
+the previous v2 process flushes its own full list to the same retained topic
+on shutdown. Starting v1 before restarting v2 can leave every display in shadow.
 
-**Rollback of one display:** `rollback <device>`. It checks the device's
-entry in the original v1 config before it changes anything, sets v2
-`output=shadow`, waits until v2 has let go (shadow, no plug ON still owed for
-pixoo-159's plug, home3's history file quiet), puts the original entry back
-into v1's file at its original position and restarts v1, which republishes
-v1's Home Assistant discovery. Re-running it after an interruption is safe.
-Afterwards check in Home Assistant (Settings → Devices → the pixdcon device →
-MQTT INFO) that no discovery payload references `pixdcon2-edge` (v1's Pixoo
-payloads carry no availability at all; Ulanzi payloads use v1's topics) and
-the telemetry is fresh. If a payload still references `pixdcon2-edge`,
-`docker restart pixdcon` with MQTT connected and check again; repeat the check
-after every v1 restart.
+Rollback polls v2's API for up to 90 seconds (plus one bounded HTTP pass).
+Success requires transition on, a known empty v1 device list received on the
+current MQTT connection, and every configured device resolved to drive,
+healthy and playing an active scene. Require
+`rollback=verified transition=on v1_list=current_empty all_devices=driving playback=active`.
+An unavailable API or failed proof exits nonzero with the exact workstation
+retry command; recovery remains incomplete until the proof passes. An optional
+backup directory after `rollback` selects the backup printed by a failed `retire`.
+No v1 data is changed: its device list remains empty and displays stay assigned
+to v2. This restores the transition/port arrangement, not per-device ownership to v1.
 
-**Whole rollback:** first run `rollback` for EVERY display that v2 does not
-drive while v1 does not run it, and for every display v2 drives (`status`
-lists both sides; `rollback` is safe to repeat and also recovers an
-interrupted step whose entry is already back in v1's file), then revert the PIXD-115 PR (`PIXDCON2_FORCE_SHADOW=1`
-back) and switch, or switch to the recorded previous generation. Restoring
-FORCE_SHADOW alone leaves the handed-over displays dark.
+After the switch, **first restore the recorded pre-PIXD-117 system generation**
+on hsb1 (replace `<recorded-system-path>` with the saved closure):
 
-Its own directory `/home/mba/docker/mounts/pixdcon2-edge` is mounted at `/data`
-so config saves can replace `config.json` atomically. v1's `scenes` and
-`generated-scenes`, plus funkeykid images, are mounted read-only, except
-`scenes/pixoo/.state` (read-write: home3's boiler history on pixoo-159). Both
-controllers use `/run/agenix/hsb1-pixdcon-env`; its revision label recreates
-both after a secret rotation. The edge image is pinned by digest and updated
-only through a PR.
+```bash
+sudo nix-env -p /nix/var/nix/profiles/system --set <recorded-system-path>
+sudo <recorded-system-path>/bin/switch-to-configuration switch
+```
 
-Before `compose-hsb1.service`, the best-effort `pixdcon2-edge-seed.service`
-runs the same image's `migrate-v1.js` against a read-only mount of v1's live
-config. It creates a new `/data/config.json` with `--output shadow` and
-`--status-base-topic home/hsb1/pixdcon2-edge`, plus the `lib` and `assets`
-links needed by mounted scenes. An existing edge config skips the seed, and
-the tool also refuses to overwrite one. Check the seed's change report with
-`sudo journalctl -u pixdcon2-edge-seed.service`. If seeding fails, the edge
-container logs its missing config; the Wants dependency lets v1 proceed.
+Setting the system profile before activation makes the rollback survive reboot;
+activation alone leaves the profile pointing at the retired generation. This
+restores v1's service and moves v2 back to :8082. Then run the workstation
+`rollback` command above and require its verified result; **then revert the PR
+on main** before the next deploy, so `just switch` cannot re-apply retirement.
+The tool refuses rollback while the rendered compose still assigns :8080 to
+v2, or v1's container is absent, preventing a port collision. It can restore
+and restart with an initially unavailable API, but must obtain API proof to
+succeed. Re-running rollback is safe. Keep the reviewed workstation checkout
+available while rolling the system generation back; stream its tool over SSH
+as above because hsb1's old checkout may contain the per-device tool.
 
-Removing the edge service (PIXD-103 rollback) is only safe once every display
-is back in v1 (whole rollback above). Then remove the service, its seed
-unit/dependency and tmpfiles rule through a PR and reconcile
-`compose-hsb1.service`; keep the data directory for inspection.
+v2's `/home/mba/docker/mounts/pixdcon2-edge` directory is mounted at `/data` so
+config saves can replace `config.json` atomically. v1's `scenes` and
+`generated-scenes`, plus funkeykid images, remain read-only, except
+`scenes/pixoo/.state` (read-write: home3's boiler history). The existing
+`/run/agenix/hsb1-pixdcon-env` is retained; its revision label recreates v2
+after secret rotation. No secret changes are part of retirement. The image
+stays pinned by digest and updated through a PR.
+
+The v1 shadow seed and its ordering dependency are removed. Re-seeding from
+v1's now-empty config would produce no usable devices and re-enable the
+transition. Recover a missing v2 config from its protected backup; when staying
+on the retired generation, restore it atomically and set statusBaseTopic to
+baseTopic before restarting v2. Do not start v1 while v2 owns :8080.
 
 ### View All Containers
 
@@ -762,7 +809,7 @@ ssh mba@192.168.1.101 "docker logs -f mosquitto --tail 100"
 
 ### Restart All Docker Services
 
-This deliberately interrupts all 19 services. Use the closure-pinned compose file and the repository directory only to resolve retained relative paths; never run Compose from `~/docker`:
+This deliberately interrupts all 18 services. Use the closure-pinned compose file and the repository directory only to resolve retained relative paths; never run Compose from `~/docker`:
 
 ```bash
 ssh mba@hsb1.lan \
@@ -1465,8 +1512,7 @@ ssh mba@192.168.1.101 "journalctl -f"
 | opus-stream-to-mqtt | OPUS/EnOcean to MQTT bridge                            |
 | opusweb             | OPUS web application                                   |
 | pharos-beacon       | Fleet observation reporter                             |
-| pixdcon             | Pixoo display control                                  |
-| pixdcon2-edge       | Pixdcon 2 shadow previews on port 8082                 |
+| pixdcon2-edge       | Pixdcon 2 display control on port 8080                 |
 | plex                | Media server                                           |
 | restic-cron-hetzner | Daily backups to Hetzner                               |
 | scrypted            | Camera/NVR/HomeKit bridge                              |
@@ -1487,7 +1533,8 @@ ssh mba@192.168.1.101 "journalctl -f"
 ~/docker/mounts/zigbee2mqtt/       # Z2M config + database
 ~/docker/mounts/mosquitto/         # MQTT config + data
 ~/docker/mounts/scrypted/volume/   # Camera configs
-~/docker/mounts/pixdcon/data/      # Pixoo scenes/media
+~/docker/mounts/pixdcon/           # Retained v1 data; scenes and generated-scenes used by v2
+~/docker/mounts/pixdcon2-edge/     # Live v2 config and runtime data
 ~/docker/mounts/matter-server/     # Matter credentials
 
 # Secrets — all materialize from agenix at /run/agenix/hsb1-* on boot.
@@ -1542,10 +1589,10 @@ journalctl -u compose-hsb1-update.service --since today
 
 ### Network Modes
 
-| Mode       | Containers                                                                                                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------- |
-| **host**   | funkeykid, homeassistant, matter-server, nodered, opus-stream-to-mqtt, pharos-beacon, pixdcon, plex, scrypted |
-| **bridge** | apprise, fritz-tripwire, hsb1-home, mosquitto, opusweb, restic-cron-hetzner, smtp, zigbee2mqtt                |
+| Mode       | Containers                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| **host**   | funkeykid, homeassistant, matter-server, nodered, opus-stream-to-mqtt, pharos-beacon, pixdcon2-edge, plex, scrypted |
+| **bridge** | apprise, fritz-tripwire, hsb1-home, mosquitto, opusweb, restic-cron-hetzner, smtp, zigbee2mqtt                      |
 
 ### MQTT Broker Configuration
 
@@ -1574,7 +1621,7 @@ All secrets now materialize from agenix at `/run/agenix/hsb1-*` on boot. `/etc/s
 | `hsb1-tapo-c210-env`          | Camera credentials and stream host (not VLC control)        | scrypted, kiosk babycam        |
 | `hsb1-funkeykid-api-env`      | funkeykid API                                               | funkeykid                      |
 | `hsb1-opusweb-env`            | opusweb                                                     | opusweb                        |
-| `hsb1-pixdcon-env`            | Pixoo display control                                       | pixdcon                        |
+| `hsb1-pixdcon-env`            | Pixoo display control                                       | pixdcon2-edge                  |
 | `hsb1-tm-smb-env`             | TM Samba passwords (2 lines: `markus <pw>`, `mailina <pw>`) | tm-samba.nix activation script |
 
 ---

@@ -19,6 +19,8 @@ Primary DNS and DHCP server running **AdGuard Home** as a native NixOS service, 
 | **DNS**               | `127.0.0.1` (local AdGuard Home)                     |
 | **DHCP Range**        | `192.168.1.201` - `192.168.1.254`                    |
 | **Web Interface**     | [http://192.168.1.99:3000](http://192.168.1.99:3000) |
+| **HostDash**          | [http://hsb0.lan/](http://hsb0.lan/)                 |
+| **hausnetz**          | [http://hausnetz.lan/](http://hausnetz.lan/)         |
 | **SSH Access**        | `ssh mba@192.168.1.99` or `ssh mba@hsb0.lan`         |
 | **Network Interface** | `enp2s0f0`                                           |
 | **ZFS Host ID**       | `dabfdb02`                                           |
@@ -61,9 +63,40 @@ hsb0 provides comprehensive DNS/DHCP infrastructure for the entire network:
 - **TCP 22**: SSH
 - **TCP 3001**: Uptime Kuma web interface
 - **TCP 18789**: OpenClaw Gateway (Merlin + Nimue AI agents)
-- **TCP 80/443**: Reserved for future use
+- **TCP 80**: HostDash at `http://hsb0/`, `http://hsb0.lan/` or `http://192.168.1.99/`; hausnetz at `http://hausnetz.lan/` (also `http://hausnetz/`)
+- **TCP 443**: Reserved for future use
 
 ---
+
+## Web routing (OPS-774)
+
+HostDash uses the shared default nginx server at `/`, including `/status/`,
+`/inflight/`, `/videos/` and `/pharosfleet/`. hausnetz has its own server for
+`hausnetz.lan` and `hausnetz`, with the same LAN-only access, API/SSE routing,
+legacy `/ops` handling and import limits. `/hausnetz` and `/hausnetz/` on hsb0
+serve a small redirect page that preserves browser fragments and offers a plain
+link. A bookmark at `http://hsb0/#/devices` reaches HostDash: fragments never
+reach nginx; use `http://hausnetz.lan/#/devices`. `/hausnetz/` is a human-only
+convenience, never an acceptance target: the checker rejects redirects.
+
+On the default server, old `/ops` and `/ops/...` GET/HEAD bookmarks redirect to
+the fixed `http://hausnetz.lan/` host with the remaining path and query intact;
+other methods return 404.
+
+Browser-local hausnetz UI preferences (prefs, folded groups, layout, camera, map levels, plan layers and local log) are per site address and reset once on `http://hausnetz.lan/`; re-install any standalone hausnetz app from that address; server-side data is unaffected.
+
+AdGuard rewrites both hausnetz names to `192.168.1.99`; DHCP option 15 advertises
+`lan`, while the bare-name rule also handles clients querying it directly.
+hsb0's existing `192.168.1.99` hosts entry also contains both hausnetz names,
+preserving `hsb0`/`hsb0.lan` and resolving locally even while AdGuard restarts.
+The attended switch recreates `hsb0-home` and restarts `adguardhome` (brief DNS
+blip), with no hausnetz restart or package change. Record the current generation
+before switching; rollback must hold `/run/hsb0-deploy.lock` and use `--rollback`
+only while the current generation is still OPS-774's (and the recorded target
+is immediately previous), otherwise select the recorded pre-OPS-774 generation
+and set the system profile under the same lock. Exact commands, switch notes and
+immediate `dig`/Host-header checks are in
+[RUNBOOK.md](docs/RUNBOOK.md#hausnetz-ops-207).
 
 ## Hardware Specifications
 

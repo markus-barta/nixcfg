@@ -235,3 +235,14 @@ ED25519: SHA256:XdDgST6kJOAsTOiiBCe04sEK5KbX1qDeS9DkeGAUa5s
 RSA:     SHA256:FZiajhINn73JIXq5gCFWBdQLlwvPzLbHCyWcv5mdkJ4
 ECDSA:   SHA256:U/94/tD0laaeI48MaxA0wqGE1LHq6OlBE3WH8jYN5OM
 ```
+
+## HostDash runtime status (OPS-775)
+
+`hostdash-status.timer` refreshes same-origin `/status/status.json` every minute. It
+reports Docker containers and the configured systemd units, plus a `pharosd` HTTP probe
+at `http://127.0.0.1:8088/healthz`. The existing Zitadel board authentication also protects
+this status path.
+
+The board mounts `/var/lib/hostdash-status:/srv/hostdash-status:ro` outside the
+immutable app root and the shared `/etc/hostdash-nginx.conf` as nginx `default.conf`;
+its `/status/` alias serves JSON with `Cache-Control: no-store`.
