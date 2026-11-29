@@ -581,46 +581,42 @@ The gates compare with the **running** `source_revision` from
   preflight/fetches remain retryable and do not populate this cache.
   An executor failed-unit preflight refusal backs off for 30 minutes for the
   same main/running pair; either revision changing triggers immediate evaluation.
-  For `G1_extra_change`, find the first first-parent commit in running..main
-  whose own first-parent diff moves the root-resolved hausnetz lock input to the
-  expected pin. That release commit must pass ordinary strict G1 against its
-  first parent, including every pin-file content/mode mask. Extra payload in
-  the release commit, ambiguous history, and every other G1 refusal stay
-  permanently manual. Later hostdash/aeon lock changes do not identify the
-  hausnetz release.
-  When all extra commits precede that release commit, they are catch-up material,
-  including routine RUNBOOK or flake note edits. The controller reports
-  `hsb0 behind main on non-pin paths: <paths>; catch-up switch hsb0 to <release^1 short sha> (main minus the pin), then CD resumes`
-  once on the release ticket and through the existing alarm routes (including
-  Telegram, even in dry-run), with at most ten paths and a `+N more` suffix.
-  The persistent marker deduplicates by (running nixcfg revision, expected
-  hausnetz pin), including across restarts and main-only changes. No
-  attempted/failed tombstone is written for this retryable catch-up case.
-  Unchanged main/running pairs use the evaluated cache; running evidence is
-  checked each tick so a catch-up resumes immediately.
-  On this alarm, **MAC-LEAD or OPS performs a normal attended hsb0 switch to
-  the release commit's first parent (`release^1`, the exact target in the
-  alarm)**, including backup, dry-activate and deployment-evidence/running
-  package read-back. Before activation, the operator must confirm in the closure
-  diff that **all hausnetz store paths are unchanged** between the running system
-  and the `release^1` system. **If any hausnetz path differs, STOP:** that target
-  would install a hausnetz change outside the CD gates.
-  This installs the catch-up without the hausnetz release. After the switch,
-  the next orchestrator tick must deliver the release through ordinary G1 over
-  running..main, G2/G4, acceptance, the data guard and rollback.
-  **Do not use main HEAD as the catch-up target:** it already includes the pin
+  Every G1 refusal is retryable: it writes no attempted reservation or failed
+  tombstone. The controller sends exactly
+  `hausnetz-cd paused: G1 <reason>, running <short rev>, main <short rev>, expected pin <short pin>; operator: RUNBOOK §catch-up`
+  once on the release ticket and through the existing alarm routes, including
+  Telegram even in dry-run. A persistent, bounded marker set deduplicates by
+  (running nixcfg revision, main HEAD, G1 reason), including across restarts.
+  A change to any key part permits a new alarm. Unchanged main/running pairs use
+  the evaluated cache; running evidence is checked each tick so an attended
+  switch triggers re-evaluation immediately. The controller computes no
+  catch-up target.
+
+  ### catch-up
+
+  On a "paused: G1 …" alarm, a **human decides** how to proceed.
+  Commits after the pin, being two or more releases behind, or a pin PR carrying
+  extras require an attended release through the normal process, or fixing the
+  pin PR. For other cases, identify the release commit and inspect its first
+  parent (`<release>^1`). If that parent holds the running hausnetz pin,
+  MAC-LEAD or OPS may
+  perform a normal attended hsb0 catch-up switch to **exactly `<release>^1`**,
+  including backup, dry-activate and deployment-evidence/running package
+  read-back. Before activation, the closure diff against the running system
+  must show **NO hausnetz store path change: all hausnetz paths must be SAME**.
+  **If any hausnetz path differs, STOP** and arrange an attended release through
+  the normal release process. After a safe catch-up switch, the next tick
+  re-evaluates the same release through ordinary strict G1 over running..main,
+  G2/G4, acceptance, the data guard and rollback.
+  If that parent does not hold the running pin, use the normal attended release
+  process, or fix the pin PR.
+  **Never use main HEAD as the catch-up target:** it already includes the pin
   and would install the release outside those CD gates.
-  If changed commits follow the pin on first-parent main, no revision on main
-  includes all catch-up changes without the release. The controller instead
-  reports `attended release needed: commits after the pin <commit list, capped>`
-  once through the same ticket/alarm routes and records a permanent manual
-  result. OPS must arrange an attended release through the normal release
-  controls; a catch-up switch cannot resume that release automatically.
-  For a `G1_extra_change` tombstone written before OPS-776, OPS first checks
-  its reason and the release diff, then uses the existing attended
+  For G1 tombstones written before this retryable behavior, OPS first checks
+  the reason and release diff, then uses the existing attended
   `hausnetz-cd --clear-failed <hausnetz-rev> --reason 'operator verified G1 recovery'`
-  recovery command if appropriate;
-  old tombstones are not migrated automatically.
+  recovery command if appropriate; old tombstones are not migrated automatically.
+
 - The Mac maintains and fetches a **full-history working clone** under
   `~/.local/share/hausnetz-cd/hausnetz`. Nix must be on PATH. G2 runs
   `nix run --offline --no-write-lock-file "git+file://<percent-encoded-clone>?rev=<running>#cd-prepare" -- --repo <clone> --rev <new> --running <running>` (600 s budget).

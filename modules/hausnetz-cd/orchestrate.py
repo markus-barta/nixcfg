@@ -23,7 +23,7 @@ import uuid
 
 from common import (ACCEPTANCE_TIMEOUT, EXECUTOR_TERMINAL, Manual, POLL_BUDGET, POLL_INTERVAL, RESULT_SCHEMA, SSH_RETRY_TIMEOUT,
                     TERMINAL, UNIT_RUNTIME_MAX, atomic_bytes, atomic_json, blob, cache_repo,
-                    diagnostics, evidence, gate_g1, g1_catchup_plan, gate_g2, gate_g4, git, lock_pin, now,
+                    diagnostics, evidence, gate_g1, gate_g2, gate_g4, git, lock_pin, now,
                     parse_export, private_dir, require, revision, run, strict_json,
                     child_group_alive, controller_children, kill_group)
 
@@ -127,7 +127,17 @@ def remote(config, action, rev="", expected="", mode="", digest="", run_id="",
                data=REMOTE.encode() if binary else REMOTE, binary=binary, timeout=timeout)
 
 
+def g1_pause_message(result):
+    return ("hausnetz-cd paused: G1 " + result["reason"]
+            + ", running " + result["running_nixcfg_rev"][:9]
+            + ", main " + result["nixcfg_rev"][:9]
+            + ", expected pin " + result["hausnetz_rev"][:9]
+            + "; operator: RUNBOOK §catch-up")
+
+
 def log_line(result):
+    if result.get("g1_retryable"):
+        return g1_pause_message(result)
     gates = result.get("gates", {})
     prefix = "TEST (no action): " if result.get("rehearsal") else ""
     hausnetz = result.get("old_hausnetz_rev") if result.get("rehearsal") else result["hausnetz_rev"]
@@ -146,8 +156,7 @@ def log_line(result):
             + " failed_units_after_activation=" + json.dumps(diagnostics(result.get("failed_units_after_activation", [])), separators=(",", ":"))
             + " memory_peak_bytes=" + str(result.get("memory_peak_bytes") or "unknown")
             + " mode=" + result["mode"] + " status=" + result["status"]
-            + (" rehearsal_reason=" + json.dumps(result.get("rehearsal_reason")) if result.get("rehearsal") else "")
-            + ("; " + result["catchup_message"] if result.get("catchup_message") else ""))
+            + (" rehearsal_reason=" + json.dumps(result.get("rehearsal_reason")) if result.get("rehearsal") else ""))
 
 
 def comment(config, message):
@@ -301,6 +310,8 @@ def alarm(config, result, label="ROLLBACK FAILED", *, pre_pair=False, test=False
         message += " run_token=" + result["run_id"] + " ack_command=" + result["ack_command"]
     if result.get("alarm_id"):
         message += " alarm_id=" + result["alarm_id"]
+    if result.get("g1_retryable"):
+        message = g1_pause_message(result)
     if not test:
         atomic_json(Path(config["alarm_file"]), {"at": now(), "message": message, "result": result})
     fallback = False
@@ -488,18 +499,20 @@ def finish(config, state, result):
     for name in ("changed_paths", "problems"):
         result[name] = diagnostics(result.get(name))
     key = result["run_key"]
-    catchup = (result["status"] == "manual" and result.get("reason") == "G1_extra_change"
-               and result.get("g1_catchup") is True)
-    g1_alarm = catchup or result.get("g1_attended") is True
-    if g1_alarm:
+    g1_pause = result["status"] == "manual" and result.get("g1_retryable") is True
+    if g1_pause:
         running = revision(result["running_nixcfg_rev"])
-        catchup_key = "g1-catchup-" + running + "-" + revision(result["hausnetz_rev"])
-        state["evaluated"] = {"main": result["nixcfg_rev"], "running": running,
+        main = revision(result["nixcfg_rev"])
+        alarm_key = "g1-paused-" + hashlib.sha256(json.dumps(
+            [running, main, result["reason"]], separators=(",", ":")).encode()).hexdigest()
+        state["evaluated"] = {"main": main, "running": running,
                               "at": time.time(), "check_running": True}
-        alarm_seen = catchup_key in state.get("g1_catchup_alarmed", {})
-        if catchup and alarm_seen:
+        alarm_seen = (alarm_key in state.get("g1_paused_alarmed", {})
+                      or alarm_key in state.get("pending_alarms", {})
+                      or ledger(config, "alarms", alarm_key).exists())
+        if alarm_seen:
             save_state(config, state)
-            return  # The cache may expire or main move; this pair stays quiet.
+            return  # Existing queue/receipts also deduplicate keys pruned from state.
     if result["status"] == "skipped":
         state["attempted"].pop(key, None)
         ledger(config, "attempted", key).unlink(missing_ok=True)
@@ -541,7 +554,7 @@ def finish(config, state, result):
     stopped_revision_refusal = (result["status"] == "manual"
                                 and result.get("reason") == "revision_already_attempted"
                                 and result["nixcfg_rev"] in stopped_revisions)
-    retryable_stop = stop_caused or stopped_revision_refusal or catchup
+    retryable_stop = stop_caused or stopped_revision_refusal or g1_pause
     infra_caused = (result.get("acceptance_infra_unavailable") is True
         and not result.get("disable_reason") and result.get("checker_verdict") != "fail"
         and ((result.get("reason") == "backup_copy_not_acknowledged" and not result.get("switched")
@@ -604,23 +617,21 @@ def finish(config, state, result):
             state["failed"] = [rev for rev in state["failed"] if rev != target] + [target]
             atomic_json(ledger(config, "failed", target), {"status": result["status"], "at": now()})
     state["pending"] = None
-    if g1_alarm and alarm_seen:
-        save_state(config, state)
-        return
-    if g1_alarm:
-        key = catchup_key
+    if g1_pause:
+        key = alarm_key
     if (key in state["reports"] and state["reports"][key]["result"]["run_id"] != result["run_id"]
             or ledger(config, "outbox", key).exists()):
         key += "-" + result["run_id"]
     state["reports"][key] = {"result": result, "ticket": False, "alarm": False, "order": order}
-    if g1_alarm:
-        # Save the pair marker, report outbox and queued alarm together before
-        # delivery, so a restart cannot create another report/alarm for the pair.
-        state.setdefault("g1_catchup_alarmed", {})[catchup_key] = True
-        queue_alarm(config, state, catchup_key, result, result["catchup_message"], pre_pair=True)
+    if g1_pause:
+        # Reserve the marker, report and queue in one state save before delivery.
+        markers = state.setdefault("g1_paused_alarmed", {})
+        markers[alarm_key] = order
+        state["g1_paused_alarmed"] = dict(sorted(markers.items(), key=lambda item: item[1])[-200:])
+        queue_alarm(config, state, alarm_key, result, g1_pause_message(result), pre_pair=True)
     save_state(config, state)
     report(config, state, key)
-    if infra_caused or live_disabled or g1_alarm:
+    if infra_caused or live_disabled or g1_pause:
         deliver_alarms(config, state)
     if result["mode"] == "live":
         acceptance_release(config)
@@ -1461,22 +1472,8 @@ def tick_owned(config, child_record):
             require(config["mode"] == "dry-run" or result["gates"]["G5"] == "pass", "G5_vm_test_required")
         except (Manual, OSError, KeyError, TypeError, ValueError) as exc:
             result["reason"] = str(exc) if isinstance(exc, Manual) else "input_error"
-            if result["phase"] == "G1" and result["reason"] == "G1_extra_change":
-                plan = g1_catchup_plan(repo, old, new)
-                if plan:
-                    later = plan["after"]
-                    extra = later or plan["paths"]
-                    paths = diagnostics([rev[:9] for rev in extra[:10]] if later else extra[:10])
-                    if len(extra) > 10:
-                        paths.append("+" + str(len(extra) - 10) + " more")
-                    message = ("attended release needed: commits after the pin " + ", ".join(paths)
-                               if later else "hsb0 behind main on non-pin paths: " + ", ".join(paths)
-                               + "; catch-up switch hsb0 to " + plan["target"][:9]
-                               + " (main minus the pin), then CD resumes")
-                    result.update(g1_catchup=not later, g1_attended=bool(later),
-                                  running_nixcfg_rev=old, catchup_target=plan["target"],
-                                  release_commit=plan["release"], changed_paths=paths,
-                                  catchup_message=message)
+            if result["phase"] == "G1":
+                result.update(g1_retryable=True, running_nixcfg_rev=old)
             if isinstance(exc, Manual) and exc.problems is not None:
                 result["problems"] = exc.problems
             if isinstance(exc, Manual) and exc.changed_paths is not None:

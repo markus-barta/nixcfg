@@ -548,42 +548,6 @@ def g1_pin_scope(repo, old, new, paths):
     return a, b
 
 
-def g1_catchup_plan(repo, old, new):
-    # Find the first first-parent transition to the expected hausnetz pin,
-    # resolving the root input with lock_pin; other inputs also change flake.lock.
-    # Only that commit's OWN diff must pass strict G1. All earlier commits are
-    # catch-up material, even routine edits to pin files. A retry still runs
-    # ordinary G1 over running..main before any delivery can proceed.
-    try:
-        git(repo, "merge-base", "--is-ancestor", old, new)
-        expected = lock_pin(blob(repo, new, "flake.lock"))[0]
-        commits = git(repo, "rev-list", "--first-parent", "--reverse", old + ".." + new).splitlines()
-        for index, pin in enumerate(commits):
-            parent = revision(git(repo, "rev-parse", pin + "^1").strip())
-            if not git(repo, "diff", "--name-only", parent, pin, "--", "flake.lock").strip():
-                continue
-            before = lock_pin(blob(repo, parent, "flake.lock"))[0]
-            after = lock_pin(blob(repo, pin, "flake.lock"))[0]
-            if before != expected and after == expected:
-                break
-        else:
-            return {}
-        _, b = gate_g1(repo, parent, pin)
-        require(b == expected, "G1_pin_commit_mismatch")
-        git(repo, "merge-base", "--is-ancestor", old, parent)
-        # Empty commits do not add non-pin payload. Any changed commit after
-        # the pin leaves no main revision containing all catch-up but no release.
-        later = [commit for commit in commits[index + 1:]
-                 if git(repo, "diff", "--name-only", commit + "^1", commit).strip()]
-        paths = set()
-        for commit in commits[:index]:
-            paths.update(git(repo, "diff", "--name-only", "--no-renames",
-                             commit + "^1", commit).splitlines())
-        return {"release": pin, "target": parent, "paths": sorted(paths), "after": later}
-    except (Manual, OSError, KeyError, TypeError, ValueError):
-        return {}
-
-
 def prepare_result(stdout, returncode, expected, nar_hash, running):
     """The entire HNET-570 stdout contract lives here; schema drift is manual."""
     value = strict_json(stdout)  # rejects extra output and duplicate JSON keys
