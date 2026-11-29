@@ -96,9 +96,12 @@ in
       volumes = [
         "/home/mba/docker/mounts/pixdcon2-edge:/data" # directory: v2 replaces config.json atomically
         "/home/mba/docker/mounts/pixdcon/scenes:/data/scenes:ro"
+        # OPS-782: host mountpoints scenes/funkeykid/ and funkeykid-scene/images/ must exist.
+        "/home/mba/docker/mounts/funkeykid-scene:/data/scenes/funkeykid:ro" # FUNK-owned scene (OPS split, step 1 dual mount)
+        "/home/mba/docker/mounts/funkeykid/images:/data/scenes/funkeykid/images:ro" # pictures
         "/home/mba/docker/mounts/pixdcon/scenes/pixoo/.state:/data/scenes/pixoo/.state" # rw: home3 boiler history once v2 drives pixoo-159
         "/home/mba/docker/mounts/pixdcon/generated-scenes:/data/generated-scenes:ro"
-        "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro"
+        "/home/mba/docker/mounts/funkeykid/images:/app/assets/pixoo/funkeykid:ro" # OPS-782: step 2 drops this after PIXD switches the config path
       ];
       labels = [
         # PIXD-52: rotating the retained env file recreates v2.
