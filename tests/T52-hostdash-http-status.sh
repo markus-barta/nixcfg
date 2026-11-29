@@ -105,14 +105,14 @@ for host in hsb0 hsb1 csb1 hsb8; do
   config="$repo_root/hosts/$host/configuration.nix"
   block=$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$config")
   [[ -n "$block" ]] || fail "$host-probe-map-missing"
-  if grep -Ev '^[[:space:]]*(httpProbes = \{|}|};|// lib\.optionalAttrs enableAdGuard \{|#|$|("?[a-zA-Z0-9_.-]+"? = "https?://127\.0\.0\.1:[0-9]+/[^\"]*";))$' <<<"$block" | grep -q .; then
+  if grep -Ev '^[[:space:]]*(httpProbes = \{|}|};|// lib\.optionalAttrs enableAdGuard \{|#.*|$|("?[a-zA-Z0-9_.-]+"? = "https?://127\.0\.0\.1:[0-9]+/[^\"]*";))$' <<<"$block" | grep -q .; then
     fail "$host-non-loopback-probe"
   fi
 done
 
 [[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb0/configuration.nix" | grep -c '127\.0\.0\.1')" == 5 ]] ||
   fail hsb0_probe_count
-[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb1/configuration.nix" | grep -c '127\.0\.0\.1')" == 10 ]] ||
+[[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/hsb1/configuration.nix" | grep -c '127\.0\.0\.1')" == 11 ]] ||
   fail hsb1_probe_count
 [[ "$(sed -n '/httpProbes = {/,/^[[:space:]]*};/p' "$repo_root/hosts/csb1/configuration.nix" | grep -c '127\.0\.0\.1')" == 1 ]] ||
   fail csb1_probe_count
@@ -135,6 +135,7 @@ expected_probes=(
   'hsb1|funkeykid = "http://127.0.0.1:8081/";'
   'hsb1|apprise = "http://127.0.0.1:8001/";'
   'hsb1|fritz-tripwire = "http://127.0.0.1:9000/";'
+  'hsb1|nachtlicht = "http://127.0.0.1:8765/";'
   'csb1|pharosd = "http://127.0.0.1:8088/healthz";'
   'hsb8|homeassistant = "http://127.0.0.1:8123/";'
   'hsb8|"adguardhome.service" = "http://127.0.0.1:3000/";'
@@ -144,6 +145,45 @@ for expected in "${expected_probes[@]}"; do
   declaration=${expected#*|}
   grep -Fq "$declaration" "$repo_root/hosts/$host/configuration.nix" ||
     fail "$host-declared-probe-missing"
+done
+
+# OPS-766: exact allowlist preserves existing units, requires every live-verified
+# addition, and rejects unknown names (including the retired per-pool scrub timers).
+expected_hsb1_units=(
+  babycam-watchdog.timer
+  mailbridge-watch.timer
+  tailnet-watch.timer
+  mqtt-volume-control.service
+  apc-to-mqtt.timer
+  docker.service
+  sshd.service
+  zfs-scrub.timer
+  ir-bridge.service
+  ir-bridge-watch.timer
+  compose-hsb1-update.timer
+  samba-smbd.service
+  tm-watch.timer
+  aqara-nightlight.service
+)
+hsb1_units=$(sed -n '/services.hostdash.status = {/,/^  };/p' "$repo_root/hosts/hsb1/configuration.nix" |
+  sed -n '/units = \[/,/^[[:space:]]*];/p')
+hsb1_units_are_verified() {
+  local source=$1
+  [[ "$(sed -nE 's/^[[:space:]]*"([^"]+)".*/\1/p' <<<"$source" | LC_ALL=C sort)" == "$(printf '%s\n' "${expected_hsb1_units[@]}" | LC_ALL=C sort)" ]]
+}
+hsb1_units_are_verified "$hsb1_units" || fail hsb1_units_not_verified
+
+# Must-fail checks: exercise the same oracle with each required unit removed,
+# an unknown unit inserted, and each former scrub timer restored.
+for unit in "${expected_hsb1_units[@]}"; do
+  if hsb1_units_are_verified "${hsb1_units/\"$unit\"/}"; then
+    fail "hsb1_missing_${unit}_accepted"
+  fi
+done
+for unit in unknown.service zfs-scrub-media.timer zfs-scrub-tm.timer; do
+  if hsb1_units_are_verified "$hsb1_units"$'\n'"  \"$unit\""; then
+    fail "hsb1_unknown_${unit}_accepted"
+  fi
 done
 
 # PIXD-117: HostDash keeps the pixdcon HTTP key; v2 now serves on :8080.
