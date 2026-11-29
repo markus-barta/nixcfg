@@ -215,13 +215,13 @@ fi
 # operational decision visible both on its dashboard and in the runbook until a
 # reviewed fleet-wide transport exists; do not silently regress to an implied
 # alert path that operators cannot rely on.
-grep -Fq 'foot = "Sat 05:05 · intentionally silent; check journal";' \
+grep -Fq 'foot = "Sat 05:00 · intentionally silent; check journal";' \
   "${repo}/hosts/hsb8/configuration.nix" ||
   {
     echo "FAIL: hsb8 HostDash no longer states the compose-update notification decision (NIX-385)"
     exit 1
   }
-grep -Fq '"foot": "Sat 05:05 · intentionally silent; check journal"' \
+grep -Fq '"foot": "Sat 05:00 · intentionally silent; check journal"' \
   "${repo}/hosts/csb1/docker/pharos/manifests/hsb8.json" ||
   {
     echo "FAIL: csb1 Pharos manifest no longer carries the hsb8 notification decision (NIX-385)"

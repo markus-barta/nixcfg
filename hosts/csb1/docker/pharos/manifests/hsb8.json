@@ -196,7 +196,24 @@
     },
     {
       "certIssue": false,
-      "foot": "Sat 05:05 · intentionally silent; check journal",
+      "container": "restic-cron-hetzner",
+      "foot": "02:30 daily · backup",
+      "icon": "hard-drive-download",
+      "name": "restic",
+      "passive": true,
+      "privilegedAction": false,
+      "purpose": "Nightly backup to Hetzner Storage Box",
+      "sameHost": false,
+      "statusPolicy": {
+        "source": "passive",
+        "staticState": null
+      },
+      "urls": {},
+      "wing": "housekeeping"
+    },
+    {
+      "certIssue": false,
+      "foot": "Sat 05:00 · intentionally silent; check journal",
       "icon": "refresh-cw",
       "name": "Container updates",
       "passive": true,

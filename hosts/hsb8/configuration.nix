@@ -884,6 +884,16 @@ in
         statusPolicy.source = "pharos-runtime";
       }
       {
+        wing = "housekeeping";
+        name = "restic";
+        container = "restic-cron-hetzner";
+        purpose = "Nightly backup to Hetzner Storage Box";
+        icon = "hard-drive-download";
+        passive = true;
+        foot = "02:30 daily · backup";
+        statusPolicy.source = "passive";
+      }
+      {
         # Watchtower was retired and is reaped by removeOrphans; the card
         # outlived it and kept advertising a container that does not exist.
         # The real updater is compose-hsb8-update.timer (OPS-125).
@@ -893,7 +903,7 @@ in
         purpose = "Weekly image pull + stack converge (compose-hsb8-update)";
         icon = "refresh-cw";
         passive = true;
-        foot = "Sat 05:05 · intentionally silent; check journal";
+        foot = "Sat 05:00 · intentionally silent; check journal";
         statusPolicy.source = "passive";
       }
     ];
