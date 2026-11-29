@@ -12,6 +12,8 @@ full | --module-only | --local-only) ;;
 esac
 
 export PYTHONDONTWRITEBYTECODE=1
+# Check scanner scope first, independently of Linux setgid snapshot fixtures.
+python3 "${repo}/tests/test_home_config.py" ScannerTests
 python3 "${repo}/tests/test_home_config.py"
 python3 "${repo}/tests/test_home_config.py" --mutants
 nix-instantiate --parse "${repo}/hosts/hsb1/home-config.nix" >/dev/null
@@ -66,7 +68,7 @@ def verify_triggers(result, paused):
     assert not any(result["targetWants"].values()), "targets must not explicitly want these triggers"
 
 
-def verify(result, paused=True):
+def verify(result, paused=False):
     verify_triggers(result, paused)
     unit = result["service"]["serviceConfig"]
     destination = "/home/mba/home-config"
@@ -140,21 +142,21 @@ verify(scoped)
 print("T121: real scoped NixOS module, rendered units and restic coverage evaluated")
 module = repo / "hosts/hsb1/home-config.nix"
 text = module.read_text()
-assert text.count("historyPaused = true;") == 1, "expected one pause switch"
+assert text.count("historyPaused = false;") == 1, "expected one resume switch"
 # Keep relative imports beside the original module; never change the live source.
-with tempfile.NamedTemporaryFile(mode="w", suffix=".nix", prefix=".T121-resumed-", dir=module.parent) as mutant:
-    mutant.write(text.replace("historyPaused = true;", "historyPaused = false;"))
+with tempfile.NamedTemporaryFile(mode="w", suffix=".nix", prefix=".T121-paused-", dir=module.parent) as mutant:
+    mutant.write(text.replace("historyPaused = false;", "historyPaused = true;"))
     mutant.flush()
-    resumed = evaluate(False, mutant.name)
-verify(resumed, paused=False)
+    paused = evaluate(False, mutant.name)
+verify(paused, paused=True)
 try:
-    verify_triggers(resumed, paused=True)
+    verify_triggers(paused, paused=False)
 except AssertionError:
-    print("T121: must-fail pause control rejected resumed triggers; previous targets restored")
+    print("T121: must-fail resume control rejected paused triggers; pause switch preserved")
 else:
-    raise AssertionError("pause assertions accepted historyPaused = false")
+    raise AssertionError("resume assertions accepted historyPaused = true")
 for name in ("service", "maintenance", "witness"):
-    assert resumed[name] == scoped[name], name + " must remain unchanged when paused"
+    assert paused[name] == scoped[name], name + " must remain unchanged when paused"
 if sys.argv[2] == "--module-only":
     print("T121: full hsb1 evaluation explicitly omitted (required before release)")
 else:

@@ -6,7 +6,7 @@
   ...
 }:
 let
-  historyPaused = true; # OPS-158: awaiting Markus's 1/2/3 decision; set false to resume.
+  historyPaused = false; # OPS-158: resumed 2026-11-29 after Markus's decision; keep switch to pause again.
   repo = "/home/mba/home-config";
   nodered = "/home/mba/docker/mounts/nodered/data";
   homeassistant = "/home/mba/docker/mounts/homeassistant";

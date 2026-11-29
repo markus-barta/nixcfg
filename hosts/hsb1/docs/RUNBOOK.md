@@ -1286,14 +1286,29 @@ docker start nodered
 
 ## Local home configuration history (OPS-158)
 
-Automatic history triggers are **paused** for OPS-158 while Markus decides
-1/2/3: `historyPaused = true` in `hosts/hsb1/home-config.nix` removes target
-activation of the snapshot path/timer, GC timer and freshness-watch timer across
-switches and boots. All units remain defined; a paused run can still be started
-by hand with `sudo systemctl start hsb1-home-config.service`, with the existing
-secret gate enforced. To resume after the decision and authorized credential
-remediation, set `historyPaused = false`, switch hsb1 through its normal approved
-workflow, then start the first run with that same command and check its journal.
+The OPS-158 pause is **lifted in configuration** on 2026-11-29 after Markus's
+decision: `historyPaused = false` restores automatic history triggers on the
+next approved switch. The dead Node-RED node containing the literal credential
+was deleted, and the narrow entity-id exception below handles the HA false
+positive. After switching hsb1 through its normal approved workflow, start and
+verify the first run:
+
+```bash
+sudo systemctl start hsb1-home-config.service
+sudo journalctl -u hsb1-home-config.service -n 50 --no-pager
+git -C /home/mba/home-config log -5 --oneline
+```
+
+Confirm the journal reports success and Git has the expected snapshot (or an
+unchanged-content result). Configuration alone is not evidence of a live resume.
+To pause again, set `historyPaused = true` in `hosts/hsb1/home-config.nix` and
+switch through the normal approved workflow. This removes target activation of
+the snapshot path/timer, GC timer and freshness-watch timer across switches and
+boots. For already active triggers, the operator must also stop
+`hsb1-home-config.path`, `hsb1-home-config.timer`, `hsb1-home-config-gc.timer`
+and `home-config-watch.timer` with `sudo systemctl stop`; verify they are
+inactive. All units remain defined; a paused run can still be started by hand
+with `sudo systemctl start hsb1-home-config.service`, with the secret gate enforced.
 
 `hsb1-home-config.service` snapshots approved Node-RED and Home Assistant
 configuration into **`/home/mba/home-config`**, a local Git repository with no
@@ -1364,7 +1379,14 @@ Git receives its contents, then scans an export of the exact staged blobs
 before each commit. Findings log **rule, relative filename and line only**;
 scanner stdout/stderr and credential values never enter the journal. Inline
 `gitleaks:allow` comments and source-side scanner configuration cannot bypass
-the gate. The unquoted-YAML rule covers compound keys such as `wifi_password`,
+the gate. The OPS-158 scanner exception applies only to `generic-api-key`, only
+at the exact snapshot-relative path `homeassistant/.storage/core.entity_registry`,
+and only when the extracted secret matches
+`^meter_consumption_1_2_[a-z0-9_]{1,32}$`. These Sonnenbatterie `translation_key`
+values identify meter entities; they are not credentials. Path and secret checks
+are joined with AND. Other paths, other key patterns and all other rules remain
+gated, including literal credentials or query tokens containing the same value.
+The unquoted-YAML rule covers compound keys such as `wifi_password`,
 `client_secret`, `api_password` and `access_token`, including inline mappings.
 YAML `!secret`/`!env_var` references are excluded from that rule. Scanner failure
 aborts too. This rule only scans `.yaml`/`.yml` files, so JavaScript expressions
