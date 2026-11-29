@@ -1161,3 +1161,14 @@ users.users.mba = {
 **Last Updated**: November 21, 2025  
 **Maintainer**: Markus Barta  
 **Repository**: https://github.com/markus-barta/nixcfg
+
+## HostDash runtime status (OPS-775)
+
+`hostdash-status.timer` refreshes same-origin `/status/status.json` every minute. It
+reports Docker containers and the configured systemd units, with HTTP probes for
+`homeassistant` on loopback port 8123 and `adguardhome.service` on port 3000. The
+generated manifest binds the cards to their unit/container evidence.
+
+The board mounts `/var/lib/hostdash-status:/srv/hostdash-status:ro` outside the
+immutable app root and the shared `/etc/hostdash-nginx.conf` as nginx `default.conf`;
+its `/status/` alias serves JSON with `Cache-Control: no-store`.

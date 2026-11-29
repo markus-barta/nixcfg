@@ -44,7 +44,6 @@ EXPECTED_SERVICES=(
   "opus-stream-to-mqtt"
   "opusweb"
   "pharos-beacon"
-  "pixdcon"
   "pixdcon2-edge"
   "plex"
   "restic-cron-hetzner"

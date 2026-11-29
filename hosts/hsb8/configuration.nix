@@ -64,6 +64,7 @@ in
   imports = [
     ../../modules/kernel-pin.nix
     ../../modules/kernel-cve-guard.nix
+    ../../modules/hostdash-status.nix # OPS-775 — same-origin board evidence
     ../../modules/adguard-users-secret.nix # OPS-372 — runtime-only admin verifier
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
@@ -115,7 +116,10 @@ in
     # /nix/store compose-file dir ("path /nix/store/restic-cron not found").
     projectDirectory = "/home/mba/Code/nixcfg/hosts/hsb8/docker";
     postRecreate = [ "hsb8-home" ];
-    extraRestartTriggers = [ hostdashHsb8 ];
+    extraRestartTriggers = [
+      hostdashHsb8
+      ../../modules/files/hostdash-nginx.conf
+    ];
     # Safe HERE: all 5 project-docker containers are declared in the spec
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
@@ -768,6 +772,22 @@ in
 
   environment.etc."hostdash/hsb8".source = hostdashHsb8;
 
+  services.hostdash.status = {
+    enable = true;
+    host = "hsb8";
+    units = lib.optional enableAdGuard "adguardhome.service" ++ [
+      "compose-hsb8-update.timer"
+      "docker.service"
+      "sshd.service"
+    ];
+    httpProbes = {
+      homeassistant = "http://127.0.0.1:8123/";
+    }
+    // lib.optionalAttrs enableAdGuard {
+      "adguardhome.service" = "http://127.0.0.1:3000/";
+    };
+  };
+
   services.hostdash.manifest = {
     enable = true;
     host = {
@@ -826,6 +846,7 @@ in
       {
         wing = "network";
         name = "AdGuard Home";
+        unit = "adguardhome.service";
         purpose = "Local DNS, DHCP, filtering, and leases";
         icon = "logo-adguard";
         url = "http://hsb8.lan:3000/";
@@ -835,6 +856,7 @@ in
       {
         wing = "home";
         name = "Home Assistant";
+        container = "homeassistant";
         purpose = "Parents' home automation hub";
         icon = "logo-ha";
         url = "http://hsb8.lan:8123/";
@@ -844,6 +866,7 @@ in
       {
         wing = "home";
         name = "Mosquitto";
+        container = "mosquitto";
         purpose = "MQTT broker for local automations";
         icon = "logo-mqtt";
         passive = true;
@@ -853,6 +876,7 @@ in
       {
         wing = "ops";
         name = "pharos-beacon";
+        container = "pharos-beacon";
         purpose = "Host status to pharosd on csb1";
         icon = "radar";
         passive = true;
@@ -865,6 +889,7 @@ in
         # The real updater is compose-hsb8-update.timer (OPS-125).
         wing = "housekeeping";
         name = "Container updates";
+        unit = "compose-hsb8-update.timer";
         purpose = "Weekly image pull + stack converge (compose-hsb8-update)";
         icon = "refresh-cw";
         passive = true;

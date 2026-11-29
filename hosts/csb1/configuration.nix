@@ -189,6 +189,7 @@ in
   imports = [
     ../../modules/kernel-pin.nix
     ../../modules/kernel-cve-guard.nix
+    ../../modules/hostdash-status.nix # OPS-775 — same-origin board evidence
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
     ./peer-watch.nix # OPS-107: watch csb0's poller so its silence is noticed
     ./tailnet-watch.nix # OPS-181: page when this host's tailnet view is persistently broken
@@ -299,6 +300,7 @@ in
     extraAfter = [ "inspr-edge-config.service" ];
     extraRestartTriggers = [
       hostdashCsb1
+      ../../modules/files/hostdash-nginx.conf
       config.age.secrets.traefik-variables.file
       config.age.secrets.csb1-inspr-auth-env.file
       # INSPR-576: rerun Compose on admin credential rotation; Compose hashes
@@ -1120,7 +1122,31 @@ in
     ];
 
   # csb1-hostdash lived here — SUPERSEDED by composeStack postRecreate
-  # (OPS-116/122): hostdash-auth → hostdash → traefik, same order.
+  # (OPS-116/122): hostdash-auth → hostdash; Traefik follows container events.
+
+  services.hostdash.status = {
+    enable = true;
+    host = "csb1";
+    units = [
+      "aeon-watch.timer"
+    ]
+    ++ lib.optional sharedFlow.active "aithema-workspace.service"
+    ++ [
+      "hausv-alerts.timer"
+      "compose-csb1-update.timer"
+      "aeon-postgres-backup-snapshot.timer"
+      "hausv-postgres-backup-snapshot.timer"
+      "fleet-peer-watch.timer"
+      "tailnet-watch.timer"
+      "fleet-drift.timer"
+      "fleet-heartbeat.socket"
+      "docker.service"
+      "sshd.service"
+    ];
+    httpProbes = {
+      pharosd = "http://127.0.0.1:8088/healthz";
+    };
+  };
 
   # HAUSV-918 / OPS-675: hausv-backup-snapshot's script, unit and 01:20
   # timer are retired. Keep both data directories and their tmpfiles rules;
