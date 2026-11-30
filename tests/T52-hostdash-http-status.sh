@@ -259,7 +259,7 @@ probe_map_is_loopback() {
 probe_count_is_verified() {
   local host=$1 block=$2 count
   case "$host" in
-  hsb0) count=5 ;;
+  hsb0) count=4 ;;
   hsb1) count=11 ;;
   csb1) count=1 ;;
   hsb8) count=2 ;;
@@ -280,7 +280,6 @@ expected_probes=(
   'hsb0|"adguardhome.service" = "http://127.0.0.1:3000/";'
   'hsb0|hsb0-home = "http://127.0.0.1:80/inflight/";'
   'hsb0|ncps = "http://127.0.0.1:8501/";'
-  'hsb0|openclaw-gateway = "https://127.0.0.1:18789/";'
   'hsb0|speedtest-tracker = "http://127.0.0.1:8765/";'
   'hsb1|scrypted = "https://127.0.0.1:10443/";'
   'hsb1|homeassistant = "http://127.0.0.1:8123/";'
