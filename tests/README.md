@@ -73,6 +73,19 @@ csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,
 HTTP serving and authentication still require post-deployment checks.
 
+## Aeon MCP registration (T131 / OPS-794)
+
+Run `bash tests/T131-aeon-mcp.sh` with Bash 5, Python 3.11+ and the locked
+`nixpkgs` source already cached. The runner uses its own Bash for the evaluated
+activation. Tests run offline in temporary homes with fake Claude/Codex CLIs.
+Codex fixtures drop unrelated empty lists on add and remove; ownership checks
+ignore recursively empty lists/dicts only for unrelated Codex entries. Real
+value changes, removed entries, added keys, and edits to Aeon's own entry remain
+guarded; Claude comparisons remain exact. Tests also cover fixed updater-disable
+environment values, the home working directory, process-group cleanup on timeout
+and exceptional waits, and mutants removing or broadening these protections.
+No host activation, build, network access, or real client config writes occur.
+
 ## AEON operator Mac kernel (T129 / OPS-737)
 
 ```bash

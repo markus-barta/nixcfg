@@ -20,6 +20,7 @@ ASSET = re.compile(r"OPS794_ASSET_([^\n]+?)_BEGIN\n(.*?)OPS794_ASSET_\1_END", re
 STATE = ".local/state/inspr/aeon-mcp.json"
 CLAUDE_OTHER = '"pixellab": {"command": "keep", "args": ["one"]}'
 CODEX_OTHER = '[mcp_servers.playwright]\ncommand = "keep"\nargs = ["two"]\n'
+CODEX_EMPTY = '[mcp_servers.node_repl]\ncommand = "node"\nargs = []\n'
 
 
 def load_module(source=SOURCE):
@@ -44,10 +45,9 @@ def evaluate(enabled=None, host=None):
     return json.loads(result.stdout)
 
 
-# Fake clients preserve unrelated fixture bytes, just as client-owned writers
-# must preserve unrelated entries. They also model Claude's stdio defaults.
+# Model Codex dropping empty lists on rewrites and Claude's stdio defaults.
 FAKE = r'''
-import json, os
+import json, os, re
 from pathlib import Path
 import sys
 import time
@@ -58,6 +58,9 @@ with (home / "calls").open("a") as log:
     log.write(json.dumps({"client": client, "argv": sys.argv[1:],
         "environment_names": sorted(os.environ), "term": os.environ.get("TERM"),
         "codex_home": os.environ.get("CODEX_HOME"), "path": os.environ["PATH"],
+        "cwd": str(Path.cwd()),
+        "disable_autoupdater": os.environ.get("DISABLE_AUTOUPDATER"),
+        "disable_updates": os.environ.get("DISABLE_UPDATES"),
         "stdin": sys.stdin.read()}) + "\n")
 mode = (home / "mode").read_text() if (home / "mode").exists() else ""
 if mode == "fail":
@@ -114,6 +117,11 @@ if client == "claude":
     text = json.dumps(data)
 else:
     text = text.split("[mcp_servers.aeon]")[0]
+    text = re.sub(r'^\w+ = \[\]\n', '', text, flags=re.M)
+    if mode == "removed-entry":
+        text = text.replace('[mcp_servers.playwright]\ncommand = "keep"\nargs = ["two"]\n', '')
+    if mode == "added-key":
+        text = text.replace('command = "keep"', 'command = "keep"\nenabled = false')
     if value is not None:
         text += "[mcp_servers.aeon]\ncommand = " + json.dumps(value["command"]) + "\nargs = " + json.dumps(value["args"]) + "\n"
 if mode == "other" and action == "add":
@@ -137,7 +145,7 @@ class ActivationTests(unittest.TestCase):
         self.assets.mkdir()
         (self.home / ".codex").mkdir(parents=True)
         (self.home / ".claude.json").write_text('{"theme": "keep", "mcpServers": {' + CLAUDE_OTHER + '}}')
-        (self.home / ".codex/config.toml").write_text('theme = "keep"\n' + CODEX_OTHER)
+        (self.home / ".codex/config.toml").write_text('theme = "keep"\n' + CODEX_OTHER + CODEX_EMPTY)
         launch = self.home / ".npm-global/bin"
         launch.mkdir(parents=True)
         for client in ("claude", "codex"):
@@ -209,7 +217,8 @@ class ActivationTests(unittest.TestCase):
         for call in self.calls():
             prefix = ["mcp", "add"] + (["--scope", "user"] if call["client"] == "claude" else [])
             self.assertEqual(call["argv"], prefix + ["aeon", "--", "/fixture/profile/bin/aeon", "--instance", "ppm", "mcp", "--audience", "operator"])
-            allowed = {"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM"}
+            allowed = {"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+                       "DISABLE_AUTOUPDATER", "DISABLE_UPDATES"}
             if call["client"] == "codex":
                 allowed.add("CODEX_HOME")
             # CoreFoundation can add this inside the macOS Python runtime.
@@ -217,15 +226,23 @@ class ActivationTests(unittest.TestCase):
                 allowed.add("__CF_USER_TEXT_ENCODING")
             self.assertLessEqual(set(call["environment_names"]), allowed)
             self.assertEqual(call["term"], "dumb")
+            self.assertEqual(call["disable_autoupdater"], "1")
+            self.assertEqual(call["disable_updates"], "1")
+            self.assertEqual(call["cwd"], str(self.home))
             self.assertEqual(call["stdin"], "")
             self.assertEqual(call["path"], "/fixture/node/bin:/fixture/coreutils/bin")
             self.assertEqual(call["codex_home"], str(self.home / ".codex") if call["client"] == "codex" else None)
         self.assertEqual(stat.S_IMODE((self.home / STATE).stat().st_mode), 0o600)
+        self.assertEqual(set(self.state()), {"claude", "codex:.codex"})
+        self.assertNotIn("args = []", (self.home / ".codex/config.toml").read_text())
         before = {p: p.read_bytes() for p in [self.home / ".claude.json", self.home / ".codex/config.toml", self.home / STATE]}
         self.run_activation()
         self.assertEqual(len(self.calls()), 2)
         self.assertEqual(before, {p: p.read_bytes() for p in before})
         self.assert_other()
+        # Exercise the same empty-list rewrite on removal, independently of add.
+        p = self.home / ".codex/config.toml"
+        p.write_text(p.read_text().replace('command = "node"\n', 'command = "node"\nargs = []\n'))
         self.run_activation(False)
         self.assertIsNone(self.aeon("claude"))
         self.assertIsNone(self.aeon("codex"))
@@ -261,6 +278,7 @@ class ActivationTests(unittest.TestCase):
         p.write_text(p.read_text().replace("/fixture/profile/bin/aeon", "/old/bin/aeon"))
         p = self.home / ".codex/config.toml"
         p.write_text(p.read_text().replace("/fixture/profile/bin/aeon", "/old/bin/aeon"))
+        p.write_text(p.read_text().replace('command = "node"\n', 'command = "node"\nargs = []\n'))
         self.run_activation()
         self.assertEqual(len(self.calls()), 6)
         self.assertEqual(self.aeon("claude")["command"], "/fixture/profile/bin/aeon")
@@ -317,6 +335,117 @@ class ActivationTests(unittest.TestCase):
         self.assertIn("other MCP entries changed", self.run_activation().stderr)
         self.assertFalse((self.home / STATE).exists())
 
+    def assert_codex_change_refused(self, mode, source=None):
+        (self.home / "mode").write_text(mode)
+        result = self.run_activation(source=source)
+        self.assertIn("other MCP entries changed", result.stderr)
+        records = self.state() if (self.home / STATE).exists() else {}
+        self.assertNotIn("codex:.codex", records)
+
+    def test_codex_real_changes_refused(self):
+        for mode in ("other", "removed-entry", "added-key"):
+            with self.subTest(mode=mode):
+                self.assert_codex_change_refused(mode)
+                # Each case starts unowned and without an aeon entry.
+                (self.home / ".codex/config.toml").write_text(CODEX_OTHER + CODEX_EMPTY)
+
+    def test_normalization_is_recursive_and_preserves_values(self):
+        m = load_module()
+        values = {"aeon": {"args": []}, "other": {
+            "nested": {"empty": {"list": []}, "keep": [[], {}, {"x": [], "y": 1}]},
+            "zero": 0, "false": False, "text": "", "args": ["keep"],
+        }}
+        expected = {"other": {"nested": {"keep": [{"y": 1}]},
+                              "zero": 0, "false": False, "text": "", "args": ["keep"]}}
+        self.assertEqual(m.others(values, "codex"), expected)
+        self.assertEqual(m.others(values, "claude"), {"other": values["other"]})
+        self.assertEqual(values["aeon"], {"args": []})
+
+    def test_codex_current_guard_normalizes_empty_containers(self):
+        m = load_module()
+        original_entries = m.entries
+        reads = 0
+        def rewritten_entries(path, client):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                path.write_text(path.read_text().replace('args = []\n', ''))
+            return original_entries(path, client)
+        desired = {"command": "aeon", "args": []}
+        with patch.object(m, "entries", side_effect=rewritten_entries):
+            owned = m.reconcile(self.home, "codex", self.home / ".codex", desired, None, "/fixture/node/bin")
+        self.assertEqual(owned, desired)
+        self.assertEqual(self.aeon("codex"), desired)
+
+    def test_codex_current_guard_refuses_real_changes(self):
+        m = load_module()
+        original_entries = m.entries
+        for mode in ("value", "removed-entry", "added-key"):
+            with self.subTest(mode=mode):
+                reads = 0
+                p = self.home / ".codex/config.toml"
+                p.write_text(CODEX_OTHER + CODEX_EMPTY)
+                def racing_entries(path, client):
+                    nonlocal reads
+                    reads += 1
+                    if reads == 2:
+                        text = path.read_text()
+                        if mode == "value":
+                            text = text.replace('"keep"', '"changed"')
+                        elif mode == "removed-entry":
+                            text = text.replace(CODEX_OTHER, '')
+                        else:
+                            text = text.replace('command = "keep"', 'command = "keep"\nenabled = false')
+                        path.write_text(text)
+                    return original_entries(path, client)
+                with patch.object(m, "entries", side_effect=racing_entries):
+                    self.assertIsNone(m.reconcile(self.home, "codex", self.home / ".codex",
+                                                  {"command": "aeon", "args": []}, None, "/fixture/node/bin"))
+                self.assertEqual(self.calls(), [])
+
+    def test_aeon_empty_container_edit_remains_foreign(self):
+        self.run_activation()
+        p = self.home / ".codex/config.toml"
+        p.write_text(p.read_text() + 'env = {}\n')
+        result = self.run_activation(False)
+        self.assertIn("foreign aeon", result.stderr)
+        self.assertEqual(self.aeon("codex")["env"], {})
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_claude_empty_container_change_is_refused(self):
+        m = load_module()
+        original_entries = m.entries
+        reads = 0
+        def racing_entries(path, client):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                data = json.loads(path.read_text())
+                data["mcpServers"]["pixellab"]["env"] = {}
+                path.write_text(json.dumps(data))
+            return original_entries(path, client)
+        with patch.object(m, "entries", side_effect=racing_entries):
+            self.assertIsNone(m.reconcile(self.home, "claude", None,
+                                          {"command": "aeon", "args": []}, None, "/fixture/node/bin"))
+        self.assertEqual(self.calls(), [])
+
+    def test_mutant_without_normalization(self):
+        original = SOURCE.read_text()
+        mutant = original.replace('return without_empty_containers(unrelated) if client == "codex" else unrelated',
+                                  'return unrelated')
+        self.assertNotEqual(original, mutant)
+        self.run_activation(source=mutant)
+        with self.assertRaises(AssertionError):
+            self.assertIn("codex:.codex", self.state())
+
+    def test_mutant_over_normalizes(self):
+        original = SOURCE.read_text()
+        mutant = original.replace('return without_empty_containers(unrelated) if client == "codex" else unrelated',
+                                  'return {} if client == "codex" else unrelated')
+        self.assertNotEqual(original, mutant)
+        with self.assertRaises(AssertionError):
+            self.assert_codex_change_refused("other", mutant)
+
     def test_remove_rewrite_retry(self):
         self.run_activation()
         (self.home / "mode").write_text("remove-rewrite-once")
@@ -368,9 +497,11 @@ class ActivationTests(unittest.TestCase):
             "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDECODE",
             "CLAUDE_EXTRA", "CODEX_HOME", "CODEX_EXTRA", "NODE_OPTIONS", "PYTHONPATH",
             "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "UNKNOWN_VARIABLE",
+            "DISABLE_AUTOUPDATER", "DISABLE_UPDATES",
         )}
         # Inspect the exec boundary before the runtime can add platform variables.
-        expected = {"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM"}
+        expected = {"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+                    "DISABLE_AUTOUPDATER", "DISABLE_UPDATES"}
         for client in ("claude", "codex"):
             with patch.dict(os.environ, inherited, clear=True), patch.object(
                 m.subprocess, "Popen", wraps=subprocess.Popen,
@@ -381,6 +512,9 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(passed["HOME"], str(self.home))
             self.assertEqual(passed["PATH"], "/fixture/node/bin")
             self.assertEqual(passed["TERM"], "dumb")
+            self.assertEqual(passed["DISABLE_AUTOUPDATER"], "1")
+            self.assertEqual(passed["DISABLE_UPDATES"], "1")
+            self.assertEqual(launch.call_args.kwargs["cwd"], self.home)
             self.assertTrue(launch.call_args.kwargs["start_new_session"])
             if client == "codex":
                 self.assertEqual(passed["CODEX_HOME"], str(self.home / ".codex"))
@@ -468,7 +602,7 @@ class ActivationTests(unittest.TestCase):
 
     def test_mutant_post_remove_check(self):
         original = SOURCE.read_text()
-        mutant = original.replace('if others(removed) != others(before) or removed.get("aeon") is not None:', 'if False:')
+        mutant = original.replace('if others(removed, client) != others(before, client) or removed.get("aeon") is not None:', 'if False:')
         self.assertNotEqual(original, mutant)
         with self.assertRaises(AssertionError):
             self.assert_post_remove_preserved(mutant)
@@ -507,6 +641,33 @@ class ActivationTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.home / "calls").stat().st_mode), 0o644)
         self.assertEqual(stat.S_IMODE((self.home / STATE).parent.stat().st_mode), 0o755)
 
+    def assert_wait_exception_kills_group(self, source=None):
+        m = load_module()
+        if source is not None:
+            mutant_file = self.assets / "wait-mutant.py"
+            mutant_file.write_text(source)
+            m = load_module(mutant_file)
+        for error in (KeyboardInterrupt(), SystemExit(7), OSError("fixture")):
+            with patch.object(m.subprocess, "Popen") as launch, patch.object(m.os, "killpg") as kill:
+                process = launch.return_value
+                process.pid = 12345
+                process.wait.side_effect = [error, 0]
+                with self.assertRaises(type(error)) as raised:
+                    m.invoke(self.home, "claude", None, None, "/fixture/node/bin")
+                self.assertIs(raised.exception, error)
+                kill.assert_called_once_with(process.pid, signal.SIGKILL)
+                self.assertEqual(process.wait.call_count, 2)
+
+    def test_wait_exception_kills_group_and_reraises(self):
+        self.assert_wait_exception_kills_group()
+
+    def test_mutant_without_group_kill(self):
+        original = SOURCE.read_text()
+        mutant = original.replace('os.killpg(process.pid, signal.SIGKILL)', 'pass')
+        self.assertNotEqual(original, mutant)
+        with self.assertRaises(AssertionError):
+            self.assert_wait_exception_kills_group(mutant)
+
     def test_mutant_ownership_guard(self):
         self.foreign()
         mutant = SOURCE.read_text().replace('if present is not None and present != recorded:', 'if False:')
@@ -516,7 +677,7 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(self.aeon("claude")["command"], "foreign")
 
     def test_mutant_other_entries_guard(self):
-        mutant = SOURCE.read_text().replace('others(current) != others(before)', 'False').replace('others(after) == others(before)', 'True')
+        mutant = SOURCE.read_text().replace('others(current, client) != others(before, client)', 'False').replace('others(after, client) == others(before, client)', 'True')
         (self.home / "mode").write_text("other")
         self.run_activation(source=mutant)
         with self.assertRaises(AssertionError):
