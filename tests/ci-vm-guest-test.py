@@ -70,6 +70,7 @@ if command == "systemctl":
 elif command == "dns-python":
     import socket, struct
     from unittest import mock
+    attempts = 0
     class Client:
         def __enter__(self): return self
         def __exit__(self, *args): pass
@@ -79,14 +80,19 @@ elif command == "dns-python":
             assert query == struct.pack('!6H', 0x792, 0x100, 1, 0, 0, 0) + b'\x04host\x04lima\x08internal\x00\x00\x01\x00\x01'
             self.query = query
         def recv(self, size):
+            global attempts
+            attempts += 1
+            (base / 'dns-attempts').write_text(str(attempts))
             mode = os.environ.get('DNS_REPLY', 'ok')
+            if mode == 'retry' and attempts < 3: raise TimeoutError('fixture startup delay')
             if mode == 'timeout': raise TimeoutError('fixture resolver timeout')
             return struct.pack('!6H', 0x792, 0x8183 if mode == 'nxdomain' else 0x8180,
                                1, 0 if mode == 'empty' else 1, 0, 0) + self.query[12:] + b'\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x00\x00\x04\xc0\xa8\x05\x02'
     with mock.patch.object(socket, 'socket', return_value=Client()):
         exec(compile(sys.stdin.read(), 'DNS_READY', 'exec'))
 elif command == "useradd":
-    assert args == ['--system', '--user-group', '--no-create-home', '--shell', '/usr/sbin/nologin', 'vm-resolver']
+    assert args == ['--system', '--gid', 'vm-resolver', '--no-create-home', '--shell', '/usr/sbin/nologin', 'vm-resolver']
+    assert (base / 'resolver-group').exists()
     (base / 'resolver-user').touch()
 elif command == "id":
     if args == ['vm-resolver']:
@@ -117,6 +123,9 @@ elif command == "dpkg":
 elif command == "apt-get":
     if "install" in args:
         assert (base / "dpkg-configured").exists(), "interrupted dpkg was not repaired before install"
+elif command == "groupadd":
+    assert args in [["-f", "--system", "vm-resolver"], ["-f", "kvm"]]
+    if args[-1] == "vm-resolver": (base / "resolver-group").touch()
 elif command == "getent":
     assert args == ["ahostsv4", "ports.ubuntu.com"]
 elif command == "sysctl":
@@ -181,10 +190,48 @@ for settings in [{"DNS_ACTIVE": "0"}, {"DNS_REPLY": "timeout"}, {"DNS_REPLY": "e
         assert result.returncode != 0, (settings, result.stderr)
         assert not (base / "run/ci-vm-host-qos-ready").exists()
         assert "systemctl start" not in (base / "calls").read_text()
-for contents in ['nameserver 192.168.5.1\n', 'nameserver 127.0.0.54\nnameserver 192.168.5.2\n']:
-    base = fixture()
-    write(base / 'etc/resolv.conf', contents)
-    assert run(control, base, 'ready', '--provision-only').returncode != 0, 'Colima overwrite survived readiness'
+# Keep the two atomic writers identical without adding another deployed helper.
+writer = provision[provision.index('resolver_tmp=$(mktemp'):provision.index('\n\n# Ubuntu repositories')]
+assert '\n'.join('  ' + line for line in writer.splitlines()) in control
+
+
+def ready_repairs(source):
+    for args in [('ready',), ('ready', '--provision-only')]:
+        for symlink in (False, True):
+            base = fixture()
+            resolver = base / 'etc/resolv.conf'
+            target = base / 'etc/colima-resolv'
+            overwrite = 'nameserver 192.168.5.1\n'
+            if symlink:
+                resolver.unlink()
+                write(target, overwrite)
+                resolver.symlink_to(target)
+            else:
+                write(resolver, overwrite)
+            result = run(source, base, *args)
+            assert result.returncode == 0, result.stderr
+            assert not resolver.is_symlink(), 'ready retained resolver symlink'
+            assert resolver.read_text() == 'nameserver 127.0.0.54\n'
+            assert resolver.stat().st_mode & 0o777 == 0o644
+            if symlink:
+                assert target.read_text() == overwrite, 'ready overwrote symlink target'
+
+
+ready_repairs(control)
+mutant = control.replace('\n'.join('  ' + line for line in writer.splitlines()), '')
+assert mutant != control
+try:
+    ready_repairs(mutant)
+except AssertionError:
+    pass
+else:
+    raise AssertionError('missing readiness resolver repair mutant survived')
+base = fixture()
+assert run(control, base, 'ready', '--provision-only', DNS_REPLY='retry').returncode == 0
+assert (base / 'dns-attempts').read_text() == '3', 'transient DNS did not get three attempts'
+base = fixture()
+assert run(control, base, 'ready', '--provision-only', DNS_REPLY='timeout').returncode != 0
+assert (base / 'dns-attempts').read_text() == '3', 'DNS failure not bounded at three attempts'
 for mutant in [control.replace('  systemctl is-active --quiet ci-vm-dns.service\n', ''),
                re.sub(r"  /usr/bin/python3 - <<'DNS_READY'\n.*?\nDNS_READY\n", '', control, flags=re.S)]:
     assert mutant != control
@@ -193,15 +240,16 @@ for mutant in [control.replace('  systemctl is-active --quiet ci-vm-dns.service\
     # Test the removed guard's own failure, independently of the other guard.
     settings = {'DNS_ACTIVE': '0'} if 'systemctl is-active --quiet ci-vm-dns.service' not in mutant else {'DNS_REPLY': 'timeout'}
     assert run(mutant, fixture(), 'ready', '--provision-only', **settings).returncode == 0, 'invalid DNS readiness mutant'
-print('ok guest DNS readiness: inactive, timeout, NXDOMAIN, empty reply and post-start resolv.conf overwrites refuse; independent guard mutants killed')
+print('ok guest DNS readiness: repairs post-start files/symlinks, preserves targets, three bounded probes, failed service refuses; repair and guard mutants killed')
 
 dns = provision[provision.index('test -x /usr/sbin/dnsmasq'):provision.index('\nif [ ! -f "$cache/ubuntu-dependencies-v2" ]')]
 
 
-def dns_contract(source, address, symlink=False):
+def dns_contract(source, symlink=False, existing_group=False):
     base = fixture()
     (base / 'etc/systemd/system').mkdir(parents=True)
-    write(base / 'guest-address', address)
+    if existing_group:
+        (base / 'resolver-group').touch()
     write(base / 'usr/sbin/dnsmasq', '#!/bin/sh\nexit 0\n', 0o755)
     target = base / 'etc/colima-resolv'
     if symlink:
@@ -229,20 +277,21 @@ def dns_contract(source, address, symlink=False):
     return (base / 'etc/ci-vm-dns.conf').read_text()
 
 
-assert dns_contract(dns, '192.168.5.1') == dns_contract(dns, '192.168.5.3', symlink=True)
+dns_contract(dns)
+dns_contract(dns, symlink=True, existing_group=True)
 for old, new in [('listen-address=127.0.0.54', 'listen-address=192.168.5.1'),
                  ('no-resolv\n', ''), ('no-hosts\n', ''), ('server=192.168.5.2', 'server=192.168.5.1'),
                  ('CapabilityBoundingSet=CAP_NET_BIND_SERVICE', 'CapabilityBoundingSet=CAP_NET_ADMIN'),
                  ("'nameserver 127.0.0.54'", "'nameserver 192.168.5.1'")]:
     assert old in dns
     try:
-        dns_contract(dns.replace(old, new), '192.168.5.3', symlink=True)
+        dns_contract(dns.replace(old, new), symlink=True)
     except AssertionError:
         continue
     raise AssertionError('DNS provision mutant survived: ' + old)
 assert '$1 ~ /^ci-/ || $1 ~ /^nixbld[0-9]+$/ {print $3}' in provision
 assert 'meta skuid { $uids } ip daddr 192.168.5.2 counter reject' in provision
-print('ok guest DNS provision: .1/.3, symlink replacement/target preservation, every-boot idempotence, isolated hardened unit, unchanged firewall; six mutants killed')
+print('ok guest DNS provision: existing group, symlink replacement/target preservation, every-boot idempotence, isolated hardened unit, unchanged firewall; six mutants killed')
 
 userns = provision[provision.index("# Chromium/Playwright"):provision.index("\nprintf 'ci-vm provisioning complete")]
 

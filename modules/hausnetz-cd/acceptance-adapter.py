@@ -147,7 +147,7 @@ class Adapter:
             raise Unavailable("guest_unavailable")
         # One bounded GET from the checker's network/UID, before any verdict.
         # Keep every word separate for Colima/Lima's argv quoting (OPS-788).
-        url_probe = ["sudo", "-n", "-u", "ci-hausnetz", "--", "/usr/bin/curl",
+        url_probe = ["sudo", "-n", "-u", "ci-hausnetz", "--", "/usr/bin/curl", "-q",
                      "--fail", "--silent", "--show-error", "--max-time", "8",
                      "--output", "/dev/null", self.config["acceptance_url"].rstrip("/") + "/readyz"]
         try:

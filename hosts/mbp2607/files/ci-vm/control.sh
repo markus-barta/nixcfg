@@ -43,6 +43,12 @@ enrolled)
   )"
   ;;
 ready)
+  # Colima setupDNS can overwrite the provisioned file after limactl start.
+  # Repair the file only; a crashed resolver must still fail readiness.
+  resolver_tmp=$(mktemp /etc/ci-vm-resolv.XXXXXXXX)
+  printf '%s\n' 'nameserver 127.0.0.54' >"$resolver_tmp"
+  chmod 0644 "$resolver_tmp"
+  mv -fT "$resolver_tmp" /etc/resolv.conf
   # Colima can report READY even if provision failed. Require this boot's marker.
   test "$(cat /var/lib/ci-vm/ready)" = "$(cat /proc/sys/kernel/random/boot_id)"
   test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 0
@@ -58,15 +64,21 @@ import struct
 
 question = b'\x04host\x04lima\x08internal\x00\x00\x01\x00\x01'
 query = struct.pack('!6H', 0x792, 0x100, 1, 0, 0, 0) + question
-with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-    client.settimeout(2)
-    client.connect(('127.0.0.54', 53))
-    client.send(query)
-    reply = client.recv(4096)
-ident, flags, questions, answers, _, _ = struct.unpack('!6H', reply[:12])
-if not (ident == 0x792 and flags & 0x820f == 0x8000 and questions == 1
-        and answers > 0 and reply[12:12 + len(question)] == question):
-    raise SystemExit('ci-vm: local DNS probe failed')
+for attempt in range(3):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.settimeout(2)
+            client.connect(('127.0.0.54', 53))
+            client.send(query)
+            reply = client.recv(4096)
+        ident, flags, questions, answers, _, _ = struct.unpack('!6H', reply[:12])
+        if not (ident == 0x792 and flags & 0x820f == 0x8000 and questions == 1
+                and answers > 0 and reply[12:12 + len(question)] == question):
+            raise ValueError('invalid DNS reply')
+        break
+    except (OSError, ValueError, struct.error):
+        if attempt == 2:
+            raise SystemExit('ci-vm: local DNS probe failed after 3 attempts')
 DNS_READY
   if [ "${2:-}" = --provision-only ]; then exit 0; fi
   # The host has verified standard policy; provision-only never opens this gate.

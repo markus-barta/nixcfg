@@ -12,12 +12,14 @@ install -d -m 0755 "$cache" /usr/local/libexec/ci-vm /etc/nix /var/lib/ci-runner
 test ! -L /etc/ci-vm-private
 install -d -o root -g root -m 0700 /etc/ci-vm-private
 
-# Colima installs dnsmasq before user provisions. Use an isolated loopback
-# listener even when user-v2 assigns this guest .3 rather than .1. Do this
+# Colima installs dnsmasq before user provisions, but setupDNS runs AFTER
+# limactl start returns. Its stored eth0 address can be stale on user-v2.
+# Use an isolated loopback listener regardless of the guest address. Do this
 # before apt/downloads so provisioning itself does not need a neighbour's DNS.
 test -x /usr/sbin/dnsmasq
 if ! id vm-resolver >/dev/null 2>&1; then
-  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin vm-resolver
+  groupadd -f --system vm-resolver
+  useradd --system --gid vm-resolver --no-create-home --shell /usr/sbin/nologin vm-resolver
 fi
 cat >/etc/ci-vm-dns.conf <<'DNS_CONFIG'
 port=53
@@ -60,8 +62,10 @@ systemctl daemon-reload
 systemctl enable ci-vm-dns.service
 systemctl restart ci-vm-dns.service
 # Rename replaces a resolv.conf symlink itself, never its managed target.
-# Lima runs this system provision every boot; host-ready runs again AFTER
-# colima start returns and refuses any later Colima resolver overwrite.
+# Lima runs this provision every boot. Colima setupDNS runs afterwards on
+# start/resume when apt reports dnsmasq [installed]; [upgradable from ...]
+# currently skips it. Its stored eth0 address dates from VM creation.
+# host-ready re-asserts this file AFTER colima start returns, then checks DNS.
 resolver_tmp=$(mktemp /etc/ci-vm-resolv.XXXXXXXX)
 printf '%s\n' 'nameserver 127.0.0.54' >"$resolver_tmp"
 chmod 0644 "$resolver_tmp"

@@ -57,7 +57,7 @@ if name == 'colima':
         assert remote[:5] == ['sudo','-n','-u','ci-hausnetz','--']
         if remote[5] == '/usr/bin/curl':
             event('url-probe')
-            assert remote[6:] == ['--fail', '--silent', '--show-error', '--max-time', '8',
+            assert remote[6:] == ['-q', '--fail', '--silent', '--show-error', '--max-time', '8',
                 '--output', '/dev/null', scenario.get('ready_url', 'http://hausnetz.lan/readyz')]
             raise SystemExit(scenario.get('curl_exit', 0))
         if remote[5] == '/usr/bin/env':
@@ -428,6 +428,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((result.returncode, value["ok"]), (0, True), result.stderr)
         probe, = self.events("url-probe")
         self.assertEqual(probe["args"][-1], self.scenario["ready_url"])
+        self.assertEqual(probe["args"][10], "-q", "curl must ignore job-writable .curlrc")
         self.assertEqual(probe["args"][4:10], ["sudo", "-n", "-u", "ci-hausnetz", "--", "/usr/bin/curl"])
         self.assertFalse((self.root / "should-not-exist").exists())
         self.assertEqual(self.run_adapter(["--release"])[0].returncode, 0)
@@ -1081,6 +1082,7 @@ class AdapterTests(unittest.TestCase):
 
 def mutants():
     cases = [
+        ("guest curl config enabled", "acceptance-adapter.py", '"/usr/bin/curl", "-q",', '"/usr/bin/curl",', "test_guest_url_is_one_argument", 1),
         ("guest GET removed", "acceptance-adapter.py", 'rc, _ = self.command([self.config["colima"], "--profile", "ci", "ssh", "--", *url_probe], timeout=10)', 'rc = 0', "test_guest_url_preflight", 1),
         ("guest URL argv rejoined", "acceptance-adapter.py", '"ssh", "--", *url_probe]', '"ssh", "--", __import__("shlex").join(url_probe)]', "test_guest_url_is_one_argument", 1),
         ("guest URL failure passes", "acceptance-adapter.py", 'raise Unavailable("guest_url_unreachable")', 'rc = 0 #', "test_guest_url_preflight", 2),
