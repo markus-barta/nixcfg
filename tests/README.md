@@ -73,6 +73,16 @@ csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,
 HTTP serving and authentication still require post-deployment checks.
 
+## Grok native package (T132 / OPS-796)
+
+Run `bash tests/T132-grok-native.sh` with Bash 5, Python 3, GNU coreutils first
+in PATH and the locked `nixpkgs` source already cached. The runner uses its own
+Bash for package phases. Tests check the pinned package contract, overlay and
+Apple Silicon package entry, host isolation and unchanged browser guard. Phase
+fixtures verify digest rejection and the agentd discovery layout in temporary
+directories; mutants must fail for their specific hash, layout or host violation.
+No host activation, build, network access, or native binary execution occurs.
+
 ## Aeon MCP registration (T131 / OPS-794)
 
 Run `bash tests/T131-aeon-mcp.sh` with Bash 5, Python 3.11+ and the locked
