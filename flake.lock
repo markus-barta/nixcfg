@@ -5,16 +5,16 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1795874519,
-        "narHash": "sha256-o517TRwL1pZu1DVpkDND1GcX6Zvm2SKhBqL3gnC0IiI=",
+        "lastModified": 1796051125,
+        "narHash": "sha256-dsKWhC0z9rw/z35YzfYSm6LhfsL8KZ8I4aG+b+i8oYQ=",
         "owner": "inspr-at",
         "repo": "paimos",
-        "rev": "3eb60f449dcf9ed67680a9476f5c79760d76eb3a",
+        "rev": "3dedd11ca4bed48796cdf8ecde7239c13dc0d267",
         "type": "github"
       },
       "original": {
         "owner": "inspr-at",
-        "ref": "v261128094349.0.0",
+        "ref": "v261130125210.0.0",
         "repo": "paimos",
         "type": "github"
       }
