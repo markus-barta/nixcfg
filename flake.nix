@@ -66,13 +66,13 @@
       url = "github:markus-barta/hostdash/92e672800aefb547b9e1891598df066d21760508";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 90: v261130102941.0.0 (sequence 161; hausnetz main 934e828a = merge of release PR #540). Since 89: clock
-    # rest and degraded-reason display in the UI (web/src, HNET-656, HNET-672), release data. Host-inert against 89: no Go
-    # source, nix/, flake, dependency, capability-manifest or acceptance-checker change. Second attended automatic run of
-    # the hausnetz CD (OPS-705, OPS-795). Rollback: previous generation (pin 89); a re-pin below 65 must drop
-    # homeAssistant.
+    # HNET pin 91: v261130125048.0.0 (sequence 162; hausnetz main db7727d0 = merge of release PR #543). Since 90: activity
+    # eviction and backup changes (internal/activity, HNET-673), the attention columns (HNET-675) and other UI changes,
+    # release data; no nix/, flake, dependency, capability-manifest or acceptance-checker change. Host inputs change:
+    # cd-prepare rc 1 (4 paths under internal/activity), so this is a manual switch without attended ack (OPS-797).
+    # Rollback: previous generation (pin 90); a re-pin below 65 must drop homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=934e828a344333372e4b7bb289fe0eef5f38ee21";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=db7727d0f305872b4640b756ce1a67920494cdd3";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
