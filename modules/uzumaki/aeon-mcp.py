@@ -38,8 +38,21 @@ def entries(path, client):
     return data
 
 
-def others(values):
-    return {key: value for key, value in values.items() if key != "aeon"}
+def without_empty_containers(value):
+    # Codex drops empty containers when rewriting TOML. Preserve every scalar,
+    # including false, zero and empty strings, and every non-empty container.
+    if isinstance(value, dict):
+        return {key: item for key, raw in value.items()
+                if (item := without_empty_containers(raw)) not in ([], {})}
+    if isinstance(value, list):
+        return [item for raw in value
+                if (item := without_empty_containers(raw)) not in ([], {})]
+    return value
+
+
+def others(values, client):
+    unrelated = {key: value for key, value in values.items() if key != "aeon"}
+    return without_empty_containers(unrelated) if client == "codex" else unrelated
 
 
 def invoke(home, client, codex_home, desired, path):
@@ -58,26 +71,31 @@ def invoke(home, client, codex_home, desired, path):
     child_env = {key: os.environ[key] for key in (
         "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
     ) if key in os.environ}
-    child_env.update(HOME=str(home), PATH=path, TERM="dumb")
+    child_env.update(HOME=str(home), PATH=path, TERM="dumb",
+                     DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1")
     if client == "codex":
         child_env["CODEX_HOME"] = str(codex_home)
     print(f"aeon-mcp: {client}: {action}")
     try:
-        with subprocess.Popen(argv, env=child_env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              start_new_session=True) as process:
+        process = subprocess.Popen(argv, env=child_env, cwd=home, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True)
+    except OSError:
+        warn(client, "CLI failed or timed out")
+        return False
+    try:
+        with process:
             try:
                 process.wait(timeout=TIMEOUT)
-            except subprocess.TimeoutExpired:
+            except BaseException:
                 # CLI helpers inherit this session; terminate them before reporting.
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 process.wait()
-                warn(client, "CLI failed or timed out")
-                return False
-    except OSError:
+                raise
+    except subprocess.TimeoutExpired:
         warn(client, "CLI failed or timed out")
         return False
     if process.returncode:
@@ -105,7 +123,7 @@ def reconcile(home, client, codex_home, desired, recorded, path):
         # Best-effort race check: client CLIs offer no compare-and-swap operation.
         # Check again before each mutation; a running session may have changed it.
         current = entries(config, client)
-        if others(current) != others(before):  # unrelated entries guard
+        if others(current, client) != others(before, client):  # unrelated entries guard
             warn(client, "other MCP entries changed; skipped")
             return recorded
         if current.get("aeon") not in (present, desired, None):
@@ -117,7 +135,7 @@ def reconcile(home, client, codex_home, desired, recorded, path):
                 if not invoke(home, client, codex_home, None, path):
                     return recorded
                 removed = entries(config, client)
-                if others(removed) != others(before) or removed.get("aeon") is not None:
+                if others(removed, client) != others(before, client) or removed.get("aeon") is not None:
                     if attempt == 0:
                         warn(client, "removal verification failed; retrying once")
                         continue
@@ -126,7 +144,7 @@ def reconcile(home, client, codex_home, desired, recorded, path):
                 return recorded
         # Verify unrelated entries, but never roll back over another writer.
         after = entries(config, client)
-        if others(after) == others(before) and after.get("aeon") == desired:
+        if others(after, client) == others(before, client) and after.get("aeon") == desired:
             return desired
         if attempt == 0:
             warn(client, "verification failed; retrying once")
