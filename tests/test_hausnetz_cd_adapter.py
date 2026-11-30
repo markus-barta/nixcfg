@@ -17,6 +17,8 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / "modules/hausnetz-cd"
+SPECIAL_ARGS = ["a b", 'double"quote', "single'quote", "$HOME", "line\nbreak",
+                "", "*", r"\n", "`touch should-not-exist`", "ümlaut"]
 override = os.environ.get("T125_ADAPTER_MUTANT")
 if override:
     import re
@@ -33,7 +35,7 @@ import process_groups
 
 
 FAKE = r'''
-import json, os, pathlib, shlex, subprocess, sys, time
+import json, os, pathlib, subprocess, sys, time
 root = pathlib.Path(__file__).resolve().parent.parent
 name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -46,11 +48,24 @@ if name == 'colima':
         print(json.dumps({'name':'ci', 'status':'Running' if (root / 'running').exists() else 'Stopped'}))
     else:
         assert args[:4] == ['--profile','ci','ssh','--']
-        remote = shlex.split(args[4])
+        # Colima/Lima quotes each word after --; it never splits a command
+        # string. Model the resulting guest argv, including the old bug's 127.
+        remote = args[4:]
+        if len(remote) == 1:
+            print('bash: line 1: ' + remote[0] + ': command not found', file=sys.stderr)
+            raise SystemExit(127)
         assert remote[:5] == ['sudo','-n','-u','ci-hausnetz','--']
-        if remote[5] == '/bin/sh':
+        if remote[5] == '/usr/bin/env':
             event('probe')
-            raise SystemExit(75 if scenario.get('probe_fail') else 0)
+            assert remote[6:10] == ['HOME=/var/lib/ci-runners/hausnetz',
+                'PATH=/nix/var/nix/profiles/default/bin:/usr/bin:/bin', '/bin/sh', '-c']
+            if scenario.get('probe_fail'):
+                raise SystemExit(75)
+            # Map only the guest filesystem/tool locations into the fixture;
+            # execute the actual constant script and retain every argv word.
+            result = subprocess.run(['/usr/bin/env', 'HOME=' + str(root / 'guest-home'),
+                'PATH=' + str(root / 'bin') + ':/usr/bin:/bin', *remote[8:]])
+            raise SystemExit(1 if result.returncode else 0)
         assert remote[5:7] == ['/usr/bin/python3', '-c']
         event('remote-' + remote[8])
         if scenario.get('ssh_fail'):
@@ -89,7 +104,8 @@ elif name == 'nix':
     event('checker', head=subprocess.check_output([str(root / 'real-git'),'rev-parse','HEAD'], text=True).strip(),
           home=os.environ['HOME'], path=os.environ['PATH'],
           demand=(root / 'ci-state/acceptance-demand').exists())
-    assert args[:5] == ['develop','-c','just','acceptance','http://hausnetz.lan/']
+    assert args[:4] == ['develop','-c','just','acceptance']
+    assert args[4:] == scenario.get('checker_args', ['http://hausnetz.lan/', '261127164749.0.0', 'a' * 64])
     candidate = (root / 'candidate-rev').read_text()
     assert subprocess.run([str(root / 'real-git'), 'cat-file', '-e', candidate], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0, 'bundle included the candidate'
     (root / 'checker-pid').write_text(str(os.getpid()))
@@ -322,6 +338,107 @@ class AdapterTests(unittest.TestCase):
         path = self.root / "events"
         return [v for v in map(json.loads, path.read_text().splitlines()) if v["kind"] == name] if path.exists() else []
 
+    def adapter(self):
+        namespace = {"__name__": "fixture", "__file__": str(self.path)}
+        exec(compile(self.path.read_text(), str(self.path), "exec"), namespace)
+        # Match external adapter.py's local helper import, including the
+        # fixture /proc root used for owned checker identity on macOS.
+        namespace["process_groups"] = mock.Mock(__file__=str(self.root / "process_groups.py"))
+        adapter = namespace["Adapter"](self.config)
+        adapter.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.save()
+        return adapter
+
+    def test_fake_colima_preserves_words_and_rejects_command_string(self):
+        self.save()
+        prefix = [str(self.bin / "colima"), "--profile", "ci", "ssh", "--"]
+        broken = subprocess.run([*prefix, 'echo "a b"'], capture_output=True, text=True)
+        self.assertEqual(broken.returncode, 127)
+        self.assertEqual(broken.stderr, 'bash: line 1: echo "a b": command not found\n')
+        source = 'import json,sys; print(json.dumps(sys.argv[1:]))'
+        result = subprocess.run([*prefix, "sudo", "-n", "-u", "ci-hausnetz", "--",
+                                 "/usr/bin/python3", "-c", source, "roundtrip", *SPECIAL_ARGS],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), ["roundtrip", *SPECIAL_ARGS])
+
+    def test_ssh_argv_round_trip(self):
+        adapter = self.adapter()
+        adapter.guest = ('import json,sys; print(json.dumps(sys.argv[1:]))\n#'
+                         + "x" * 36000 + repr(SPECIAL_ARGS))
+        adapter.token = "token " + "|".join(SPECIAL_ARGS)
+        for mode in ("run", "kill", *SPECIAL_ARGS):
+            with self.subTest(mode=mode):
+                command = adapter.ssh(mode, *SPECIAL_ARGS)
+                self.assertEqual(command[5:], ["sudo", "-n", "-u", "ci-hausnetz", "--",
+                    "/usr/bin/python3", "-c", adapter.guest, mode, adapter.token, *SPECIAL_ARGS])
+                rc, output = adapter.command(command)
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(output), [mode, adapter.token, *SPECIAL_ARGS])
+        self.assertFalse((self.root / "should-not-exist").exists())
+
+    def test_ready_argv_round_trip(self):
+        adapter = self.adapter()
+        command = adapter.command
+        def transport(argv, **kwargs):
+            if argv[1:5] == ["--profile", "ci", "ssh", "--"]:
+                # ready's script is constant. Extra shell positional parameters
+                # exercise the transport without interpolating data into it.
+                argv = [*argv, "probe", *SPECIAL_ARGS]
+            return command(argv, **kwargs)
+        with mock.patch.object(adapter, "command", side_effect=transport):
+            adapter.ready()
+        probe, = self.events("probe")
+        self.assertEqual(probe["args"][4:], ["sudo", "-n", "-u", "ci-hausnetz", "--",
+            "/usr/bin/env", "HOME=/var/lib/ci-runners/hausnetz",
+            "PATH=/nix/var/nix/profiles/default/bin:/usr/bin:/bin", "/bin/sh", "-c",
+            'test -d "$HOME" && command -v nix >/dev/null', "probe", *SPECIAL_ARGS])
+        self.assertFalse((self.root / "should-not-exist").exists())
+        adapter.release()
+
+    def test_checker_argv_round_trip(self):
+        adapter = self.adapter()
+        adapter.guest += "\n#" + "x" * 36000 + repr(SPECIAL_ARGS)
+        # run() is the internal transport boundary; the public CLI separately
+        # rejects invalid revision/version/digest coordinates in test_arguments.
+        for offset in range(0, len(SPECIAL_ARGS), 3):
+            fields = (SPECIAL_ARGS + SPECIAL_ARGS)[offset:offset + 3]
+            with self.subTest(fields=fields):
+                self.scenario["checker_args"] = fields
+                self.save()
+                try:
+                    rc, value = adapter.run([self.rev, *fields])
+                finally:
+                    adapter.release()
+                self.assertEqual((rc, value), (0, {"schema": "hausnetz.acceptance.v1", "ok": True}))
+                self.assertEqual(self.events("checker")[-1]["args"][4:], fields)
+                remote = self.events("remote-run")[-1]["args"][4:]
+                self.assertEqual(remote[7:14], [adapter.guest, "run", adapter.token, self.rev, *fields])
+        self.assertFalse((self.root / "should-not-exist").exists())
+
+    def test_running_vm_preflight_release_preserves_unowned_vm(self):
+        (self.root / "running").touch()
+        result, value = self.run_adapter(["--preflight", self.args[1]])
+        self.assertEqual((result.returncode, value["ok"]), (0, True))
+        self.assertTrue(Path(self.config["demand_stamp"]).exists())
+        self.assertEqual(list((self.root / "state").glob("vm-*.json")), [])
+        self.assertEqual(self.run_adapter(["--release"])[0].returncode, 0)
+        self.assertTrue((self.root / "running").exists())
+        self.assertFalse(Path(self.config["demand_stamp"]).exists())
+        self.assertFalse(self.events("ci-vm"))
+
+    def test_packaged_transport_version_assertion(self):
+        result = subprocess.run(["nix-instantiate", "--eval", "--strict", "--json",
+            str(REPO / "tests/hausnetz-cd-eval.nix")], capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads(result.stdout)
+        self.assertEqual(config["adapterVersionChecks"],
+                         {"proven": True, "changedColima": False, "changedLima": False})
+        self.assertEqual(config["adapterRunner"]["limaVersion"], "2.3.0")
+        module = (REPO / "hosts/mbp2607/hausnetz-cd.nix").read_text()
+        self.assertIn('assert lib.assertMsg', module)
+        self.assertIn("re-prove the acceptance adapter on the real VM (OPS-788) before changing colima/lima", module)
+
     def test_arguments(self):
         for index, bad in ((0,"A"*40),(0,"a"*39),(1,"http://wrong.invalid/"),
                            (2,"26.11.27"),(2,"260229164749.0.0"),(3,"z"*64),(3,"a"*63)):
@@ -372,6 +489,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(self.run_adapter(["--preflight", self.args[1]])[0].returncode, 0)
         self.assertEqual(self.run_adapter(["--release"])[0].returncode, 0)
         self.assertFalse((self.root / "running").exists())
+        self.assertFalse(list((self.root / "state").glob("vm-*.json")))
+        self.assertFalse(Path(self.config["demand_stamp"]).exists())
 
     def test_head_mismatch(self):
         self.scenario["head_mismatch"] = True
@@ -412,6 +531,14 @@ class AdapterTests(unittest.TestCase):
         result, value = self.run_adapter()
         self.assertEqual(result.returncode, 1)
         self.assertEqual(value, {"schema":"hausnetz.acceptance.v1", "ok":False})
+        # Feed the actual guest/adapter result into the controller classifier.
+        from orchestrate import acceptance
+        config = dict(self.config, acceptance_command=[str(self.path), "{trusted_rev}", "{url}",
+                      "{version}", "{caps_sha256}"], state_file=str(self.root / "controller.json"))
+        pending = {"run_id": "a" * 32, "trusted_hausnetz_rev": self.rev,
+                   "expected_version": self.args[2], "manifest_sha256": self.args[3]}
+        with mock.patch("orchestrate.run", return_value=(result.stdout, result.returncode)):
+            self.assertEqual(acceptance(config, pending), "fail")
 
     def test_checker_status_survives_colima_exit_collapse(self):
         self.scenario.update(red=True, checker_exit=42)
@@ -902,6 +1029,10 @@ class AdapterTests(unittest.TestCase):
 
 def mutants():
     cases = [
+        ("SSH argv rejoined", "acceptance-adapter.py", '"ssh", "--", *remote]', '"ssh", "--", __import__("shlex").join(remote)]', "test_ssh_argv_round_trip", 1),
+        ("readiness argv rejoined", "acceptance-adapter.py", '"ssh", "--", *probe]', '"ssh", "--", __import__("shlex").join(probe)]', "test_preflight_release_and_lease_transfer", 1),
+        ("checker argv rejoined", "acceptance-adapter.py", '"ssh", "--", *remote]', '"ssh", "--", *([__import__("shlex").join(remote)] if mode == "run" else remote)]', "test_stopped_vm_bundle_and_single_json", 1),
+        ("cancel argv rejoined", "acceptance-adapter.py", '"ssh", "--", *remote]', '"ssh", "--", *([__import__("shlex").join(remote)] if mode == "kill" else remote)]', "test_sigterm_remote_kill_and_stop", 1),
         ("leader process group equality", "process_groups.py", ' or int(fields[2]) != pgid', '', "test_group_identity_boundary", 1),
         ("leader session equality", "process_groups.py", ' or int(fields[3]) != pgid', '', "test_group_identity_boundary", 1),
         ("group id > 1", "process_groups.py", 'elif pgid <= 1:', 'elif False:', "test_group_id_boundary", 1),

@@ -1,6 +1,7 @@
 # Offline module-contract evaluation only; no inputs fetched or derivations built.
 let
   lib = {
+    assertMsg = condition: message: if condition then true else throw message;
     max = a: b: if a > b then a else b;
     mkOption = value: value;
     mkEnableOption = _: { default = false; };
@@ -26,7 +27,8 @@ let
       _: _: value:
       value;
   };
-  pkgs =
+  pkgsFor =
+    colimaVersion: limaFullVersion:
     builtins.listToAttrs (
       map
         (name: {
@@ -47,6 +49,17 @@ let
         ]
     )
     // {
+      colima = {
+        version = colimaVersion;
+        override = args: {
+          version = colimaVersion;
+          __toString = _: "colima";
+          selectedLima = args.lima-full;
+        };
+      };
+      # Deliberately distinct: Colima wraps lima-full, never plain lima.
+      lima.version = "unrelated";
+      lima-full.version = limaFullVersion;
       writeText = name: value: {
         outPath = "/fixture/" + name;
         text = value;
@@ -54,6 +67,7 @@ let
       };
       writeShellApplication = value: value // { outPath = "/fixture/runner"; };
     };
+  pkgs = pkgsFor "0.10.3" "2.3.0";
   defaults = options: builtins.mapAttrs (_: value: value.default) options;
   executor =
     host:
@@ -67,16 +81,23 @@ let
         };
       };
     };
-  orchestrator = import ../hosts/mbp2607/hausnetz-cd.nix {
-    inherit lib pkgs;
-    config = {
-      nix.package = "selected-nix";
-      home.homeDirectory = "/fixture/home";
-      home.profileDirectory = "/fixture/profile";
-      services.ciVm.package = "/fixture/ci-vm";
-      inspr.hausnetzCdOrchestrator = defaults orchestrator.options.inspr.hausnetzCdOrchestrator;
-    };
-  };
+  orchestratorFor =
+    packages:
+    let
+      module = import ../hosts/mbp2607/hausnetz-cd.nix {
+        inherit lib;
+        pkgs = packages;
+        config = {
+          nix.package = "selected-nix";
+          home.homeDirectory = "/fixture/home";
+          home.profileDirectory = "/fixture/profile";
+          services.ciVm.package = "/fixture/ci-vm";
+          inspr.hausnetzCdOrchestrator = defaults module.options.inspr.hausnetzCdOrchestrator;
+        };
+      };
+    in
+    module;
+  orchestrator = orchestratorFor pkgs;
   host = import ../hosts/hsb0/configuration.nix {
     pkgs = { };
     lib = { };
@@ -129,9 +150,24 @@ assert builtins.elem "f /run/hsb0-deploy.lock 0644 root root -"
       runner = builtins.elemAt orchestrator.config.home.packages 1;
     in
     {
-      inherit (runner) text runtimeInputs;
+      inherit (runner) text;
+      runtimeInputs = map toString runner.runtimeInputs;
+      limaVersion = (builtins.head runner.runtimeInputs).selectedLima.version;
       settings = runner.derivationArgs.passthru.settings.text;
       entrypoint = runner.derivationArgs.passthru.entrypoint.text;
+    };
+  adapterVersionChecks =
+    let
+      evaluates =
+        colimaVersion: limaFullVersion:
+        (builtins.tryEval (
+          builtins.deepSeq (orchestratorFor (pkgsFor colimaVersion limaFullVersion)).options.inspr.hausnetzCdOrchestrator.acceptancePackage.default true
+        )).success;
+    in
+    {
+      proven = evaluates "0.10.3" "2.3.0";
+      changedColima = evaluates "0.10.4" "2.3.0";
+      changedLima = evaluates "0.10.3" "2.3.1";
     };
   liveAgent = live.config.launchd.agents.hausnetz-cd;
   liveSettings = (builtins.head live.config.home.packages).derivationArgs.passthru.settings.text;
