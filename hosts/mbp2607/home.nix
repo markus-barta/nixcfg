@@ -506,6 +506,9 @@ in
   # macOS dev toolkit. Per-host extras below — keep this list lean; if ALL
   # macOS hosts need it, add to commonPackages in macos-common.nix instead.
   home.packages = macosCommon.commonPackages ++ [
+    # OPS-796: agentd's Grok harness; the guard gates keep the npm grok.
+    pkgs.grok-native-agentd
+
     # System Tools (per-arch — agenix pkg comes from `inputs`, not `pkgs`)
     inputs.agenix.packages.aarch64-darwin.default
 
