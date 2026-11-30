@@ -27,16 +27,16 @@
 }:
 
 let
-  version = "261128094349.0.0";
+  version = "261130125210.0.0";
   teamID = "P66J39QV6V";
   assets = {
     aarch64-darwin = {
       arch = "arm64";
-      hash = "sha256-IxwuVQxqa5y6tYX/AOz6tVyK5uNqzkuXsKFR8kBJy58=";
+      hash = "sha256-bJq9/Gm6SSMsx5GbIlo1l4mcfUKWhqx7ha8UdZsUr/g=";
     };
     x86_64-darwin = {
       arch = "amd64";
-      hash = "sha256-n/X3FDmq4Aaog8+OQt1UoelV9TI5OU8YGjHgzkYsEIk=";
+      hash = "sha256-9JI87oqLIN7ge3T3zpgu+ii4Fz42A1zjexwWuxoDWmo=";
     };
   };
   system = stdenvNoCC.hostPlatform.system;

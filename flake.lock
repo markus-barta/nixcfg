@@ -5,16 +5,16 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1795874519,
-        "narHash": "sha256-o517TRwL1pZu1DVpkDND1GcX6Zvm2SKhBqL3gnC0IiI=",
+        "lastModified": 1796051125,
+        "narHash": "sha256-dsKWhC0z9rw/z35YzfYSm6LhfsL8KZ8I4aG+b+i8oYQ=",
         "owner": "inspr-at",
         "repo": "paimos",
-        "rev": "3eb60f449dcf9ed67680a9476f5c79760d76eb3a",
+        "rev": "3dedd11ca4bed48796cdf8ecde7239c13dc0d267",
         "type": "github"
       },
       "original": {
         "owner": "inspr-at",
-        "ref": "v261128094349.0.0",
+        "ref": "v261130125210.0.0",
         "repo": "paimos",
         "type": "github"
       }
@@ -454,16 +454,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1796035753,
-        "narHash": "sha256-5t+Jxv5VZpa3dMWDsn2+GL2OQh+/B2dNiQW2OBmA5XE=",
+        "lastModified": 1796045036,
+        "narHash": "sha256-oM7SNx+umdtLiXACuWA3TSzogLymSP1eu/YGX8jmfNw=",
         "ref": "refs/heads/main",
-        "rev": "934e828a344333372e4b7bb289fe0eef5f38ee21",
-        "revCount": 2179,
+        "rev": "db7727d0f305872b4640b756ce1a67920494cdd3",
+        "revCount": 2203,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "934e828a344333372e4b7bb289fe0eef5f38ee21",
+        "rev": "db7727d0f305872b4640b756ce1a67920494cdd3",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
