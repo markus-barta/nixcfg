@@ -76,6 +76,8 @@ assert aset["cache_dir"] == "/fixture/home/.local/share/hausnetz-cd"
 assert 0 < aset["timeout"] < aset["budget"] < o["acceptanceTimeout"]
 assert aset["ci_vm"] == "/fixture/ci-vm/bin/ci-vm"
 assert aset["colima"] == "colima/bin/colima"
+assert c["adapterVersionChecks"] == {"proven": True, "changedColima": False, "changedLima": False}
+assert a["limaVersion"] == "2.3.0"
 assert {"colima", "git", "openssh", "coreutils", "python3"}.issubset(a["runtimeInputs"])
 assert "COLIMA_HOME" in a["text"] and "PYTHONPATH" in a["text"]
 assert "@CONFIG@" not in a["entrypoint"] and "@GUEST@" not in a["entrypoint"]

@@ -464,8 +464,8 @@ all must be unchanged. Check `adguardhome` and `compose-hsb0` are healthy and
 the human-only `/hausnetz/#/devices` convenience reaches
 `http://hausnetz.lan/#/devices`. Run acceptance at `http://hausnetz.lan/`
 directly, never via the convenience page.
-The separate OPS-752 / #1359 acceptance adapter URL change belongs on that
-branch; do not enable it against the old URL for this switch.
+The packaged acceptance adapter uses `http://hausnetz.lan/` directly;
+retain that configured URL when applying this switch.
 
 Rollback on hsb0 must hold the deploy lock. Use
 `sudo flock -w 900 /run/hsb0-deploy.lock nixos-rebuild switch --rollback`
@@ -673,7 +673,7 @@ strings removed.
 
 The host configuration opts hsb0 into `allowLive = true` and mbp2607's two-minute
 launchd agent into `enable = true`, `mode = "live"`, with the packaged acceptance
-adapter and `acceptanceUrl = "http://192.168.1.99/"`. This is OPS-705 point 4,
+adapter and `acceptanceUrl = "http://hausnetz.lan/"`. This is OPS-705 point 4,
 LEAD go 2026-11-27: **host-inert hausnetz pins only; first three live runs attended**.
 These settings become effective only through the reviewed merge and operator
 switch on each host; editing them does not activate CD. Module defaults remain
@@ -1365,6 +1365,12 @@ it before stopping. Crash residue expires after one hour. Explicit `--force` and
 the unknown-API uptime cap still apply while the stamp is active; the worker
 uptime cap is skipped. Do not remove leases to work around
 a busy guest.
+
+Guest commands pass arguments as a list after `colima ssh --`, because Colima/Lima
+quotes each word individually and a joined command string becomes one command name.
+Packaging asserts Colima 0.10.3 and its explicitly selected `lima-full` 2.3.0;
+before changing either version, re-prove preflight, argument round trips, checker
+PASS/FAIL and lease release on the real VM (OPS-788).
 
 The controller runs startup preflight **before requesting attended ack** and
 before executor submission (cold VM provisioning has a 950-second bound).

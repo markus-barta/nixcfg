@@ -10,13 +10,17 @@ let
   stateDir = "${home}/.local/share/ops-qa/state";
   cacheDir = "${home}/.local/share/hausnetz-cd";
   source = ../../modules/hausnetz-cd;
+  # Nixpkgs wraps Colima with lima-full on PATH (not pkgs.lima). Wire the
+  # checked dependency explicitly so the guard covers the Lima Colima calls.
+  adapterLima = pkgs.lima-full;
+  adapterColima = pkgs.colima.override { lima-full = adapterLima; };
   adapterSettings = pkgs.writeText "hausnetz-cd-acceptance.json" (
     builtins.toJSON {
       acceptance_url = cfg.acceptanceUrl;
       cache_dir = cacheDir;
       state_dir = "${cacheDir}/acceptance";
       demand_stamp = "${home}/.local/state/ci-vm/acceptance-demand";
-      colima = "${pkgs.colima}/bin/colima";
+      colima = "${adapterColima}/bin/colima";
       ci_vm = "${config.services.ciVm.package}/bin/ci-vm";
       git = "${pkgs.git}/bin/git";
       budget = lib.max 0.1 (cfg.acceptanceTimeout - 5);
@@ -32,26 +36,30 @@ let
       ]
       (builtins.readFile (source + "/acceptance-adapter.py"))
   );
-  adapter = pkgs.writeShellApplication {
-    name = "hausnetz-cd-acceptance";
-    derivationArgs.passthru = {
-      settings = adapterSettings;
-      entrypoint = adapterEntrypoint;
+  adapter =
+    assert lib.assertMsg (
+      adapterColima.version == "0.10.3" && adapterLima.version == "2.3.0"
+    ) "re-prove the acceptance adapter on the real VM (OPS-788) before changing colima/lima";
+    pkgs.writeShellApplication {
+      name = "hausnetz-cd-acceptance";
+      derivationArgs.passthru = {
+        settings = adapterSettings;
+        entrypoint = adapterEntrypoint;
+      };
+      runtimeInputs = with pkgs; [
+        adapterColima
+        git
+        openssh
+        coreutils
+        python3
+      ];
+      text = ''
+        export COLIMA_HOME="$HOME/.config/colima"
+        export LIMA_HOME="$COLIMA_HOME/_lima"
+        export PYTHONPATH=${source}
+        exec ${pkgs.python3}/bin/python3 -B ${adapterEntrypoint} "$@"
+      '';
     };
-    runtimeInputs = with pkgs; [
-      colima
-      git
-      openssh
-      coreutils
-      python3
-    ];
-    text = ''
-      export COLIMA_HOME="$HOME/.config/colima"
-      export LIMA_HOME="$COLIMA_HOME/_lima"
-      export PYTHONPATH=${source}
-      exec ${pkgs.python3}/bin/python3 -B ${adapterEntrypoint} "$@"
-    '';
-  };
   settings = pkgs.writeText "hausnetz-cd-orchestrator.json" (
     builtins.toJSON {
       enabled = cfg.enable;

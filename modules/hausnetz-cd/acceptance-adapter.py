@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -98,7 +97,9 @@ class Adapter:
     def ssh(self, mode, *args):
         remote = ["sudo", "-n", "-u", "ci-hausnetz", "--", "/usr/bin/python3", "-c",
                   self.guest, mode, self.token, *args]
-        return [self.config["colima"], "--profile", "ci", "ssh", "--", shlex.join(remote)]
+        # Colima/Lima quotes each argument after -- individually. Preserve
+        # source and data as separate words, including empty strings/newlines.
+        return [self.config["colima"], "--profile", "ci", "ssh", "--", *remote]
 
     def markers(self):
         return [p for p in self.state.iterdir() if re.fullmatch(r"vm-[0-9a-f]{32}\.json", p.name)
@@ -136,11 +137,12 @@ class Adapter:
                 raise Unavailable("heavy_lock_busy")
             if rc != 0:
                 raise Unavailable("vm_start_failed")
-        probe = ("sudo -n -u ci-hausnetz -- /bin/sh -c " + shlex.quote(
-            "export HOME=/var/lib/ci-runners/hausnetz; "
-            "export PATH=/nix/var/nix/profiles/default/bin:/usr/bin:/bin; "
-            "test -d \"$HOME\" && command -v nix >/dev/null"))
-        rc, _ = self.command([self.config["colima"], "--profile", "ci", "ssh", "--", probe], timeout=10)
+        # Only this constant probe is shell code; no data is interpolated.
+        probe = ["sudo", "-n", "-u", "ci-hausnetz", "--", "/usr/bin/env",
+                 "HOME=/var/lib/ci-runners/hausnetz",
+                 "PATH=/nix/var/nix/profiles/default/bin:/usr/bin:/bin",
+                 "/bin/sh", "-c", 'test -d "$HOME" && command -v nix >/dev/null']
+        rc, _ = self.command([self.config["colima"], "--profile", "ci", "ssh", "--", *probe], timeout=10)
         if rc != 0:
             raise Unavailable("guest_unavailable")
 
