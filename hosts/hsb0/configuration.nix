@@ -1691,7 +1691,6 @@ assert joeSet.pusher != null && joeSet.executor != null;
       "adguardhome.service" = "http://127.0.0.1:3000/";
       hsb0-home = "http://127.0.0.1:80/inflight/";
       ncps = "http://127.0.0.1:8501/";
-      openclaw-gateway = "https://127.0.0.1:18789/";
       speedtest-tracker = "http://127.0.0.1:8765/";
     };
     units = [
