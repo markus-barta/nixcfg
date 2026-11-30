@@ -11,8 +11,8 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 SHA256 = "d53b6e543e482716236748914331db50145c696ac7af91f1ebdedcf5654cfecb"
 SHA512 = "sha512-/7FLmHU1VX+sdBGBAqDZbOqqu+3iithK9Kky3/IJBaqvxgnaeUbGFCz8f5uG6OkkoKyBZuKbwgId2iI6/e/Prw=="
+OUTPUT_HASH = "sha256-c8bkKvmoxdvVzJyok1GD2BAP2WvdW+ToXe2jkHLytc4="
 DEST = "libexec/grok-native-agentd/node_modules/@xai-official/grok/bin/grok-native"
-BASH = os.environ.get("OPS796_BASH", "bash")
 
 
 def evaluate(root=REPO):
@@ -35,6 +35,10 @@ def contract(cfg, root=REPO):
     assert cfg["pname"] == "grok-native-agentd"
     assert cfg["name"] == "grok-native-agentd-1.0.30"
     assert cfg["version"] == "1.0.30"
+    assert cfg["outputHashMode"] == "recursive"
+    assert cfg["outputHash"] == OUTPUT_HASH, "fixed output hash missing or changed"
+    assert cfg["packageDrv"] != cfg["changedStdenvDrv"]
+    assert cfg["outputPath"] == cfg["changedStdenvOutputPath"]
     assert cfg["url"] == "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.30.tgz"
     assert cfg["hash"] == SHA512
     assert cfg["doCheck"] and SHA256 in cfg["checkPhase"]
@@ -59,6 +63,8 @@ def contract(cfg, root=REPO):
                 assert "grok-native-agentd" not in path.read_text(), str(path.relative_to(root))
     flake = (root / "flake.nix").read_text()
     assert "grok-native-agentd = final.callPackage ./pkgs/grok-native-agentd { };" in flake
+    darwin_packages = flake.split("packages.aarch64-darwin =", 1)[1]
+    assert "grok-native-agentd = pkgsDarwin.callPackage ./pkgs/grok-native-agentd { };" in darwin_packages
 
 
 class GrokNativeTests(unittest.TestCase):
@@ -67,12 +73,29 @@ class GrokNativeTests(unittest.TestCase):
         cls.cfg = evaluate()
 
     def phase(self, text, work, out):
-        return subprocess.run([BASH, "-euc", "runHook() { :; }\n" + text], cwd=work,
+        return subprocess.run(["bash", "-euc", "runHook() { :; }\n" + text], cwd=work,
                               env={**os.environ, "out": str(out)},
                               capture_output=True, text=True)
 
     def test_contract(self):
         contract(self.cfg)
+
+    def test_mutant_missing_output_hash(self):
+        with tempfile.TemporaryDirectory(prefix="ops796-fixed-output-mutant-") as tmp:
+            root = Path(tmp)
+            package = root / "pkgs/grok-native-agentd/default.nix"
+            package.parent.mkdir(parents=True)
+            original = (REPO / "pkgs/grok-native-agentd/default.nix").read_text()
+            line = f'  outputHash = "{OUTPUT_HASH}";\n'
+            self.assertIn(line, original)
+            package.write_text(original.replace(line, "", 1))
+            for name in ("hosts", "modules", "lib", "tests", "flake.nix"):
+                (root / name).symlink_to(REPO / name)
+            # callPackage also evaluates the existing Cursor package.
+            (root / "pkgs/cursor-agent").symlink_to(REPO / "pkgs/cursor-agent")
+            mutant = evaluate(root)
+            with self.assertRaisesRegex(AssertionError, "fixed output hash missing or changed"):
+                contract(mutant, root)
 
     def assert_digest_check(self, phase):
         with tempfile.TemporaryDirectory(prefix="ops796-check-") as tmp:
@@ -119,7 +142,7 @@ class GrokNativeTests(unittest.TestCase):
             self.assert_digest_check("echo " + SHA256)
 
     def test_mutant_wrong_install_path(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaisesRegex(AssertionError, "^top-level node_modules leaks into profile$"):
             self.assert_layout(self.cfg["installPhase"].replace("libexec/grok-native-agentd/node_modules", "node_modules"))
 
     def test_mutant_other_host(self):

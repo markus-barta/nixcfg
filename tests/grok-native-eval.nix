@@ -20,6 +20,19 @@ let
   };
   inherit (pkgs) lib;
   package = pkgs.grok-native-agentd;
+  changedStdenvPackage = pkgs.callPackage (root + "/pkgs/grok-native-agentd") {
+    stdenvNoCC = pkgs.stdenvNoCC // {
+      mkDerivation =
+        attrs:
+        pkgs.stdenvNoCC.mkDerivation (
+          attrs
+          // {
+            # Change a derivation input without building or fetching another nixpkgs.
+            stdenvVersionMarker = "different-nixpkgs-stdenv";
+          }
+        );
+    };
+  };
   loadHome =
     source:
     import (root + "/" + source) {
@@ -84,6 +97,11 @@ in
     dontPatchShebangs
     sourceRoot
     ;
+  outputHashMode = package.outputHashMode or null;
+  outputHash = package.outputHash or null;
+  outputPath = package.outPath;
+  changedStdenvOutputPath = changedStdenvPackage.outPath;
+  changedStdenvDrv = changedStdenvPackage.drvPath;
   url = package.src.url;
   hash = package.src.outputHash;
   nativeBuildInputs = map lib.getName package.nativeBuildInputs;

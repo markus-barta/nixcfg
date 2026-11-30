@@ -11,6 +11,11 @@ stdenvNoCC.mkDerivation rec {
   pname = "grok-native-agentd";
   version = "1.0.30";
 
+  # The path is content-derived, so nixpkgs updates don't move it. A new Grok
+  # version changes the hash and the path and needs a new agentd enrolment.
+  outputHashMode = "recursive";
+  outputHash = "sha256-c8bkKvmoxdvVzJyok1GD2BAP2WvdW+ToXe2jkHLytc4=";
+
   src = fetchurl {
     url = "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-${version}.tgz";
     hash = "sha512-/7FLmHU1VX+sdBGBAqDZbOqqu+3iithK9Kky3/IJBaqvxgnaeUbGFCz8f5uG6OkkoKyBZuKbwgId2iI6/e/Prw==";
