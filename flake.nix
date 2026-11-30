@@ -66,14 +66,13 @@
       url = "github:markus-barta/hostdash/92e672800aefb547b9e1891598df066d21760508";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 89: v261130050452.0.0 (sequence 160; hausnetz main a8ac94aa; annotated tag). Since 88: Topology and
-    # Building keep their own Sidebar choice, Topology keeps only a position set by hand, Smarthome shows no example
-    # tags (HNET-657; web/src); two QA scripts, release data. Host-inert against 88: no Go source, nix/, flake,
-    # dependency, capability-manifest or acceptance-checker change (cd-prepare changed_paths 0). First attended
-    # automatic run of the hausnetz CD (OPS-705, OPS-787). Rollback: previous generation (pin 88); a re-pin below 65
-    # must drop homeAssistant.
+    # HNET pin 90: v261130102941.0.0 (sequence 161; hausnetz main 934e828a = merge of release PR #540). Since 89: clock
+    # rest and degraded-reason display in the UI (web/src, HNET-656, HNET-672), release data. Host-inert against 89: no Go
+    # source, nix/, flake, dependency, capability-manifest or acceptance-checker change. Second attended automatic run of
+    # the hausnetz CD (OPS-705, OPS-795). Rollback: previous generation (pin 89); a re-pin below 65 must drop
+    # homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=a8ac94aaae40fbe464d044fae6f5b9ad14ca6133";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=934e828a344333372e4b7bb289fe0eef5f38ee21";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
