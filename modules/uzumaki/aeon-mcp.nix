@@ -54,7 +54,10 @@ in
         if [[ -v DRY_RUN ]]; then
           printf '%s\n' 'Would reconcile Aeon MCP registrations.'
         else
-          if ! ${pkgs.python3}/bin/python3 ${installer} "$HOME" ${manifest}; then
+          if ! (
+            umask 022
+            ${pkgs.python3}/bin/python3 ${installer} "$HOME" ${manifest}
+          ); then
             printf '%s\n' 'WARNING: Aeon MCP registration failed; continuing activation.' >&2
           fi
         fi

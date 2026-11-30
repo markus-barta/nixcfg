@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import shlex
 import stat
 import subprocess
@@ -27,7 +29,7 @@ def load_module(source=SOURCE):
     return module
 
 
-def evaluate(enabled=None, host=False):
+def evaluate(enabled=None, host=None):
     lock = json.loads((REPO / "flake.lock").read_text())
     cached = subprocess.check_output([
         "nix-store", "--print-fixed-path", "--recursive", "sha256",
@@ -54,21 +56,26 @@ client = Path(sys.argv[0]).name
 home = Path(os.environ["HOME"])
 with (home / "calls").open("a") as log:
     log.write(json.dumps({"client": client, "argv": sys.argv[1:],
-        "session_names": sorted(k for k in os.environ if k == "CLAUDECODE" or k.startswith(("CLAUDE_CODE_", "CODEX_"))),
+        "environment_names": sorted(os.environ), "term": os.environ.get("TERM"),
         "codex_home": os.environ.get("CODEX_HOME"), "path": os.environ["PATH"],
         "stdin": sys.stdin.read()}) + "\n")
 mode = (home / "mode").read_text() if (home / "mode").exists() else ""
 if mode == "fail":
     sys.exit(8)
 if mode == "timeout":
-    time.sleep(5)
+    time.sleep(30)
+if mode == "spawn-child":
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c",
+        "import os, pathlib, time; fd=os.open('child-events', os.O_WRONLY); pathlib.Path('child-ready').write_text(str(os.getpid())); os.write(fd, b'ready'); time.sleep(30)"], cwd=home)
+    time.sleep(30)
 args = sys.argv[1:]
 assert args[:1] == ["mcp"]
 action = args[1]
 if client == "claude":
     assert args[2:5] == ["--scope", "user", "aeon"]
     rest = args[5:]
-    dest = home / ".claude.json"
+    dest = Path(os.environ.get("CLAUDE_CONFIG_DIR", home)) / ".claude.json"
     text = dest.read_text() if dest.exists() else '{"mcpServers":{}}'
     values = json.loads(text).get("mcpServers", {})
 else:
@@ -94,6 +101,8 @@ if mode in ("remove-rewrite-once", "remove-rewrite-always") and client == "claud
     if mode == "remove-rewrite-always" or not (home / "rewritten").exists():
         (home / "rewritten").touch()
         value = old
+if mode == "remove-foreign" and client == "claude" and action == "remove":
+    value = {"command": "concurrent", "args": []}
 if client == "claude":
     data = json.loads(text)
     data.setdefault("mcpServers", {})
@@ -143,7 +152,7 @@ class ActivationTests(unittest.TestCase):
     def state(self):
         return json.loads((self.home / STATE).read_text())
 
-    def run_activation(self, enabled=True, dry=False, source=None):
+    def run_activation(self, enabled=True, dry=False, source=None, parent_env=None):
         cfg = self.cfg if enabled else self.disabled
         def materialize(match):
             path = self.assets / match[1]
@@ -153,12 +162,12 @@ class ActivationTests(unittest.TestCase):
         data = data.replace("/fixture/python3/bin/python3", shlex.quote(sys.executable))
         child_env = {**os.environ, "HOME": str(self.home), "CLAUDECODE": "fixture",
                      "CLAUDE_CODE_SESSION_ID": "fixture", "CODEX_THREAD_ID": "fixture", "CODEX_HOME": "/foreign"}
+        child_env.update(parent_env or {})
         child_env.pop("DRY_RUN", None)
         if dry:
             child_env["DRY_RUN"] = ""
-        # Bash 3 cannot implement HM's DRY_RUN presence check; pinned HM uses Bash 5.
-        bash = next((str(p) for p in Path("/nix/store").glob("*-bash-*/bin/bash") if p.is_file()), "bash")
-        result = subprocess.run([bash, "-eu", "-c", data], env=child_env, capture_output=True, text=True)
+        # T131 resolves bash to its own interpreter, as T130 does.
+        result = subprocess.run(["bash", "-eu", "-c", data], env=child_env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
@@ -178,11 +187,16 @@ class ActivationTests(unittest.TestCase):
 
     def test_pinned_module_and_host(self):
         self.assertFalse(evaluate()["aeonMcp"]["enable"])
-        host = evaluate(host=True)
-        self.assertTrue(host["aeonMcp"]["enable"])
-        self.assertEqual(host["aeonMcp"]["codexHomes"], [".codex"])
-        self.assertEqual(host["aeonMcp"]["instance"], "ppm")
-        self.assertEqual(host["aeonMcp"]["audience"], "operator")
+        # Discover every host importing this module; currently only mbp2607.
+        hosts = [p for p in (REPO / "hosts").glob("*/home.nix")
+                 if "../../modules/uzumaki/aeon-mcp.nix" in p.read_text()]
+        self.assertTrue(hosts)
+        for source in hosts:
+            host = evaluate(host=source.parent.name)
+            self.assertTrue(host["aeonMcp"]["enable"])
+            self.assertEqual(host["aeonMcp"]["codexHomes"], [".codex"])
+            self.assertEqual(host["aeonMcp"]["instance"], "ppm")
+            self.assertEqual(host["aeonMcp"]["audience"], "operator")
         self.assertTrue({"linkGeneration", "installPackages", "updateAiClis"}.issubset(self.cfg["activation"]["after"]))
         host_source = (REPO / "hosts/mbp2607/home.nix").read_text()
         imports = host_source.split("imports = [", 1)[1].split("];", 1)[0]
@@ -195,7 +209,14 @@ class ActivationTests(unittest.TestCase):
         for call in self.calls():
             prefix = ["mcp", "add"] + (["--scope", "user"] if call["client"] == "claude" else [])
             self.assertEqual(call["argv"], prefix + ["aeon", "--", "/fixture/profile/bin/aeon", "--instance", "ppm", "mcp", "--audience", "operator"])
-            self.assertEqual(call["session_names"], ["CODEX_HOME"] if call["client"] == "codex" else [])
+            allowed = {"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM"}
+            if call["client"] == "codex":
+                allowed.add("CODEX_HOME")
+            # CoreFoundation can add this inside the macOS Python runtime.
+            if sys.platform == "darwin":
+                allowed.add("__CF_USER_TEXT_ENCODING")
+            self.assertLessEqual(set(call["environment_names"]), allowed)
+            self.assertEqual(call["term"], "dumb")
             self.assertEqual(call["stdin"], "")
             self.assertEqual(call["path"], "/fixture/node/bin:/fixture/coreutils/bin")
             self.assertEqual(call["codex_home"], str(self.home / ".codex") if call["client"] == "codex" else None)
@@ -273,7 +294,7 @@ class ActivationTests(unittest.TestCase):
     def test_timeout(self):
         (self.home / "mode").write_text("timeout")
         m = load_module()
-        with patch.object(m, "TIMEOUT", 0.5):
+        with patch.object(m, "TIMEOUT", 3):
             self.assertFalse(m.invoke(self.home, "claude", None, None, "/fixture/node/bin"))
         self.assertEqual(len(self.calls()), 1)
         self.assertFalse((self.home / STATE).exists())
@@ -339,6 +360,152 @@ class ActivationTests(unittest.TestCase):
         self.run_activation(dry=True)
         self.assertEqual(before, {p.relative_to(self.home): p.read_bytes() for p in self.home.rglob("*") if p.is_file()})
         self.assertEqual(self.calls(), [])
+
+    def test_exact_environment_passed_to_process(self):
+        m = load_module()
+        inherited = {key: "fixture" for key in (
+            "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+            "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDECODE",
+            "CLAUDE_EXTRA", "CODEX_HOME", "CODEX_EXTRA", "NODE_OPTIONS", "PYTHONPATH",
+            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "UNKNOWN_VARIABLE",
+        )}
+        # Inspect the exec boundary before the runtime can add platform variables.
+        expected = {"HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM"}
+        for client in ("claude", "codex"):
+            with patch.dict(os.environ, inherited, clear=True), patch.object(
+                m.subprocess, "Popen", wraps=subprocess.Popen,
+            ) as launch:
+                self.assertTrue(m.invoke(self.home, client, self.home / ".codex", None, "/fixture/node/bin"))
+            passed = launch.call_args.kwargs["env"]
+            self.assertEqual(set(passed), expected | ({"CODEX_HOME"} if client == "codex" else set()))
+            self.assertEqual(passed["HOME"], str(self.home))
+            self.assertEqual(passed["PATH"], "/fixture/node/bin")
+            self.assertEqual(passed["TERM"], "dumb")
+            self.assertTrue(launch.call_args.kwargs["start_new_session"])
+            if client == "codex":
+                self.assertEqual(passed["CODEX_HOME"], str(self.home / ".codex"))
+
+    def assert_profile_isolation(self, source=None):
+        foreign = self.root / "foreign"
+        foreign.mkdir()
+        claude = foreign / ".claude.json"
+        codex = foreign / "config.toml"
+        claude.write_text('{"mcpServers":{"aeon":{"command":"other-profile","args":[]}}}')
+        codex.write_text('[mcp_servers.aeon]\ncommand = "other-profile"\nargs = []\n')
+        before = {p: p.read_bytes() for p in (claude, codex)}
+        overrides = {"CLAUDE_CONFIG_DIR": str(foreign), "CODEX_HOME": str(foreign),
+                     "CLAUDE_SECURESTORAGE_CONFIG_DIR": str(foreign),
+                     "CLAUDE_UNRECOGNIZED": "fixture", "CODEX_UNRECOGNIZED": "fixture",
+                     "NODE_OPTIONS": "--fixture", "PYTHONPATH": str(foreign),
+                     "ANTHROPIC_API_KEY": "fixture", "OPENAI_API_KEY": "fixture"}
+        self.run_activation(source=source, parent_env=overrides)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        self.assertIsNotNone(self.aeon("claude"))
+        self.assertIsNotNone(self.aeon("codex"))
+        self.run_activation(False, source=source, parent_env=overrides)
+        self.assertIsNone(self.aeon("claude"))
+        self.assertIsNone(self.aeon("codex"))
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def test_parent_profile_overrides_isolated(self):
+        self.assert_profile_isolation()
+
+    def test_mutant_allows_claude_config_dir(self):
+        original = SOURCE.read_text()
+        mutant = original.replace('    print(f"aeon-mcp: {client}: {action}")',
+            '    child_env["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]\n'
+            '    print(f"aeon-mcp: {client}: {action}")')
+        self.assertNotEqual(original, mutant)
+        with self.assertRaises(AssertionError):
+            self.assert_profile_isolation(mutant)
+
+    def assert_race_preserved(self, source=None):
+        m = load_module()
+        if source is not None:
+            mutant_file = self.assets / "race-mutant.py"
+            mutant_file.write_text(source)
+            m = load_module(mutant_file)
+        original_entries = m.entries
+        reads = 0
+        def racing_entries(path, client):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                self.foreign()
+            return original_entries(path, client)
+        desired = {"command": "/fixture/profile/bin/aeon", "args": []}
+        with patch.object(m, "entries", side_effect=racing_entries):
+            m.reconcile(self.home, "claude", None, desired, None, "/fixture/node/bin")
+        self.assertEqual(self.aeon("claude")["command"], "foreign")
+        self.assertEqual(self.calls(), [])
+
+    def test_concurrent_aeon_entry_preserved(self):
+        self.assert_race_preserved()
+
+    def test_mutant_race_guard(self):
+        original = SOURCE.read_text()
+        mutant = original.replace('if current.get("aeon") not in (present, desired, None):', 'if False:')
+        self.assertNotEqual(original, mutant)
+        with self.assertRaises(AssertionError):
+            self.assert_race_preserved(mutant)
+
+    def assert_post_remove_preserved(self, source=None):
+        self.run_activation()
+        # Force replacement of an owned entry, then race the CLI's remove.
+        records = self.state()
+        records["claude"]["command"] = "/old/bin/aeon"
+        (self.home / STATE).write_text(json.dumps(records))
+        p = self.home / ".claude.json"
+        p.write_text(p.read_text().replace("/fixture/profile/bin/aeon", "/old/bin/aeon"))
+        (self.home / "mode").write_text("remove-foreign")
+        self.run_activation(source=source)
+        self.assertEqual(self.aeon("claude")["command"], "concurrent")
+        self.assertEqual(len(self.calls()), 3)
+        self.assertEqual(self.state()["claude"], records["claude"])
+
+    def test_post_remove_verification_preserves_concurrent_entry(self):
+        self.assert_post_remove_preserved()
+
+    def test_mutant_post_remove_check(self):
+        original = SOURCE.read_text()
+        mutant = original.replace('if others(removed) != others(before) or removed.get("aeon") is not None:', 'if False:')
+        self.assertNotEqual(original, mutant)
+        with self.assertRaises(AssertionError):
+            self.assert_post_remove_preserved(mutant)
+
+    def test_timeout_kills_spawned_child(self):
+        (self.home / "mode").write_text("spawn-child")
+        events = self.home / "child-events"
+        os.mkfifo(events)
+        fd = os.open(events, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, fd)
+        ready = self.home / "child-ready"
+        def cleanup_child():
+            if ready.exists():
+                try:
+                    os.kill(int(ready.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self.addCleanup(cleanup_child)
+        m = load_module()
+        with patch.object(m, "TIMEOUT", 3):
+            self.assertFalse(m.invoke(self.home, "claude", None, None, "/fixture/node/bin"))
+        self.assertTrue(ready.exists(), "child must start before timeout to exercise group cleanup")
+        self.assertEqual(os.read(fd, 5), b"ready")
+        # EOF is an event proving the descendant closed its inherited write end.
+        self.assertTrue(select.select([fd], [], [], 3)[0], "CLI child survived timeout")
+        self.assertEqual(os.read(fd, 1), b"")
+
+    def test_activation_umask_isolated(self):
+        # Model a restrictive predecessor; CLI output still uses 022, state 0600.
+        previous = os.umask(0o077)
+        try:
+            self.run_activation()
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE((self.home / STATE).stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.home / "calls").stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE((self.home / STATE).parent.stat().st_mode), 0o755)
 
     def test_mutant_ownership_guard(self):
         self.foreign()

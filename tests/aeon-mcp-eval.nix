@@ -2,7 +2,7 @@
 {
   nixpkgs,
   enabled ? null,
-  host ? false,
+  host ? null,
 }:
 let
   lib = (import (nixpkgs + "/lib")).extend (
@@ -29,13 +29,13 @@ let
       }
     ]
     ++ lib.optional (enabled != null) { inspr.aeonMcp.enable = enabled; }
-    ++ lib.optional host (
+    ++ lib.optional (host != null) (
       { config, ... }:
       {
         config = {
           _module.check = false;
         }
-        // builtins.removeAttrs (import ../hosts/mbp2607/home.nix {
+        // builtins.removeAttrs (import (../hosts + "/${host}/home.nix") {
           inherit config pkgs lib;
           inputs = { };
         }) [ "imports" ];

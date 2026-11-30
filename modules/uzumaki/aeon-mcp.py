@@ -1,6 +1,7 @@
 """Reconcile only owned Aeon MCP entries, using the clients as sole writers."""
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -19,6 +20,7 @@ def relative(home, name):
     path = home / name
     if Path(name).is_absolute() or ".." in Path(name).parts or path.resolve() == home:
         raise ValueError("invalid home-relative path")
+    # Containment is checked here; independent filesystem writers are not locked.
     if not path.resolve().is_relative_to(home):
         raise ValueError("path escapes home")
     return path
@@ -52,20 +54,33 @@ def invoke(home, client, codex_home, desired, path):
     argv += ["aeon"]
     if desired is not None:
         argv += ["--", desired["command"], *desired["args"]]
-    child_env = {key: value for key, value in os.environ.items()
-                 if key != "CLAUDECODE" and not key.startswith(("CLAUDE_CODE_", "CODEX_"))}
-    child_env.update(HOME=str(home), PATH=path)
+    # Configuration overrides and runtime injection must never cross profiles.
+    child_env = {key: os.environ[key] for key in (
+        "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE",
+    ) if key in os.environ}
+    child_env.update(HOME=str(home), PATH=path, TERM="dumb")
     if client == "codex":
         child_env["CODEX_HOME"] = str(codex_home)
     print(f"aeon-mcp: {client}: {action}")
     try:
-        result = subprocess.run(argv, env=child_env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=TIMEOUT, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+        with subprocess.Popen(argv, env=child_env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              start_new_session=True) as process:
+            try:
+                process.wait(timeout=TIMEOUT)
+            except subprocess.TimeoutExpired:
+                # CLI helpers inherit this session; terminate them before reporting.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                warn(client, "CLI failed or timed out")
+                return False
+    except OSError:
         warn(client, "CLI failed or timed out")
         return False
-    if result.returncode:
+    if process.returncode:
         warn(client, "CLI failed")
         return False
     return True
@@ -82,10 +97,12 @@ def reconcile(home, client, codex_home, desired, recorded, path):
     if present == desired:
         # Equality alone never claims a pre-existing user's entry.
         return desired if recorded == present else None
+    # An edited owned entry is deliberately treated as foreign.
     if present is not None and present != recorded:  # ownership guard
         warn(client, "foreign aeon entry preserved")
         return None
     for attempt in range(2):
+        # Best-effort race check: client CLIs offer no compare-and-swap operation.
         # Check again before each mutation; a running session may have changed it.
         current = entries(config, client)
         if others(current) != others(before):  # unrelated entries guard
@@ -107,6 +124,7 @@ def reconcile(home, client, codex_home, desired, recorded, path):
                     break
             if desired is not None and not invoke(home, client, codex_home, desired, path):
                 return recorded
+        # Verify unrelated entries, but never roll back over another writer.
         after = entries(config, client)
         if others(after) == others(before) and after.get("aeon") == desired:
             return desired
@@ -139,6 +157,7 @@ def main(home, manifest):
     home = Path(home).resolve()
     cfg = json.loads(Path(manifest).read_text())
     state = relative(home, ".local/state/inspr/aeon-mcp.json")
+    # This local journal records ownership, not an authoritative config snapshot.
     records = json.loads(state.read_text()) if state.exists() else {}
     if not cfg["enable"] and not state.exists():
         return
