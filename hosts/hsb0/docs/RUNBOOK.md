@@ -1345,8 +1345,9 @@ The packaged Mac command is
 `hausnetz-cd-acceptance <trusted_rev> <url> <version> <caps_sha256>`.
 It rejects malformed revisions, calendar coordinates, capability digests and
 any URL other than the exact configured URL with exit 2 and one JSON error.
-It makes **no HTTP requests** to hsb0. Only the trusted hausnetz checker talks
-to the service. Its `scripts/qa-acceptance.mjs` was unavailable in the local
+Each readiness check makes exactly one HTTP GET of `/readyz` from inside the
+guest as `ci-hausnetz`; the trusted hausnetz checker makes the subsequent
+acceptance requests. Its `scripts/qa-acceptance.mjs` was unavailable in the local
 `~/Code/hausnetz` checkout during OPS-752 implementation, so its precise request
 inventory has not been verified here; inspect that script at the trusted
 revision as part of the attended release evidence. No checker was run by the builder.
@@ -1375,8 +1376,17 @@ PASS/FAIL and lease release on the real VM (OPS-788).
 The controller runs startup preflight **before requesting attended ack** and
 before executor submission (cold VM provisioning has a 950-second bound).
 Failure submits no executor and requests no attended ack. Preflight proves SSH
-as `ci-hausnetz`, its home directory and availability of `nix`; `just` comes from
-the trusted hausnetz dev shell. Guest apt dependencies retain their v2 marker.
+as `ci-hausnetz`, its home directory and availability of `nix`, then makes exactly
+one GET of the configured acceptance URL's `/readyz` from that guest user with
+`/usr/bin/curl -q --fail --silent --show-error --max-time 8 --output /dev/null`.
+Curl ignores the job-writable home's `.curlrc` because `-q` is its first option.
+Every argument, including the URL, is a separate Colima SSH word. DNS failure,
+HTTP error or timeout returns exit 75, `infra=unavailable` and
+`reason=guest_url_unreachable`; it never becomes a checker verdict. The running
+VM probes have a combined 50-second command cap (30 list + 10 home/Nix + 10 URL),
+inside the existing 70-second second preflight and 100-second reserved budget.
+`just` comes from the trusted hausnetz dev shell. Guest apt dependencies retain
+their v2 marker.
 Before the backup ack, a second 70-second preflight must fit the executor's
 published 120-second deadline with two 10-second transfers and 10 seconds of
 margin. Insufficient time refuses readiness before ack; copy/ack also recheck
@@ -1385,6 +1395,33 @@ executor exits `backup_copy_not_acknowledged`, `switched=false`, without rollbac
 The controller records `acceptance_infra_unavailable`. Pre-switch outages remain
 retryable without a cap, with the normal 30-minute evaluated backoff and one
 durable alarm per outage. Recovery is marked only by an acceptance PASS.
+The adapter's `run()` repeats readiness after the switch: one LAN `/readyz` GET
+failure becomes `infra_unavailable`, triggers rollback and permits one retry
+(bounded at two attempts), rather than producing FAIL.
+
+Colima's `user-v2` network is shared between profiles: starting another VM first
+can assign the CI guest `192.168.5.3`. Colima setupDNS writes the current
+`getIPAddress("eth0")` into its stock config; the observed `.1` is frozen from VM
+creation, rather than an assumed address, and can become stale on later boots.
+The CI guest therefore runs `ci-vm-dns.service` as the dedicated non-CI
+`vm-resolver` user, listening only on `127.0.0.54:53` and forwarding only to
+`192.168.5.2`. Its own config ignores resolv.conf, `/etc/hosts` and dnsmasq.d;
+static records map `host.docker.internal` and `host.lima.internal` to `.2`, and
+`colima-ci` to `127.0.0.1`. No repository CI consumer needs `colima.internal`.
+The CI/nixbld UID firewall still rejects direct access to `.2`; only the resolver
+and other non-job UIDs can use that gateway. No neighbour VM is a DNS dependency.
+Lima runs the root system provision on every boot. It starts the isolated
+resolver before downloads and atomically replaces `/etc/resolv.conf` (including
+a symlink itself, preserving its target) with only `nameserver 127.0.0.54`.
+Colima 0.10.3 runs setupDNS after `limactl start` returns, on both start and
+resume. Today it skips setup because apt reports dnsmasq `[upgradable from ...]`
+rather than `[installed]`; an upgrade or VM rebuild can restore the post-provision
+overwrite and stock dnsmasq restart. After `colima start` returns, `host-ready`
+atomically re-asserts our resolver file before checking the boot marker, active
+service and a direct local `host.lima.internal` DNS query (up to three 2-second
+attempts). This also applies to `--provision-only`. Readiness never starts or
+restarts the resolver to hide a crash. Re-provision is the recovery: it restores
+the service and readiness repairs any subsequent Colima file overwrite.
 
 The Mac makes a local Git bundle with one advertised head, exactly `trusted_rev`,
 from the same configured `cache_dir/hausnetz` used by the orchestrator. No fetch

@@ -5124,6 +5124,37 @@ class TestCD(unittest.TestCase):
         self.assertFalse(self.f.events("acceptance"))
         self.assertFalse(list(Path(self.f.executor["state_dir"]).glob("ack-[0-9a-f]*")))
 
+    def test_guest_url_preflight_refuses_before_attended_ack_and_retries(self):
+        self.attended_setup()
+        self.f.scenario["guest_url_unreachable"] = True
+        self.f.tick("live")
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        self.assertIsNone(self.f.state()["pending"])
+        self.assertFalse(self.f.events("start"))
+        self.assertFalse(self.f.events("switch"))
+        self.assertFalse(self.f.events("acceptance"))
+        self.assertFalse(any("awaiting attended ack" in e["text"] for e in self.f.events("mailbox")))
+        self.assertFalse(self.f.state()["failed"])
+        self.assertFalse(self.f.state()["attempted"])
+        state = self.f.state()
+        state["evaluated"]["at"] -= 1801
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        self.f.scenario["guest_url_unreachable"] = False
+        self.f.auto_ack = True
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
+
+    def test_guest_url_second_preflight_refuses_before_backup_ack_and_switch(self):
+        self.f.scenario["guest_url_unreachable"] = [False, True]
+        self.f.executor["backup_ack_timeout"] = 0.8
+        self.f.tick("live")
+        self.assertEqual(len(self.f.events("acceptance-preflight")), 2)
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        self.assertFalse(self.f.events("switch"))
+        self.assertFalse(self.f.events("acceptance"))
+        self.assertFalse(self.f.state()["failed"])
+        self.assertFalse(list(Path(self.f.executor["state_dir"]).glob("ack-[0-9a-f]*")))
+
     def test_copy_export_deadline_guards(self):
         from orchestrate import copy_export
         result = {**self.pending_record(), "backup_ack_deadline":100,
