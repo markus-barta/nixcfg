@@ -40,6 +40,7 @@ in
     ./ci-vm.nix # OPS-669: on-demand, memory-capped Linux runner for private CI
     ./yue2-comfyui # NIX-518: `yue2` command + stack tooling (runtime stays in ~/Code/yue2-comfyui)
     ../../modules/uzumaki/home-manager.nix
+    ../../modules/uzumaki/aeon-mcp.nix # OPS-794: personal MCP registration on mbp2607 only
     ../../modules/shared/ssh-fleet.nix # Declarative SSH config for fleet hosts (LAN → Tailscale fallback, nicknames)
     # markus-defaults bundles the INSPR public modules + Markus's values
     # (identities, contexts, instances, encrypted-secrets root)
@@ -54,6 +55,8 @@ in
   inspr.secrets.agents.enable = true;
   # OPS-754: Cowork regular file + existing Codex homes; pi/grok agreements.
   inspr.doctrineCopies.enable = true;
+  # OPS-794: admin, agentone and markus Codex homes are worker homes and stay out.
+  inspr.aeonMcp.enable = true;
   # OPS-231 / NIX-584: ppm routing is Aeon. `paimos` is the Aeon client.
   inspr.cli.fleet.paimosUrl = lib.mkForce "https://aeon.barta.cm";
 
