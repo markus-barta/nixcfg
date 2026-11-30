@@ -398,6 +398,13 @@ elif command == "acceptance" and args[:1] == ["--preflight"]:
     busy = scenario.get("acceptance_preflight_busy")
     if isinstance(busy, list):
         busy = busy[min(occurrence("acceptance-preflight") - 1, len(busy) - 1)]
+    url_failed = scenario.get("guest_url_unreachable")
+    if isinstance(url_failed, list):
+        url_failed = url_failed[min(occurrence("acceptance-preflight") - 1, len(url_failed) - 1)]
+    if url_failed:
+        print(json.dumps({"schema": "hausnetz-cd.acceptance-adapter.v1", "ok": False,
+                          "infra": "unavailable", "reason": "guest_url_unreachable"}))
+        raise SystemExit(75)
     print(json.dumps({"ok": not busy}))
     raise SystemExit(75 if busy else 0)
 elif command == "acceptance" and args == ["--release"]:

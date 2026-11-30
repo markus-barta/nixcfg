@@ -145,6 +145,17 @@ class Adapter:
         rc, _ = self.command([self.config["colima"], "--profile", "ci", "ssh", "--", *probe], timeout=10)
         if rc != 0:
             raise Unavailable("guest_unavailable")
+        # One bounded GET from the checker's network/UID, before any verdict.
+        # Keep every word separate for Colima/Lima's argv quoting (OPS-788).
+        url_probe = ["sudo", "-n", "-u", "ci-hausnetz", "--", "/usr/bin/curl",
+                     "--fail", "--silent", "--show-error", "--max-time", "8",
+                     "--output", "/dev/null", self.config["acceptance_url"].rstrip("/") + "/readyz"]
+        try:
+            rc, _ = self.command([self.config["colima"], "--profile", "ci", "ssh", "--", *url_probe], timeout=10)
+        except Unavailable:
+            raise Unavailable("guest_url_unreachable") from None
+        if rc != 0:
+            raise Unavailable("guest_url_unreachable")
 
     def defer_release(self):
         subprocess.Popen([sys.executable, "-B", __file__, "--release"],

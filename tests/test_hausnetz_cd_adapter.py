@@ -55,6 +55,11 @@ if name == 'colima':
             print('bash: line 1: ' + remote[0] + ': command not found', file=sys.stderr)
             raise SystemExit(127)
         assert remote[:5] == ['sudo','-n','-u','ci-hausnetz','--']
+        if remote[5] == '/usr/bin/curl':
+            event('url-probe')
+            assert remote[6:] == ['--fail', '--silent', '--show-error', '--max-time', '8',
+                '--output', '/dev/null', scenario.get('ready_url', 'http://hausnetz.lan/readyz')]
+            raise SystemExit(scenario.get('curl_exit', 0))
         if remote[5] == '/usr/bin/env':
             event('probe')
             assert remote[6:10] == ['HOME=/var/lib/ci-runners/hausnetz',
@@ -381,7 +386,7 @@ class AdapterTests(unittest.TestCase):
         adapter = self.adapter()
         command = adapter.command
         def transport(argv, **kwargs):
-            if argv[1:5] == ["--profile", "ci", "ssh", "--"]:
+            if argv[1:5] == ["--profile", "ci", "ssh", "--"] and "/usr/bin/env" in argv:
                 # ready's script is constant. Extra shell positional parameters
                 # exercise the transport without interpolating data into it.
                 argv = [*argv, "probe", *SPECIAL_ARGS]
@@ -395,6 +400,53 @@ class AdapterTests(unittest.TestCase):
             'test -d "$HOME" && command -v nix >/dev/null', "probe", *SPECIAL_ARGS])
         self.assertFalse((self.root / "should-not-exist").exists())
         adapter.release()
+
+    def test_guest_url_preflight(self):
+        for running in (False, True):
+            for code in (0, 6, 22, 28):  # reachable, unresolved, HTTP 503, timeout
+                with self.subTest(running=running, curl_exit=code):
+                    (self.root / "running").unlink(missing_ok=True)
+                    if running:
+                        (self.root / "running").touch()
+                    self.scenario["curl_exit"] = code
+                    before = len(self.events("url-probe"))
+                    result, value = self.run_adapter(["--preflight", self.args[1]])
+                    self.assertEqual(len(self.events("url-probe")), before + 1)
+                    self.assertEqual(result.returncode, 75 if code else 0, result.stderr)
+                    self.assertEqual(value["ok"], code == 0)
+                    if code:
+                        self.assertEqual(value["reason"], "guest_url_unreachable")
+                        self.assertEqual(value["infra"], "unavailable")
+                    self.assertFalse(self.events("checker"))
+                    self.assertEqual(self.run_adapter(["--release"])[0].returncode, 0)
+                    self.assertEqual((self.root / "running").exists(), running)
+
+    def test_guest_url_is_one_argument(self):
+        self.config["acceptance_url"] = "http://fixture.invalid/a b/$HOME/`touch should-not-exist`/"
+        self.scenario["ready_url"] = self.config["acceptance_url"] + "readyz"
+        result, value = self.run_adapter(["--preflight", self.config["acceptance_url"]])
+        self.assertEqual((result.returncode, value["ok"]), (0, True), result.stderr)
+        probe, = self.events("url-probe")
+        self.assertEqual(probe["args"][-1], self.scenario["ready_url"])
+        self.assertEqual(probe["args"][4:10], ["sudo", "-n", "-u", "ci-hausnetz", "--", "/usr/bin/curl"])
+        self.assertFalse((self.root / "should-not-exist").exists())
+        self.assertEqual(self.run_adapter(["--release"])[0].returncode, 0)
+
+    def test_guest_url_probe_budget(self):
+        adapter = self.adapter()
+        calls = []
+        def command(argv, **kwargs):
+            calls.append(kwargs.get("timeout", 30))
+            if argv[1:] == ["list", "--json"]:
+                return 0, '{"name":"ci","status":"Running"}'
+            if "/usr/bin/curl" in argv:
+                raise adapter.ready.__globals__["Unavailable"]("command_timeout")
+            return 0, ""
+        with mock.patch.object(adapter, "command", side_effect=command):
+            with self.assertRaisesRegex(adapter.ready.__globals__["Unavailable"], "^guest_url_unreachable$"):
+                adapter.ready()
+        self.assertLess(sum(calls), 70)
+        self.assertEqual(calls[-1], 10)
 
     def test_checker_argv_round_trip(self):
         adapter = self.adapter()
@@ -1029,6 +1081,9 @@ class AdapterTests(unittest.TestCase):
 
 def mutants():
     cases = [
+        ("guest GET removed", "acceptance-adapter.py", 'rc, _ = self.command([self.config["colima"], "--profile", "ci", "ssh", "--", *url_probe], timeout=10)', 'rc = 0', "test_guest_url_preflight", 1),
+        ("guest URL argv rejoined", "acceptance-adapter.py", '"ssh", "--", *url_probe]', '"ssh", "--", __import__("shlex").join(url_probe)]', "test_guest_url_is_one_argument", 1),
+        ("guest URL failure passes", "acceptance-adapter.py", 'raise Unavailable("guest_url_unreachable")', 'rc = 0 #', "test_guest_url_preflight", 2),
         ("SSH argv rejoined", "acceptance-adapter.py", '"ssh", "--", *remote]', '"ssh", "--", __import__("shlex").join(remote)]', "test_ssh_argv_round_trip", 1),
         ("readiness argv rejoined", "acceptance-adapter.py", '"ssh", "--", *probe]', '"ssh", "--", __import__("shlex").join(probe)]', "test_preflight_release_and_lease_transfer", 1),
         ("checker argv rejoined", "acceptance-adapter.py", '"ssh", "--", *remote]', '"ssh", "--", *([__import__("shlex").join(remote)] if mode == "run" else remote)]', "test_stopped_vm_bundle_and_single_json", 1),
@@ -1063,6 +1118,7 @@ def mutants():
             code = path.read_text()
             if code.count(before) != count:
                 raise AssertionError("mutant no longer matches: " + name)
+            compile(code.replace(before, after), str(path), "exec")
             path.write_text(code.replace(before, after))
             result = subprocess.run([sys.executable, "-B", __file__, "AdapterTests." + test],
                                     env=dict(os.environ, T125_ADAPTER_MUTANT=source.name),

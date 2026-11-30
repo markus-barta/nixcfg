@@ -47,6 +47,27 @@ ready)
   test "$(cat /var/lib/ci-vm/ready)" = "$(cat /proc/sys/kernel/random/boot_id)"
   test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 0
   systemctl is-active --quiet ci-vm-firewall.service
+  systemctl is-active --quiet ci-vm-dns.service
+  test ! -L /etc/resolv.conf
+  test "$(cat /etc/resolv.conf)" = 'nameserver 127.0.0.54'
+  # Query our listener directly: /etc/hosts and external DNS cannot mask a
+  # failed service. A connected socket also verifies the response's source.
+  /usr/bin/python3 - <<'DNS_READY'
+import socket
+import struct
+
+question = b'\x04host\x04lima\x08internal\x00\x00\x01\x00\x01'
+query = struct.pack('!6H', 0x792, 0x100, 1, 0, 0, 0) + question
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.settimeout(2)
+    client.connect(('127.0.0.54', 53))
+    client.send(query)
+    reply = client.recv(4096)
+ident, flags, questions, answers, _, _ = struct.unpack('!6H', reply[:12])
+if not (ident == 0x792 and flags & 0x820f == 0x8000 and questions == 1
+        and answers > 0 and reply[12:12 + len(question)] == question):
+    raise SystemExit('ci-vm: local DNS probe failed')
+DNS_READY
   if [ "${2:-}" = --provision-only ]; then exit 0; fi
   # The host has verified standard policy; provision-only never opens this gate.
   touch /run/ci-vm-host-qos-ready

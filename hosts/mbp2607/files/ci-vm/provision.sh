@@ -12,6 +12,61 @@ install -d -m 0755 "$cache" /usr/local/libexec/ci-vm /etc/nix /var/lib/ci-runner
 test ! -L /etc/ci-vm-private
 install -d -o root -g root -m 0700 /etc/ci-vm-private
 
+# Colima installs dnsmasq before user provisions. Use an isolated loopback
+# listener even when user-v2 assigns this guest .3 rather than .1. Do this
+# before apt/downloads so provisioning itself does not need a neighbour's DNS.
+test -x /usr/sbin/dnsmasq
+if ! id vm-resolver >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin vm-resolver
+fi
+cat >/etc/ci-vm-dns.conf <<'DNS_CONFIG'
+port=53
+listen-address=127.0.0.54
+bind-interfaces
+no-resolv
+no-poll
+no-hosts
+server=192.168.5.2
+host-record=host.docker.internal,192.168.5.2
+host-record=host.lima.internal,192.168.5.2
+host-record=colima-ci,127.0.0.1
+cache-size=0
+DNS_CONFIG
+cat >/etc/systemd/system/ci-vm-dns.service <<'DNS_UNIT'
+[Unit]
+Description=CI guest loopback resolver (OPS-792)
+After=network.target
+[Service]
+Type=simple
+User=vm-resolver
+Group=vm-resolver
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/ci-vm-dns.conf --pid-file=
+Restart=on-failure
+RestartSec=1
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+[Install]
+WantedBy=multi-user.target
+DNS_UNIT
+systemctl daemon-reload
+systemctl enable ci-vm-dns.service
+systemctl restart ci-vm-dns.service
+# Rename replaces a resolv.conf symlink itself, never its managed target.
+# Lima runs this system provision every boot; host-ready runs again AFTER
+# colima start returns and refuses any later Colima resolver overwrite.
+resolver_tmp=$(mktemp /etc/ci-vm-resolv.XXXXXXXX)
+printf '%s\n' 'nameserver 127.0.0.54' >"$resolver_tmp"
+chmod 0644 "$resolver_tmp"
+mv -fT "$resolver_tmp" /etc/resolv.conf
+
 # Ubuntu repositories only. Avoid repeating apt work on every on-demand boot.
 if [ ! -f "$cache/ubuntu-dependencies-v2" ]; then
   # DNS can lag the guest agent on a cold VZ boot. Bound both DNS and apt.
@@ -204,7 +259,7 @@ UNIT
 done < <(jq -r '.[].id' /etc/ci-vm-repositories.json)
 
 # Lima's .2 alias exposes Mac localhost, including other profiles' services.
-# Block job/build UIDs only; leave the .3 DNS forwarder and root guest agent.
+# Block job/build UIDs only; leave the dedicated resolver and root guest agent.
 uids=$(getent passwd | awk -F: '$1 ~ /^ci-/ || $1 ~ /^nixbld[0-9]+$/ {print $3}' | paste -sd, -)
 test -n "$uids"
 install -d -m 0755 /etc/nftables.d
