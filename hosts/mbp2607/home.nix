@@ -57,6 +57,12 @@ in
   inspr.doctrineCopies.enable = true;
   # OPS-794: admin, agentone and markus Codex homes are worker homes and stay out.
   inspr.aeonMcp.enable = true;
+  # OPS-737 / AEON-2624: this is an operator Mac; a customer-labelled aeon MCP
+  # launch needs its own OS identity. Marker only (owner decision 2026-11-30);
+  # inspr.aeonOperatorMac would add the kernel inventory and imports as well.
+  home.file.".config/aeon/operator-macs" = lib.mkIf (!config.inspr.aeonOperatorMac.enable) {
+    text = "";
+  };
   # OPS-231 / NIX-584: ppm routing is Aeon. `paimos` is the Aeon client.
   inspr.cli.fleet.paimosUrl = lib.mkForce "https://aeon.barta.cm";
 
