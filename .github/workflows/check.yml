@@ -414,9 +414,9 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 --run "bash tests/T84-pi-inspr-kernel.sh"
 
-      # T129/T130/T131/T132 evaluate offline against the exact locked sources and never
+      # T129/T130/T131/T132/T133 evaluate offline against the exact locked sources and never
       # fetches; materialise them first and prove each hash against flake.lock.
-      - name: Prefetch the locked public sources T129/T130/T131/T132 evaluate (OPS-737, OPS-754, OPS-794, OPS-796)
+      - name: Prefetch the locked public sources T129/T130/T131/T132/T133 evaluate (OPS-737, OPS-754, OPS-794, OPS-796, OPS-778)
         if: steps.pin.outputs.pin_only != 'true'
         run: |
           set -euo pipefail
@@ -442,6 +442,10 @@ jobs:
       - name: Verify pinned Grok native package and host isolation with mutants (OPS-796)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 coreutils --run "nice -n 10 bash tests/T132-grok-native.sh"
+
+      - name: Verify agentd Codex wrapper and isolation with mutants (OPS-778)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p bash python3 coreutils --run "nice -n 10 bash tests/T133-agentd-codex.sh"
 
       - name: Verify JoeDesk production host gates at exact source pins (OPS-354)
         if: steps.pin.outputs.pin_only != 'true'

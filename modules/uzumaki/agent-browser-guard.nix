@@ -221,6 +221,23 @@ let
       ${envOnlyPrefix}
       exec ${lib.escapeShellArg target} "$@"
     '';
+  # OPS-778: a regular store file for agentd, separate from PATH shadowing.
+  # The path changes when Codex or the guard env changes. One person sets the
+  # root-owned profile (never Home Manager or agentd):
+  # sudo /nix/var/nix/profiles/default/bin/nix-env -p /nix/var/nix/profiles/aeon-agentd-codex --set <store path>
+  # agentd renews its own pin when the target changes.
+  agentdCodex = pkgs.writeTextFile {
+    name = "aeon-agentd-codex-${pkgs.codex.version}";
+    destination = "/bin/codex";
+    executable = true;
+    text =
+      "#!${pkgs.runtimeShell}\n"
+      + envOnlyPrefix
+      + ''
+        exec ${lib.escapeShellArg (lib.getExe pkgs.codex)} "$@"
+      '';
+    meta.mainProgram = "codex";
+  };
   wrappers = lib.mapAttrsToList mkWrapper cfg.guardedPrograms;
   hasLaunchers =
     cfg.shadowedPrograms != { } || cfg.nativePrograms != { } || cfg.envOnlyPrograms != { };
@@ -240,6 +257,16 @@ in
 {
   options.uzumaki.agentBrowserGuard = {
     enable = lib.mkEnableOption "the shared macOS agent browser-launch guard (NIX-445)";
+
+    agentdCodex = {
+      enable = lib.mkEnableOption "the separate guarded Nix Codex for agentd (OPS-778)";
+      package = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        default = agentdCodex;
+        description = "Guarded Codex store package for agentd; never installed on PATH.";
+      };
+    };
 
     browserBundles = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -543,6 +570,10 @@ in
       codexFullLauncher
     ]
     ++ wrappers;
+
+    home.file.".local/share/inspr/agentd-codex/current" = lib.mkIf cfg.agentdCodex.enable {
+      source = cfg.agentdCodex.package;
+    };
 
     # fish is the interactive shell here, and ai-clis-npm.nix prepends
     # ~/.npm-global/bin in its own shellInit; `mkAfter` puts the guard directory
