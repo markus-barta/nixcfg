@@ -4,6 +4,7 @@ import fcntl
 from contextlib import redirect_stdout
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,13 @@ HOME = Path("/var/lib/ci-runners/hausnetz")
 PATH = "/nix/var/nix/profiles/default/bin:/usr/bin:/bin"
 SCHEMA = "hausnetz.acceptance.v1"
 ADAPTER_SCHEMA = "hausnetz-cd.acceptance-adapter.v1"
+# Protocol maximum: 10 minutes, including setup and checker exit grace.
+# This also refuses obsolete absolute Unix timestamps from the old protocol.
+MAX_REMAINING_SECONDS = 600
+
+
+class BudgetRefused(RuntimeError):
+    pass
 
 
 def parse_json(data):
@@ -133,10 +141,18 @@ def main():
     if mode != "run" or len(args) != 6:
         return 75
     rev, url, version, caps, timeout, deadline = args
-    # Share the adapter's wall-clock deadline across the SSH boundary. Setup
-    # and cold starts must leave the checker its full timeout plus exit grace.
+    # Transfer remaining seconds; each side uses its own monotonic clock.
+    # Transport time is charged only by the adapter's outer timeout, in the
+    # safe direction: it can shorten, never extend, the overall budget.
+    try:
+        remaining = float(deadline)
+        if not math.isfinite(remaining) or not 0 < remaining <= MAX_REMAINING_SECONDS:
+            raise ValueError("invalid_budget")
+    except ValueError:
+        print(json.dumps(error("budget_refused")))
+        return 75
     timeout = float(timeout)
-    deadline = time.monotonic() + float(deadline) - time.time()
+    deadline = time.monotonic() + remaining
     prune(root)
     work.mkdir(mode=0o700, exist_ok=True)
     if work.is_symlink():
@@ -170,7 +186,7 @@ def main():
                 if (work / "cancelled").exists():
                     raise RuntimeError("cancelled")
                 if deadline - time.monotonic() < timeout + 5:
-                    raise RuntimeError("checker_budget_insufficient")
+                    raise BudgetRefused("checker_budget_insufficient")
                 child = subprocess.Popen(["nix", "develop", "-c", "just", "acceptance", url, version, caps],
                                          cwd=checkout, stdout=subprocess.PIPE, stderr=sys.stderr,
                                          start_new_session=True, text=True)
@@ -202,9 +218,10 @@ def main():
             print(json.dumps(value if value is not None else
                              {"schema": ADAPTER_SCHEMA, "ok": False, "reason": "checker_json_missing"}))
             return 0 if child.returncode == 0 and value is not None else 1
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         # Once spawned, any checker/protocol error is FAIL, including exit 75.
-        print(json.dumps(error("materialize_failed") if child is None else
+        reason = "budget_refused" if isinstance(exc, BudgetRefused) else "materialize_failed"
+        print(json.dumps(error(reason) if child is None else
                          {"schema": ADAPTER_SCHEMA, "ok": False, "reason": "checker_failed"}))
         return 75 if child is None else 1
     finally:

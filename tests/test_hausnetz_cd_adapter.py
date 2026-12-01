@@ -678,18 +678,122 @@ class AdapterTests(unittest.TestCase):
         clock.time.return_value = 1000
         clock.monotonic.side_effect = [2000, 2091]
         namespace["time"] = clock
-        argv = ["guest", "run", "a" * 32, *self.args, "5", "1100"]
+        argv = ["guest", "run", "a" * 32, *self.args, "5", "100"]
         with mock.patch.dict(os.environ, self.env), mock.patch.object(sys, "argv", argv), \
                 mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(b"bundle"))), \
-                mock.patch.object(sys, "stdout", io.StringIO()), \
+                mock.patch.object(sys, "stdout", io.StringIO()) as output, \
                 mock.patch.object(sys, "__stdout__", io.StringIO()) as transport, \
                 mock.patch("subprocess.check_output", side_effect=[self.rev + " refs/heads/trusted", "", "", self.rev, ""]), \
                 mock.patch("subprocess.Popen") as spawn, mock.patch("os.killpg"):
             spawn.return_value.pid = 2147483647
             status = namespace["main"]()
         self.assertEqual(status, 75)
+        self.assertEqual(json.loads(output.getvalue())["reason"], "budget_refused")
         spawn.assert_not_called()
         self.assertEqual(transport.getvalue(), "")
+
+    def guest_budget(self, remaining, *, elapsed=0, wall=1000, timeout=5):
+        code = (SOURCE / "acceptance-guest.py").read_text().split('if __name__ == "__main__":')[0]
+        namespace = {"__name__": "fixture"}
+        exec(compile(code, "guest", "exec"), namespace)
+        clock = mock.Mock()
+        clock.time.return_value = wall
+        clock.monotonic.side_effect = [2000, 2000 + elapsed]
+        namespace.update(time=clock, HOME=self.home, PATH=str(self.bin) + ":/usr/bin:/bin",
+                         group_record=mock.Mock(return_value="fixture"), kill_group=mock.Mock())
+        argv = ["guest", "run", "a" * 32, *self.args, str(timeout), str(remaining)]
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(b"bundle"))), \
+                mock.patch.object(sys, "stdout", io.StringIO()) as output, \
+                mock.patch.object(sys, "__stdout__", io.StringIO()), \
+                mock.patch("subprocess.check_output", side_effect=[self.rev + " refs/heads/trusted", "", "", self.rev, ""]) as git, \
+                mock.patch("subprocess.Popen") as spawn:
+            spawn.return_value.pid = 2147483647
+            spawn.return_value.returncode = 0
+            spawn.return_value.communicate.return_value = ('{"schema":"hausnetz.acceptance.v1","ok":true}', None)
+            status = namespace["main"]()
+        return status, json.loads(output.getvalue()), spawn, git
+
+    def test_guest_clock_skew_preserves_budget(self):
+        for wall in (1700000000 - 3600, 1700000000 + 3600):
+            for elapsed, expected in ((4, 0), (6, 75)):
+                with self.subTest(wall=wall, elapsed=elapsed):
+                    status, value, spawn, _ = self.guest_budget(100, elapsed=elapsed, wall=wall, timeout=90)
+                    self.assertEqual(status, expected)
+                    if expected:
+                        self.assertEqual(value["reason"], "budget_refused")
+                        spawn.assert_not_called()
+                    else:
+                        self.assertTrue(value["ok"])
+                        spawn.return_value.communicate.assert_called_once_with(timeout=90)
+
+    def test_guest_invalid_budgets_refused_before_materialization(self):
+        for remaining in ("invalid", "nan", "inf", "-inf", 0, -1, 600.01, 1700000000):
+            with self.subTest(remaining=remaining):
+                status, value, spawn, git = self.guest_budget(remaining)
+                self.assertEqual(status, 75)
+                self.assertEqual(value["reason"], "budget_refused")
+                self.assertEqual(value["infra"], "unavailable")
+                spawn.assert_not_called()
+                git.assert_not_called()
+        status, value, _, _ = self.guest_budget(600)
+        self.assertEqual((status, value["ok"]), (0, True))
+
+    def test_adapter_handoff_remaining_seconds_and_cap(self):
+        self.config["budget"] = 100
+        for remaining, expected in ((30, 30), (200, 100)):
+            with self.subTest(remaining=remaining):
+                adapter = self.adapter()
+                clock = mock.Mock()
+                clock.monotonic.return_value = 100
+                clock.time.return_value = 1700000000
+                command = adapter.command
+                sent = []
+                def transport(argv, **kwargs):
+                    if argv[0] == self.config["colima"]:
+                        sent.append(float(argv[-1]))
+                        return 0, json.dumps({"schema": "hausnetz-cd.acceptance-transport.v1", "exit_status": 0,
+                                              "result": {"schema": "hausnetz.acceptance.v1", "ok": True}})
+                    return command(argv, **kwargs)
+                def ready():
+                    adapter.deadline = 100 + remaining
+                with mock.patch.dict(adapter.run.__globals__, time=clock), \
+                        mock.patch.object(adapter, "ready", side_effect=ready), \
+                        mock.patch.object(adapter, "command", side_effect=transport):
+                    rc, value = adapter.run(self.args)
+                self.assertEqual((rc, value["ok"]), (0, True))
+                self.assertEqual(sent, [expected])
+
+    def test_adapter_invalid_remaining_budget_refused(self):
+        for remaining in (0, -1, float("nan"), float("inf")):
+            with self.subTest(remaining=remaining):
+                adapter = self.adapter()
+                command = adapter.command
+                sent = []
+                def transport(argv, **kwargs):
+                    if "bundle" in argv and "list-heads" in argv:
+                        # Expire only after local bundle creation, immediately
+                        # before the real handoff validation.
+                        result = command(argv, **kwargs)
+                        adapter.deadline = time.monotonic() + remaining
+                        return result
+                    if argv[0] == self.config["colima"] and "run" in argv:
+                        sent.append(argv)
+                    return command(argv, **kwargs)
+                with mock.patch.object(adapter, "ready"), \
+                        mock.patch.object(adapter, "command", side_effect=transport):
+                    with self.assertRaisesRegex(adapter.run.__globals__["Unavailable"], "budget_refused"):
+                        adapter.run(self.args)
+                self.assertEqual(len(sent), 0)
+
+    def test_budget_refused_reason_crosses_transport(self):
+        self.config["budget"] = 8  # Cannot fit the five-second checker plus grace.
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(value["reason"], "budget_refused")
+        self.assertEqual(value["infra"], "unavailable")
+        self.assertFalse(self.events("checker"))
+        self.assertFalse(self.events("remote-kill"))
 
     def test_group_id_boundary(self):
         class IntSubclass(int):
@@ -799,7 +903,7 @@ class AdapterTests(unittest.TestCase):
             if path.name == "pgid":
                 published.append(path.read_text())
         namespace["atomic"] = publish
-        argv = ["guest", "run", "a" * 32, *self.args, "5", str(time.time() + 100)]
+        argv = ["guest", "run", "a" * 32, *self.args, "5", "100"]
         root = self.proc_stat()
         real_identity = process_groups.group_identity
         with mock.patch.dict(os.environ), mock.patch.object(sys, "argv", argv), \
@@ -1082,6 +1186,15 @@ class AdapterTests(unittest.TestCase):
 
 def mutants():
     cases = [
+        ("remaining handoff over-generous", "acceptance-adapter.py", 'str(remaining)), stdin=data,', 'str(remaining + 1)), stdin=data,', "test_adapter_handoff_remaining_seconds_and_cap", 1),
+        ("absolute wall-clock handoff", "acceptance-adapter.py", 'str(remaining)), stdin=data,', 'str(time.time() + remaining)), stdin=data,', "test_adapter_handoff_remaining_seconds_and_cap", 1),
+        ("remaining cap removed", "acceptance-adapter.py", 'remaining = min(remaining, budget)', 'remaining = remaining', "test_adapter_handoff_remaining_seconds_and_cap", 1),
+        ("nonpositive adapter budget accepted", "acceptance-adapter.py", 'or remaining <= 0 or budget <= 0', 'or budget <= 0', "test_adapter_invalid_remaining_budget_refused", 1),
+        ("nonfinite adapter budget accepted", "acceptance-adapter.py", 'not math.isfinite(remaining) or ', '', "test_adapter_invalid_remaining_budget_refused", 1),
+        ("nonpositive guest budget accepted", "acceptance-guest.py", 'not 0 < remaining <= MAX_REMAINING_SECONDS', 'remaining > MAX_REMAINING_SECONDS', "test_guest_invalid_budgets_refused_before_materialization", 1),
+        ("absolute guest budget accepted", "acceptance-guest.py", 'not 0 < remaining <= MAX_REMAINING_SECONDS', 'remaining <= 0', "test_guest_invalid_budgets_refused_before_materialization", 1),
+        ("guest clock affects budget", "acceptance-guest.py", 'deadline = time.monotonic() + remaining', 'deadline = time.monotonic() + remaining + 1700000000 - time.time()', "test_guest_clock_skew_preserves_budget", 1),
+        ("budget refusal reason lost", "acceptance-adapter.py", 'if infra is not None and infra.get("reason") == "budget_refused":', 'if False:', "test_budget_refused_reason_crosses_transport", 1),
         ("guest curl config enabled", "acceptance-adapter.py", '"/usr/bin/curl", "-q",', '"/usr/bin/curl",', "test_guest_url_is_one_argument", 1),
         ("guest GET removed", "acceptance-adapter.py", 'rc, _ = self.command([self.config["colima"], "--profile", "ci", "ssh", "--", *url_probe], timeout=10)', 'rc = 0', "test_guest_url_preflight", 1),
         ("guest URL argv rejoined", "acceptance-adapter.py", '"ssh", "--", *url_probe]', '"ssh", "--", __import__("shlex").join(url_probe)]', "test_guest_url_is_one_argument", 1),

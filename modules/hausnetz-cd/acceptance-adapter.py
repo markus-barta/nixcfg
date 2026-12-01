@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -210,11 +211,16 @@ class Adapter:
             git("-C", repo, "bundle", "create", bundle, "refs/heads/trusted")
             if git("bundle", "list-heads", bundle) != rev + " refs/heads/trusted":
                 raise Unavailable("bundle_identity")
-            self.remote_active = True
             with bundle.open("rb") as data:
+                remaining = self.deadline - time.monotonic()
+                budget = self.config["budget"]
+                if not math.isfinite(remaining) or not math.isfinite(budget) or remaining <= 0 or budget <= 0:
+                    raise Unavailable("budget_refused")
+                remaining = min(remaining, budget)
+                self.remote_active = True
                 rc, stdout = self.command(self.ssh("run", rev, url, version, caps,
                                                   str(self.config["timeout"]),
-                                                  str(time.time() + self.deadline - time.monotonic())), stdin=data,
+                                                  str(remaining)), stdin=data,
                                           timeout=self.config["budget"], chatter=True, checker_transport=True)
         value = None
         infra = None
@@ -247,6 +253,8 @@ class Adapter:
             # The guest wrapper has completed its own finally cleanup. A
             # cancellation RPC here would recreate a finished run directory.
             self.remote_active = False
+            if infra is not None and infra.get("reason") == "budget_refused":
+                raise Unavailable("budget_refused")
             raise Unavailable("guest_unavailable")
         self.remote_active = False
         if value is None:

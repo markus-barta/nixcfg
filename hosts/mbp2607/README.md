@@ -341,6 +341,16 @@ switch again; app preferences remain managed in MTPLX.
 
 ## On-demand Linux CI VM (OPS-669)
 
+After an operator stop is explicitly cleared, the hausnetz CD controller reports
+the executor's same-main refusal once; further ticks at that main repeat neither
+gates nor an attended ack request. An ignored attended ack likewise pauses only that main;
+a later main with the same hausnetz pair can request a fresh ack and proceed.
+The acceptance adapter hands the guest remaining seconds, capped to its configured
+budget; the guest accepts only finite values greater than zero and at most 600 s.
+Wall-clock skew does not affect that budget. A `budget_refused` result remains
+retryable infrastructure unavailability (exit 75), including insufficient setup
+time to fit the checker and its exit grace.
+
 `ci-vm.nix` declares `services.ciVm`, enabled here for `inspr-at/hausnetz`.
 Each `repositories.<id>` has `repository`, `runnerName` and `labels` options;
 it gets Unix user `ci-<id>` and systemd unit `ci-runner-<id>.service` in the VM.
