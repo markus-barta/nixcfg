@@ -108,7 +108,7 @@
     # NIX-583: reviewed recovery, lifetime fences and managed Codex usage (AEON-233).
     # NIX-588/589: release 12 (stable107) brings `aeon-agentd pair`; its signed
     # darwin agentd asset is pinned in pkgs/aeon-agentd-signed (same tag).
-    aeon.url = "github:inspr-at/paimos/v261130125210.0.0"; # 3dedd11ca4bed48796cdf8ecde7239c13dc0d267 (R156, AEON-2664)
+    aeon.url = "github:inspr-at/paimos/v261201060011.0.0"; # 502fe43f027bb6615c81b8993886fd1eee952e4f (R157, AEON-2680)
     # INSPR atelier — public Home Manager + NixOS modules (atelier-pattern
     # graduation; INSPR-27/28). The shared atelier (this library) holds the
     # workstation-side primitives that used to live in modules/shared/ here.
