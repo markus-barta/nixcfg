@@ -66,14 +66,15 @@
       url = "github:markus-barta/hostdash/5795c607447b2d2b34941b32c5be4cdbe15a2ced";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 94: v261201102108.0.0 (sequence 165; hausnetz main 49eedde0 = merge of release PR #557). Since 93: a device
-    # that loses some probes goes in and out of Very slow less often (HNET-696), since values survive a restart (HNET-676).
-    # Host inputs change (cd-prepare rc 1: 16 paths under internal/live, activity, history, probe, site and cmd), so this
-    # is a manual switch without attended ack (OPS-804). Capability manifest unchanged (ca7fcc15…); no nix/, flake,
-    # dependency or acceptance-checker change. Rollback: previous generation (pin 93); a re-pin below 65 must drop
+    # HNET pin 95: v261201132306.0.0 (sequence 166; hausnetz main 9c54c696 = merge of release PR #563). Since 94: choose the
+    # link (HNET-686), level gutter (HNET-660a), lookup wait (HNET-717), and HNET-685: the acceptance checker reports
+    # whether it reached the instance (schema v2, exit 69; the deploy adapter still treats both as a plain fail). Host
+    # inputs change (cd-prepare rc 1: 5 paths under internal/homeassistant, hostcaps, live, server and
+    # scripts/qa-acceptance.mjs), so this is a manual switch without attended ack (OPS-810). Capability manifest unchanged
+    # (ca7fcc15…); no nix/, flake or dependency change. Rollback: previous generation (pin 94); a re-pin below 65 must drop
     # homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=49eedde06f6d68bbba97ed5e874eccd424a46274";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9c54c6960192bde5298bc41c903b256580dce019";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
