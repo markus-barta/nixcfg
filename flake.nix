@@ -59,11 +59,11 @@
       url = "github:markus-barta/joedesk/dad48e07f331562164da192106d2d11645b3c074";
       flake = false;
     };
-    # HOSTD-93: boards say when the sign-in expired; csb1 stops browser-probing Pharos and PAIMOS site (#38).
-    # Before: HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
+    # HOSTD-96: hsb1 Farbspiel card (#39).
+    # Before: HOSTD-93 sign-in expired and cs1 probes (#38), HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
     # HOSTD-89 (#34), HOSTD-85/86/87 (#31-#33), HOSTD-83 glass-LED board (#30).
     hostdash = {
-      url = "github:markus-barta/hostdash/92e672800aefb547b9e1891598df066d21760508";
+      url = "github:markus-barta/hostdash/5795c607447b2d2b34941b32c5be4cdbe15a2ced";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # HNET pin 94: v261201102108.0.0 (sequence 165; hausnetz main 49eedde0 = merge of release PR #557). Since 93: a device
