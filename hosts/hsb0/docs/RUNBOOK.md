@@ -971,8 +971,15 @@ The Mac's state is `~/.local/share/ops-qa/state/hsb0-hausnetz-cd.json`;
 exports are `~/.local/share/ops-qa/hsb0-hausnetz-exports/` (newest 20).
 `failed`, `attempted` and `reports` retain the newest 200 entries. Durable
 `hausnetz-cd-ledger/` tombstones beside the state prevent retries after pruning:
-attempts are keyed by running→new hausnetz rev, and failed target revs stay
-blocked even if another nixcfg commit pins them again.
+attempts are keyed by running→new hausnetz rev and are main-scoped for refusals
+and ack timeouts, pair-wide otherwise. Failed target revs stay blocked even if
+another nixcfg commit pins them again.
+
+`attempt history malformed or unreadable; pair blocked` means the controller
+cannot safely interpret the pair's attempt history and blocks it without sending
+an alarm. Check the ledger file and the `failed` list first. After inspection,
+`--clear-failed` also removes a valid attempt ledger for that pair and its
+target-wide failed tombstone, so it would reopen a genuinely failed release.
 
 Every completed acceptance adapter invocation keeps sanitised JSON at
 `<cache_dir>/acceptance-evidence/<run-id>.json` (the Mac's configured cache),
@@ -1245,12 +1252,16 @@ does not stop CD.
 Only a completed, healthy **and acceptance-green** live release decrements the
 counter. Dry-run, rehearsal, timeout, failed switch and rollback do not.
 
-After an operator stop is explicitly cleared (OPS-748), the controller makes
-one attempt at that same main through all gates. In attended mode it requests
-an ack before starting the executor, which then refuses the already-attempted
-revision. The controller reports that refusal once; further ticks at that main
-repeat neither gates nor an attended ack request. A later main with the same
-hausnetz pair can request a fresh ack and proceed.
+After an operator stop is explicitly cleared (OPS-748), if the executor had
+already started when the stop landed, the controller makes one attempt at that
+same main through all gates. In attended mode it requests an ack before starting
+the executor, which then refuses the already-attempted revision. The controller
+reports that refusal once; further ticks at that main repeat neither gates nor
+an attended ack request. A later main with the same hausnetz pair can request a
+fresh ack and proceed. If the stop landed while awaiting ack or while idle,
+the same main can still deploy after clearing: after an ack in attended mode,
+without one in unattended mode. After an ack timeout on that main, there is no
+new attempt at all.
 
 The persistent latch and attended operator-ack policy are **controller-only**.
 The executor requires a controller-provided run ack, but a direct root invocation

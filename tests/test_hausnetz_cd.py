@@ -1384,6 +1384,23 @@ class TestCD(unittest.TestCase):
         self.assertEqual(len(self.f.events("start")), 1)
         self.assertEqual(len(self.f.events("ticket")), 1)
 
+    def test_attempt_pruning_keeps_malformed_entry_and_newest_good_entries(self):
+        for malformed in (None, "invalid", {}, {"order": None}):
+            with self.subTest(malformed=malformed):
+                good = {str(i): {"order": i, "nixcfg_rev": self.f.old}
+                        for i in range(210)}
+                state = {"failed": [], "reports": {},
+                         "attempted": {**good, "malformed": malformed}}
+                save_state(self.f.orchestrator, state)
+                expected = {**{str(i): good[str(i)] for i in range(11, 210)},
+                            "malformed": malformed}
+                saved = self.f.state()
+                self.assertEqual(len(saved["attempted"]), 200)
+                self.assertIn("malformed", saved["attempted"])
+                self.assertEqual(saved["attempted"], expected)
+                save_state(self.f.orchestrator, saved)
+                self.assertEqual(self.f.state()["attempted"], expected)
+
     def test_state_lists_keep_newest_200_across_reload(self):
         state = {"failed": [str(i) for i in range(210)],
                  "attempted": {str(210 - i): {"order": i} for i in range(210)},
@@ -2979,7 +2996,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertIn("awaiting attended ack", self.f.events("mailbox")[0]["text"])
 
-    def test_attended_ack_timeout_leaves_release_manual(self):
+    def test_attended_ack_timeout_pauses_same_main_later_main_needs_fresh_ack(self):
         self.attended_setup()
         self.f.tick("live")
         state = self.f.state()
@@ -5951,6 +5968,9 @@ def mutants(only=None, start_after=None):
          [('        return True\n    return any("nixcfg_rev"',
            '        raise Manual("invalid_attempt_entry")\n    return any("nixcfg_rev"')],
          "test_malformed_attempt_blocks_cached_tick"),
+        ("OPS748 malformed attempt pruned before good entries", "orchestrate.py",
+         [('return float("inf")', 'return float("-inf")')],
+         "test_attempt_pruning_keeps_malformed_entry_and_newest_good_entries"),
         ("OPS748 attempt disagreement uses weaker entry", "orchestrate.py",
          [('return any("nixcfg_rev" not in entry or entry["nixcfg_rev"] == main for entry in entries)',
            'return all("nixcfg_rev" not in entry or entry["nixcfg_rev"] == main for entry in entries)')],
@@ -5967,7 +5987,7 @@ def mutants(only=None, start_after=None):
         ("OPS748 ack timeout blocks later mains", "orchestrate.py",
          [('scope = {"nixcfg_rev": result["nixcfg_rev"]} if main_scoped_refusal else {}',
            'scope = {"nixcfg_rev": result["nixcfg_rev"]} if stopped_revision_refusal else {}')],
-         "test_attended_ack_timeout_leaves_release_manual"),
+         "test_attended_ack_timeout_pauses_same_main_later_main_needs_fresh_ack"),
         ("OPS776 G1 ledger written again", "orchestrate.py",
          [('retryable_stop = stop_caused or stopped_revision_refusal or g1_pause',
            'retryable_stop = stop_caused or stopped_revision_refusal')],
