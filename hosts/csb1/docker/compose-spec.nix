@@ -302,6 +302,9 @@ in
       image = "ghcr.io/inspr-at/aeon:261201060011.0.0-cli@sha256:be930ead46d4fd195093bd47bf14297c8c625817f7c443bdc98b50443fa98e13"; # release 157 Guided Gleam (AEON-2680), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
+      # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
+      # default grace); docker's default 10 s would kill it (exit 137).
+      stop_grace_period = "30s";
       environment = [
         "AEON_ENV=prod"
         "AEON_ADDR=:8080"
