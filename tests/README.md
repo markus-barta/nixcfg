@@ -241,7 +241,7 @@ fetch and controlled time, including holds, release-only brightness, stale
 replies, 403 handling and save/reset/Undo. It opens no browser or sockets;
 Tick's rendered-page checks remain a separate design gate.
 
-- `T134-farbspiel.sh` (OPS-805): fake clock/MQTT, colours, timers, foreign commands, outage recovery, persistence, HTTP guards, page/CSP and scoped/full unit evaluation; `--local-only` skips evaluation, `--module-only` skips the full flake. Requires Bash 5, Python 3 and Node; CI requires the page and real loopback smoke test.
+- `T134-farbspiel.sh` (OPS-805): fake clock/MQTT, colours and party slot boundaries, timer shortening, idle/running shutdown, bounded receipt drain, look floors, foreign OFF races, outage cancellation, event-driven idle worker, persistence outside the state lock, HTTP guards, page/CSP and scoped/full unit evaluation; `--local-only` skips evaluation, `--module-only` skips the full flake. Requires Bash 5, Python 3 and Node; CI requires the page and real loopback smoke test.
 
 ## Traefik API containment (T103 / OPS-365)
 

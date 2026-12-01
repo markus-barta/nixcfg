@@ -23,8 +23,12 @@ as Nachtlicht. Errors contain fixed codes; disconnected Start/Stop return 503.
 Programs are rainbow (ring), sunset/sea (triangle swing), and party (six steps),
 with below-light offsets 0/90/180 degrees. Phase uses monotonic time and keeps
 its position when round duration changes; smooth messages target the end of
-the fade. Steps are at least one second apart, with two QoS 0, non-retained
-messages per step. MQTT v5 `noLocal` prevents self-triggered stops; retained set
+the fade, with hues rounded to one decimal. Party changes both lamps together
+on the six slot boundaries; offsets 0/90/180 select shifts of 0/1/3 slots.
+Steps are at least one second apart, with two QoS 0, non-retained messages per
+step. Looks may follow a step immediately, but successive looks are at least
+one second apart, with the latest request winning.
+MQTT v5 `noLocal` prevents self-triggered stops; retained set
 messages are ignored, and retained availability updates only the status lamps.
 Foreign commands end play and preserve their colour/OFF intent. Settings and
 the last end reason survive restarts; play never resumes automatically.

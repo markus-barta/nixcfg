@@ -21,21 +21,37 @@ ssh mba@hsb1.lan
 `farbspiel.service` serves the dining-room pendant colour controller on
 <http://192.168.1.101:8766/> (also loopback and `100.64.0.7`). It never starts
 play on boot, MQTT reconnect or a bridge state update. Settings and `last_end`
-persist atomically in `/var/lib/farbspiel/settings.json`; damaged state uses
-defaults and logs a fixed message. A failed write keeps the live settings.
+persist atomically by the worker in `/var/lib/farbspiel/settings.json`; damaged
+state uses defaults and logs a fixed message. A failed write keeps the live settings.
 Inspect with `systemctl status farbspiel.service`, `journalctl -u farbspiel.service`
 and `curl --fail http://127.0.0.1:8766/api/status`. Never print the credentials:
 systemd loads the existing agenix MQTT env file as credential `mqtt`, parsed
 without executing it; the broker must be loopback or `192.168.1.101`.
+After credential rotation, restart `farbspiel.service` during the approved host
+activation: `LoadCredential` takes its copy only when the service starts.
 
 Only accepted MQTT v5 `noLocal` subscriptions permit Start/Stop. A broker
 outage preserves phase and timer; a timer that expires offline applies its end
-look once on reconnect within ten minutes. Manual lamp commands stop play
-immediately; the 0.7-second settle touches only commanded lamps without colour
-or an effective OFF state. Opaque/malformed commands receive no warm follow-up.
+look once on reconnect within ten minutes. Outages cancel user looks, repeats
+and foreign follow-ups; only an unsent timer look survives. Reconnect retries
+use a 1–2 second backoff. Non-retained wall-switch commands sent while this
+client is disconnected can still be missed, and play resumes on reconnect.
+Manual lamp commands stop play immediately; the 0.7-second warm settle touches
+only commanded lamps without colour or an effective OFF state. TOGGLE and
+brightness zero count as OFF. If a step
+was handed to MQTT less than one second before the foreign command arrived,
+or after it arrived, the settle repeats OFF once for each commanded lamp still
+effectively OFF; a later ON suppresses that correction. Opaque/malformed
+commands receive no warm follow-up.
 User/timer end looks repeat after one second unless a new start or foreign
-command intervenes. SIGTERM persists `shutdown`, publishes once and allows up
-to two seconds for send completion. The host firewall remains disabled; concrete
+command intervenes. Looks are at least one second apart; the latest request
+wins. A look may follow a colour step immediately. SIGTERM during play persists
+`shutdown` and publishes the selected end look once. While idle it
+preserves `last_end`, drops foreign follow-ups and repeats, and may finish an
+already requested, unsent user/timer look once. Send completion has a shared
+two-second deadline. The worker sleeps until an event or its next deadline,
+polling every 50 ms only while MQTT receipts remain in flight.
+The host firewall remains disabled; concrete
 listeners, systemd IP filters, and HTTP peer/Host/Origin checks provide the boundary.
 
 Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5.
