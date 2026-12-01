@@ -32,6 +32,9 @@ let
         ../hosts/hsb1/farbspiel-page.html
       else
         builtins.toFile "farbspiel-fixture.html" "<title>Farbspiel</title><script>void 0;</script>";
+    specialArgs.farbspielScene = builtins.toFile "farbspiel-fixture.js" (
+      "import { Scene } from 'three'; export function createLampScene() { return new Scene(); }"
+    );
   };
 in
 {

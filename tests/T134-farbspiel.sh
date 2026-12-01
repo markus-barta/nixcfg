@@ -67,6 +67,7 @@ else:
         assert value.startswith("#") or (value.startswith("/") and not value.startswith("//")), "external CSS URL"
     scripts = re.findall(r"<script\b[^>]*>(.*?)</script\b[^>]*>", text, re.S | re.I)
     assert len(scripts) == 1
+    assert re.search(r'''\bimport\(\s*["']/scene\.js["']\s*\)''', scripts[0]), "local scene import"
     subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
     print("T134: page title, single inline script, node syntax and offline resources verified")
 
@@ -123,7 +124,11 @@ def verify(result):
     environment = service["environment"]
     assert environment["FARBSPIEL_LISTEN_ADDRESSES"] == "127.0.0.1,192.168.1.101,100.64.0.7"
     assert environment["FARBSPIEL_PORT"] == "8766"
-    assert environment["FARBSPIEL_PAGE_FILE"].endswith("-farbspiel-page.html")
+    import re
+    for key, name in (("FARBSPIEL_PAGE_FILE", "farbspiel-page.html"),
+                      ("FARBSPIEL_SCENE_FILE", "farbspiel-scene.js")):
+        assert re.fullmatch(r"/nix/store/[0-9a-z]{32}-" + re.escape(name), environment[key]), key
+        assert key + "=" + environment[key] in result["unit"], key
     assert "network-online.target" in service["wants"] and "tailscaled.service" in service["after"]
     assert service["wantedBy"] == ["multi-user.target"]
     assert result["firewall"]["enable"] is False and 8766 in result["firewall"]["allowedTCPPorts"]

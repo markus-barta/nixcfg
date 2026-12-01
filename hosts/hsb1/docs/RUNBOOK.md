@@ -18,6 +18,12 @@ ssh mba@hsb1.lan
 
 ## Farbspiel (OPS-805)
 
+`FARBSPIEL_SCENE_FILE` points to the immutable Nix-built three.js module, served
+at `/scene.js` with a SHA-256 ETag and same-origin resource policy (OPS-814).
+Missing, unreadable, empty or oversized assets log
+`farbspiel: scene unavailable; /scene.js returns 404` once at startup and leave
+the SVG fallback and lamp controls available; a malformed store path fails closed.
+
 `farbspiel.service` serves the dining-room pendant colour controller on
 <http://192.168.1.101:8766/> (also loopback and `100.64.0.7`). It never starts
 play on boot, MQTT reconnect or a bridge state update. Settings and `last_end`

@@ -9,6 +9,11 @@
 
 ## Farbspiel (OPS-805)
 
+The optional 3D pendant preview loads the locally bundled three.js 0.180.0
+module from guarded `GET /scene.js`; it needs no CDN or external assets (OPS-814).
+If the module or WebGL is unavailable, the page keeps its SVG preview and the
+lamp controls continue to work.
+
 The native `farbspiel.service` provides the explicitly started colour loop for
 `z2m/ez/light/ensis-up` and `z2m/ez/light/ensis-down`. Page and status are
 `GET /` and `GET /api/status` on port 8766. `POST /api/settings` accepts a
