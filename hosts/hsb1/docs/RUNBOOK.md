@@ -18,18 +18,24 @@ ssh mba@hsb1.lan
 
 ## Farbspiel (OPS-805)
 
-`FARBSPIEL_SCENE_FILE` points to the immutable Nix-built three.js module, served
-at `/scene.js` with a SHA-256 ETag and same-origin resource policy (OPS-814).
-Missing, unreadable, empty or oversized assets log
-`farbspiel: scene unavailable; /scene.js returns 404` once at startup and leave
-the SVG fallback and lamp controls available; a malformed store path fails closed.
-
 `farbspiel.service` serves the dining-room pendant colour controller on
 <http://192.168.1.101:8766/> (also loopback and `100.64.0.7`). It never starts
 play on boot, MQTT reconnect or a bridge state update. Settings and `last_end`
 persist atomically by the worker after MQTT handoffs in
 `/var/lib/farbspiel/settings.json`; damaged state uses defaults and logs a fixed
 message. A failed write keeps the live settings.
+
+`FARBSPIEL_SCENE_FILE` points to the immutable Nix-built three.js module, served
+at `/scene.js` with a SHA-256 ETag, same-origin resource policy and
+`default-src 'none'` CSP (OPS-814). Scene writes share a 30-second deadline;
+disconnected or slower clients close quietly and can use the SVG fallback.
+Missing, unreadable, empty or oversized assets log
+`farbspiel: scene unavailable; /scene.js returns 404` once at startup and leave
+the SVG fallback and lamp controls available; a malformed store path fails closed.
+The first build fetches the hash-pinned three.js archive from npm. A bundle
+checker failure blocks the hsb1 build; CI builds the production scene separately
+with `nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link`.
+
 Inspect with `systemctl status farbspiel.service`, `journalctl -u farbspiel.service`
 and `curl --fail http://127.0.0.1:8766/api/status`. Never print the credentials:
 systemd loads the existing agenix MQTT env file as credential `mqtt` at the

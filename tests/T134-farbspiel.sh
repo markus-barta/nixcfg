@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -76,6 +77,25 @@ assert "./farbspiel.nix # OPS-805:" in config
 assert 'farbspiel = "http://127.0.0.1:8766/";' in config
 assert '"farbspiel.service"' in config
 assert re.search(r"^\s*8766\s+# Farbspiel", config, re.M)
+
+packaging = (repo / "hosts/hsb1/farbspiel.nix").read_text()
+assert 'url = "https://registry.npmjs.org/three/-/three-0.180.0.tgz";' in packaging, "three source pin"
+assert 'hash = "sha512-o+qycAMZrh+TsE01GqWUxUIKR1AL0S8pq7zDkYOQw8GqfX8b8VoCKYUoHbhiX5j+7hr8XsuHDVU6+gkQJQKg9w==";' in packaging, "three SRI pin"
+command = re.search(r"^\s*(esbuild scene\.js .*?(?:\\\n.*?)*?)$", packaging, re.M)
+assert command, "esbuild command"
+assert shlex.split(command[1].replace("\\\n", " ")) == [
+    "esbuild", "scene.js", "--bundle", "--minify", "--format=esm", "--platform=browser",
+    "--target=es2020", "--legal-comments=eof", "--outfile=$out", "--metafile=meta.json",
+], "scene build flags"
+assert re.search(r'^\s*python3 \$\{\./farbspiel-bundle-check\.py\} "\$out" meta\.json$', packaging, re.M), "bundle checker invocation"
+assert 'cp ${args.farbspielScene or ./farbspiel-scene.js} scene.js' in packaging, "production scene source"
+assert 'system.build.farbspielScene = scene;' in packaging, "scene derivation exposure"
+evaluation = (repo / "tests/farbspiel-eval.nix").read_text()
+assert "specialArgs.farbspielScene" not in evaluation, "CI must use the production scene"
+assert re.search(r"if sceneOnly then\s+system.config.system.build.farbspielScene", evaluation), "scene-only build"
+workflow = (repo / ".github/workflows/check.yml").read_text()
+assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
+print("T134: pinned three hash, esbuild flags, checker and production scene CI build verified")
 PY
 
 nix-instantiate --parse "${repo}/hosts/hsb1/farbspiel.nix" >/dev/null

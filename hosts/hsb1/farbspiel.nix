@@ -27,6 +27,8 @@ let
       '';
 in
 {
+  # CI builds this asset alone, without building any host system.
+  system.build.farbspielScene = scene;
   systemd.services.farbspiel = {
     description = "LAN Zigbee colour play (OPS-805)";
     wantedBy = [ "multi-user.target" ];
