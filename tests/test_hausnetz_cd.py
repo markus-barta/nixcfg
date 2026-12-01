@@ -456,7 +456,7 @@ class TestCD(unittest.TestCase):
         self.assertIn("ROLLBACK FAILED", self.f.events("telegram")[0]["text"])
         self.assertIn("ROLLBACK FAILED", self.f.events("alarm")[0]["text"])
         self.assertIn("ROLLBACK FAILED", self.f.events("secondary-telegram")[0]["text"])
-        self.assertEqual([e["recipient"] for e in self.f.events("mailbox")], ["mac-lead", "lead"])
+        self.assertEqual([e["recipient"] for e in self.f.events("mailbox")], ["mac-lead"])
         self.assertFalse(self.f.events("local-mailbox"))
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
 
@@ -583,7 +583,7 @@ class TestCD(unittest.TestCase):
             events = self.f.events(route)
             self.assertEqual(len(events), count, route)
             self.assertEqual(events[-1]["text"], message, route)
-        self.assertEqual(len(self.f.events("mailbox")), 2 * count)
+        self.assertEqual(len(self.f.events("mailbox")), count)
         self.assertEqual(len(self.f.state()["g1_paused_alarmed"]), count)
         self.assertNotIn("catchup_target", self.f.terminal())
         self.assertNotIn("release_commit", self.f.terminal())
@@ -1105,7 +1105,7 @@ class TestCD(unittest.TestCase):
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
         self.f.tick()
         self.assertFalse(self.f.state()["failed"])
-        self.assertEqual(len([e for e in self.f.events("mailbox") if "EXECUTOR LIVE DISABLED" in e["text"]]), 2)
+        self.assertEqual(len([e for e in self.f.events("mailbox") if "EXECUTOR LIVE DISABLED" in e["text"]]), 1)
         self.f.executor["allow_live"] = True
         state = self.f.state()
         state["evaluated"]["at"] -= 1801
@@ -2178,7 +2178,7 @@ class TestCD(unittest.TestCase):
             stamp.return_value += 1
             tick(self.f.orchestrator)
             tick(self.f.orchestrator)
-        self.assertEqual([e["recipient"] for e in self.f.events("mailbox")], ["mac-lead", "lead"])
+        self.assertEqual([e["recipient"] for e in self.f.events("mailbox")], ["mac-lead"])
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assertFalse(self.f.events("ticket"))
         self.assert_no_delivery(alarm_receipts=True)
@@ -2229,7 +2229,7 @@ class TestCD(unittest.TestCase):
                     Path(fixture.orchestrator["state_file"]).write_text(json.dumps(state))
                     fixture.tick()
                     fixture.tick()
-                    self.assertEqual(len(fixture.events("mailbox")), 2)
+                    self.assertEqual(len(fixture.events("mailbox")), 1)
                     self.assertEqual(len(fixture.events("secondary-telegram")), 1)
                     self.assertFalse(fixture.events("start"))
                     self.assertEqual(fixture.state()["failed"], [])
@@ -2302,6 +2302,28 @@ class TestCD(unittest.TestCase):
         self.assertEqual(self.f.terminal()["gates"]["G5"], "manual")
         self.assertIn("G5:manual", self.f.events("ticket")[0]["text"])
 
+    def test_alarm_recipients_exclude_lead_on_both_routes(self):
+        import shlex
+        from orchestrate import alarm
+        for remote_fail in (False, True):
+            with self.subTest(remote_fail=remote_fail):
+                def send(command, args, **kwargs):
+                    if remote_fail and command == "ssh" and "mbx send " in args[-1]:
+                        raise Manual("command_failed")
+                    return ""
+
+                with mock.patch("orchestrate.run", side_effect=send) as calls:
+                    alarm(self.f.orchestrator, {"mode": "live", "nixcfg_rev": self.f.new,
+                          "hausnetz_rev": self.f.new_hnet, "reason": "rollback_failed"})
+                remote = [shlex.split(call.args[1][-1])[3] for call in calls.call_args_list
+                          if call.args[0] == "ssh" and "mbx send " in call.args[1][-1]]
+                local = [call.args[1][1] for call in calls.call_args_list
+                         if call.args[0] == self.f.orchestrator["local_mailbox_command"]]
+                for recipients in (remote, local):
+                    self.assertNotIn("lead", recipients)
+                self.assertEqual(remote, ["mac-lead"])
+                self.assertEqual(local, ["mac-lead"] if remote_fail else [])
+
     def test_mailbox_failure_does_not_suppress_other_alarm_paths(self):
         from orchestrate import alarm
         self.f.scenario["mailbox_fail"] = "mac-lead"
@@ -2309,8 +2331,8 @@ class TestCD(unittest.TestCase):
         with mock.patch.dict(os.environ, self.f.env):
             alarm(self.f.orchestrator, {"mode": "live", "nixcfg_rev": self.f.new,
                   "hausnetz_rev": self.f.new_hnet, "reason": "rollback_failed"})
-        self.assertEqual(len(self.f.events("mailbox")), 2)
-        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead", "lead"])
+        self.assertEqual(len(self.f.events("mailbox")), 1)
+        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead"])
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
 
     def alarm_cli(self):
@@ -2342,8 +2364,8 @@ class TestCD(unittest.TestCase):
         result = self.f.terminal()
         self.assertEqual(result["status"], "rollback_failed", result)
         self.assertEqual(result["mode"], "live")
-        self.assertEqual([e["recipient"] for e in self.f.events("mailbox")], ["mac-lead", "lead"])
-        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead", "lead"])
+        self.assertEqual([e["recipient"] for e in self.f.events("mailbox")], ["mac-lead"])
+        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead"])
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assert_alarm_tickets()
         self.assertTrue(all(e["ticket"] == "HNET-570" for e in self.f.events("ticket")))
@@ -2379,23 +2401,23 @@ class TestCD(unittest.TestCase):
                 fixture.tick(args=("--test-alarm",))
                 for kind in ("mailbox", "local-mailbox"):
                     deliveries = fixture.events(kind)
-                    self.assertEqual([e["recipient"] for e in deliveries], ["mac-lead", "lead"])
+                    self.assertEqual([e["recipient"] for e in deliveries], ["mac-lead"])
                     self.assertTrue(all(e["ticket"] is None for e in deliveries))
                 self.assertEqual(len(fixture.events("secondary-telegram")), 1)
 
     def test_real_rollback_alarm_without_ticket_still_sends(self):
         self.f.orchestrator["alarm_ticket"] = None
-        self.f.scenario.update(health_fail=True, rollback_fail=True, mailbox_fail="lead")
+        self.f.scenario.update(health_fail=True, rollback_fail=True, mailbox_fail="mac-lead")
         self.f.tick("live")
         self.assertEqual(self.f.terminal()["status"], "rollback_failed")
-        self.assertEqual(len(self.f.events("mailbox")), 2)
-        self.assertEqual(len(self.f.events("local-mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
+        self.assertEqual(len(self.f.events("local-mailbox")), 1)
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assert_alarm_tickets(None)
         self.assert_alarm_identity(self.f.new, self.f.new_hnet)
 
     def assert_alarm_chain(self, *, remote=True, fallback=False):
-        expected = ["mac-lead", "lead"]
+        expected = ["mac-lead"]
         self.assertEqual([e["recipient"] for e in self.f.events("mailbox")], expected if remote else [])
         self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], expected if fallback else [])
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
@@ -2413,30 +2435,29 @@ class TestCD(unittest.TestCase):
         self.assertFalse(self.f.events("ticket"))
         self.assertFalse(Path(self.f.orchestrator["alarm_file"]).exists())
 
-    def test_test_alarm_missing_file_falls_back_to_both_local_mailboxes(self):
+    def test_test_alarm_missing_file_falls_back_to_local_mailbox(self):
         self.f.orchestrator["mailbox_remote_file"] = str(self.f.root / "absent")
         result = self.alarm_cli()
         self.assert_alarm_chain(remote=False, fallback=True)
         self.assertIn("remote mailbox file missing/invalid", result.stderr)
 
-    def test_test_alarm_invalid_file_falls_back_to_both_local_mailboxes(self):
+    def test_test_alarm_invalid_file_falls_back_to_local_mailbox(self):
         Path(self.f.orchestrator["mailbox_remote_file"]).write_text(
             "host=fixture-agents\nport=2222\nuser=agents\njunk=true\n")
         result = self.alarm_cli()
         self.assert_alarm_chain(remote=False, fallback=True)
         self.assertIn("remote mailbox file missing/invalid", result.stderr)
 
-    def test_either_remote_recipient_failure_falls_back_without_duplicate_csb1(self):
-        for recipient in ("mac-lead", "lead"):
-            with self.subTest(recipient=recipient), tempfile.TemporaryDirectory(prefix="t125-alarm-") as root:
-                fixture = Fixture(Path(root))
-                fixture.scenario["mailbox_fail"] = recipient
-                fixture.orchestrator["enabled"] = False
-                result = fixture.tick(args=("--test-alarm",))
-                self.assertEqual([e["recipient"] for e in fixture.events("mailbox")], ["mac-lead", "lead"])
-                self.assertEqual([e["recipient"] for e in fixture.events("local-mailbox")], ["mac-lead", "lead"])
-                self.assertEqual(len(fixture.events("secondary-telegram")), 1)
-                self.assertIn("remote mailbox " + recipient, result.stderr)
+    def test_remote_mac_lead_failure_falls_back_without_duplicate_csb1(self):
+        with tempfile.TemporaryDirectory(prefix="t125-alarm-") as root:
+            fixture = Fixture(Path(root))
+            fixture.scenario["mailbox_fail"] = "mac-lead"
+            fixture.orchestrator["enabled"] = False
+            result = fixture.tick(args=("--test-alarm",))
+            self.assertEqual([e["recipient"] for e in fixture.events("mailbox")], ["mac-lead"])
+            self.assertEqual([e["recipient"] for e in fixture.events("local-mailbox")], ["mac-lead"])
+            self.assertEqual(len(fixture.events("secondary-telegram")), 1)
+            self.assertIn("remote mailbox mac-lead", result.stderr)
 
     def test_csb1_failure_is_logged_after_mailbox_fallback(self):
         self.f.orchestrator["mailbox_remote_file"] = str(self.f.root / "absent")
@@ -2445,7 +2466,7 @@ class TestCD(unittest.TestCase):
         self.assert_alarm_chain(remote=False, fallback=True)
         self.assertIn("alarm route failed: csb1 Telegram", result.stderr)
 
-    def test_local_mailbox_failure_does_not_suppress_other_recipient_or_csb1(self):
+    def test_local_mailbox_failure_does_not_suppress_csb1(self):
         self.f.orchestrator["mailbox_remote_file"] = str(self.f.root / "absent")
         self.f.scenario["local_mailbox_fail"] = "mac-lead"
         result = self.alarm_cli()
@@ -2525,7 +2546,7 @@ class TestCD(unittest.TestCase):
             tick(self.f.orchestrator)
             tick(self.f.orchestrator)
         self.assertFalse(self.f.events("mailbox"))
-        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead", "lead"])
+        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead"])
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assertIn("CD PREFLIGHT UNAVAILABLE", self.f.events("secondary-telegram")[0]["text"])
         self.assertIn("remote mailbox file missing/invalid", str(log.write.call_args_list))
@@ -2536,14 +2557,14 @@ class TestCD(unittest.TestCase):
         output = self.f.tick("live")
         self.assertEqual(self.f.terminal()["status"], "rollback_failed")
         self.assertFalse(self.f.events("mailbox"))
-        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead", "lead"])
+        self.assertEqual([e["recipient"] for e in self.f.events("local-mailbox")], ["mac-lead"])
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assert_alarm_tickets()
         self.assert_alarm_identity(self.f.new, self.f.new_hnet)
         self.assertIn("remote mailbox file missing/invalid", output.stderr)
         self.f.tick("live")
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
-        self.assertEqual(len(self.f.events("local-mailbox")), 2)
+        self.assertEqual(len(self.f.events("local-mailbox")), 1)
 
     def test_dry_run_never_alarms_on_executor_failure(self):
         from orchestrate import alarm
@@ -2786,7 +2807,7 @@ class TestCD(unittest.TestCase):
         self.assertNotEqual(result["old_proof"]["expected_revision"], self.f.old_hnet)
         self.assertEqual(result["readback_before"], result["readback_after"])
         self.assertEqual(len(self.f.events("switch")), 2)
-        for kind, count in (("telegram", 1), ("secondary-telegram", 1), ("mailbox", 2)):
+        for kind, count in (("telegram", 1), ("secondary-telegram", 1), ("mailbox", 1)):
             self.assertEqual(len(self.f.events(kind)), count)
             self.assertTrue(all(e["text"].startswith("TEST (no action): ") for e in self.f.events(kind)))
         self.assertTrue(self.f.state()["disabled"])
@@ -2809,7 +2830,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(self.rehearsal("B")["status"], "rollback_failed")
         self.assertEqual(len(self.f.events("telegram")), 1)
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
-        self.assertEqual(len(self.f.events("local-mailbox")), 2)
+        self.assertEqual(len(self.f.events("local-mailbox")), 1)
         self.assertTrue(all(e["text"].startswith("TEST (no action): ") for e in self.f.events("local-mailbox")))
         self.assert_alarm_tickets()
         self.assert_alarm_identity(self.f.old, self.f.old_hnet)
@@ -2892,7 +2913,7 @@ class TestCD(unittest.TestCase):
             self.assertIn("disabled", self.f.state())
             self.assertTrue(self.f.state()["disabled"])
         self.assertFalse(self.f.events("ssh"))
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
 
     def test_latch_written_on_first_real_rollback_failure(self):
@@ -2922,7 +2943,7 @@ class TestCD(unittest.TestCase):
         self.assertFalse(self.f.state()["disabled"]["alarmed"])
         self.f.tick()
         self.assertTrue(self.f.state()["disabled"]["alarmed"])
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assertIn("ROLLBACK FAILED", self.f.events("mailbox")[0]["text"])
         before = self.f.events()
@@ -2955,7 +2976,7 @@ class TestCD(unittest.TestCase):
         self.f.tick()
         self.assertFalse(self.f.events("start"))
         self.assertFalse(self.f.events("switch"))
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertIn("awaiting attended ack", self.f.events("mailbox")[0]["text"])
 
     def test_attended_ack_timeout_leaves_release_manual(self):
@@ -2970,7 +2991,7 @@ class TestCD(unittest.TestCase):
         self.f.tick()
         self.assertFalse(self.f.events("start"))
         self.assertFalse(self.f.events("switch"))
-        self.assertEqual(len(self.f.events("mailbox")), 4)
+        self.assertEqual(len(self.f.events("mailbox")), 2)
         self.assertIn("ack timeout, nixcfg main paused; later main needs fresh ack; use --disable to stop CD",
                       self.f.events("mailbox")[-1]["text"])
         self.assertIn("generation=" + os.readlink(self.f.executor["system_profile"]), self.f.events("mailbox")[-1]["text"])
@@ -3067,7 +3088,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(self.f.terminal()["status"], "succeeded")
         self.assertEqual(len(self.f.events("switch")), 1)
         alarms = [e for e in self.f.events("mailbox") if "ACCEPTANCE INFRA UNAVAILABLE" in e["text"]]
-        self.assertEqual(len(alarms), 2)  # one per outage, two recipients
+        self.assertEqual(len(alarms), 1)  # one per outage, mac-lead only
 
     def test_infra_after_switch_rolls_back_retryable(self):
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
@@ -3113,7 +3134,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(len(self.f.events("switch")), 4)
         alarms = [e for e in self.f.events("mailbox") if
                   "acceptance infrastructure failed after switch twice; manual" in e["text"]]
-        self.assertEqual(len(alarms), 2)  # one alarm, two recipients
+        self.assertEqual(len(alarms), 1)  # one alarm, mac-lead only
 
     def test_post_switch_infra_new_pair_resets_counter(self):
         from orchestrate import finish
@@ -3147,7 +3168,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(len(self.f.events("switch")), 4)
         alarms = [e for e in self.f.events("mailbox") if
                   "acceptance infrastructure failed after switch twice; manual" in e["text"]]
-        self.assertEqual(len(alarms), 2)  # one manual alarm, two recipients
+        self.assertEqual(len(alarms), 1)  # one manual alarm, mac-lead only
 
     def test_clear_failed_resets_post_switch_infra_cap(self):
         self.test_two_post_switch_infra_failures_tombstone()
@@ -3166,7 +3187,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(self.f.state()["post_switch_infra"]["count"], 2)
         alarms = [e for e in self.f.events("mailbox") if
                   "acceptance infrastructure failed after switch twice; manual" in e["text"]]
-        self.assertEqual(len(alarms), 4)  # a fresh manual alarm after operator clear
+        self.assertEqual(len(alarms), 2)  # a fresh manual alarm after operator clear
 
     def test_checker_fail_is_not_infra_even_with_infra_marker(self):
         from orchestrate import finish
@@ -3342,7 +3363,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(self.f.state()["attempted"], {})
         self.f.tick()
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertFalse(self.f.events("start"))
         self.f.scenario["vm_test_error"] = False
         self.f.tick()
@@ -3456,7 +3477,7 @@ class TestCD(unittest.TestCase):
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
         self.f.tick()
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertIn("CD PREFLIGHT UNAVAILABLE", self.f.events("mailbox")[0]["text"])
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assertFalse(self.f.events("prepare"))
@@ -3485,7 +3506,7 @@ class TestCD(unittest.TestCase):
             deliver_alarms(self.f.orchestrator, state)
         self.assertFalse(state["pending_alarms"])
         self.assertTrue(ledger(self.f.orchestrator, "alarms", "delivery-outage").exists())
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
 
     def test_alarm_one_delivered_route_gets_receipt(self):
         from orchestrate import queue_alarm, deliver_alarms
@@ -3493,7 +3514,7 @@ class TestCD(unittest.TestCase):
         result = {"mode": "live", "nixcfg_rev": self.f.new, "hausnetz_rev": self.f.new_hnet, "reason": "test_failure"}
         queue_alarm(self.f.orchestrator, state, "partial-delivery", result, "ROLLBACK FAILED")
         with mock.patch("orchestrate.mailbox_target", side_effect=Manual("missing")), \
-                mock.patch("orchestrate.run", side_effect=[Manual("failed"), Manual("failed"), Manual("failed"), ""]):
+                mock.patch("orchestrate.run", side_effect=[Manual("failed"), Manual("failed"), ""]):
             deliver_alarms(self.f.orchestrator, state)
         self.assertFalse(state["pending_alarms"])
         self.assertTrue(ledger(self.f.orchestrator, "alarms", "partial-delivery").exists())
@@ -3514,7 +3535,7 @@ class TestCD(unittest.TestCase):
         self.assertTrue(self.f.state()["pending_alarms"])
         self.f.tick()
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertEqual(len(self.f.events("secondary-telegram")), 1)
         self.assertIn("CD DISABLED", self.f.events("mailbox")[0]["text"])
 
@@ -3527,7 +3548,7 @@ class TestCD(unittest.TestCase):
         self.f.tick()
         self.f.tick()
         self.assertFalse(self.f.state()["pending_alarms"])
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
 
     def test_unannounced_legacy_dry_run_latch_alarms_once(self):
         result = {"mode": "dry-run", "status": "unknown", "run_id": "a" * 32,
@@ -3540,7 +3561,7 @@ class TestCD(unittest.TestCase):
         self.f.tick()
         self.assertIn("disabled", self.f.state())
         self.assertTrue(self.f.state()["disabled"]["alarmed"])
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertIn("CD DISABLED", self.f.events("mailbox")[0]["text"])
 
     def test_failed_units_live_preflight_is_retryable(self):
@@ -3557,7 +3578,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(self.f.state()["failed"], [])
         self.assertFalse(list((Path(self.f.executor["state_dir"]) / "attempted").glob("*.json")))
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.f.scenario["failed_units"] = ""
         state = self.f.state()
         state["evaluated"]["at"] -= 1801
@@ -3793,7 +3814,7 @@ class TestCD(unittest.TestCase):
         self.assertEqual(self.f.state()["attempted"], {})
         self.assertFalse(self.f.events("switch"))
         self.assertFalse(self.f.events("start"))
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
 
     def test_acceptance_recipe_in_candidate_cannot_bootstrap_live(self):
         with tempfile.TemporaryDirectory(prefix="t125-bootstrap-") as tmp:
@@ -3805,7 +3826,7 @@ class TestCD(unittest.TestCase):
                 self.assertEqual(fixture.terminal()["reason"], "trusted_acceptance_entrypoint_missing")
                 self.assertEqual(fixture.state()["attempted"], {})
                 self.assertEqual(fixture.state()["failed"], [])
-                self.assertEqual(len(fixture.events("mailbox")), 2)
+                self.assertEqual(len(fixture.events("mailbox")), 1)
                 self.assertFalse(fixture.events("start"))
                 self.assertFalse(fixture.events("switch"))
             finally:
@@ -3835,10 +3856,10 @@ class TestCD(unittest.TestCase):
         self.assertFalse(self.f.events("mailbox"))
         self.f.tick()
         self.assertEqual(self.f.terminal()["status"], "failed")
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertIn("ACCEPTANCE FAILED", self.f.events("mailbox")[0]["text"])
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
 
     def test_acceptance_timeout_terms_adapter_before_kill(self):
         from common import run
@@ -3985,7 +4006,7 @@ class TestCD(unittest.TestCase):
         queue_alarm(self.f.orchestrator, state, "acceptance-crash", result, "ACCEPTANCE FAILED")
         # Simulate exit after the durable queue write, before its first send.
         self.f.tick("live")
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertIn("generation=system-1-link reason=acceptance_failed_or_timeout", self.f.events("mailbox")[0]["text"])
         state = self.f.state()
         self.assertEqual(state["pending_alarms"], {})
@@ -4045,10 +4066,10 @@ class TestCD(unittest.TestCase):
         self.crash_after_queued_alarm("-awaiting-ack")
         self.assertFalse(self.f.events("mailbox"))
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertIn("awaiting attended ack", self.f.events("mailbox")[0]["text"])
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.assertFalse(self.f.events("switch"))
 
     def test_ack_timeout_alarm_recovers_save_send_crash(self):
@@ -4058,13 +4079,13 @@ class TestCD(unittest.TestCase):
         state["pending"]["ack_deadline"] = 0
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
         self.crash_after_queued_alarm("-ack-timeout")
-        self.assertEqual(len(self.f.events("mailbox")), 2)
+        self.assertEqual(len(self.f.events("mailbox")), 1)
         self.f.tick()
         self.assertEqual(self.f.terminal()["status"], "ack_timeout")
-        self.assertEqual(len(self.f.events("mailbox")), 4)
+        self.assertEqual(len(self.f.events("mailbox")), 2)
         self.assertIn("reason=attended_ack_timeout", self.f.events("mailbox")[-1]["text"])
         self.f.tick()
-        self.assertEqual(len(self.f.events("mailbox")), 4)
+        self.assertEqual(len(self.f.events("mailbox")), 2)
         self.assertFalse(self.f.events("switch"))
 
     def test_completed_vm_test_failure_marks_pair_failed(self):
@@ -4557,7 +4578,7 @@ class TestCD(unittest.TestCase):
                 deliver_alarms(self.f.orchestrator, state)
             self.assertEqual(json.loads(record.read_text()), [{"pid": child.pid, "pgid": child.pid}])
             self.f.tick()
-            self.assertEqual(len(self.f.events("mailbox")), 2)
+            self.assertEqual(len(self.f.events("mailbox")), 1)
             self.assertFalse(self.f.events("start"))
         finally:
             child.terminate()
@@ -6156,13 +6177,13 @@ def mutants(only=None, start_after=None):
         ("G5 live gate", "orchestrate.py", [('config["mode"] == "dry-run" or result["gates"]["G5"] == "pass"', 'True')], "test_vm_test_error_blocks_live_before_executor"),
         ("G5 dry-run observation", "orchestrate.py", [('config["mode"] == "dry-run" or result["gates"]["G5"] == "pass"', 'result["gates"]["G5"] == "pass"')], "test_vm_test_error_is_recorded_but_dry_run_completes"),
         ("dry-run never alarms", "orchestrate.py", [('if result["mode"] != "live" and not pre_pair and not test and not result.get("rehearsal"):', 'if False:')], "test_dry_run_never_alarms_on_executor_failure"),
-        ("mailbox both recipients", "orchestrate.py", [('else:\n        for recipient in ("mac-lead", "lead"):', 'else:\n        for recipient in ("mac-lead",):')], "test_mailbox_failure_does_not_suppress_other_alarm_paths"),
-        ("mailbox fallback required", "orchestrate.py", [('if fallback:', 'if False:')], "test_test_alarm_missing_file_falls_back_to_both_local_mailboxes"),
-        ("mailbox fallback both recipients", "orchestrate.py", [('if fallback:\n        for recipient in ("mac-lead", "lead"):', 'if fallback:\n        for recipient in ("mac-lead",):')], "test_test_alarm_missing_file_falls_back_to_both_local_mailboxes"),
-        ("mailbox rejects extra lines", "orchestrate.py", [('text.removesuffix("\\n").split("\\n")', 'text.removesuffix("\\n").split("\\n")[:3]')], "test_test_alarm_invalid_file_falls_back_to_both_local_mailboxes"),
+        ("mailbox excludes lead", "orchestrate.py", [('else:\n        for recipient in ALARM_RECIPIENTS:', 'else:\n        for recipient in ("mac-lead", "lead"):')], "test_alarm_recipients_exclude_lead_on_both_routes"),
+        ("mailbox fallback required", "orchestrate.py", [('if fallback:', 'if False:')], "test_test_alarm_missing_file_falls_back_to_local_mailbox"),
+        ("mailbox fallback excludes lead", "orchestrate.py", [('if fallback:\n        for recipient in ALARM_RECIPIENTS:', 'if fallback:\n        for recipient in ("mac-lead", "lead"):')], "test_alarm_recipients_exclude_lead_on_both_routes"),
+        ("mailbox rejects extra lines", "orchestrate.py", [('text.removesuffix("\\n").split("\\n")', 'text.removesuffix("\\n").split("\\n")[:3]')], "test_test_alarm_invalid_file_falls_back_to_local_mailbox"),
         ("mailbox rejects host junk", "orchestrate.py", [('r"[A-Za-z0-9.:-]+", host', 'r".+", host'), ('require(len(host) <= 253 and re.fullmatch(', 'require(True or re.fullmatch(')], "test_mailbox_target_strictly_rejects_junk"),
         ("mailbox rejects port junk", "orchestrate.py", [('r"[0-9]{1,5}", values["port"]', 'r".+", values["port"]')], "test_mailbox_target_strictly_rejects_junk"),
-        ("mailbox failed send triggers fallback", "orchestrate.py", [('fallback = True\n                alarm_route_failed("remote mailbox "', 'fallback = False\n                alarm_route_failed("remote mailbox "')], "test_either_remote_recipient_failure_falls_back_without_duplicate_csb1"),
+        ("mailbox failed send triggers fallback", "orchestrate.py", [('fallback = True\n                alarm_route_failed("remote mailbox "', 'fallback = False\n                alarm_route_failed("remote mailbox "')], "test_remote_mac_lead_failure_falls_back_without_duplicate_csb1"),
         ("test alarm never writes state", "orchestrate.py", [('"TEST (no action): CD ALARM", test=True)\n            return', '"TEST (no action): CD ALARM", test=True)\n            atomic_json(config["state_file"], {})\n            return')], "test_test_alarm_leaves_existing_state_and_deploy_paths_untouched"),
         ("test alarm never writes alarm file", "orchestrate.py", [('if not test:', 'if True:')], "test_test_alarm_leaves_existing_state_and_deploy_paths_untouched"),
         ("test alarm explicit only", "orchestrate.py", [('if args.test_alarm:', 'if True:')], "test_test_alarm_is_explicit_and_rejects_deployment_flags"),
