@@ -90,7 +90,7 @@ elif command == "ssh":
         call = call[1:]
         assert args[-2] == "agents@fixture-agents" and args[-4:-2] == ["-p", "2222"]
         assert args[:6] == ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o"]
-        assert call[2] in {"mac-lead", "lead"}
+        assert call[2] == "mac-lead"
         assert call[3:5] == ["-f", "mac-ops"] and call[-2:] == ["-m", "-"]
         ticket_args = call[5:-2]
         assert ticket_args == [] or (len(ticket_args) == 2 and ticket_args[0] == "-t")
@@ -377,7 +377,7 @@ elif command == "paimos":
     if scenario.get("ticket_fail"):
         raise SystemExit(1)
 elif command == "mbx":
-    assert args[:1] == ["send"] and args[1] in {"mac-lead", "lead"}
+    assert args[:1] == ["send"] and args[1] == "mac-lead"
     assert args[2:4] == ["-f", "mac-ops"] and args[-2:] == ["-m", "-"]
     ticket_args = args[4:-2]
     assert ticket_args == [] or (len(ticket_args) == 2 and ticket_args[0] == "-t")
