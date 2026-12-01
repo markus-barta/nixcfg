@@ -1234,11 +1234,23 @@ first three successful releases the controller never creates this approval
 without the operator file; afterwards it can acknowledge automatically.
 Awaiting-ack alarms include the recorded generation, reason, run token and
 exact file-writing command. There is no executor start or switch while waiting.
-At the deadline the
-controller alarms `ack timeout, release left manual`, completes `ack_timeout`
-and reserves that pair for manual handling. Late files do not restart it.
+At the deadline the controller alarms
+`ack timeout, nixcfg main paused; later main needs fresh ack; use --disable to stop CD`,
+completes `ack_timeout` and pauses that nixcfg main only. Late files do not
+restart it. A later main with the same hausnetz pair requests a fresh ack in
+attended mode; the executor still requires its run-scoped acknowledgement.
+If the operator means **no**, use `hausnetz-cd --disable --reason '<reason>'`
+to stop CD until explicitly cleared. `--clear-failed` opens a retry path; it
+does not stop CD.
 Only a completed, healthy **and acceptance-green** live release decrements the
 counter. Dry-run, rehearsal, timeout, failed switch and rollback do not.
+
+After an operator stop is explicitly cleared (OPS-748), the controller makes
+one attempt at that same main through all gates. In attended mode it requests
+an ack before starting the executor, which then refuses the already-attempted
+revision. The controller reports that refusal once; further ticks at that main
+repeat neither gates nor an attended ack request. A later main with the same
+hausnetz pair can request a fresh ack and proceed.
 
 The persistent latch and attended operator-ack policy are **controller-only**.
 The executor requires a controller-provided run ack, but a direct root invocation
@@ -1372,6 +1384,12 @@ quotes each word individually and a joined command string becomes one command na
 Packaging asserts Colima 0.10.3 and its explicitly selected `lima-full` 2.3.0;
 before changing either version, re-prove preflight, argument round trips, checker
 PASS/FAIL and lease release on the real VM (OPS-788).
+
+The acceptance adapter hands the guest remaining seconds, capped to its configured
+budget; the guest accepts only finite values greater than zero and at most 600 s.
+Wall-clock skew does not affect that budget. A `budget_refused` result remains
+retryable infrastructure unavailability (exit 75), including insufficient setup
+time to fit the checker and its exit grace.
 
 The controller runs startup preflight **before requesting attended ack** and
 before executor submission (cold VM provisioning has a 950-second bound).

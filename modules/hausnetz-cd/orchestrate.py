@@ -422,22 +422,36 @@ def ledger(config, kind, key):
 def save_state(config, state):
     state["failed"] = state["failed"][-200:]
     for name in ("attempted", "reports"):
-        newest = sorted(state[name].items(), key=lambda item: item[1]["order"])[-200:]
+        # A corrupt attempt must survive saves before its pair is evaluated.
+        # Keep entries without a usable order at the newest end, fail closed.
+        def order(item):
+            entry = item[1]
+            if name == "attempted" and (not isinstance(entry, dict) or type(entry.get("order")) is not int):
+                return float("inf")
+            return entry["order"]
+        newest = sorted(state[name].items(), key=order)[-200:]
         state[name] = dict(newest)
     atomic_json(config["state_file"], state)
 
 
 def attempted_at_main(config, state, key, main):
-    entries = [state["attempted"][key]] if key in state["attempted"] else []
-    path = ledger(config, "attempted", key)
-    if path.exists():
-        entries.append(strict_json(path.read_bytes()))
-    # Legacy reservations and real failures remain pair-wide. Only refusals
-    # carrying a nixcfg main are scoped; the ledger survives state compaction.
-    for entry in entries:
-        require(isinstance(entry, dict), "invalid_attempt_entry")
-        if "nixcfg_rev" in entry:
-            revision(entry["nixcfg_rev"])
+    try:
+        entries = [state["attempted"][key]] if key in state["attempted"] else []
+        path = ledger(config, "attempted", key)
+        try:
+            entries.append(strict_json(path.read_bytes()))
+        except FileNotFoundError:
+            pass
+        # Legacy reservations and real failures remain pair-wide. Only refusals
+        # carrying a nixcfg main are scoped; the ledger survives state compaction.
+        for entry in entries:
+            require(isinstance(entry, dict) and entry, "invalid_attempt_entry")
+            require("order" not in entry or type(entry["order"]) is int, "invalid_attempt_entry")
+            if "nixcfg_rev" in entry:
+                revision(entry["nixcfg_rev"])
+    except (Manual, OSError, TypeError, ValueError):
+        print("hausnetz-cd: attempt history malformed or unreadable; pair blocked; use --clear-failed after inspection", flush=True)
+        return True
     return any("nixcfg_rev" not in entry or entry["nixcfg_rev"] == main for entry in entries)
 
 
@@ -1173,7 +1187,8 @@ def start_pending(config, state):
                 if not pending.get("ack_timeout_alarmed"):
                     pending["ack_timeout_alarmed"] = True
                     queue_alarm(config, state, pending["run_id"] + "-ack-timeout",
-                                {**pending, "reason": "attended_ack_timeout"}, "ack timeout, release left manual")
+                                {**pending, "reason": "attended_ack_timeout"},
+                                "ack timeout, nixcfg main paused; later main needs fresh ack; use --disable to stop CD")
                     deliver_alarms(config, state)
                 finish(config, state, {**pending, "status": "ack_timeout", "phase": "complete", "completed_at": now(),
                                        "reason": "attended_ack_timeout"})

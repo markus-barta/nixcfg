@@ -1246,6 +1246,129 @@ class TestCD(unittest.TestCase):
         self.assertEqual(len(self.f.events("start")), 1)
         self.assertEqual(len(self.f.events("ticket")), 1)
 
+    def assert_corrupt_attempt_blocks_tick(self):
+        diagnostic = "hausnetz-cd: attempt history malformed or unreadable; pair blocked; use --clear-failed after inspection\n"
+        for later_main in (False, True):
+            if later_main:
+                pin = json.loads((self.f.repo / "flake.lock").read_text())["nodes"]["hausnetz"]["locked"]
+                self.f.pin(self.f.new_hnet, 4 if pin["lastModified"] == 3 else 3)
+                self.f.new = self.f.commit(self.f.repo)
+            output = self.f.tick("live")
+            self.assertEqual(output.stdout, diagnostic)
+            self.assertEqual(output.stderr, "")
+            state = self.f.state()
+            self.assertEqual(state["evaluated"]["main"], self.f.new)
+            self.assertIsNone(state["pending"])
+            self.assertEqual(state["reports"], {})
+            events = self.f.events()
+            self.assertEqual([e["action"] for e in events if e["kind"] == "ssh"][-2:],
+                             ["evidence", "generation"])
+            for _ in range(2):
+                output = self.f.tick()
+                self.assertEqual(output.stdout, "")
+                self.assertEqual(output.stderr, "")
+                self.assertEqual(self.f.events(), events)
+            # Normal cache expiry must also remain pair-wide and alarm-free.
+            state = self.f.state()
+            state["evaluated"]["at"] = 0
+            self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+            self.assertEqual(self.f.tick().stdout, diagnostic)
+            self.assertEqual(len(self.f.events("ssh")), len([e for e in events if e["kind"] == "ssh"]) + 2)
+        self.assertFalse(self.f.events("start"))
+        self.assertFalse(self.f.events("switch"))
+        self.assertFalse(self.f.events("mailbox"))
+        self.assertFalse(self.f.events("secondary-telegram"))
+
+    def test_malformed_attempt_blocks_cached_tick(self):
+        state = copy.deepcopy(self.f.live_state)
+        state["attempted"][self.f.key] = {"order": 1, "nixcfg_rev": None}
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        self.assert_corrupt_attempt_blocks_tick()
+
+    def test_malformed_attempt_history_blocks_cached_tick_and_clear_recovers(self):
+        malformed = ["", '{"nixcfg_rev":', [], None, {},
+                     {"nixcfg_rev": ""}, {"nixcfg_rev": "private-invalid-revision"},
+                     {"nixcfg_rev": None}, {"nixcfg_rev": 7}, {"nixcfg_rev": []},
+                     {"nixcfg_rev": self.f.old, "order": None}]
+        path = ledger(self.f.orchestrator, "attempted", self.f.key)
+        for location in ("state", "ledger"):
+            for entry in malformed:
+                with self.subTest(location=location, entry=entry):
+                    state = copy.deepcopy(self.f.live_state)
+                    state["attended_remaining"] = 3
+                    if location == "state":
+                        state["attempted"][self.f.key] = entry
+                    else:
+                        self.f.write(path, json.dumps(entry))
+                    self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+                    self.assert_corrupt_attempt_blocks_tick()
+                    self.f.tick(args=("--clear-failed", self.f.new_hnet, "--reason", "inspected corrupt attempt"))
+                    self.assertNotIn(self.f.key, self.f.state()["attempted"])
+                    self.assertFalse(path.exists())
+                    self.assertNotIn("evaluated", self.f.state())
+        # A ledger may also be empty, truncated, or not UTF-8 on disk.
+        for data in (b"", b'{"nixcfg_rev":', b"\xff"):
+            with self.subTest(raw=data):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                self.assert_corrupt_attempt_blocks_tick()
+                self.f.tick(args=("--clear-failed", self.f.new_hnet, "--reason", "inspected unreadable ledger"))
+        self.f.auto_ack = False
+        self.f.tick()
+        pending = self.f.state()["pending"]
+        self.assertEqual(pending["phase"], "awaiting_ack")
+        self.assertFalse(self.f.events("start"))
+        self.f.write(Path(self.f.orchestrator["state_file"]).parent / ("ack-live-" + pending["run_id"]),
+                     pending["run_id"])
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
+        self.assertEqual(len(self.f.events("start")), 1)
+
+    def test_unreadable_attempt_ledger_blocks_cached_tick_and_clear_recovers(self):
+        path = ledger(self.f.orchestrator, "attempted", self.f.key)
+        self.f.write(path, json.dumps({"nixcfg_rev": self.f.old}))
+        read_bytes = Path.read_bytes
+        def unreadable(candidate):
+            if candidate == path:
+                raise PermissionError("private error details")
+            return read_bytes(candidate)
+        self.f.orchestrator["mode"] = "live"
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
+        self.f.save()
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, self.f.env), mock.patch.object(Path, "read_bytes", unreadable), \
+                redirect_stdout(output):
+            tick(self.f.orchestrator)
+            before = self.f.events()
+            tick(self.f.orchestrator)
+            self.assertEqual(self.f.events(), before)
+        self.assertEqual(output.getvalue(), "hausnetz-cd: attempt history malformed or unreadable; pair blocked; use --clear-failed after inspection\n")
+        self.assertEqual(self.f.state()["evaluated"]["main"], self.f.new)
+        self.assertFalse(self.f.events("start"))
+        self.assertFalse(self.f.events("mailbox"))
+        self.f.tick(args=("--clear-failed", self.f.new_hnet, "--reason", "inspected ledger permissions"))
+        self.assertFalse(path.exists())
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
+
+    def test_attempt_history_disagreement_uses_stricter_entry(self):
+        path = ledger(self.f.orchestrator, "attempted", self.f.key)
+        scoped_old = {"nixcfg_rev": self.f.old, "status": "ack_timeout", "order": 1}
+        for blocked in ({"status": "reserved", "order": 1},
+                        {"nixcfg_rev": self.f.new, "status": "ack_timeout", "order": 1}):
+            for state_entry, ledger_entry in ((scoped_old, blocked), (blocked, scoped_old)):
+                with self.subTest(state=state_entry, ledger=ledger_entry):
+                    state = copy.deepcopy(self.f.live_state)
+                    state["attempted"][self.f.key] = state_entry
+                    self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+                    self.f.write(path, json.dumps(ledger_entry))
+                    self.f.tick("live")
+                    self.assertEqual(self.f.state()["evaluated"]["main"], self.f.new)
+                    self.assertIsNone(self.f.state()["pending"])
+                    self.assertFalse(self.f.state()["reports"])
+                    self.assertFalse(self.f.events("start"))
+                    self.assertFalse(self.f.events("mailbox"))
+
     def test_failed_target_survives_bounded_history(self):
         self.f.scenario["build_fail"] = True
         self.f.tick()
@@ -2848,7 +2971,8 @@ class TestCD(unittest.TestCase):
         self.assertFalse(self.f.events("start"))
         self.assertFalse(self.f.events("switch"))
         self.assertEqual(len(self.f.events("mailbox")), 4)
-        self.assertIn("ack timeout, release left manual", self.f.events("mailbox")[-1]["text"])
+        self.assertIn("ack timeout, nixcfg main paused; later main needs fresh ack; use --disable to stop CD",
+                      self.f.events("mailbox")[-1]["text"])
         self.assertIn("generation=" + os.readlink(self.f.executor["system_profile"]), self.f.events("mailbox")[-1]["text"])
         self.assertIn("reason=attended_ack_timeout", self.f.events("mailbox")[-1]["text"])
         self.assertEqual(self.f.state()["attempted"][self.f.key].get("nixcfg_rev"), self.f.new)
@@ -5799,6 +5923,17 @@ def mutants(only=None, start_after=None):
     # Run the same behavioral assertions against real source copies. A zero
     # exit means a guard-removal survived and this entire test must fail.
     cases = [
+        ("OPS748 malformed attempt treated as absent", "orchestrate.py",
+         [('        return True\n    return any("nixcfg_rev"', '        return False\n    return any("nixcfg_rev"')],
+         "test_malformed_attempt_blocks_cached_tick"),
+        ("OPS748 malformed attempt raises", "orchestrate.py",
+         [('        return True\n    return any("nixcfg_rev"',
+           '        raise Manual("invalid_attempt_entry")\n    return any("nixcfg_rev"')],
+         "test_malformed_attempt_blocks_cached_tick"),
+        ("OPS748 attempt disagreement uses weaker entry", "orchestrate.py",
+         [('return any("nixcfg_rev" not in entry or entry["nixcfg_rev"] == main for entry in entries)',
+           'return all("nixcfg_rev" not in entry or entry["nixcfg_rev"] == main for entry in entries)')],
+         "test_attempt_history_disagreement_uses_stricter_entry"),
         ("OPS748 refused main check removed", "orchestrate.py",
          [('attempted_at_main(config, state, key, new)', 'False')],
          "test_stop_after_start_same_main_refused_new_main_retries"),
@@ -5896,7 +6031,7 @@ def mutants(only=None, start_after=None):
         ("G1 doc/test lines", "common.py", [('require(mask_doc(blob(repo, old, path), a)', 'require(True or mask_doc(blob(repo, old, path), a)'), ('require(mask_test(blob(repo, old, path), a, a_lock)', 'require(True or mask_test(blob(repo, old, path), a, a_lock)')], "test_g1_docs_and_tests_not_whole_file_allowlisted"),
         ("G1 running baseline", "common.py", [('revision(old)\n    revision(new)', 'old = git(repo, "rev-parse", new + "^").strip()\n    revision(new)')], "test_g1_compares_running_not_merge_parent"),
         ("unchanged pin is silent", "orchestrate.py", [('if expected == running:', 'if False:')], "test_unchanged_running_pin_is_silent"),
-        ("bounded state summaries", "orchestrate.py", [('state["failed"][-200:]', 'state["failed"][:]'), ('item[1]["order"])[-200:]', 'item[1]["order"])[:]')], "test_state_lists_keep_newest_200_across_reload"),
+        ("bounded state summaries", "orchestrate.py", [('state["failed"][-200:]', 'state["failed"][:]'), ('key=order)[-200:]', 'key=order)[:]')], "test_state_lists_keep_newest_200_across_reload"),
         ("G2 exit status", "common.py", [('if returncode != 0:', 'if False:'), ('returncode == 0 and value["persisted_ok"] is True', 'True and value["persisted_ok"] is True')], "test_prepare_nonzero_is_manual"),
         ("G2 manifest changed", "common.py", [('value["manifest_changed"] is False and not value["problems"]', 'True and not value["problems"]')], "test_prepare_manifest_changed_is_manual"),
         ("G2 persisted data", "common.py", [('returncode == 0 and value["persisted_ok"] is True', 'returncode == 0 and True')], "test_prepare_persisted_false_is_manual"),
