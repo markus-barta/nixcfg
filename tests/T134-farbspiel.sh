@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -67,6 +68,7 @@ else:
         assert value.startswith("#") or (value.startswith("/") and not value.startswith("//")), "external CSS URL"
     scripts = re.findall(r"<script\b[^>]*>(.*?)</script\b[^>]*>", text, re.S | re.I)
     assert len(scripts) == 1
+    assert re.search(r'''\bimport\(\s*["']/scene\.js["']\s*\)''', scripts[0]), "local scene import"
     subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
     print("T134: page title, single inline script, node syntax and offline resources verified")
 
@@ -75,6 +77,28 @@ assert "./farbspiel.nix # OPS-805:" in config
 assert 'farbspiel = "http://127.0.0.1:8766/";' in config
 assert '"farbspiel.service"' in config
 assert re.search(r"^\s*8766\s+# Farbspiel", config, re.M)
+
+packaging = (repo / "hosts/hsb1/farbspiel.nix").read_text()
+assert 'url = "https://registry.npmjs.org/three/-/three-0.180.0.tgz";' in packaging, "three source pin"
+assert 'hash = "sha512-o+qycAMZrh+TsE01GqWUxUIKR1AL0S8pq7zDkYOQw8GqfX8b8VoCKYUoHbhiX5j+7hr8XsuHDVU6+gkQJQKg9w==";' in packaging, "three SRI pin"
+command = re.search(r"^\s*(esbuild scene\.js .*?(?:\\\n.*?)*?)$", packaging, re.M)
+assert command, "esbuild command"
+assert shlex.split(command[1].replace("\\\n", " ")) == [
+    "esbuild", "scene.js", "--bundle", "--minify", "--format=esm", "--platform=browser",
+    "--target=es2020", "--legal-comments=eof", "--outfile=bundle.js", "--metafile=meta.json",
+], "scene build flags"
+checker = re.search(r'^\s*python3 \$\{\./farbspiel-bundle-check\.py\}$', packaging, re.M)
+assert checker, "bundle checker invocation"
+copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
+assert copy and copy.start() > checker.end(), "publish scene after bundle check"
+assert 'cp ${./farbspiel-scene.js} scene.js' in packaging, "production scene source"
+assert 'system.build.farbspielScene = scene;' in packaging, "scene derivation exposure"
+evaluation = (repo / "tests/farbspiel-eval.nix").read_text()
+assert "specialArgs.farbspielScene" not in evaluation, "CI must use the production scene"
+assert re.search(r"if sceneOnly then\s+system.config.system.build.farbspielScene", evaluation), "scene-only build"
+workflow = (repo / ".github/workflows/check.yml").read_text()
+assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
+print("T134: pinned three hash, esbuild flags, checker and production scene CI build verified")
 PY
 
 nix-instantiate --parse "${repo}/hosts/hsb1/farbspiel.nix" >/dev/null
@@ -123,7 +147,11 @@ def verify(result):
     environment = service["environment"]
     assert environment["FARBSPIEL_LISTEN_ADDRESSES"] == "127.0.0.1,192.168.1.101,100.64.0.7"
     assert environment["FARBSPIEL_PORT"] == "8766"
-    assert environment["FARBSPIEL_PAGE_FILE"].endswith("-farbspiel-page.html")
+    import re
+    for key, name in (("FARBSPIEL_PAGE_FILE", "farbspiel-page.html"),
+                      ("FARBSPIEL_SCENE_FILE", "farbspiel-scene.js")):
+        assert re.fullmatch(r"/nix/store/[0-9a-z]{32}-" + re.escape(name), environment[key]), key
+        assert key + "=" + environment[key] in result["unit"], key
     assert "network-online.target" in service["wants"] and "tailscaled.service" in service["after"]
     assert service["wantedBy"] == ["multi-user.target"]
     assert result["firewall"]["enable"] is False and 8766 in result["firewall"]["allowedTCPPorts"]
@@ -153,6 +181,9 @@ else:
       monitored = builtins.elem "farbspiel.service" system.config.services.hostdash.status.units;
       http = system.config.services.hostdash.status.httpProbes.farbspiel;
     }'''
-    verify(evaluate([str(repo) + "#nixosConfigurations.hsb1", "--apply", projection]))
-    print("T134: full hsb1 flake evaluation passed (no build)")
+    full = evaluate([str(repo) + "#nixosConfigurations.hsb1", "--apply", projection])
+    verify(full)
+    assert (result["service"]["environment"]["FARBSPIEL_SCENE_FILE"]
+            == full["service"]["environment"]["FARBSPIEL_SCENE_FILE"]), "scoped and hsb1 scene derivations differ"
+    print("T134: full hsb1 flake evaluation and matching scoped scene passed (no build)")
 PY
