@@ -77,11 +77,14 @@ HTTP serving and authentication still require post-deployment checks.
 
 Run `bash tests/T133-agentd-codex.sh` with Bash 5, Python 3, GNU coreutils
 first in PATH and the locked `nixpkgs` source already cached. Offline evaluation
-checks wrapper text, versioned naming, Codex/guard input sensitivity, unchanged
-shadow derivations, host isolation and absence from the profile PATH. The real
+checks wrapper text, versioned naming, Codex/guard input sensitivity,
+shadow input names against evaluated launcher names, agentd exclusion from shadow
+paths, unchanged shadow derivations across the option toggle, unrelated-setting stability,
+parent-guard dependency, host isolation and absence from the profile PATH. The real
 writeTextFile builder runs in a temporary directory; a fake Codex proves guard
 environment and argument forwarding. Mutants remove exec or the prefix, install
-the package on PATH, or enable another host. No downloads, host activation,
+the package on PATH, add agentd to the shadow paths, or enable another host.
+No downloads, host activation,
 privileged profile changes or real Codex execution occur.
 
 ## Grok native package (T132 / OPS-796)

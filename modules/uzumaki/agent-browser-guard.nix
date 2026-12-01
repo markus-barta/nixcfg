@@ -222,10 +222,13 @@ let
       exec ${lib.escapeShellArg target} "$@"
     '';
   # OPS-778: a regular store file for agentd, separate from PATH shadowing.
-  # The path changes when Codex or the guard env changes. One person sets the
-  # root-owned profile (never Home Manager or agentd):
-  # sudo /nix/var/nix/profiles/default/bin/nix-env -p /nix/var/nix/profiles/aeon-agentd-codex --set <store path>
-  # agentd renews its own pin when the target changes.
+  # The launcher is a root-owned symlink:
+  # /usr/local/libexec/aeon/codex -> <store path of this package>/bin/codex
+  # ONE person command sets it using only Apple's own root-owned tools:
+  # sudo /bin/sh -c 'mkdir -p /usr/local/libexec/aeon && ln -sfn <store path>/bin/codex /usr/local/libexec/aeon/codex'
+  # The store path is the target of ~/.local/share/inspr/agentd-codex/current;
+  # compare it with the reviewed build (that link itself is user-owned).
+  # Repeat after the path changes; agentd renews its own pin.
   agentdCodex = pkgs.writeTextFile {
     name = "aeon-agentd-codex-${pkgs.codex.version}";
     destination = "/bin/codex";
@@ -236,6 +239,9 @@ let
       + ''
         exec ${lib.escapeShellArg (lib.getExe pkgs.codex)} "$@"
       '';
+    checkPhase = ''
+      ${pkgs.stdenv.shellDryRun} "$target"
+    '';
     meta.mainProgram = "codex";
   };
   wrappers = lib.mapAttrsToList mkWrapper cfg.guardedPrograms;
@@ -485,167 +491,177 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = pkgs.stdenv.hostPlatform.isDarwin;
-        message = "uzumaki.agentBrowserGuard is a macOS Seatbelt guard and requires Darwin";
-      }
-      {
-        assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.guardedPrograms);
-        message = "uzumaki.agentBrowserGuard.guardedPrograms targets must be absolute paths";
-      }
-      {
-        assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.shadowedPrograms);
-        message = "uzumaki.agentBrowserGuard.shadowedPrograms targets must be absolute paths";
-      }
-      {
-        assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.nativePrograms);
-        message = "uzumaki.agentBrowserGuard.nativePrograms targets must be absolute paths";
-      }
-      {
-        assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.envOnlyPrograms);
-        message = "uzumaki.agentBrowserGuard.envOnlyPrograms targets must be absolute paths";
-      }
-      {
-        assertion =
+  config = lib.mkMerge [
+    {
+      assertions = [
+        {
+          assertion = cfg.agentdCodex.enable -> cfg.enable;
+          message = "uzumaki.agentBrowserGuard.agentdCodex.enable requires uzumaki.agentBrowserGuard.enable";
+        }
+      ];
+    }
+    (lib.mkIf cfg.enable {
+      assertions = [
+        {
+          assertion = pkgs.stdenv.hostPlatform.isDarwin;
+          message = "uzumaki.agentBrowserGuard is a macOS Seatbelt guard and requires Darwin";
+        }
+        {
+          assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.guardedPrograms);
+          message = "uzumaki.agentBrowserGuard.guardedPrograms targets must be absolute paths";
+        }
+        {
+          assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.shadowedPrograms);
+          message = "uzumaki.agentBrowserGuard.shadowedPrograms targets must be absolute paths";
+        }
+        {
+          assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.nativePrograms);
+          message = "uzumaki.agentBrowserGuard.nativePrograms targets must be absolute paths";
+        }
+        {
+          assertion = lib.all (target: lib.hasPrefix "/" target) (lib.attrValues cfg.envOnlyPrograms);
+          message = "uzumaki.agentBrowserGuard.envOnlyPrograms targets must be absolute paths";
+        }
+        {
+          assertion =
+            let
+              names =
+                lib.attrNames cfg.shadowedPrograms
+                ++ lib.attrNames cfg.nativePrograms
+                ++ lib.attrNames cfg.envOnlyPrograms;
+            in
+            builtins.length (lib.unique names) == builtins.length names;
+          message = "uzumaki.agentBrowserGuard: launcher names must be unique across strict, native and env-only programs";
+        }
+        {
+          # Codex and Cursor both apply their own Seatbelt profile per command, and
+          # macOS refuses nested profile application, so wrapping either would
+          # break its existing inner sandbox. Cursor evidence: its `cursorsandbox`
+          # helper carries sandbox-exec/seatbelt/process-exec strings (inspected
+          # read-only, 2026-09-08). `agent` is the same Cursor binary by symlink.
+          assertion =
+            !(lib.any (name: cfg.shadowedPrograms ? ${name}) [
+              "codex"
+              "cursor-agent"
+              "agent"
+            ]);
+          message = "uzumaki.agentBrowserGuard: codex, cursor-agent and agent apply their own Seatbelt profile and must not be wrapped — macOS refuses nested profiles";
+        }
+        {
+          assertion = cfg.browserBundles != [ ];
+          message = "uzumaki.agentBrowserGuard.browserBundles must not be empty — an empty guard denies nothing";
+        }
+        (
+          # NIX-514: a profile package whose main program carries a launcher's
+          # name competes with that launcher on PATH. Measured 2026-09-19, before
+          # NIX-515: in a fish LOGIN shell ~/.nix-profile/bin landed ahead of the
+          # shadow directory, and pkgs.cursor-agent in home.packages won
+          # `cursor-agent` and `agent` unguarded. NIX-515 now re-prepends the
+          # guard last, so this is defense in depth: shells or tools that build
+          # PATH without our init would still find the unguarded binary. Point the
+          # launcher at the package instead of installing it.
           let
-            names =
+            launcherNames =
               lib.attrNames cfg.shadowedPrograms
               ++ lib.attrNames cfg.nativePrograms
               ++ lib.attrNames cfg.envOnlyPrograms;
+            collisions = lib.unique (
+              lib.filter (name: lib.elem name launcherNames) (
+                map (p: (p.meta or { }).mainProgram or null) config.home.packages
+              )
+            );
           in
-          builtins.length (lib.unique names) == builtins.length names;
-        message = "uzumaki.agentBrowserGuard: launcher names must be unique across strict, native and env-only programs";
-      }
-      {
-        # Codex and Cursor both apply their own Seatbelt profile per command, and
-        # macOS refuses nested profile application, so wrapping either would
-        # break its existing inner sandbox. Cursor evidence: its `cursorsandbox`
-        # helper carries sandbox-exec/seatbelt/process-exec strings (inspected
-        # read-only, 2026-09-08). `agent` is the same Cursor binary by symlink.
-        assertion =
-          !(lib.any (name: cfg.shadowedPrograms ? ${name}) [
-            "codex"
-            "cursor-agent"
-            "agent"
-          ]);
-        message = "uzumaki.agentBrowserGuard: codex, cursor-agent and agent apply their own Seatbelt profile and must not be wrapped — macOS refuses nested profiles";
-      }
-      {
-        assertion = cfg.browserBundles != [ ];
-        message = "uzumaki.agentBrowserGuard.browserBundles must not be empty — an empty guard denies nothing";
-      }
-      (
-        # NIX-514: a profile package whose main program carries a launcher's
-        # name competes with that launcher on PATH. Measured 2026-09-19, before
-        # NIX-515: in a fish LOGIN shell ~/.nix-profile/bin landed ahead of the
-        # shadow directory, and pkgs.cursor-agent in home.packages won
-        # `cursor-agent` and `agent` unguarded. NIX-515 now re-prepends the
-        # guard last, so this is defense in depth: shells or tools that build
-        # PATH without our init would still find the unguarded binary. Point the
-        # launcher at the package instead of installing it.
-        let
-          launcherNames =
-            lib.attrNames cfg.shadowedPrograms
-            ++ lib.attrNames cfg.nativePrograms
-            ++ lib.attrNames cfg.envOnlyPrograms;
-          collisions = lib.unique (
-            lib.filter (name: lib.elem name launcherNames) (
-              map (p: (p.meta or { }).mainProgram or null) config.home.packages
-            )
-          );
-        in
-        {
-          assertion = collisions == [ ];
-          message = "uzumaki.agentBrowserGuard: home.packages also installs ${lib.concatStringsSep ", " collisions}, which fish login shells resolve ahead of the guard launcher — keep it out of the profile and point the launcher at the package";
-        }
-      )
-    ];
+          {
+            assertion = collisions == [ ];
+            message = "uzumaki.agentBrowserGuard: home.packages also installs ${lib.concatStringsSep ", " collisions}, which fish login shells resolve ahead of the guard launcher — keep it out of the profile and point the launcher at the package";
+          }
+        )
+      ];
 
-    home.packages = [
-      guard
-      refusal
-      managedInstaller
-      codexFullLauncher
-    ]
-    ++ wrappers;
+      home.packages = [
+        guard
+        refusal
+        managedInstaller
+        codexFullLauncher
+      ]
+      ++ wrappers;
 
-    home.file.".local/share/inspr/agentd-codex/current" = lib.mkIf cfg.agentdCodex.enable {
-      source = cfg.agentdCodex.package;
-    };
+      home.file.".local/share/inspr/agentd-codex/current" = lib.mkIf cfg.agentdCodex.enable {
+        source = cfg.agentdCodex.package;
+      };
 
-    # fish is the interactive shell here, and ai-clis-npm.nix prepends
-    # ~/.npm-global/bin in its own shellInit; `mkAfter` puts the guard directory
-    # in front of it. `--move` keeps a single entry if it is already present.
-    #
-    # NIX-515: that is not the last word. Host `loginShellInit` then moves
-    # ~/.nix-profile/bin, the default profile and /opt/homebrew/bin to the front,
-    # so in a login shell (every terminal) any same-name binary there won PATH
-    # unguarded — measured 2026-09-19 with a stray Homebrew grok. Re-prepend as
-    # the last step of the login and interactive phases (mkOrder 2000 sorts
-    # after mkAfter). fish_add_path persists into the universal
-    # fish_user_paths, so also drop shadow-bin entries of older generations:
-    # they pile up with every switch and dangle once garbage-collected.
-    programs.fish.shellInit = lib.mkIf (hasLaunchers) (
-      lib.mkAfter ''
-        for p in $fish_user_paths
-          if string match -q -- '/nix/store/*-inspr-agent-guard-shadow-bin/bin' $p
-            and test "$p" != "${shadowBin}/bin"
-            # `if set var (cmd)` carries cmd's status (documented fish idiom)
-            if set -l i (contains -i -- $p $fish_user_paths)
-              set -e fish_user_paths[$i]
+      # fish is the interactive shell here, and ai-clis-npm.nix prepends
+      # ~/.npm-global/bin in its own shellInit; `mkAfter` puts the guard directory
+      # in front of it. `--move` keeps a single entry if it is already present.
+      #
+      # NIX-515: that is not the last word. Host `loginShellInit` then moves
+      # ~/.nix-profile/bin, the default profile and /opt/homebrew/bin to the front,
+      # so in a login shell (every terminal) any same-name binary there won PATH
+      # unguarded — measured 2026-09-19 with a stray Homebrew grok. Re-prepend as
+      # the last step of the login and interactive phases (mkOrder 2000 sorts
+      # after mkAfter). fish_add_path persists into the universal
+      # fish_user_paths, so also drop shadow-bin entries of older generations:
+      # they pile up with every switch and dangle once garbage-collected.
+      programs.fish.shellInit = lib.mkIf (hasLaunchers) (
+        lib.mkAfter ''
+          for p in $fish_user_paths
+            if string match -q -- '/nix/store/*-inspr-agent-guard-shadow-bin/bin' $p
+              and test "$p" != "${shadowBin}/bin"
+              # `if set var (cmd)` carries cmd's status (documented fish idiom)
+              if set -l i (contains -i -- $p $fish_user_paths)
+                set -e fish_user_paths[$i]
+              end
             end
           end
-        end
-        fish_add_path --prepend --move ${shadowBin}/bin
-      ''
-    );
-    programs.fish.loginShellInit = lib.mkIf (hasLaunchers) (
-      lib.mkOrder 2000 "fish_add_path --prepend --move ${shadowBin}/bin"
-    );
-    programs.fish.interactiveShellInit = lib.mkIf (hasLaunchers) (
-      lib.mkOrder 2000 "fish_add_path --prepend --move ${shadowBin}/bin"
-    );
+          fish_add_path --prepend --move ${shadowBin}/bin
+        ''
+      );
+      programs.fish.loginShellInit = lib.mkIf (hasLaunchers) (
+        lib.mkOrder 2000 "fish_add_path --prepend --move ${shadowBin}/bin"
+      );
+      programs.fish.interactiveShellInit = lib.mkIf (hasLaunchers) (
+        lib.mkOrder 2000 "fish_add_path --prepend --move ${shadowBin}/bin"
+      );
 
-    # zsh: `envExtra` lands in .zshenv, which every zsh reads — including the
-    # non-interactive `zsh -c` an agent Bash tool uses. `initExtra` would only
-    # cover interactive shells. Other shells (bash, sh scripts, launchd jobs)
-    # are NOT covered by PATH at all; they reach the guard only through an
-    # absolute guarded path or an agentd-owned launch.
-    programs.zsh.envExtra = lib.mkIf (hasLaunchers) (
-      lib.mkAfter ''export PATH="${shadowBin}/bin:$PATH"''
-    );
-    # NIX-515: a login zsh then runs /etc/zprofile (path_helper) and Home
-    # Manager's session setup, which put ~/.npm-global/bin back in front —
-    # measured 2026-09-19: `zsh -l` resolved claude, grok and pi unguarded.
-    # Re-prepend last in .zlogin (every login shell, after .zshrc) and .zshrc
-    # (interactive non-login), without duplicating the entry.
-    programs.zsh.loginExtra = lib.mkIf (hasLaunchers) (
-      lib.mkOrder 2000 "path=(${shadowBin}/bin \${path:#${shadowBin}/bin})"
-    );
-    programs.zsh.initContent = lib.mkIf (hasLaunchers) (
-      lib.mkOrder 2000 "path=(${shadowBin}/bin \${path:#${shadowBin}/bin})"
-    );
+      # zsh: `envExtra` lands in .zshenv, which every zsh reads — including the
+      # non-interactive `zsh -c` an agent Bash tool uses. `initExtra` would only
+      # cover interactive shells. Other shells (bash, sh scripts, launchd jobs)
+      # are NOT covered by PATH at all; they reach the guard only through an
+      # absolute guarded path or an agentd-owned launch.
+      programs.zsh.envExtra = lib.mkIf (hasLaunchers) (
+        lib.mkAfter ''export PATH="${shadowBin}/bin:$PATH"''
+      );
+      # NIX-515: a login zsh then runs /etc/zprofile (path_helper) and Home
+      # Manager's session setup, which put ~/.npm-global/bin back in front —
+      # measured 2026-09-19: `zsh -l` resolved claude, grok and pi unguarded.
+      # Re-prepend last in .zlogin (every login shell, after .zshrc) and .zshrc
+      # (interactive non-login), without duplicating the entry.
+      programs.zsh.loginExtra = lib.mkIf (hasLaunchers) (
+        lib.mkOrder 2000 "path=(${shadowBin}/bin \${path:#${shadowBin}/bin})"
+      );
+      programs.zsh.initContent = lib.mkIf (hasLaunchers) (
+        lib.mkOrder 2000 "path=(${shadowBin}/bin \${path:#${shadowBin}/bin})"
+      );
 
-    # Operator-reviewable copies of the Codex policy. Home Manager owns these two
-    # files; nothing here writes to a CODEX_HOME, to /etc, or to any vendor
-    # package. The privileged install step is deliberately left to the operator.
-    home.file.".config/inspr/agent-browser-guard/codex-permissions.toml".source = codexProfile;
-    home.file.".config/inspr/agent-browser-guard/codex-requirements.toml".source = codexRequirements;
+      # Operator-reviewable copies of the Codex policy. Home Manager owns these two
+      # files; nothing here writes to a CODEX_HOME, to /etc, or to any vendor
+      # package. The privileged install step is deliberately left to the operator.
+      home.file.".config/inspr/agent-browser-guard/codex-permissions.toml".source = codexProfile;
+      home.file.".config/inspr/agent-browser-guard/codex-requirements.toml".source = codexRequirements;
 
-    uzumaki.agentBrowserGuard = {
-      guardCommand = guardPath;
-      refusalCommand = refusalPath;
-      profilePath = "${profile}";
-      preloadPath = preloadPath;
-      codexProfilePath = "${codexProfile}";
-      codexRequirementsPath = "${codexRequirements}";
-      envOnlyExports = envOnlyPrefix;
-      launchdEnvironment = guardLib.mkHarnessEnv {
-        inherit refusalPath;
-        mode = "env-only";
+      uzumaki.agentBrowserGuard = {
+        guardCommand = guardPath;
+        refusalCommand = refusalPath;
+        profilePath = "${profile}";
+        preloadPath = preloadPath;
+        codexProfilePath = "${codexProfile}";
+        codexRequirementsPath = "${codexRequirements}";
+        envOnlyExports = envOnlyPrefix;
+        launchdEnvironment = guardLib.mkHarnessEnv {
+          inherit refusalPath;
+          mode = "env-only";
+        };
       };
-    };
-  };
+    })
+  ];
 }

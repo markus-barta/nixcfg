@@ -6,6 +6,7 @@ import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -37,9 +38,14 @@ def contract(cfg):
     assert len(execs) == 1 and shlex.split(execs[0]) == ["exec", cfg["codex"], "$@"], "Codex exec missing or changed"
     assert cfg["codex"].startswith("/nix/store/")
     assert cfg["destination"] == "/bin/codex" and cfg["executable"]
-    assert cfg["output"] == cfg["sameOutput"]
+    assert cfg["output"] == cfg["unrelatedOutput"], "unrelated setting changed agentd package"
+    assert cfg["parentDisabledFailures"] == [
+        "uzumaki.agentBrowserGuard.agentdCodex.enable requires uzumaki.agentBrowserGuard.enable"
+    ], "missing parent guard assertion"
     assert cfg["output"] != cfg["changedOutput"]
     assert cfg["output"] != cfg["changedEnvOutput"]
+    assert not cfg["shadowHasAgentd"], "agentd package included in shadow paths"
+    assert cfg["shadowNames"] == cfg["launcherNames"], "shadow launcher names changed"
     assert len(cfg["shadowOn"]) == 1 and cfg["shadowOn"] == cfg["shadowOff"]
     assert cfg["source"] == cfg["output"] and not cfg["offHasSource"]
     assert not cfg["defaultEnabled"]
@@ -77,7 +83,7 @@ class AgentdCodexTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(wrapper.stat().st_mode), 0o555)
             fake = work / "fake-codex"
             keys = cfg["browserVariables"] + ["INSPR_AGENT_BROWSER_GUARD", "NODE_OPTIONS"]
-            fake.write_text("#!" + os.sys.executable + "\nimport json,os,sys\n"
+            fake.write_text("#!" + sys.executable + "\nimport json,os,sys\n"
                             + "print(json.dumps({'args':sys.argv[1:],'guard':{k:os.environ.get(k) for k in "
                             + repr(keys) + "}}))\n")
             fake.chmod(0o555)
@@ -140,7 +146,12 @@ class AgentdCodexTests(unittest.TestCase):
         self.mutant(MODULE, '+ envOnlyPrefix', '+ ""', "guard prefix missing")
 
     def test_mutant_package_on_path(self):
-        self.mutant(MODULE, '      guard\n      refusal', '      agentdCodex\n      guard\n      refusal', "Codex installed on PATH")
+        self.mutant(MODULE, '        guard\n        refusal', '        agentdCodex\n        guard\n        refusal', "Codex installed on PATH")
+
+    def test_mutant_agentd_in_shadow_paths(self):
+        self.mutant(MODULE, 'lib.mapAttrsToList mkWrapper cfg.shadowedPrograms',
+                    '[ agentdCodex ] ++ lib.mapAttrsToList mkWrapper cfg.shadowedPrograms',
+                    "agentd package included in shadow paths")
 
     def test_mutant_other_host(self):
         self.mutant("hosts/mbp2606/home.nix", 'uzumaki = {',

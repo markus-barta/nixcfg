@@ -33,15 +33,23 @@ let
       };
     };
   host = loadHome "hosts/mbp2607/home.nix";
-  evaluate =
-    enabled: codex: extra:
+  evaluate = evaluateWith { };
+  evaluateWith =
+    overrides: enabled: codex: extra: settings:
     lib.evalModules {
-      specialArgs.pkgs = pkgs // {
-        inherit codex;
-      };
+      specialArgs.pkgs =
+        pkgs
+        // overrides
+        // {
+          inherit codex;
+        };
       modules = [
         (root + "/modules/uzumaki/agent-browser-guard.nix")
         {
+          options.assertions = lib.mkOption {
+            type = lib.types.listOf lib.types.anything;
+            default = [ ];
+          };
           options.home.packages = lib.mkOption {
             type = lib.types.listOf lib.types.package;
             default = [ ];
@@ -56,23 +64,50 @@ let
             _module.check = false;
             home.homeDirectory = "/fixture/home";
             home.packages = host.home.packages;
-            uzumaki.agentBrowserGuard = lib.recursiveUpdate host.uzumaki.agentBrowserGuard {
-              agentdCodex.enable = enabled;
-              extraDenyPaths = host.uzumaki.agentBrowserGuard.extraDenyPaths ++ extra;
-            };
+            uzumaki.agentBrowserGuard = lib.recursiveUpdate (lib.recursiveUpdate host.uzumaki.agentBrowserGuard
+              {
+                agentdCodex.enable = enabled;
+                extraDenyPaths = host.uzumaki.agentBrowserGuard.extraDenyPaths ++ extra;
+              }
+            ) settings;
           };
         }
       ];
     };
-  on = (evaluate true pkgs.codex [ ]).config;
-  off = (evaluate false pkgs.codex [ ]).config;
-  repeated = (evaluate true pkgs.codex [ ]).config;
+  on = (evaluate true pkgs.codex [ ] { }).config;
+  off = (evaluate false pkgs.codex [ ] { }).config;
+  unrelated =
+    (evaluate true pkgs.codex [ ] {
+      codexPermissions.profileName = "fixture-unrelated-profile";
+    }).config;
+  parentDisabled = (evaluate true pkgs.codex [ ] { enable = false; }).config;
   fakeCodex = pkgs.writeShellScriptBin "codex" "exit 0" // {
     version = pkgs.codex.version;
   };
-  changed = (evaluate true fakeCodex [ ]).config;
-  changedEnv = (evaluate true pkgs.codex [ "/fixture/extra-deny" ]).config;
+  changed = (evaluate true fakeCodex [ ] { }).config;
+  changedEnv = (evaluate true pkgs.codex [ "/fixture/extra-deny" ] { }).config;
   package = on.uzumaki.agentBrowserGuard.agentdCodex.package;
+  # Observe the actual symlinkJoin arguments without building or reading a drv.
+  # Only the probe's shadow path is replaced with JSON in the rendered shellInit.
+  shadowProbe =
+    (evaluateWith {
+      symlinkJoin =
+        args:
+        if args.name == "inspr-agent-guard-shadow-bin" then
+          "__SHADOW__"
+          + builtins.toJSON {
+            names = lib.sort builtins.lessThan (map lib.getName args.paths);
+            hasAgentd = lib.any (p: p.outPath == package.outPath) args.paths;
+          }
+          + "__END_SHADOW__"
+        else
+          pkgs.symlinkJoin args;
+    } true pkgs.codex [ ] { }).config;
+  shadowInputs = builtins.fromJSON (
+    builtins.head (
+      builtins.match ".*__SHADOW__(.*)__END_SHADOW__.*" shadowProbe.programs.fish.shellInit
+    )
+  );
   shadow =
     c:
     lib.filter (p: lib.hasSuffix "-inspr-agent-guard-shadow-bin.drv" p) (
@@ -90,7 +125,10 @@ in
     checkPhase
     ;
   output = package.outPath;
-  sameOutput = repeated.uzumaki.agentBrowserGuard.agentdCodex.package.outPath;
+  unrelatedOutput = unrelated.uzumaki.agentBrowserGuard.agentdCodex.package.outPath;
+  parentDisabledFailures = map (a: a.message) (
+    lib.filter (a: !a.assertion) parentDisabled.assertions
+  );
   changedOutput = changed.uzumaki.agentBrowserGuard.agentdCodex.package.outPath;
   changedEnvOutput = changedEnv.uzumaki.agentBrowserGuard.agentdCodex.package.outPath;
   version = pkgs.codex.version;
@@ -102,10 +140,17 @@ in
   browserVariables = guardLib.harnessBrowserVariables;
   shadowOn = shadow on;
   shadowOff = shadow off;
+  shadowNames = shadowInputs.names;
+  shadowHasAgentd = shadowInputs.hasAgentd;
+  launcherNames = lib.sort builtins.lessThan (
+    lib.attrNames on.uzumaki.agentBrowserGuard.shadowedPrograms
+    ++ lib.attrNames on.uzumaki.agentBrowserGuard.nativePrograms
+    ++ lib.attrNames on.uzumaki.agentBrowserGuard.envOnlyPrograms
+  );
   source = toString on.home.file.".local/share/inspr/agentd-codex/current".source;
   offHasSource = off.home.file ? ".local/share/inspr/agentd-codex/current";
   defaultEnabled =
-    (evaluate true pkgs.codex [ ]).options.uzumaki.agentBrowserGuard.agentdCodex.enable.default;
+    (evaluate true pkgs.codex [ ] { }).options.uzumaki.agentBrowserGuard.agentdCodex.enable.default;
   homeEnabled = lib.genAttrs homes (
     source: (loadHome source).uzumaki.agentBrowserGuard.agentdCodex.enable or false
   );
