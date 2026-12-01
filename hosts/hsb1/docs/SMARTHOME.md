@@ -7,6 +7,47 @@
 
 ---
 
+## Farbspiel (OPS-805)
+
+The native `farbspiel.service` provides the explicitly started colour loop for
+`z2m/ez/light/ensis-up` and `z2m/ez/light/ensis-down`. Page and status are
+`GET /` and `GET /api/status` on port 8766. `POST /api/settings` accepts a
+validated subset of `program`, `round`, `brightness`, `offset`, `duration`,
+`end`; `POST /api/start` accepts an empty body or `{}` and resets the timer
+while preserving phase; `POST /api/stop` accepts `{"look":"warm"}` or
+`{"look":"off"}`. Every POST requires exactly one `X-Farbspiel: 1`,
+`Content-Type: application/json`, a body of at most 1024 bytes, and no query.
+Requests use the same local peer, Host, matching Origin and fetch-site boundary
+as Nachtlicht. Errors contain fixed codes; disconnected Start/Stop return 503.
+An optional, single `X-Farbspiel-Op: <16 lowercase hex>.<n>` orders operations
+per page client, with `n` from 1 to 999999999 and no leading zero. Settings and
+Start/Stop keep independent counters. A counter no greater than the last one
+returns 409 `{"error":"stale"}` without an effect. Check, record and effect
+share the controller lock; validation or disconnected errors reached there
+also consume the counter. The service keeps 32 clients in least-recently-used
+order; absent headers preserve the unordered API, and malformed or duplicate
+headers return 400.
+Status `now.sent` is null until the first step after each Start and whenever
+idle; otherwise it contains `{"up": hue, "down": hue}` from the last sent
+step, in degrees rounded to one decimal. Settings alone do not change it.
+
+Programs are rainbow (ring), sunset/sea (triangle swing), and party (six steps),
+with below-light offsets 0/90/180 degrees. Phase uses monotonic time and keeps
+its position when round duration changes; smooth messages target the end of
+the fade, with hues rounded to one decimal. Party changes both lamps together
+on the six slot boundaries; offsets 0/90/180 select shifts of 0/1/3 slots.
+Settings request an immediate step subject to the one-second floor. In party,
+that extra step is sent only if it leaves at least one full second before the
+next boundary; otherwise the boundary carries the settings without delay.
+Steps are at least one second apart, with two QoS 0, non-retained messages per
+step. Looks may follow a step immediately, but successive looks are at least
+one second apart, with the latest request winning.
+MQTT v5 `noLocal` prevents self-triggered stops; retained set
+messages are ignored, and retained availability updates only the status lamps.
+Foreign commands end play and preserve their colour/OFF intent. Settings and
+the last end reason survive restarts; play never resumes automatically.
+See the [runbook](RUNBOOK.md#farbspiel-ops-805) for outage, end-look and credential behavior.
+
 ## Aqara Nightlight (OPS-496)
 
 `aqara-nightlight.service` is a native Python service for light and the 25

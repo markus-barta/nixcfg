@@ -1,0 +1,1621 @@
+"""OPS-805: deterministic controller/MQTT tests and loopback-only HTTP checks."""
+import base64
+import contextlib
+import hashlib
+import http.client
+import importlib.util
+import io
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import socket
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("farbspiel", ROOT / "hosts/hsb1/farbspiel.py")
+f = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(f)
+FIXTURE = b'<!doctype html><title>Farbspiel</title><style>body{color:red}</style><script>void 0;</script>'
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return 1796125200.0 + self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+class Receipt:
+    rc = 0
+    ready = True
+
+    def is_published(self):
+        return self.ready
+
+    def wait_for_publish(self, timeout):
+        self.waited = timeout
+
+
+class Client:
+    def __init__(self, clock):
+        self.clock, self.sent = clock, []
+        self.controller = None
+        self.hook = None
+        self.receipt = Receipt()
+
+    def publish(self, topic, payload, qos, retain):
+        if self.controller:
+            assert self.controller.lock.acquire(blocking=False), "publish under controller lock"
+            self.controller.lock.release()
+        assert qos == 0 and retain is False
+        self.sent.append((self.clock.monotonic(), topic, json.loads(payload)))
+        if self.hook:
+            self.hook()
+        return self.receipt
+
+
+class ControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.clock = Clock()
+        self.client = Client(self.clock)
+        self.c = f.Controller(self.client, self.root, self.clock)
+        self.client.controller = self.c
+        self.c.connection(True)
+
+    def advance(self, seconds):
+        self.clock.advance(seconds)
+        self.c.tick()
+
+    def play(self):
+        self.c.start()
+        self.c.tick()
+        self.client.sent.clear()
+
+    def command(self, value, lamp="up", suffix="", retained=False):
+        payload = value if isinstance(value, bytes) else json.dumps(value).encode()
+        self.c.message(f.TOPICS[lamp] + "/set" + suffix, payload, retained)
+
+    def payloads(self):
+        return [entry[2] for entry in self.client.sent]
+
+    def test_idle_never_starts_and_phase_is_kept(self):
+        self.assertFalse(self.c.status()["running"])
+        self.assertEqual(self.c.status()["now"]["phase"], 0)
+        self.command({"state": "ON"})
+        self.advance(100)
+        self.assertEqual(self.client.sent, [])
+        self.play()
+        self.advance(12)
+        self.c.stop("warm")
+        phase = self.c.status()["now"]["phase"]
+        self.advance(100)
+        self.assertEqual(self.c.status()["now"]["phase"], phase)
+
+    def test_intervals_and_brightness_boundaries(self):
+        for program in ("rainbow", "sunset", "sea", "party"):
+            for seconds, expected in ((8, 1), (48, 2), (300, 4)):
+                settings = dict(f.DEFAULTS, program=program, round=seconds)
+                self.assertEqual(f.interval(settings), max(1, seconds / 6) if program == "party" else expected)
+        for percent, expected in ((5, 13), (80, 203), (100, 254)):
+            self.assertEqual(f.step_payloads(dict(f.DEFAULTS, brightness=percent), 0)["up"]["brightness"], expected)
+
+    def test_colour_functions_at_fixed_phases(self):
+        vectors = {
+            "rainbow": [0, 90, 180, 270],
+            "sunset": [330, 7.5, 45, 7.5],
+            "sea": [160, 212.5, 265, 212.5],
+            "party": [0, 35, 190, 280],
+        }
+        for program, expected in vectors.items():
+            for phase, hue in zip((0, .25, .5, .75), expected):
+                with self.subTest(program=program, phase=phase):
+                    self.assertAlmostEqual(f.colour(program, phase), hue)
+            self.assertEqual(f.colour(program, 1), expected[0])
+        for index, hue in enumerate((0, 35, 120, 190, 280, 320)):
+            self.assertEqual(f.colour("party", (index + .5) / 6), hue)
+
+    def test_both_lamps_all_offsets_and_fade_target(self):
+        # Round 24 gives one second/one twenty-fourth forward for smooth fades.
+        for program in ("rainbow", "sunset", "sea", "party"):
+            for offset in (0, 90, 180):
+                for phase in (0, .125, .25, .5, .75, .99):
+                    settings = dict(f.DEFAULTS, program=program, offset=offset, round=24)
+                    payloads = f.step_payloads(settings, phase)
+                    for lamp in ("up", "down"):
+                        target = phase + (0 if program == "party" else 1 / 24)
+                        if lamp == "down":
+                            target += offset / 360
+                        if program == "party":
+                            slot = math.floor(phase * 6)
+                            shift = {0: 0, 90: 1, 180: 3}[offset] if lamp == "down" else 0
+                            expected = (0, 35, 120, 190, 280, 320)[(slot + shift) % 6]
+                        else:
+                            expected = round(f.colour(program, target), 1)
+                        self.assertEqual(payloads[lamp]["color"]["hue"], expected)
+                        self.assertEqual(payloads[lamp]["color"]["saturation"], 100)
+                        self.assertEqual(payloads[lamp]["transition"], .3 if program == "party" else 1)
+
+    def test_step_schedule_and_rapid_changes_have_one_second_floor(self):
+        with mock.patch.object(self.c, "_save"):
+            self.c.start()
+            self.c.tick()
+            for i in range(500):
+                self.clock.advance(.01)
+                self.c.configure(dict(brightness=5 + i % 96))
+                self.c.tick()
+        times = [entry[0] for entry in self.client.sent[::2]]
+        self.assertGreaterEqual(len(times), 4)
+        self.assertTrue(all(b - a >= 1 for a, b in zip(times, times[1:])))
+        self.assertTrue(all(sum(a <= t < a + 1 for t, _, _ in self.client.sent) <= 2 for a in times))
+
+    def test_regular_steps_wait_for_interval(self):
+        self.c.start()
+        self.c.tick()
+        self.advance(1.999)
+        self.assertEqual(len(self.client.sent), 2)
+        self.advance(.002)
+        self.assertEqual(len(self.client.sent), 4)
+
+    def test_round_change_preserves_phase(self):
+        self.play()
+        self.clock.advance(12)
+        self.c.configure(dict(round=96))
+        self.assertAlmostEqual(self.c.status()["now"]["phase"], .25)
+        self.clock.advance(24)
+        self.assertAlmostEqual(self.c.status()["now"]["phase"], .5)
+
+    def test_start_while_running_keeps_phase_and_restarts_timer(self):
+        self.play()
+        self.clock.advance(12)
+        status = self.c.start()
+        self.assertAlmostEqual(status["now"]["phase"], .25)
+        self.assertEqual(status["started_at"], self.clock.time())
+        self.assertEqual(status["ends_at"], self.clock.time() + 7200)
+        self.c.tick()
+        self.assertEqual(len(self.client.sent), 2)
+        self.c.start()
+        self.c.tick()
+        self.assertEqual(len(self.client.sent), 2)
+
+    def test_timer_ends_and_repeats_each_look(self):
+        for look in ("warm", "off"):
+            with self.subTest(look=look):
+                self.c.configure(dict(duration=15, end=look))
+                self.play()
+                self.advance(900)
+                self.assertFalse(self.c.status()["running"])
+                self.assertEqual(self.c.status()["last_end"]["reason"], "timer")
+                self.assertEqual(self.payloads(), [f.LOOKS[look]] * 2)
+                self.advance(1)
+                self.assertEqual(self.payloads(), [f.LOOKS[look]] * 4)
+
+    def test_duration_zero_and_shortening_into_past(self):
+        self.c.configure(dict(duration=0))
+        self.play()
+        self.advance(10000)
+        self.assertTrue(self.c.status()["running"])
+        self.assertIsNone(self.c.status()["ends_at"])
+        self.client.sent.clear()
+        self.c.configure(dict(duration=15, end="off"))
+        self.assertFalse(self.c.status()["running"])
+        self.assertEqual(self.c.status()["last_end"]["reason"], "timer")
+        self.c.tick()
+        self.assertEqual(self.payloads(), [f.LOOKS["off"]] * 2)
+        self.advance(1)
+        self.assertEqual(self.payloads(), [f.LOOKS["off"]] * 4)
+
+    def test_user_stop_both_looks_including_while_idle(self):
+        for look in ("warm", "off"):
+            self.advance(1)
+            self.client.sent.clear()
+            self.c.stop(look)
+            self.c.tick()
+            self.assertEqual(self.payloads(), [f.LOOKS[look]] * 2)
+            self.advance(.99)
+            self.assertEqual(len(self.client.sent), 2)
+            self.advance(.02)
+            self.assertEqual(self.payloads(), [f.LOOKS[look]] * 4)
+            self.assertEqual(self.c.status()["last_end"]["look"], look)
+
+    def test_repeat_cancelled_by_start(self):
+        self.play()
+        self.c.stop("off")
+        self.c.tick()
+        self.c.start()
+        self.advance(1.1)
+        self.assertEqual(sum(payload == f.LOOKS["off"] for payload in self.payloads()), 2)
+        self.assertTrue(self.c.status()["running"])
+
+    def test_repeat_cancelled_by_foreign_while_idle(self):
+        self.play()
+        self.c.stop("warm")
+        self.c.tick()
+        self.command({"state": "OFF"})
+        self.advance(2)
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2 + [dict(state="OFF")])
+
+    def test_foreign_on_brightness_only_warms_just_that_lamp(self):
+        self.play()
+        self.command(dict(state="ON", brightness=123))
+        self.assertFalse(self.c.status()["running"])
+        self.assertEqual(self.c.status()["last_end"]["reason"], "foreign")
+        self.assertEqual(self.c.status()["last_end"]["look"], "none")
+        self.advance(.69)
+        self.assertEqual(self.client.sent, [])
+        self.advance(.02)
+        self.assertEqual(self.client.sent[0][1], f.TOPICS["up"] + "/set")
+        self.assertEqual(self.payloads(), [dict(color_temp=427, transition=2)])
+        self.advance(10)
+        self.assertEqual(len(self.client.sent), 1)
+
+    def test_foreign_off_json_bare_and_state_subtopic(self):
+        for value, suffix in ((dict(state="OFF"), ""), (b"OFF", ""), (b"OFF", "/state")):
+            with self.subTest(value=value, suffix=suffix):
+                self.play()
+                self.command(value, suffix=suffix)
+                self.advance(1)
+                self.assertFalse(self.c.running)
+                self.assertEqual(self.payloads(), [dict(state="OFF")])
+
+    def test_foreign_colour_root_and_subtopics_suppress_warm(self):
+        for key in f.COLOUR_KEYS:
+            for suffix in ("", "/" + key):
+                self.play()
+                self.command({key: 1} if not suffix else b"50", suffix=suffix)
+                self.advance(1)
+                self.assertEqual(self.client.sent, [])
+
+    def test_foreign_last_effective_state_and_colour_accumulate(self):
+        self.play()
+        self.command(dict(state="OFF"))
+        self.command(dict(brightness=40))
+        self.command(dict(state="ON", color_temp=350), "down")
+        self.command(dict(state="ON"), "down")
+        self.advance(1)
+        self.assertEqual(self.payloads(), [dict(color_temp=427, transition=2)])
+        self.assertEqual(self.client.sent[0][1], f.TOPICS["up"] + "/set")
+        self.play()
+        self.command(dict(state="OFF"))
+        self.command(dict(state="ON"))
+        self.advance(1)
+        self.assertEqual(len(self.client.sent), 1)
+
+    def test_foreign_brightness_subtopic_and_last_message_debounce(self):
+        self.play()
+        self.command(b"60", suffix="/brightness")
+        self.clock.advance(.6)
+        self.command(b"ON", "down", "/state")
+        self.advance(.6)
+        self.assertEqual(self.client.sent, [])
+        self.advance(.11)
+        self.assertEqual(self.payloads(), [dict(color_temp=427, transition=2)] * 2)
+
+    def test_foreign_one_off_other_untouched(self):
+        self.play()
+        self.command(b"OFF", "down")
+        self.advance(1)
+        self.assertEqual(self.payloads(), [dict(state="OFF")])
+        self.assertEqual(self.client.sent[0][1], f.TOPICS["down"] + "/set")
+
+    def test_malformed_and_oversize_foreign_never_raise_or_overwrite(self):
+        for payload in (b"{broken", b"x" * 4097, b"\xff", b"[]", b"null"):
+            self.play()
+            self.command(payload)
+            self.advance(1)
+            self.assertFalse(self.c.running)
+            self.assertEqual(self.client.sent, [])
+
+    def test_retained_commands_ignored_and_availability_parsed(self):
+        self.play()
+        self.command(b"OFF", retained=True)
+        self.assertTrue(self.c.running)
+        for lamp, payload, expected in (("up", b'{"state":"online"}', "online"),
+                                        ("down", b"offline", "offline")):
+            self.c.message(f.TOPICS[lamp] + "/availability", payload, True)
+            self.assertEqual(self.c.status()["lamps"][lamp], expected)
+        self.c.message(f.TOPICS["up"] + "/availability", b"broken", True)
+        self.assertEqual(self.c.status()["lamps"]["up"], "online")
+
+    def test_start_cancels_pending_foreign_followup(self):
+        self.play()
+        self.command(dict(state="ON"))
+        self.c.start()
+        self.advance(1)
+        self.assertTrue(self.c.running)
+        self.assertTrue(all("color" in value for value in self.payloads()))
+
+    def test_inflight_step_invalidated_before_second_lamp(self):
+        def foreign():
+            self.client.hook = None
+            self.command(dict(state="OFF"))
+        self.client.hook = foreign
+        self.c.start()
+        self.c.tick()
+        self.assertEqual(len(self.client.sent), 1)
+        self.assertFalse(self.c.running)
+        self.advance(.5)
+        self.assertEqual(len(self.client.sent), 1)
+
+    def test_disconnected_start_and_stop_rejected(self):
+        self.c.connection(False)
+        for action in (self.c.start, lambda: self.c.stop("warm")):
+            with self.assertRaises(ConnectionError):
+                action()
+        self.assertFalse(self.c.running)
+
+    def test_disconnect_keeps_timer_phase_and_resumes(self):
+        self.play()
+        self.c.connection(False)
+        self.advance(12)
+        self.assertEqual(self.client.sent, [])
+        self.assertAlmostEqual(self.c.status()["now"]["phase"], .25)
+        self.assertTrue(self.c.running)
+        self.c.connection(True)
+        self.c.tick()
+        self.assertEqual(len(self.client.sent), 2)
+        self.assertAlmostEqual(self.payloads()[0]["color"]["hue"], 105)
+
+    def test_disconnected_timer_reconnect_grace_and_no_repeat(self):
+        for lateness, count in ((0, 2), (599, 2), (600, 2), (601, 0)):
+            with self.subTest(lateness=lateness):
+                self.c.configure(dict(duration=15))
+                self.play()
+                self.c.connection(False)
+                self.advance(900 + lateness)
+                self.assertFalse(self.c.running)
+                self.assertEqual(self.c.last_end["reason"], "timer")
+                self.c.connection(True)
+                self.c.tick()
+                self.advance(2)
+                self.assertEqual(len(self.client.sent), count)
+
+    def test_disconnected_timer_followup_cancelled_by_foreign_or_start(self):
+        for action in (lambda: self.command(b"OFF"), self.c.start):
+            self.c.configure(dict(duration=15))
+            self.play()
+            self.c.connection(False)
+            self.advance(900)
+            self.c.connection(True)
+            action()
+            self.c.tick()
+            self.assertTrue(all("color_temp" not in p for p in self.payloads()))
+
+    def test_reconnect_processes_expired_timer_before_becoming_ready(self):
+        self.c.configure(dict(duration=15))
+        self.play()
+        self.c.connection(False)
+        self.clock.advance(901)  # No intervening worker tick.
+        self.c.connection(True)
+        self.c.tick()
+        self.advance(2)
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2)
+
+    def test_failed_reconnect_publish_does_not_consume_timer_look(self):
+        self.c.configure(dict(duration=15))
+        self.play()
+        self.c.connection(False)
+        self.advance(900)
+        self.client.receipt.rc = 4
+        self.c.connection(True)
+        self.c.tick()
+        self.assertTrue(self.c.connected)
+        self.assertIsNotNone(self.c.pending)
+        self.client.receipt.rc = 0
+        self.client.sent.clear()
+        self.c.connection(True)
+        self.advance(1)
+        self.advance(2)
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2)
+
+    def test_expired_timer_is_recorded_before_new_start(self):
+        self.c.configure(dict(duration=15))
+        self.play()
+        self.clock.advance(901)
+        status = self.c.start()
+        self.assertTrue(status["running"])
+        self.assertEqual(status["last_end"]["reason"], "timer")
+        self.c.tick()
+        self.assertTrue(all("color_temp" not in p for p in self.payloads()))
+
+    def test_slow_paho_does_not_accumulate_messages(self):
+        self.c.start()
+        self.c.tick()
+        self.client.receipt.ready = False
+        for _ in range(100):
+            self.advance(4)
+        self.assertEqual(len(self.client.sent), 2)
+        self.client.receipt.ready = True
+        self.c.tick()
+        self.assertEqual(len(self.client.sent), 4)
+
+    def test_shutdown_once_persisted_and_worker_wait_is_bounded(self):
+        self.play()
+        self.c.configure(dict(end="off"))
+        self.c.shutdown()
+        self.c.shutdown()
+        self.c._work()
+        self.assertEqual(self.payloads(), [f.LOOKS["off"]] * 2)
+        self.advance(2)
+        self.assertEqual(len(self.client.sent), 2)
+        loaded = f.Controller(self.client, self.root, self.clock)
+        self.assertFalse(loaded.running)
+        self.assertEqual(loaded.last_end["reason"], "shutdown")
+
+    def test_shutdown_arriving_during_worker_tick_still_publishes_look(self):
+        self.c.start()
+        tick = self.c.tick
+        calls = 0
+
+        def interrupted_tick():
+            nonlocal calls
+            tick()
+            calls += 1
+            if calls == 1:
+                self.c.shutdown()
+
+        with mock.patch.object(self.c, "tick", side_effect=interrupted_tick):
+            self.c._work()
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(self.client.sent), 4)
+        self.assertEqual(self.payloads()[-2:], [f.LOOKS["warm"]] * 2)
+        self.assertEqual(self.c.last_end["reason"], "shutdown")
+
+    def test_settings_validate_atomically_and_boundaries(self):
+        invalid = [dict(round=True), dict(round=7), dict(round=301), dict(round=8.0),
+                   dict(brightness=False), dict(brightness=4), dict(brightness=101),
+                   dict(brightness=float("nan")), dict(offset=45), dict(offset=True),
+                   dict(duration=1), dict(duration="15"), dict(duration=False),
+                   dict(program="bad"), dict(program=[]), dict(end="none"),
+                   dict(end=None), dict(unknown=1), dict(round=10, offset=1), [], None]
+        for changes in invalid:
+            before = self.c.settings.copy()
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.c.configure(changes)
+            self.assertEqual(self.c.settings, before)
+        for changes in (dict(round=8, brightness=5, offset=90, duration=0, end="off", program="party"),
+                        dict(round=300, brightness=100, offset=180, duration=180), {}):
+            self.c.configure(changes)
+
+    def test_settings_persist_damaged_defaults_and_symlink_safety(self):
+        self.c.configure(dict(round=100, offset=180))
+        self.c.tick()
+        loaded = f.Controller(self.client, self.root, self.clock)
+        self.assertEqual(loaded.settings["round"], 100)
+        state = self.root / "settings.json"
+        for text in ("{", "[]", '{"settings":{},"last_end":null}',
+                     json.dumps(dict(settings=f.DEFAULTS, last_end=dict(at=float("nan"), reason="user", look="off")))):
+            state.write_text(text)
+            with contextlib.redirect_stderr(io.StringIO()) as logs:
+                loaded = f.Controller(self.client, self.root, self.clock)
+            self.assertEqual(loaded.settings, f.DEFAULTS)
+            self.assertEqual(logs.getvalue(), "farbspiel: saved state invalid; using defaults\n")
+        state.unlink()
+        target = self.root / "untouched"
+        target.write_text("sentinel")
+        state.symlink_to(target)
+        with contextlib.redirect_stderr(io.StringIO()):
+            loaded = f.Controller(self.client, self.root, self.clock)
+            loaded.configure(dict(round=99))
+            loaded.tick()
+        self.assertEqual(target.read_text(), "sentinel")
+        self.assertTrue(state.is_symlink())
+        self.assertEqual(loaded.settings["round"], 99)
+
+    def test_disk_full_applies_live_and_logs_only_fixed_text(self):
+        with mock.patch.object(f.tempfile, "mkstemp", side_effect=OSError("sensitive-exception")):
+            with contextlib.redirect_stderr(io.StringIO()) as logs:
+                result = self.c.configure(dict(round=99))
+                self.c.tick()
+        self.assertEqual(result["settings"]["round"], 99)
+        self.assertEqual(logs.getvalue(), "farbspiel: state persistence failed\n")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_publish_exception_is_redacted_and_not_under_lock(self):
+        with mock.patch.object(self.client, "publish", side_effect=RuntimeError("sensitive-exception")):
+            with contextlib.redirect_stderr(io.StringIO()) as logs:
+                self.c.start()
+                self.c.tick()
+        self.assertEqual(logs.getvalue(), "farbspiel: MQTT publish failed\n")
+        self.assertTrue(self.c.connected)
+
+    def test_idle_shutdown_preserves_last_end_and_file_without_publishing(self):
+        for look in ("warm", "off"):
+            self.c.closing = False
+            self.c.stop(look)
+            self.c.tick()
+            self.advance(1)
+            before = (self.root / "settings.json").read_bytes()
+            last = self.c.last_end.copy()
+            self.client.sent.clear()
+            self.c.shutdown()
+            self.c._work()
+            self.assertEqual(self.client.sent, [])
+            self.assertEqual(self.c.last_end, last)
+            self.assertEqual((self.root / "settings.json").read_bytes(), before)
+
+    def test_pristine_idle_shutdown_does_not_create_state_file(self):
+        self.c.shutdown()
+        self.c._work()
+        self.assertEqual(self.client.sent, [])
+        self.assertIsNone(self.c.last_end)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_idle_shutdown_drops_foreign_followup(self):
+        self.play()
+        self.command(dict(state="ON"))
+        last = self.c.last_end.copy()
+        self.c.shutdown()
+        self.c._work()
+        self.advance(1)
+        self.assertEqual(self.client.sent, [])
+        self.assertEqual(self.c.last_end, last)
+        self.assertIsNone(self.c.foreign)
+
+    def test_shutdown_after_unsent_user_off_sends_only_that_look_once(self):
+        self.c.stop("off")  # The configured shutdown look is still warm.
+        last = self.c.last_end.copy()
+        self.clock.advance(.3)
+        self.c.shutdown()
+        self.c._work()
+        self.assertEqual(self.payloads(), [f.LOOKS["off"]] * 2)
+        self.assertEqual(self.c.last_end, last)
+        self.advance(2)
+        self.assertEqual(len(self.client.sent), 2)
+
+    def test_shutdown_after_sent_user_off_drops_repeat(self):
+        self.c.stop("off")
+        self.c.tick()
+        last = self.c.last_end.copy()
+        self.clock.advance(.3)
+        self.c.shutdown()
+        self.c._work()
+        self.assertEqual(self.payloads(), [f.LOOKS["off"]] * 2)
+        self.assertEqual(self.c.last_end, last)
+
+    def test_idle_shutdown_preserves_unsent_timer_look(self):
+        self.c.configure(dict(duration=15, end="off"))
+        self.play()
+        self.clock.advance(900)
+        last = self.c.status()["last_end"].copy()
+        self.c.shutdown()
+        self.c._work()
+        self.assertEqual(self.payloads(), [f.LOOKS["off"]] * 2)
+        self.assertEqual(self.c.last_end, last)
+
+    def test_disconnect_cancels_user_repeat(self):
+        self.c.stop("warm")
+        self.c.tick()
+        self.clock.advance(.5)
+        self.c.connection(False)
+        self.clock.advance(60)
+        self.c.connection(True)
+        self.c.tick()
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2)
+        self.assertIsNone(self.c.pending)
+
+    def test_disconnect_cancels_user_look_before_first_handoff(self):
+        self.c.stop("warm")
+        self.c.connection(False)
+        self.clock.advance(60)
+        self.c.connection(True)
+        self.c.tick()
+        self.assertEqual(self.client.sent, [])
+        self.assertIsNone(self.c.pending)
+
+    def test_disconnect_cancels_foreign_followup(self):
+        self.play()
+        self.command(dict(brightness=80))
+        self.clock.advance(.5)
+        self.c.connection(False)
+        self.clock.advance(60)
+        self.c.connection(True)
+        self.c.tick()
+        self.assertEqual(self.client.sent, [])
+        self.assertIsNone(self.c.foreign)
+
+    def test_disconnect_cancels_sent_timer_repeat(self):
+        self.c.configure(dict(duration=15))
+        self.play()
+        self.advance(900)
+        self.c.connection(False)
+        self.advance(10)
+        self.c.connection(True)
+        self.c.tick()
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2)
+
+    def test_disconnect_discards_receipts_from_the_old_connection(self):
+        self.play()
+        self.client.receipt.ready = False
+        self.c.tick()
+        self.c.connection(False)
+        self.c.connection(True)
+        self.client.receipt = Receipt()
+        self.advance(1)
+        self.assertEqual(len(self.client.sent), 2)
+        self.assertTrue(self.c.running)
+
+    def test_reconnect_during_handoff_cannot_leave_a_stale_receipt(self):
+        self.client.receipt.ready = False
+        def reconnect():
+            self.client.hook = None
+            self.c.connection(False)
+            self.c.connection(True)
+        self.client.hook = reconnect
+        self.c.start()
+        self.c.tick()
+        self.assertEqual(self.c.receipts, [])
+        self.client.receipt = Receipt()
+        self.client.sent.clear()
+        self.advance(1)
+        self.assertEqual(len(self.client.sent), 2)
+
+    def test_failed_user_look_is_not_retried(self):
+        self.c.stop("warm")
+        self.client.receipt.rc = 4
+        self.c.tick()
+        self.assertTrue(self.c.connected)
+        self.assertIsNone(self.c.pending)
+        self.client.sent.clear()
+        self.client.receipt.rc = 0
+        self.c.connection(False)
+        self.c.connection(True)
+        self.advance(60)
+        self.assertEqual(self.client.sent, [])
+
+    def test_publish_failure_during_reconnect_cannot_latch_disconnected(self):
+        def reconnect():
+            self.c.connection(False)
+            self.c.connection(True)
+            self.client.hook = None
+        self.client.hook = reconnect
+        self.client.receipt.rc = 4
+        self.c.start()
+        self.c.tick()
+        self.assertTrue(self.c.connected)
+        self.client.receipt.rc = 0
+        self.client.sent.clear()
+        self.advance(1)
+        self.assertEqual(len(self.client.sent), 2)
+
+    def test_idle_worker_waits_without_timeout_and_shutdown_wakes_it(self):
+        waiting = threading.Event()
+        waits = []
+        def sleep(timeout):
+            waits.append(timeout)
+            waiting.set()
+            return self.c.wake.wait(timeout)
+        self.c.sleep = sleep
+        with mock.patch.object(self.c, "tick", wraps=self.c.tick) as tick:
+            self.c.start_worker()
+            try:
+                self.assertTrue(waiting.wait(1))
+                self.assertEqual(waits, [None])
+                count = tick.call_count
+                threading.Event().wait(.12)
+                self.assertEqual(tick.call_count, count)
+            finally:
+                self.c.shutdown()
+                self.c.thread.join(timeout=1)
+            self.assertFalse(self.c.thread.is_alive())
+
+    def test_worker_deadlines_and_receipt_polling(self):
+        self.play()
+        self.c.tick()  # Inspect the ready receipts.
+        self.assertAlmostEqual(self.c._wait_timeout(), 2)
+        self.c.configure(dict(brightness=50))
+        self.c.tick()
+        self.assertAlmostEqual(self.c._wait_timeout(), 1)
+        self.advance(1)
+        self.client.receipt.ready = False
+        self.c.tick()
+        self.assertAlmostEqual(self.c._wait_timeout(), .05)
+        self.c.connection(False)
+        self.c.tick()
+        self.assertAlmostEqual(self.c._wait_timeout(), 7199)
+        self.c.configure(dict(duration=0))
+        self.c.tick()
+        self.assertIsNone(self.c._wait_timeout())
+
+    def test_effective_off_toggle_and_zero_brightness(self):
+        for value, suffix in ((dict(state="TOGGLE"), ""), (b"TOGGLE", "/state"),
+                              (dict(brightness=0), ""), (dict(state="ON", brightness=0), ""),
+                              (b"0", "/brightness")):
+            with self.subTest(value=value, suffix=suffix):
+                self.play()
+                self.command(value, suffix=suffix)
+                self.advance(.7)
+                self.assertEqual(self.payloads(), [dict(state="OFF")])
+                self.advance(.3)
+
+    def test_old_step_does_not_repeat_foreign_off(self):
+        self.play()
+        self.clock.advance(1)
+        self.command(dict(state="OFF"))
+        self.advance(.7)
+        self.assertEqual(self.client.sent, [])
+
+    def test_recent_step_repeats_off_once_for_each_effective_off_lamp(self):
+        self.play()
+        self.clock.advance(.99)
+        self.command(dict(state="OFF"))
+        self.clock.advance(.1)
+        self.command(b"OFF", "down", "/state")
+        self.advance(.69)
+        self.assertEqual(self.client.sent, [])
+        self.advance(.02)
+        self.assertEqual(self.payloads(), [dict(state="OFF")] * 2)
+        self.advance(10)
+        self.assertEqual(len(self.client.sent), 2)
+
+    def test_later_on_suppresses_off_correction(self):
+        for coloured in (False, True):
+            self.play()
+            self.command(b"OFF")
+            self.clock.advance(.6)
+            self.command(dict(state="ON", **(dict(color_temp=300) if coloured else {})))
+            self.advance(.7)
+            self.assertEqual(self.payloads(), [] if coloured else [dict(color_temp=427, transition=2)])
+
+    def test_step_handed_during_foreign_arrival_is_corrected(self):
+        self.play()
+        self.clock.advance(2)
+        arrived = threading.Event()
+        monotonic = self.clock.monotonic
+        def clock():
+            if threading.current_thread().name == "foreign-arrival":
+                arrived.set()
+            return monotonic()
+        incoming = threading.Thread(target=lambda: self.command(b"OFF"), name="foreign-arrival")
+        with mock.patch.object(self.clock, "monotonic", side_effect=clock):
+            with self.c.handoff:
+                incoming.start()
+                self.assertTrue(arrived.wait(1))
+                self.clock.advance(.2)
+                self.c.tick()  # Handoff after arrival, before message processing.
+                self.clock.advance(2)
+            incoming.join(timeout=1)
+        self.assertFalse(incoming.is_alive())
+        self.assertFalse(self.c.running)
+        self.client.sent.clear()
+        self.c.tick()
+        self.assertEqual(self.payloads(), [dict(state="OFF")])
+
+    def test_foreign_before_handoff_invalidates_already_selected_step(self):
+        selected, release = threading.Event(), threading.Event()
+        real = self.c.handoff
+        class Gate:
+            def __enter__(gate):
+                if threading.current_thread().name == "selected-step":
+                    selected.set()
+                    if not release.wait(1):
+                        raise RuntimeError("test handoff timeout")
+                real.acquire()
+            def __exit__(gate, *args):
+                real.release()
+        self.c.handoff = Gate()
+        self.c.start()
+        worker = threading.Thread(target=self.c.tick, name="selected-step")
+        worker.start()
+        try:
+            self.assertTrue(selected.wait(1))
+            self.command(b"OFF")
+        finally:
+            release.set()
+            worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.client.sent, [])
+        self.advance(.7)
+        self.assertEqual(self.client.sent, [])
+
+    def test_fsync_allows_foreign_processing_and_keeps_new_state_dirty(self):
+        self.play()
+        self.c.configure(dict(brightness=50))
+        processed = False
+        def fsync(fd):
+            nonlocal processed
+            if not processed:
+                processed = True
+                self.assertTrue(self.c.lock.acquire(blocking=False))
+                self.c.lock.release()
+                self.command(b"OFF")
+        with mock.patch.object(f.os, "fsync", side_effect=fsync):
+            self.c.tick()
+        self.assertFalse(self.c.running)
+        self.assertTrue(self.c.dirty)
+        self.assertEqual(self.client.sent, [])
+        self.advance(.7)
+        self.assertEqual(self.payloads(), [dict(state="OFF")])
+        loaded = f.Controller(self.client, self.root, self.clock)
+        self.assertEqual(loaded.last_end["reason"], "foreign")
+
+    def test_looks_have_floor_and_latest_request_wins(self):
+        self.play()
+        self.clock.advance(.2)
+        self.c.stop("warm")
+        self.c.tick()  # A look may immediately follow a colour step.
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2)
+        for look in ("off", "warm", "off"):
+            self.clock.advance(.2)
+            self.c.stop(look)
+            self.c.tick()
+            self.assertEqual(len(self.client.sent), 2)
+        self.advance(.4)
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2 + [f.LOOKS["off"]] * 2)
+        self.advance(1)
+        self.assertEqual(self.payloads()[-2:], [f.LOOKS["off"]] * 2)
+        times = [entry[0] for entry in self.client.sent[::2]]
+        self.assertTrue(all(b - a >= 1 for a, b in zip(times, times[1:])))
+
+    def test_party_steps_follow_slots_despite_worker_delay(self):
+        self.c.configure(dict(program="party", offset=90))
+        self.c.start()
+        for when, slot in ((0, 0), (8.2, 1), (16.3, 2), (24.1, 3), (40.4, 5), (48.2, 0)):
+            self.clock.now = when
+            self.c.tick()
+            pair = self.payloads()[-2:]
+            hues = (0, 35, 120, 190, 280, 320)
+            self.assertEqual([p["color"]["hue"] for p in pair], [hues[slot], hues[(slot + 1) % 6]])
+            self.assertAlmostEqual(self.c.next_step, (math.floor(when / 8) + 1) * 8)
+
+    def test_party_settings_wait_for_near_boundary(self):
+        self.c.configure(dict(program="party", round=12))
+        self.play()
+        self.clock.advance(1.7)
+        self.c.configure(dict(offset=180))
+        self.c.tick()
+        self.assertEqual(self.client.sent, [])
+        self.advance(.3)  # Settings ride the boundary at 2, without delay.
+        self.assertEqual(len(self.client.sent), 2)
+        self.advance(.71)
+        self.assertEqual(len(self.client.sent), 2)
+        self.assertEqual([p["color"]["hue"] for p in self.payloads()[-2:]], [35, 280])
+        self.assertAlmostEqual(self.c.next_step, 4)
+
+    def test_party_exact_boundaries_do_not_repeat_slots_from_roundoff(self):
+        for period in (8, 12, 48, 300):
+            self.c.configure(dict(program="party", round=period, duration=0))
+            self.c.start()
+            start = self.clock.now
+            for index in range(120):
+                self.clock.now = start + index * period / 6
+                self.c.tick()
+                expected = (0, 35, 120, 190, 280, 320)[index % 6]
+                self.assertEqual(self.payloads()[-2]["color"]["hue"], expected, (period, index))
+            # Reset the phase with a new controller, rather than pretending a
+            # repeated start resets it (the contract preserves the phase).
+            self.c = f.Controller(self.client, self.root, self.clock)
+            self.client.controller = self.c
+            self.c.connection(True)
+
+    def test_shutdown_drains_unready_receipts_with_one_shared_deadline(self):
+        waits = []
+        clock = self.clock
+        class SlowReceipt(Receipt):
+            ready = False
+            def wait_for_publish(receipt, timeout):
+                waits.append(timeout)
+                clock.advance(min(.75 if len(waits) == 1 else 10, timeout))
+        publish = self.client.publish
+        def slow_publish(*args, **kwargs):
+            publish(*args, **kwargs)
+            return SlowReceipt()
+        self.play()
+        self.c.shutdown()
+        before = self.clock.now
+        with mock.patch.object(self.client, "publish", side_effect=slow_publish):
+            self.c._work()
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2)
+        self.assertEqual(waits, [2, 1.25])
+        self.assertEqual(self.clock.now - before, 2)
+
+    def test_look_handoff_precedes_persistence(self):
+        self.c.stop("off")
+        def fsync(fd):
+            self.assertEqual(self.payloads(), [f.LOOKS["off"]] * 2)
+            self.assertTrue(self.c.lock.acquire(blocking=False))
+            self.c.lock.release()
+        with mock.patch.object(f.os, "fsync", side_effect=fsync) as save:
+            self.c.tick()
+        self.assertEqual(save.call_count, 2)
+        self.assertFalse(self.c.dirty)
+
+    def test_disconnected_tick_still_saves(self):
+        self.c.connection(False)
+        self.c.configure(dict(round=100))
+        self.c.tick()
+        loaded = f.Controller(self.client, self.root, self.clock)
+        self.assertEqual(loaded.settings["round"], 100)
+        self.assertEqual(self.client.sent, [])
+
+    def test_recent_warm_look_repeats_only_off_with_strict_one_second_window(self):
+        for delay in (.99, 1.0):
+            with self.subTest(delay=delay):
+                self.clock.advance(2)
+                self.client.sent.clear()
+                self.c.stop("warm")
+                self.c.tick()
+                self.clock.advance(delay)
+                self.command(b"OFF")
+                self.advance(.7)
+                expected = [f.LOOKS["warm"]] * 2 + ([dict(state="OFF")] if delay < 1 else [])
+                self.assertEqual(self.payloads(), expected)
+                self.advance(2)
+                self.assertEqual(self.payloads(), expected)
+
+    def test_warm_repeat_handed_after_foreign_arrival_is_corrected(self):
+        self.c.stop("warm")
+        self.c.tick()
+        self.clock.advance(1)
+        arrived = threading.Event()
+        monotonic = self.clock.monotonic
+        def clock():
+            if threading.current_thread().name == "foreign-warm":
+                arrived.set()
+            return monotonic()
+        incoming = threading.Thread(target=lambda: self.command(b"OFF"), name="foreign-warm")
+        with mock.patch.object(self.clock, "monotonic", side_effect=clock):
+            with self.c.handoff:
+                incoming.start()
+                self.assertTrue(arrived.wait(1))
+                self.clock.advance(.2)
+                self.c.tick()
+                self.clock.advance(2)
+            incoming.join(timeout=1)
+        self.assertFalse(incoming.is_alive())
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 4)
+        self.c.tick()
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 4 + [dict(state="OFF")])
+
+    def test_idle_warm_race_never_adds_a_warm_followup_and_later_on_cancels_off(self):
+        for later in (dict(state="ON"), dict(brightness=40)):
+            self.clock.advance(2)
+            self.client.sent.clear()
+            self.c.stop("warm")
+            self.c.tick()
+            self.command(b"OFF")
+            self.clock.advance(.3)
+            self.command(later)
+            self.advance(.7)
+            self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2)
+
+    def test_positive_brightness_subtopic_cancels_off_and_explicit_off_wins(self):
+        self.play()
+        self.command(b"OFF")
+        self.command(b"40", suffix="/brightness")
+        self.advance(.7)
+        self.assertEqual(self.payloads(), [dict(color_temp=427, transition=2)])
+        self.clock.advance(2)
+        self.play()
+        self.command(dict(state="OFF", brightness=40))
+        self.advance(.7)
+        self.assertEqual(self.payloads(), [dict(state="OFF")])
+
+    def test_toggles_invert_the_stored_effective_state(self):
+        for first, second, suffix in ((b"TOGGLE", b"TOGGLE", "/state"),
+                                      ("TOGGLE", "TOGGLE", ""),
+                                      (dict(state="TOGGLE"), dict(state="TOGGLE"), ""),
+                                      (dict(state="OFF"), dict(state="TOGGLE"), "")):
+            with self.subTest(first=first):
+                self.clock.advance(2)
+                self.play()
+                self.command(first, suffix=suffix)
+                self.command(second, suffix=suffix)
+                self.advance(.7)
+                self.assertEqual(self.payloads(), [dict(color_temp=427, transition=2)])
+
+    def test_real_worker_wakes_for_start_settings_and_idle_foreign_debounce(self):
+        waits = queue.Queue()
+        def sleep(timeout):
+            waits.put(timeout)
+            # Fake time advances in this test's main thread; only an event
+            # releases the worker, making missing wakeups deterministic.
+            self.c.wake.wait()
+        self.c.sleep = sleep
+        self.c.start_worker()
+        try:
+            self.assertIsNone(waits.get(timeout=1))
+            self.c.start()
+            self.assertAlmostEqual(waits.get(timeout=1), .05)  # Newly handed receipts.
+            self.assertEqual(len(self.client.sent), 2)
+            self.clock.advance(1)
+            self.c.configure(dict(brightness=50))
+            self.assertAlmostEqual(waits.get(timeout=1), .05)
+            self.assertEqual(len(self.client.sent), 4)
+            self.command(b"OFF")
+            self.assertAlmostEqual(waits.get(timeout=1), .7)
+            self.clock.advance(.6)
+            self.command(dict(brightness=40))
+            self.assertAlmostEqual(waits.get(timeout=1), .7)
+        finally:
+            self.c.shutdown()
+            self.c.thread.join(timeout=1)
+        self.assertFalse(self.c.thread.is_alive())
+
+    def test_shutdown_waits_for_pending_look_floor(self):
+        self.c.stop("warm")
+        self.c.tick()
+        self.clock.advance(.4)
+        self.c.stop("off")
+        last = self.c.last_end.copy()
+        self.c.shutdown()
+        with mock.patch.object(self.c, "sleep", side_effect=self.clock.advance) as sleep:
+            self.c._work()
+        sleep.assert_called_once_with(.6)
+        self.assertEqual([entry[0] for entry in self.client.sent], [0, 0, 1, 1])
+        self.assertEqual(self.payloads(), [f.LOOKS["warm"]] * 2 + [f.LOOKS["off"]] * 2)
+        self.assertEqual(self.c.last_end, last)
+
+    def test_shutdown_floor_tick_failure_still_saves_and_drains(self):
+        self.c.stop("warm")
+        self.c.tick()
+        self.clock.advance(.4)
+        self.c.stop("off")
+        self.c.shutdown()
+        self.client.receipt.ready = False
+        tick = self.c.tick
+        def failing_tick():
+            tick()
+            if self.clock.now == 1:
+                self.c.dirty = True
+                raise RuntimeError("sensitive-fixture")
+        with mock.patch.object(self.c, "sleep", side_effect=self.clock.advance), \
+                mock.patch.object(self.c, "tick", side_effect=failing_tick), \
+                contextlib.redirect_stderr(io.StringIO()) as logs:
+            self.c._work()
+        self.assertEqual(logs.getvalue(), "farbspiel: shutdown publish incomplete\n")
+        self.assertFalse(self.c.dirty)
+        self.assertAlmostEqual(self.client.receipt.waited, 1.4)
+        self.assertEqual(self.payloads()[-2:], [f.LOOKS["off"]] * 2)
+
+    def test_commanded_colours_follow_steps_not_settings_and_clear_on_end(self):
+        self.assertIsNone(self.c.status()["now"]["sent"])
+        self.assertIsNone(self.c.start()["now"]["sent"])
+        self.c.tick()
+        expected = {lamp: payload["color"]["hue"] for lamp, payload in
+                    zip(f.TOPICS, self.payloads()[-2:])}
+        self.assertEqual(self.c.status()["now"]["sent"], expected)
+        self.clock.advance(.5)
+        status = self.c.configure(dict(offset=180, program="sea"))
+        self.assertEqual(status["now"]["sent"], expected)
+        self.c.tick()
+        self.assertEqual(self.c.status()["now"]["sent"], expected)
+        self.advance(.5)
+        expected = {lamp: payload["color"]["hue"] for lamp, payload in
+                    zip(f.TOPICS, self.payloads()[-2:])}
+        self.assertNotEqual(expected["up"], expected["down"])
+        status = self.c.status()
+        self.assertEqual(status["now"]["sent"], expected)
+        status["now"]["sent"]["up"] = -1
+        self.assertEqual(self.c.status()["now"]["sent"], expected)
+        self.assertIsNone(self.c.start()["now"]["sent"])
+        self.advance(1)
+        self.assertIsNotNone(self.c.status()["now"]["sent"])
+        self.assertIsNone(self.c.stop("off")["now"]["sent"])
+        self.c.tick()
+        self.assertIsNone(self.c.status()["now"]["sent"])
+
+    def test_commanded_colours_clear_for_timer_foreign_and_shutdown(self):
+        for end in (lambda: self.command(b"OFF"), self.c.shutdown,
+                    lambda: self.clock.advance(900)):
+            self.c.closing = False
+            self.clock.advance(2)
+            self.c.configure(dict(duration=15))
+            self.play()
+            self.assertIsNotNone(self.c.status()["now"]["sent"])
+            end()
+            self.assertIsNone(self.c.status()["now"]["sent"])
+
+    def test_party_settings_can_step_when_next_boundary_has_a_full_second(self):
+        self.c.configure(dict(program="party", round=48))
+        self.play()
+        self.clock.advance(.5)
+        self.c.configure(dict(offset=90))
+        self.c.tick()
+        self.assertEqual(self.client.sent, [])
+        self.advance(.5)
+        self.assertEqual([p["color"]["hue"] for p in self.payloads()], [0, 35])
+        self.assertAlmostEqual(self.c.next_step, 8)
+        self.advance(7)
+        self.assertEqual([p["color"]["hue"] for p in self.payloads()[-2:]], [35, 120])
+
+    def test_party_round_eight_boundaries_survive_rapid_settings_changes(self):
+        self.c.configure(dict(program="party", round=8, duration=0))
+        self.c.start()
+        self.c.tick()
+        hues = (0, 35, 120, 190, 280, 320)
+        with mock.patch.object(self.c, "_save"):
+            for slot in range(1, 25):
+                previous = (slot - 1) * 8 / 6
+                boundary = slot * 8 / 6
+                for fraction in range(1, 100):
+                    self.clock.now = previous + (boundary - previous) * fraction / 100
+                    self.c.configure(dict(brightness=5 + fraction % 96, offset=180))
+                    self.c.tick()
+                self.assertEqual(len(self.client.sent), slot * 2)
+                self.clock.now = boundary
+                self.c.tick()
+                self.assertEqual(len(self.client.sent), (slot + 1) * 2)
+                self.assertEqual([p["color"]["hue"] for p in self.payloads()[-2:]],
+                                 [hues[slot % 6], hues[(slot + 3) % 6]])
+                self.assertEqual(self.client.sent[-1][0], boundary)
+                self.assertEqual(self.c.status()["now"]["sent"],
+                                 dict(up=hues[slot % 6], down=hues[(slot + 3) % 6]))
+
+
+class CredentialTests(unittest.TestCase):
+    def test_shell_env_parser_does_not_execute_or_expand(self):
+        for host in ("localhost", "127.0.0.1", "127.5.6.7", "::1", "192.168.1.101"):
+            value = f.credentials('# comment\n\nexport MQTT_USER=fixture # comment\nMQTT_PASS=\'$(false) `false` $VAR\'\nMQTT_HOST="' + host + '"\n')
+            self.assertEqual(value, (host, "fixture", "$(false) `false` $VAR"))
+        self.assertEqual(f.credentials('MQTT_USER="fixture user"\nMQTT_PASS=fixture-pass')[0], "127.0.0.1")
+
+    def test_bad_credentials_have_fixed_error_without_values(self):
+        for text in ("", "MQTT_USER=x", 'MQTT_USER=x\nMQTT_PASS="broken',
+                     *('MQTT_USER=fixture\nMQTT_PASS=sensitive-fixture\nMQTT_HOST=' + host
+                       for host in ("192.168.1.102", "example.invalid", "0.0.0.0", "100.64.0.7", "127.0.0.1:1883"))):
+            with self.subTest(text=text), contextlib.redirect_stderr(io.StringIO()) as logs:
+                with self.assertRaisesRegex(ValueError, "^farbspiel: credential configuration invalid$"):
+                    f.credentials(text)
+                self.assertEqual(logs.getvalue(), "farbspiel: credential configuration invalid\n")
+
+    def test_hash_is_literal_inside_values_and_comment_after_whitespace(self):
+        for value, expected in (("ab#cd", "ab#cd"), ("#fixture", "#fixture"),
+                                ("ab#cd # ignored ' quote", "ab#cd"),
+                                ("'ab # cd' # ignored", "ab # cd"), ('"ab # cd"', "ab # cd"),
+                                (r"ab\ #cd", "ab #cd"), (r"ab\#cd", "ab#cd")):
+            with self.subTest(value=value):
+                self.assertEqual(f.credentials("MQTT_USER=fixture\nMQTT_PASS=" + value)[2], expected)
+
+
+class MQTTTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.client = Client(self.clock)
+        self.client.disable_logger = mock.Mock()
+        self.client.max_queued_messages_set = mock.Mock()
+        self.client.username_pw_set = mock.Mock()
+        self.client.reconnect_delay_set = mock.Mock()
+        self.client.connect_async = mock.Mock()
+        self.client.subscribe = mock.Mock(return_value=(0, 42))
+        self.constructor = mock.Mock(return_value=self.client)
+        self.module = SimpleNamespace(Client=self.constructor, MQTTv5=5,
+                                      CallbackAPIVersion=SimpleNamespace(VERSION2=2),
+                                      SubscribeOptions=lambda **kwargs: SimpleNamespace(**kwargs))
+        self.controller = mock.Mock()
+        self.mqtt = f.MQTT(("127.0.0.1", "fixture-user", "fixture-pass"), lambda client: self.controller, self.module)
+
+    def connect(self, reason=0, properties=None):
+        self.mqtt.on_connect(self.client, None, None, SimpleNamespace(value=reason), properties)
+
+    def test_v5_current_callbacks_clean_start_keepalive_no_local_and_suback(self):
+        self.constructor.assert_called_once_with(callback_api_version=2, protocol=5, reconnect_on_failure=True)
+        self.client.connect_async.assert_called_once_with("127.0.0.1", port=1883, keepalive=30, clean_start=True)
+        self.client.reconnect_delay_set.assert_called_once_with(min_delay=1, max_delay=2)
+        self.connect()
+        self.controller.connection.assert_called_with(False)
+        subscriptions = self.client.subscribe.call_args[0][0]
+        self.assertEqual({topic for topic, opts in subscriptions},
+                         {base + suffix for base in f.TOPICS.values() for suffix in ("/set/#", "/availability")})
+        self.assertTrue(all(opts.noLocal and opts.qos == 0 for topic, opts in subscriptions))
+        self.mqtt.on_subscribe(self.client, None, 42, [SimpleNamespace(value=0)] * 4, None)
+        self.controller.connection.assert_called_with(True)
+        self.client.on_disconnect(None, None, None, None, None)
+        self.controller.connection.assert_called_with(False)
+
+    def test_connack_suback_failures_never_allow_loop(self):
+        for reason in (128, 132, 135):
+            self.connect(reason)
+            self.controller.connection.assert_called_with(False)
+        self.connect(properties=SimpleNamespace(WildcardSubscriptionAvailable=0))
+        self.controller.connection.assert_called_with(False)
+        for reasons in ([0, 0, 128, 0], [0, 0, 158, 0], [], [0], [0, 0, 1, 0]):
+            self.connect()
+            self.mqtt.on_subscribe(self.client, None, 42, reasons, None)
+            self.controller.connection.assert_called_with(False)
+        self.client.subscribe.return_value = (1, 42)
+        self.connect()
+        self.mqtt.on_subscribe(self.client, None, 42, [0] * 4, None)
+        self.controller.connection.assert_called_with(False)
+
+    def test_own_commands_not_echoed_and_retained_forwarded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = f.Controller(self.client, directory, self.clock)
+            self.mqtt.controller = self.client.controller = controller
+            self.connect()
+            self.mqtt.on_subscribe(self.client, None, 42, [0] * 4, None)
+            subscriptions = self.client.subscribe.call_args[0][0]
+
+            def broker():
+                _, topic, payload = self.client.sent[-1]
+                for subscribed, options in subscriptions:
+                    if subscribed == topic + "/#" and not options.noLocal:
+                        self.client.on_message(None, None, SimpleNamespace(
+                            topic=topic, payload=json.dumps(payload).encode(), retain=False))
+
+            self.client.hook = broker
+            controller.start()
+            controller.tick()
+            self.clock.advance(2)
+            controller.tick()
+            self.assertTrue(controller.running)
+            self.assertEqual(len(self.client.sent), 4)
+            topic, payload = self.client.sent[-1][1:]
+            self.client.on_message(None, None, SimpleNamespace(topic=topic, payload=b"OFF", retain=True))
+            self.assertTrue(controller.running)
+            # Identical colour from another publisher is still a foreign command.
+            self.client.on_message(None, None, SimpleNamespace(
+                topic=topic, payload=json.dumps(payload).encode(), retain=False))
+            self.assertFalse(controller.running)
+            self.assertEqual(controller.last_end["reason"], "foreign")
+
+
+class HTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.directory.name)
+        fixture = cls.root / "page.html"
+        fixture.write_bytes(FIXTURE)
+        cls.page, cls.csp = f.load_page(fixture)
+        cls.server = SimpleNamespace(page=cls.page, csp=cls.csp)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def setUp(self):
+        self.clock = Clock()
+        self.client = Client(self.clock)
+        self.controller = f.Controller(self.client, self.root, self.clock)
+        self.server.controller = self.controller
+
+    def request(self, method="GET", path="/api/status", body=b"", headers=None):
+        if headers is None:
+            headers = [("Host", "localhost:8766")]
+            if method == "POST":
+                headers += [("X-Farbspiel", "1"), ("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
+        raw = (method + " " + path + " HTTP/1.1\r\n" + "".join(
+            key + ": " + value + "\r\n" for key, value in headers) + "\r\n").encode() + body
+        output = io.BytesIO()
+        request = SimpleNamespace(settimeout=lambda seconds: None,
+                                  makefile=lambda mode, *args: io.BytesIO(raw),
+                                  sendall=output.write)
+        f.Handler(request, ("127.0.0.1", 12345), self.server)
+        response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *args: io.BytesIO(output.getvalue())))
+        response.begin()
+        return response.status, dict(response.getheaders()), response.read()
+
+    def post(self, path, value, operation=None):
+        body = json.dumps(value).encode()
+        headers = [("Host", "localhost:8766"), ("X-Farbspiel", "1"),
+                   ("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
+        if operation is not None:
+            headers += [("X-Farbspiel-Op", value) for value in
+                        (operation if isinstance(operation, list) else [operation])]
+        return self.request("POST", path, body, headers)
+
+    def test_delayed_start_after_newer_stop_is_stale_and_publishes_nothing(self):
+        self.controller.connection(True)
+        self.assertEqual(self.post("/api/stop", dict(look="off"), "0123456789abcdef.2")[0], 200)
+        before = self.controller.status()
+        code, _, body = self.post("/api/start", {}, "0123456789abcdef.1")
+        self.assertEqual((code, json.loads(body)), (409, dict(error="stale")))
+        self.assertEqual(self.controller.status(), before)
+        self.assertEqual(self.client.sent, [])
+        self.controller.tick()
+        self.assertEqual([entry[2] for entry in self.client.sent], [f.LOOKS["off"]] * 2)
+
+    def test_delayed_settings_do_not_change_or_publish(self):
+        self.controller.connection(True)
+        self.assertEqual(self.post("/api/start", {})[0], 200)
+        self.controller.tick()
+        self.post("/api/settings", dict(brightness=50), "0123456789abcdef.2")
+        before = self.controller.status()
+        sent = self.client.sent.copy()
+        for number in (1, 2):
+            code, _, body = self.post("/api/settings", dict(brightness=99), "0123456789abcdef." + str(number))
+            self.assertEqual((code, json.loads(body)), (409, dict(error="stale")))
+            self.assertEqual(self.controller.status(), before)
+            self.assertEqual(self.client.sent, sent)
+
+    def test_operation_kinds_and_clients_are_independent_and_header_is_optional(self):
+        self.controller.connection(True)
+        self.assertEqual(self.post("/api/stop", dict(look="off"), "0123456789abcdef.9")[0], 200)
+        self.assertEqual(self.post("/api/settings", dict(round=24), "0123456789abcdef.1")[0], 200)
+        self.assertEqual(self.post("/api/start", {}, "fedcba9876543210.1")[0], 200)
+        self.assertEqual(self.post("/api/start", {}, "0123456789abcdef.1")[0], 409)
+        self.assertEqual(self.post("/api/settings", dict(round=8), "fedcba9876543210.1")[0], 200)
+        self.assertEqual(self.post("/api/settings", dict(round=16))[0], 200)
+        self.assertEqual(self.post("/api/settings", dict(round=8), "0123456789abcdef.1")[0], 409)
+        self.assertEqual(self.controller.settings["round"], 16)
+        self.assertEqual(self.post("/api/stop", dict(look="off"))[0], 200)
+        self.assertFalse(self.controller.running)
+
+    def test_operation_client_limit_evicts_oldest_and_access_refreshes_lru(self):
+        for number in range(32):
+            operation = format(number, "016x") + ".2"
+            self.assertEqual(self.post("/api/settings", {}, operation)[0], 200)
+        self.assertEqual(len(self.controller.operations), 32)
+        self.assertEqual(self.post("/api/settings", {}, "0000000000000020.2")[0], 200)
+        self.assertEqual(len(self.controller.operations), 32)
+        # The 33rd client evicts id 0, whose smaller counter is accepted again.
+        self.assertEqual(self.post("/api/settings", {}, "0000000000000000.1")[0], 200)
+        self.assertEqual(self.post("/api/settings", {}, "0000000000000002.1")[0], 409)
+        # Even a stale access refreshes id 2; 31 more new clients evict id 0.
+        for number in range(33, 64):
+            self.assertEqual(self.post("/api/settings", {}, format(number, "016x") + ".2")[0], 200)
+        self.assertEqual(self.post("/api/settings", {}, "0000000000000002.1")[0], 409)
+        self.assertEqual(self.post("/api/settings", {}, "0000000000000000.1")[0], 200)
+        self.assertEqual(len(self.controller.operations), 32)
+
+    def test_operation_header_validation_and_bounds(self):
+        for operation in ("", "0123456789abcdef", "0123456789abcde.1", "0123456789abcdef0.1",
+                          "0123456789abcdeg.1", "0123456789abcdeF.1", "0123456789abcdef.0",
+                          "0123456789abcdef.01", "0123456789abcdef.-1", "0123456789abcdef.+1",
+                          "0123456789abcdef.1000000000", "0123456789abcdef.1x",
+                          "0123456789abcdef.1,0123456789abcdef.2", "0123456789abcdef.1.2",
+                          ["0123456789abcdef.1"] * 2):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.post("/api/settings", {}, operation)[0], 400)
+                self.assertEqual(self.controller.operations, {})
+        for number in (1, 999999999):
+            self.assertEqual(self.post("/api/settings", {}, "0123456789abcdef." + str(number))[0], 200)
+
+    def test_rejected_controller_requests_record_their_operation(self):
+        for path, invalid, valid in (("/api/settings", dict(round=7), dict(round=8)),
+                                      ("/api/start", dict(extra=1), {}),
+                                      ("/api/stop", dict(look="none"), dict(look="off")),
+                                      ("/api/stop", dict(look="off", extra=1), dict(look="off"))):
+            with self.subTest(path=path, invalid=invalid):
+                self.controller.operations.clear()
+                self.assertEqual(self.post(path, invalid, "0123456789abcdef.2")[0], 400)
+                self.assertEqual(self.post(path, valid, "0123456789abcdef.1")[0], 409)
+        for path, value in (("/api/start", {}), ("/api/stop", dict(look="off"))):
+            self.controller.operations.clear()
+            self.assertEqual(self.post(path, value, "0123456789abcdef.2")[0], 503)
+            self.controller.connection(True)
+            self.assertEqual(self.post(path, value, "0123456789abcdef.1")[0], 409)
+            self.controller.connection(False)
+        self.assertFalse(self.controller.running)
+        self.assertEqual(self.controller.settings, f.DEFAULTS)
+        self.assertEqual(self.client.sent, [])
+
+    def test_start_blocked_before_controller_cannot_overtake_a_newer_stop(self):
+        self.controller.connection(True)
+        arrived, release = threading.Event(), threading.Event()
+        start = self.controller.start
+        def delayed(*args):
+            arrived.set()
+            if not release.wait(2):
+                raise RuntimeError("test release timeout")
+            return start(*args)
+        responses = []
+        with mock.patch.object(self.controller, "start", side_effect=delayed):
+            thread = threading.Thread(target=lambda: responses.append(
+                self.post("/api/start", {}, "0123456789abcdef.1")))
+            thread.start()
+            try:
+                self.assertTrue(arrived.wait(1))
+                self.assertEqual(self.post("/api/stop", dict(look="off"), "0123456789abcdef.2")[0], 200)
+            finally:
+                release.set()
+                thread.join(timeout=1)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(responses[0][0], 409)
+        self.assertFalse(self.controller.running)
+        self.assertEqual(self.client.sent, [])
+        self.controller.tick()
+        self.assertEqual([entry[2] for entry in self.client.sent], [f.LOOKS["off"]] * 2)
+
+    def test_status_page_and_real_script_csp_hash(self):
+        code, headers, body = self.request(path="/")
+        self.assertEqual((code, body), (200, FIXTURE))
+        digest = base64.b64encode(hashlib.sha256(b"void 0;").digest()).decode()
+        self.assertIn("script-src 'sha256-" + digest + "'", headers["Content-Security-Policy"])
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        code, headers, body = self.request()
+        self.assertEqual(code, 200)
+        self.assertEqual(set(json.loads(body)), {"running", "started_at", "ends_at", "server_time", "last_end", "settings", "now", "lamps", "mqtt", "programs"})
+        page = ROOT / "hosts/hsb1/farbspiel-page.html"
+        if page.exists():
+            import re
+            raw, csp = f.load_page(page)
+            script = re.findall(rb"<script\b[^>]*>(.*?)</script\b[^>]*>", raw, re.S | re.I)[0]
+            self.assertIn(base64.b64encode(hashlib.sha256(script).digest()).decode(), csp)
+
+    def test_allowed_and_refused_peers(self):
+        for peer in ("127.0.0.1", "::1", "192.168.1.99", "100.64.50.3"):
+            self.assertTrue(f.allowed_peer(peer))
+        for peer in ("8.8.8.8", "192.168.2.1", "100.128.0.1", "invalid", "::ffff:192.168.1.2"):
+            self.assertFalse(f.allowed_peer(peer))
+        with mock.patch.object(f, "allowed_peer", return_value=False):
+            self.assertEqual(self.request()[0], 403)
+
+    def test_host_origin_fetch_checks_and_duplicates(self):
+        invalid = [[], [("Host", "evil.invalid")], [("Host", "localhost:80")],
+                   [("Host", "localhost:8766"), ("Host", "localhost:8766")]]
+        for key, value in (("Origin", "http://evil.invalid"), ("Origin", "null"),
+                           ("Origin", "http://127.0.0.1:8766"), ("Sec-Fetch-Site", "same-site"),
+                           ("Sec-Fetch-Site", "cross-site")):
+            invalid.append([("Host", "localhost:8766"), (key, value)])
+        for key, value in (("Origin", "http://localhost:8766"), ("Sec-Fetch-Site", "same-origin")):
+            invalid.append([("Host", "localhost:8766"), (key, value), (key, value)])
+        for headers in invalid:
+            with self.subTest(headers=headers):
+                self.assertEqual(self.request(headers=headers)[0], 403)
+        for host in f.ALLOWED_HOSTS:
+            self.assertEqual(self.request(headers=[("Host", host), ("Origin", "http://" + host), ("Sec-Fetch-Site", "same-origin")])[0], 200)
+
+    def test_post_headers_type_length_and_duplicates(self):
+        good = [("Host", "localhost:8766"), ("X-Farbspiel", "1"),
+                ("Content-Type", "application/json"), ("Content-Length", "2")]
+        for key in ("X-Farbspiel", "Content-Type", "Content-Length"):
+            missing = [(k, v) for k, v in good if k != key]
+            duplicate = good + [(k, v) for k, v in good if k == key]
+            for headers in (missing, duplicate):
+                self.assertEqual(self.request("POST", "/api/start", b"{}", headers)[0], 403 if key == "X-Farbspiel" else 400)
+        for key, value in (("X-Farbspiel", "0"), ("Content-Type", "text/plain"),
+                           ("Content-Type", "application/json; charset=utf-8"),
+                           ("Content-Length", "-1"), ("Content-Length", "1025"),
+                           ("Content-Length", "nan"), ("Content-Length", "+2")):
+            headers = [(k, value if k == key else v) for k, v in good]
+            self.assertEqual(self.request("POST", "/api/start", b"{}", headers)[0], 403 if key == "X-Farbspiel" else 400)
+        self.assertEqual(self.request("POST", "/api/start", b"{}", good + [("Transfer-Encoding", "chunked")])[0], 400)
+
+    def test_post_validation_query_method_routes_and_disconnected(self):
+        for method in ("PUT", "DELETE", "PATCH", "HEAD", "TRACE"):
+            self.assertEqual(self.request(method)[0], 501)
+        self.assertEqual(self.request("OPTIONS")[0], 403)
+        self.assertEqual(self.request(path="/missing")[0], 404)
+        self.assertEqual(self.request(path="/api/status?")[0], 400)
+        self.assertEqual(self.request("POST", "/api/start?x=1")[0], 400)
+        for path, body in (("/api/start", b'{"extra":1}'), ("/api/settings", b'{"round":true}'),
+                           ("/api/settings", b'{"round":NaN}'), ("/api/stop", b'{"look":"none"}'),
+                           ("/api/stop", b'{}'), ("/api/start", b'[]'), ("/api/start", b'{broken'),
+                           ("/api/settings", b'{"x":1}'), ("/api/stop", b'{"look":[]}'),
+                           ("/api/settings", b'')):
+            self.assertEqual(self.request("POST", path, body)[0], 400)
+        for path, body in (("/api/start", b"{}"), ("/api/stop", b'{"look":"off"}')):
+            code, headers, raw = self.request("POST", path, body)
+            self.assertEqual((code, json.loads(raw)), (503, dict(error="mqtt_disconnected")))
+
+    def test_post_success_and_internal_redaction(self):
+        self.controller.connection(True)
+        for path, body in (("/api/settings", b'{"program":"sea","duration":0}'),
+                           ("/api/start", b""), ("/api/stop", b'{"look":"warm"}')):
+            self.assertEqual(self.request("POST", path, body)[0], 200)
+        self.assertEqual(self.request("POST", "/api/settings", b"{}" + b" " * 1022)[0], 200)
+        with mock.patch.object(self.controller, "status", side_effect=RuntimeError("sensitive-fixture")):
+            with contextlib.redirect_stderr(io.StringIO()) as logs:
+                code, headers, raw = self.request()
+            self.assertEqual((code, raw), (500, b'{"error": "internal"}'))
+            self.assertEqual(logs.getvalue(), "farbspiel: HTTP request failed\n")
+
+    def test_page_path_validation_before_any_read(self):
+        for path in ("/tmp/page.html", "/nix/store/../page.html", "/nix/store/a-page.html",
+                     "/nix/store/" + "a" * 32 + "-other.html", "/nix/store/x/../" + "a" * 32 + "-farbspiel-page.html"):
+            with mock.patch.dict(os.environ, FARBSPIEL_PAGE_FILE=path), mock.patch.object(Path, "read_bytes") as read:
+                with self.assertRaises(ValueError):
+                    f.load_page()
+                read.assert_not_called()
+        for page in (b"<title>none</title>", b"<script></script><script></script>", b'<script src="x"></script>'):
+            with mock.patch.object(Path, "read_bytes", return_value=page):
+                with self.assertRaises(ValueError):
+                    f.load_page(self.root / "fixture")
+
+    def test_csp_hash_accepts_script_end_tag_attributes_and_whitespace(self):
+        script = b"void 0;"
+        digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
+        for ending in (b"</script\t\n bar>", b"</SCRIPT ignored>"):
+            page = b"<script>" + script + ending
+            with mock.patch.object(Path, "read_bytes", return_value=page):
+                self.assertIn("script-src 'sha256-" + digest + "'", f.load_page(self.root / "fixture")[1])
+        configured = "/nix/store/" + "a" * 32 + "-farbspiel-page.html"
+        with mock.patch.dict(os.environ, FARBSPIEL_PAGE_FILE=configured), \
+                mock.patch.object(Path, "read_bytes", autospec=True, return_value=FIXTURE) as read:
+            self.assertEqual(f.load_page()[0], FIXTURE)
+        read.assert_called_once_with(Path(configured))
+
+    def test_freebind_and_fixed_server_error_log(self):
+        server = object.__new__(f.Server)
+        server.socket = mock.Mock()
+        with mock.patch.object(f.sys, "platform", "linux"), mock.patch.object(f.ThreadingHTTPServer, "server_bind"):
+            server.server_bind()
+        server.socket.setsockopt.assert_called_once_with(socket.IPPROTO_IP, getattr(socket, "IP_FREEBIND", 15), 1)
+        with contextlib.redirect_stderr(io.StringIO()) as logs:
+            f.Server.handle_error(server, None, ("sensitive-fixture", 0))
+        self.assertEqual(logs.getvalue(), "farbspiel: HTTP request failed\n")
+
+    def test_all_program_log_calls_are_literals_and_errors_never_echo_input(self):
+        import ast
+        tree = ast.parse((ROOT / "hosts/hsb1/farbspiel.py").read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "log":
+                self.assertIsInstance(node.args[0], ast.Constant)
+                self.assertIsInstance(node.args[0].value, str)
+        for path, body in (("/sensitive-fixture", b"{}"),
+                           ("/api/settings", b'{"sensitive-fixture": "sensitive-fixture"}')):
+            with contextlib.redirect_stderr(io.StringIO()) as logs:
+                code, headers, raw = self.request("POST", path, body)
+            self.assertNotIn(b"sensitive-fixture", raw)
+            self.assertNotIn("sensitive-fixture", logs.getvalue())
+        with mock.patch.object(f, "serve", side_effect=RuntimeError("sensitive-fixture")):
+            with contextlib.redirect_stderr(io.StringIO()) as logs:
+                self.assertEqual(f.main(), 1)
+        self.assertEqual(logs.getvalue(), "farbspiel: startup failed; check service configuration\n")
+
+    def test_sigterm_routes_to_shutdown_and_closes_all_listeners(self):
+        callbacks = {}
+        stop, client, controller = mock.Mock(), mock.Mock(), mock.Mock()
+        stop.wait.side_effect = lambda: callbacks[f.signal.SIGTERM](f.signal.SIGTERM, None)
+        servers = [mock.MagicMock() for _ in f.ADDRESSES]
+        for server in servers:
+            server.__enter__.return_value = server
+        configuration = dict(CREDENTIALS_DIRECTORY="/ignored/fixture", FARBSPIEL_PORT="8766",
+                             FARBSPIEL_LISTEN_ADDRESSES=",".join(f.ADDRESSES))
+        with mock.patch.dict(os.environ, configuration), \
+                mock.patch.object(f, "load_page", return_value=(FIXTURE, "fixture-csp")), \
+                mock.patch.object(Path, "read_text", autospec=True,
+                                  return_value="MQTT_USER=fixture\nMQTT_PASS=fixture") as read, \
+                mock.patch.object(f, "MQTT", return_value=SimpleNamespace(client=client, controller=controller)), \
+                mock.patch.object(f, "Server", side_effect=servers) as constructor, \
+                mock.patch.object(f.threading, "Thread") as thread, \
+                mock.patch.object(f.threading, "Event", return_value=stop), \
+                mock.patch.object(f.signal, "signal", side_effect=lambda sig, handler: callbacks.update({sig: handler})), \
+                contextlib.redirect_stderr(io.StringIO()) as logs:
+            f.serve()
+        read.assert_called_once_with(Path("/run/credentials/farbspiel.service/mqtt"))
+        self.assertIn(f.signal.SIGTERM, callbacks)
+        stop.set.assert_called_once()
+        self.assertEqual(constructor.call_args_list, [mock.call((address, 8766), f.Handler) for address in f.ADDRESSES])
+        self.assertEqual(thread.call_args_list, [mock.call(target=server.serve_forever, daemon=True)
+                                                 for server in servers])
+        controller.shutdown.assert_called_once()
+        controller.thread.join.assert_called_once_with(timeout=3)
+        client.disconnect.assert_called_once()
+        client.loop_stop.assert_called_once()
+        for server in servers:
+            server.shutdown.assert_called_once()
+        self.assertEqual(logs.getvalue(), "farbspiel: UI/API listening\n")
+
+    def test_real_loopback_http_when_permitted(self):
+        try:
+            server = f.Server(("127.0.0.1", 0), f.Handler)
+        except PermissionError:
+            if os.environ.get("FARBSPIEL_REQUIRE_LOOPBACK") == "1":
+                raise
+            self.skipTest("loopback bind refused by sandbox; in-memory HTTP checks still run")
+        server.page, server.csp, server.controller = self.page, self.csp, self.controller
+        thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+            conn.request("GET", "/api/status", headers={"Host": "localhost:8766"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(json.loads(response.read())["mqtt"], "disconnected")
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+if __name__ == "__main__":
+    unittest.main()
