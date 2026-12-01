@@ -85,10 +85,13 @@ command = re.search(r"^\s*(esbuild scene\.js .*?(?:\\\n.*?)*?)$", packaging, re.
 assert command, "esbuild command"
 assert shlex.split(command[1].replace("\\\n", " ")) == [
     "esbuild", "scene.js", "--bundle", "--minify", "--format=esm", "--platform=browser",
-    "--target=es2020", "--legal-comments=eof", "--outfile=$out", "--metafile=meta.json",
+    "--target=es2020", "--legal-comments=eof", "--outfile=bundle.js", "--metafile=meta.json",
 ], "scene build flags"
-assert re.search(r'^\s*python3 \$\{\./farbspiel-bundle-check\.py\} "\$out" meta\.json$', packaging, re.M), "bundle checker invocation"
-assert 'cp ${args.farbspielScene or ./farbspiel-scene.js} scene.js' in packaging, "production scene source"
+checker = re.search(r'^\s*python3 \$\{\./farbspiel-bundle-check\.py\}$', packaging, re.M)
+assert checker, "bundle checker invocation"
+copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
+assert copy and copy.start() > checker.end(), "publish scene after bundle check"
+assert 'cp ${./farbspiel-scene.js} scene.js' in packaging, "production scene source"
 assert 'system.build.farbspielScene = scene;' in packaging, "scene derivation exposure"
 evaluation = (repo / "tests/farbspiel-eval.nix").read_text()
 assert "specialArgs.farbspielScene" not in evaluation, "CI must use the production scene"
@@ -178,6 +181,9 @@ else:
       monitored = builtins.elem "farbspiel.service" system.config.services.hostdash.status.units;
       http = system.config.services.hostdash.status.httpProbes.farbspiel;
     }'''
-    verify(evaluate([str(repo) + "#nixosConfigurations.hsb1", "--apply", projection]))
-    print("T134: full hsb1 flake evaluation passed (no build)")
+    full = evaluate([str(repo) + "#nixosConfigurations.hsb1", "--apply", projection])
+    verify(full)
+    assert (result["service"]["environment"]["FARBSPIEL_SCENE_FILE"]
+            == full["service"]["environment"]["FARBSPIEL_SCENE_FILE"]), "scoped and hsb1 scene derivations differ"
+    print("T134: full hsb1 flake evaluation and matching scoped scene passed (no build)")
 PY

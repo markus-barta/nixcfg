@@ -35,6 +35,8 @@ the SVG fallback and lamp controls available; a malformed store path fails close
 The first build fetches the hash-pinned three.js archive from npm. A bundle
 checker failure blocks the hsb1 build; CI builds the production scene separately
 with `nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link`.
+CI fetches the archive after its cache snapshot on every full-suite run, so an
+npm outage beyond fetch retries blocks required shard 2.
 
 Inspect with `systemctl status farbspiel.service`, `journalctl -u farbspiel.service`
 and `curl --fail http://127.0.0.1:8766/api/status`. Never print the credentials:

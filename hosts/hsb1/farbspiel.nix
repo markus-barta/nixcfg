@@ -20,10 +20,11 @@ let
       ''
         mkdir -p node_modules/three
         tar -xzf ${three} --strip-components=1 -C node_modules/three
-        cp ${args.farbspielScene or ./farbspiel-scene.js} scene.js
+        cp ${./farbspiel-scene.js} scene.js
         esbuild scene.js --bundle --minify --format=esm --platform=browser \
-          --target=es2020 --legal-comments=eof --outfile="$out" --metafile=meta.json
-        python3 ${./farbspiel-bundle-check.py} "$out" meta.json
+          --target=es2020 --legal-comments=eof --outfile=bundle.js --metafile=meta.json
+        python3 ${./farbspiel-bundle-check.py}
+        cp bundle.js "$out"
       '';
 in
 {
