@@ -73,6 +73,20 @@ csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,
 HTTP serving and authentication still require post-deployment checks.
 
+## Agentd Codex wrapper (T133 / OPS-778)
+
+Run `bash tests/T133-agentd-codex.sh` with Bash 5, Python 3, GNU coreutils
+first in PATH and the locked `nixpkgs` source already cached. Offline evaluation
+checks wrapper text, versioned naming, Codex/guard input sensitivity,
+shadow input names against evaluated launcher names, agentd exclusion from shadow
+paths, unchanged shadow derivations across the option toggle, unrelated-setting stability,
+parent-guard dependency, host isolation and absence from the profile PATH. The real
+writeTextFile builder runs in a temporary directory; a fake Codex proves guard
+environment and argument forwarding. Mutants remove exec or the prefix, install
+the package on PATH, add agentd to the shadow paths, or enable another host.
+No downloads, host activation,
+privileged profile changes or real Codex execution occur.
+
 ## Grok native package (T132 / OPS-796)
 
 Run `bash tests/T132-grok-native.sh` with Bash 5, Python 3, GNU coreutils first

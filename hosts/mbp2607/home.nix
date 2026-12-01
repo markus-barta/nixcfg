@@ -137,6 +137,7 @@ in
     # refusal and the strict opt-in tools; preserve the NIX-288 export below.
     agentBrowserGuard = {
       enable = true;
+      agentdCodex.enable = true; # OPS-778: separate store-pinned Codex for agentd.
       # Chromium PWA shims launch the real Chrome binary from a second location.
       extraDenyPaths = [ "${config.home.homeDirectory}/Applications/Chromium Apps.localized" ];
       # Same-name launchers placed ahead of ~/.npm-global/bin and
