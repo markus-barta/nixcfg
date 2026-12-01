@@ -60,6 +60,57 @@ Foreign commands end play and preserve their colour/OFF intent. Settings and
 the last end reason survive restarts; play never resumes automatically.
 See the [runbook](RUNBOOK.md#farbspiel-ops-805) for outage, end-look and credential behavior.
 
+## Offline light service fakes (OPS-815)
+
+Run `python3 -B tests/fakes/hsb1_lights.py` from a test checkout. Keep stdin open;
+its first stdout line is `{"farbspiel": <port>, "nachtlicht": <port>, "control": <port>}`.
+Ports default to free ports; `--farbspiel-port`, `--nachtlicht-port` and
+`--control-port` select fixed ones. `--bind` accepts IPv4 loopback literals only.
+Connect to loopback, including when sending `Host: 192.168.1.101`.
+Each real handler keeps its production Host allowlist and additionally accepts
+those same hostnames with its selected fake port, including
+`192.168.1.101:<fake-port>`. A present Origin must match that exact Host,
+including the port. Peer, fetch-site, duplicate-header, method and action-header
+checks remain the real ones (`X-Farbspiel: 1` plus JSON for Farbspiel POSTs;
+`X-Nightlight: 1` for Nachtlicht actions).
+
+The separate control port accepts `GET /state`, `GET /calls` and JSON
+`POST /control`, with its loopback Host and no Origin. Example control bodies:
+
+```json
+{"service":"farbspiel","state":{"mqtt":"connected","running":true,"settings":{"brightness":37}},"clear_calls":true}
+{"service":"farbspiel","queue":["stale","internal_error",{"outcome":"slow_reply","seconds":0.2}]}
+{"service":"nachtlicht","state":{"lights":{"plug":{"rgb":"123456","bri":23,"illumination":7}},"presets":{"plug":[{"id":"nacht","name":"Test","rgb":"123456","bri":17}]}}}
+{"service":"nachtlicht","queue":["hub_busy","device_error","timeout",{"outcome":"slow_ndjson","seconds":0.1},"stream_cut"]}
+{"service":"farbspiel","queue":[{"outcome":"connection_refused","seconds":0.5}]}
+```
+
+Queues append and consume one outcome at the next guarded controller/device
+request; page loads and rejected requests leave them untouched. Farbspiel also
+supports `mqtt_disconnected`, `foreign_end` and `timer_end`; Nachtlicht supports
+`slow_reply`. Disconnect persists until state sets `mqtt` back to `connected`.
+End outcomes use the real controller; a zero-duration timer becomes 15 minutes
+and the fake clock advances past it. `slow_ndjson` delays between real progress
+lines; `stream_cut` ends with an incomplete final JSON line. Request NDJSON with
+`Accept: application/x-ndjson` on a real streaming endpoint such as `/get`.
+`connection_refused` must be the sole queued entry: it immediately closes that
+service's listener before control acknowledges, then reopens the same port.
+The control listener stays available. Delays default to 0.1 seconds, maximum 30.
+
+`/calls` returns `calls` (service, method, path, safe header pairs, consumed body)
+and `device_calls`. Logs retain the latest 1000 entries each; pending queues
+are capped at 100. Authorization/cookies, unknown query values and unrecognized
+bodies are omitted or redacted. A page/status read alone produces no device
+commands; clear the logs first to assert this. Both real pages are served;
+the optional built scene is absent, so real `/scene.js` returns 404.
+No device library is needed or contacted, all mutable files live in a temporary
+directory, and the signal engine stays stopped. `/desk` and `/desk-test` retain
+the real adult-header/JSON checks and credential refusal. Do not supply real
+credentials: inherited `MQTT_*`, `MIIO_*`, `AQARA_*`, `FARBSPIEL_*`,
+`NIGHTLIGHT_*`, `LISTEN_*`, `STATE_DIRECTORY` or systemd credential-directory
+variables cause startup refusal, even when empty. SIGTERM, SIGINT and stdin EOF
+stop the process and clean its temporary state.
+
 ## Aqara Nightlight (OPS-496)
 
 `aqara-nightlight.service` is a native Python service for light and the 25
