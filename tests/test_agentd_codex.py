@@ -53,6 +53,19 @@ def contract(cfg):
     assert not cfg["packageOnPath"] and "codex" not in cfg["profilePrograms"], "Codex installed on PATH"
 
 
+def launcher_note_contract(text):
+    root_commands = re.findall(r"^\s*#\s+(?:/usr/bin/)?sudo\b.*$", text, re.M)
+    assert root_commands, "root command missing"
+    for command in root_commands:
+        assert not re.search(r"(?<![\w/.-])(?:mkdir|ln|nix-env)\b", command), "bare program in root command"
+        assert "/nix/var/nix/profiles" not in command, "profile path in root command"
+    assert "umask 022 && /bin/mkdir" in text, "launcher umask missing"
+    assert (
+        "/usr/bin/sudo /bin/sh -c 'umask 022 && /bin/mkdir -p /usr/local/libexec/aeon && "
+        "/bin/ln -sfn <store path>/bin/codex /usr/local/libexec/aeon/codex'"
+    ) in text, "absolute launcher command missing"
+
+
 class AgentdCodexTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -61,10 +74,19 @@ class AgentdCodexTests(unittest.TestCase):
     def test_contract(self):
         contract(self.cfg)
 
+    def test_launcher_note_absolute_programs(self):
+        text = (REPO / MODULE).read_text()
+        launcher_note_contract(text)
+        self.assertIn("/bin/ln -sfn", text)
+        with self.assertRaisesRegex(AssertionError, "launcher umask missing"):
+            launcher_note_contract(text.replace("umask 022 && ", "", 1))
+        with self.assertRaisesRegex(AssertionError, "bare program in root command"):
+            launcher_note_contract(text.replace("/bin/ln -sfn", "ln -sfn", 1))
+
     def build(self, cfg, work):
         # Keep the evaluated syntax check mandatory, but use the runner's bash
         # rather than requiring the evaluated Darwin shell to exist locally.
-        self.assertIn(cfg["stdenvShell"] + ' -n -O extglob "$target"', cfg["checkPhase"])
+        self.assertEqual(cfg["checkPhase"].strip(), cfg["shellDryRun"] + ' "$target"')
         check_phase = cfg["checkPhase"].replace(cfg["stdenvShell"], "bash")
         return subprocess.run(["bash", "-euc", cfg["buildCommand"]],
                               env={**os.environ, "out": str(work / "out"), "destination": cfg["destination"],

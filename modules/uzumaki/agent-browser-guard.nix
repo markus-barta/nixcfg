@@ -225,10 +225,17 @@ let
   # The launcher is a root-owned symlink:
   # /usr/local/libexec/aeon/codex -> <store path of this package>/bin/codex
   # ONE person command sets it using only Apple's own root-owned tools:
-  # sudo /bin/sh -c 'mkdir -p /usr/local/libexec/aeon && ln -sfn <store path>/bin/codex /usr/local/libexec/aeon/codex'
-  # The store path is the target of ~/.local/share/inspr/agentd-codex/current;
-  # compare it with the reviewed build (that link itself is user-owned).
+  # /usr/bin/sudo /bin/sh -c 'umask 022 && /bin/mkdir -p /usr/local/libexec/aeon && /bin/ln -sfn <store path>/bin/codex /usr/local/libexec/aeon/codex'
+  # /usr/bin/stat -f '%Su:%Sg %Sp %N' /usr/local/libexec /usr/local/libexec/aeon /usr/local/libexec/aeon/codex
+  # Expect root ownership, with no group or other write permission.
+  # The store path is what `readlink -f ~/.local/share/inspr/agentd-codex/current`
+  # prints; plain readlink shows a Home Manager files path. Compare the resolved
+  # store path with the reviewed build (that link itself is user-owned).
   # Repeat after the path changes; agentd renews its own pin.
+  # The root-owned link is not a garbage-collection root: the Home Manager
+  # generation keeps the package alive. If no generation does, the link dangles
+  # and agentd refuses to start Codex (fails closed). On rollback, the person
+  # removes the link.
   agentdCodex = pkgs.writeTextFile {
     name = "aeon-agentd-codex-${pkgs.codex.version}";
     destination = "/bin/codex";

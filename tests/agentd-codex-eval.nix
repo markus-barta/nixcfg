@@ -126,6 +126,7 @@ in
     ;
   output = package.outPath;
   stdenvShell = pkgs.stdenv.shell;
+  shellDryRun = pkgs.stdenv.shellDryRun;
   unrelatedOutput = unrelated.uzumaki.agentBrowserGuard.agentdCodex.package.outPath;
   parentDisabledFailures = map (a: a.message) (
     lib.filter (a: !a.assertion) parentDisabled.assertions
