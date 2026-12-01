@@ -299,7 +299,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261130125210.0.0-cli@sha256:7c405f7e780976061172c9aa94353eb80112e9501ad4479f7f64e1f91a79925a"; # release 156 Fiery Focus (AEON-2664), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261201060011.0.0-cli@sha256:be930ead46d4fd195093bd47bf14297c8c625817f7c443bdc98b50443fa98e13"; # release 157 Guided Gleam (AEON-2680), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       environment = [
