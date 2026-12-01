@@ -125,6 +125,7 @@ in
     checkPhase
     ;
   output = package.outPath;
+  stdenvShell = pkgs.stdenv.shell;
   unrelatedOutput = unrelated.uzumaki.agentBrowserGuard.agentdCodex.package.outPath;
   parentDisabledFailures = map (a: a.message) (
     lib.filter (a: !a.assertion) parentDisabled.assertions

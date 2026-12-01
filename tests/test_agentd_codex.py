@@ -61,17 +61,24 @@ class AgentdCodexTests(unittest.TestCase):
     def test_contract(self):
         contract(self.cfg)
 
+    def build(self, cfg, work):
+        # Keep the evaluated syntax check mandatory, but use the runner's bash
+        # rather than requiring the evaluated Darwin shell to exist locally.
+        self.assertIn(cfg["stdenvShell"] + ' -n -O extglob "$target"', cfg["checkPhase"])
+        check_phase = cfg["checkPhase"].replace(cfg["stdenvShell"], "bash")
+        return subprocess.run(["bash", "-euc", cfg["buildCommand"]],
+                              env={**os.environ, "out": str(work / "out"), "destination": cfg["destination"],
+                                   "textPath": str(work / "absent"), "text": cfg["text"],
+                                   "executable": "1", "checkPhase": check_phase},
+                              capture_output=True, text=True)
+
     def test_builder_and_runtime(self):
         cfg = self.cfg
         with tempfile.TemporaryDirectory(prefix="ops778-wrapper-") as tmp:
             work = Path(tmp)
             out = work / "out"
             # Execute the actual evaluated writeTextFile builder, without a Nix build.
-            result = subprocess.run(["bash", "-euc", cfg["buildCommand"]],
-                                    env={**os.environ, "out": str(out), "destination": cfg["destination"],
-                                         "textPath": str(work / "absent"), "text": cfg["text"],
-                                         "executable": "1", "checkPhase": cfg["checkPhase"]},
-                                    capture_output=True, text=True)
+            result = self.build(cfg, work)
             self.assertEqual(result.returncode, 0, result.stderr)
             wrapper = out / "bin/codex"
             self.assertTrue(wrapper.is_file() and not wrapper.is_symlink())
@@ -108,6 +115,13 @@ class AgentdCodexTests(unittest.TestCase):
             refusal = subprocess.run(["bash", "-c", cfg["refusalText"]], capture_output=True, text=True)
             self.assertNotEqual(refusal.returncode, 0)
             self.assertIn("native browser launch refused", refusal.stderr)
+
+    def test_mutant_wrapper_shell_syntax(self):
+        with tempfile.TemporaryDirectory(prefix="ops778-syntax-mutant-") as tmp:
+            cfg = {**self.cfg, "text": self.cfg["text"] + "\nif then\n"}
+            result = self.build(cfg, Path(tmp))
+            self.assertNotEqual(result.returncode, 0, "invalid wrapper shell syntax accepted")
+            self.assertIn("syntax error", result.stderr)
 
     def mutant(self, path, old, new, message):
         with tempfile.TemporaryDirectory(prefix="ops778-mutant-") as tmp:
