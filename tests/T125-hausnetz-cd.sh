@@ -43,7 +43,7 @@ if [ "$mode" = all ] || [ "$mode" = transactions ] || [ "$mode" = transactions-1
     nix-instantiate --parse "$source" >/dev/null
   done
   nix-instantiate --eval --strict --json "$repo/tests/hausnetz-cd-eval.nix" | python3 -c '
-import json, sys
+import ast, json, pathlib, sys
 c = json.load(sys.stdin)
 e, o = c["executorDefaults"], c["orchestratorDefaults"]
 assert e["enable"] is False and e["allowLive"] is False
@@ -74,6 +74,13 @@ a = c["adapterRunner"]
 aset = json.loads(a["settings"])
 assert aset["cache_dir"] == "/fixture/home/.local/share/hausnetz-cd"
 assert 0 < aset["timeout"] < aset["budget"] < o["acceptanceTimeout"]
+guest = ast.parse(pathlib.Path(sys.argv[1]).read_text())
+guest_max = next(ast.literal_eval(node.value) for node in guest.body
+                 if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
+                 and target.id == "MAX_REMAINING_SECONDS" for target in node.targets))
+assert aset["budget"] <= guest_max
+bounds = c["acceptanceTimeoutBounds"]
+assert 0 < bounds["minimum"] <= o["acceptanceTimeout"] <= bounds["maximum"] <= guest_max
 assert aset["ci_vm"] == "/fixture/ci-vm/bin/ci-vm"
 assert aset["colima"] == "colima/bin/colima"
 assert c["adapterVersionChecks"] == {"proven": True, "changedColima": False, "changedLima": False}
@@ -117,7 +124,7 @@ for name in ("executorRunner", "orchestratorRunner"):
     assert "@CONFIG@" not in c[name]["entrypoint"]
     compile(c[name]["entrypoint"], name, "exec")
 print("T125 Nix module contracts: safe module defaults, live host opt-ins, packaged adapter, selected Nix passed")
-'
+' "$repo/modules/hausnetz-cd/acceptance-guest.py"
   phase_done nix-checks
 fi
 if [ "$mode" = all ] || [ "$mode" = mutants ]; then

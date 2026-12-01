@@ -425,9 +425,37 @@ def ledger(config, kind, key):
 def save_state(config, state):
     state["failed"] = state["failed"][-200:]
     for name in ("attempted", "reports"):
-        newest = sorted(state[name].items(), key=lambda item: item[1]["order"])[-200:]
+        # A corrupt attempt must survive saves before its pair is evaluated.
+        # Keep entries without a usable order at the newest end, fail closed.
+        def order(item):
+            entry = item[1]
+            if name == "attempted" and (not isinstance(entry, dict) or type(entry.get("order")) is not int):
+                return float("inf")
+            return entry["order"]
+        newest = sorted(state[name].items(), key=order)[-200:]
         state[name] = dict(newest)
     atomic_json(config["state_file"], state)
+
+
+def attempted_at_main(config, state, key, main):
+    try:
+        entries = [state["attempted"][key]] if key in state["attempted"] else []
+        path = ledger(config, "attempted", key)
+        try:
+            entries.append(strict_json(path.read_bytes()))
+        except FileNotFoundError:
+            pass
+        # Legacy reservations and real failures remain pair-wide. Only refusals
+        # carrying a nixcfg main are scoped; the ledger survives state compaction.
+        for entry in entries:
+            require(isinstance(entry, dict) and entry, "invalid_attempt_entry")
+            require("order" not in entry or type(entry["order"]) is int, "invalid_attempt_entry")
+            if "nixcfg_rev" in entry:
+                revision(entry["nixcfg_rev"])
+    except (Manual, OSError, TypeError, ValueError):
+        print("hausnetz-cd: attempt history malformed or unreadable; pair blocked; use --clear-failed after inspection", flush=True)
+        return True
+    return any("nixcfg_rev" not in entry or entry["nixcfg_rev"] == main for entry in entries)
 
 
 def queue_alarm(config, state, key, result, label, *, pre_pair=False):
@@ -615,6 +643,7 @@ def finish(config, state, result):
     stopped_revision_refusal = (result["status"] == "manual"
                                 and result.get("reason") == "revision_already_attempted"
                                 and result["nixcfg_rev"] in stopped_revisions)
+    main_scoped_refusal = stopped_revision_refusal or result["status"] == "ack_timeout"
     retryable_stop = stop_caused or stopped_revision_refusal or g1_pause
     infra_caused = (result.get("acceptance_infra_unavailable") is True
         and not result.get("disable_reason") and result.get("checker_verdict") != "fail"
@@ -653,14 +682,15 @@ def finish(config, state, result):
     if stop_caused:
         state["operator_stopped_revisions"] = (list(dict.fromkeys(
             [*stopped_revisions, result["nixcfg_rev"]]))[-200:])
-    if retryable_stop:
+    if retryable_stop and not main_scoped_refusal:
         # Operator stops still reserve the executor revision; infrastructure
         # recovery retires both reservations after proving a safe outcome.
         state["attempted"].pop(key, None)
         ledger(config, "attempted", key).unlink(missing_ok=True)
-    if not retryable_stop and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and not result.get("trial") and not result.get("rehearsal"):
-        state["attempted"][key] = {"status": result["status"], "order": order}
-        atomic_json(ledger(config, "attempted", key), {"status": result["status"], "at": now(),
+    if (main_scoped_refusal or not retryable_stop) and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and not result.get("trial") and not result.get("rehearsal"):
+        scope = {"nixcfg_rev": result["nixcfg_rev"]} if main_scoped_refusal else {}
+        state["attempted"][key] = {"status": result["status"], "order": order, **scope}
+        atomic_json(ledger(config, "attempted", key), {"status": result["status"], "at": now(), **scope,
                                                       "data_guard": result.get("data_guard", {})})
     if (result["status"] == "rollback_failed" or (result["status"] == "unknown" and result["mode"] != "dry-run")
             or result.get("rollback") == "failed" or result.get("disable_reason")):
@@ -1160,7 +1190,8 @@ def start_pending(config, state):
                 if not pending.get("ack_timeout_alarmed"):
                     pending["ack_timeout_alarmed"] = True
                     queue_alarm(config, state, pending["run_id"] + "-ack-timeout",
-                                {**pending, "reason": "attended_ack_timeout"}, "ack timeout, release left manual")
+                                {**pending, "reason": "attended_ack_timeout"},
+                                "ack timeout, nixcfg main paused; later main needs fresh ack; use --disable to stop CD")
                     deliver_alarms(config, state)
                 finish(config, state, {**pending, "status": "ack_timeout", "phase": "complete", "completed_at": now(),
                                        "reason": "attended_ack_timeout"})
@@ -1516,8 +1547,7 @@ def tick_owned(config, child_record):
             evaluated_tick()
             return  # no delivery: no reservation, failure entry or comment
         key = ("trial-" if config.get("manual_dry_run") else "") + running + "-" + expected
-        if (key in state["attempted"] or expected in state["failed"]
-                or ledger(config, "attempted", key).exists()
+        if (attempted_at_main(config, state, key, new) or expected in state["failed"]
                 or ledger(config, "failed", expected).exists()):
             evaluated_tick()
             return

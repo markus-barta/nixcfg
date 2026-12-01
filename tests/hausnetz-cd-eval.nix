@@ -14,7 +14,7 @@ let
       port = null;
       ints = {
         positive = null;
-        between = _: _: null;
+        between = minimum: maximum: { inherit minimum maximum; };
       };
       nullOr = kind: { check = value: value == null || kind.check value; };
       strMatching = pattern: {
@@ -129,6 +129,7 @@ assert builtins.elem "f /run/hsb0-deploy.lock 0644 root root -"
   (executor "hsb0").config.systemd.tmpfiles.rules;
 {
   executorDefaults = defaults (executor "hsb0").options.inspr.hausnetzCd;
+  acceptanceTimeoutBounds = orchestrator.options.inspr.hausnetzCdOrchestrator.acceptanceTimeout.type;
   executorRunner =
     let
       runner = builtins.head (executor "hsb0").config.environment.systemPackages;
