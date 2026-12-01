@@ -427,6 +427,20 @@ def save_state(config, state):
     atomic_json(config["state_file"], state)
 
 
+def attempted_at_main(config, state, key, main):
+    entries = [state["attempted"][key]] if key in state["attempted"] else []
+    path = ledger(config, "attempted", key)
+    if path.exists():
+        entries.append(strict_json(path.read_bytes()))
+    # Legacy reservations and real failures remain pair-wide. Only refusals
+    # carrying a nixcfg main are scoped; the ledger survives state compaction.
+    for entry in entries:
+        require(isinstance(entry, dict), "invalid_attempt_entry")
+        if "nixcfg_rev" in entry:
+            revision(entry["nixcfg_rev"])
+    return any("nixcfg_rev" not in entry or entry["nixcfg_rev"] == main for entry in entries)
+
+
 def queue_alarm(config, state, key, result, label, *, pre_pair=False):
     if ledger(config, "alarms", key).exists():
         return
@@ -612,6 +626,7 @@ def finish(config, state, result):
     stopped_revision_refusal = (result["status"] == "manual"
                                 and result.get("reason") == "revision_already_attempted"
                                 and result["nixcfg_rev"] in stopped_revisions)
+    main_scoped_refusal = stopped_revision_refusal or result["status"] == "ack_timeout"
     retryable_stop = stop_caused or stopped_revision_refusal or g1_pause
     infra_caused = (result.get("acceptance_infra_unavailable") is True
         and not result.get("disable_reason") and result.get("checker_verdict") != "fail"
@@ -650,14 +665,15 @@ def finish(config, state, result):
     if stop_caused:
         state["operator_stopped_revisions"] = (list(dict.fromkeys(
             [*stopped_revisions, result["nixcfg_rev"]]))[-200:])
-    if retryable_stop:
+    if retryable_stop and not main_scoped_refusal:
         # Operator stops still reserve the executor revision; infrastructure
         # recovery retires both reservations after proving a safe outcome.
         state["attempted"].pop(key, None)
         ledger(config, "attempted", key).unlink(missing_ok=True)
-    if not retryable_stop and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and not result.get("trial") and not result.get("rehearsal"):
-        state["attempted"][key] = {"status": result["status"], "order": order}
-        atomic_json(ledger(config, "attempted", key), {"status": result["status"], "at": now(),
+    if (main_scoped_refusal or not retryable_stop) and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and not result.get("trial") and not result.get("rehearsal"):
+        scope = {"nixcfg_rev": result["nixcfg_rev"]} if main_scoped_refusal else {}
+        state["attempted"][key] = {"status": result["status"], "order": order, **scope}
+        atomic_json(ledger(config, "attempted", key), {"status": result["status"], "at": now(), **scope,
                                                       "data_guard": result.get("data_guard", {})})
     if (result["status"] == "rollback_failed" or (result["status"] == "unknown" and result["mode"] != "dry-run")
             or result.get("rollback") == "failed" or result.get("disable_reason")):
@@ -1513,8 +1529,7 @@ def tick_owned(config, child_record):
             evaluated_tick()
             return  # no delivery: no reservation, failure entry or comment
         key = ("trial-" if config.get("manual_dry_run") else "") + running + "-" + expected
-        if (key in state["attempted"] or expected in state["failed"]
-                or ledger(config, "attempted", key).exists()
+        if (attempted_at_main(config, state, key, new) or expected in state["failed"]
                 or ledger(config, "failed", expected).exists()):
             evaluated_tick()
             return

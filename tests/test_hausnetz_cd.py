@@ -2851,6 +2851,19 @@ class TestCD(unittest.TestCase):
         self.assertIn("ack timeout, release left manual", self.f.events("mailbox")[-1]["text"])
         self.assertIn("generation=" + os.readlink(self.f.executor["system_profile"]), self.f.events("mailbox")[-1]["text"])
         self.assertIn("reason=attended_ack_timeout", self.f.events("mailbox")[-1]["text"])
+        self.assertEqual(self.f.state()["attempted"][self.f.key].get("nixcfg_rev"), self.f.new)
+        self.assert_main_refusal_quiet()
+        self.f.pin(self.f.new_hnet, 3)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.tick()
+        pending = self.f.state()["pending"]
+        self.assertEqual(pending["phase"], "awaiting_ack")
+        self.assertEqual(pending["nixcfg_rev"], self.f.new)
+        self.f.write(Path(self.f.orchestrator["state_file"]).parent / ("ack-live-" + pending["run_id"]),
+                     pending["run_id"])
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
+        self.assertEqual(len(self.f.events("switch")), 1)
 
     def test_attended_ack_is_run_scoped_and_counter_decrements_on_success(self):
         self.attended_setup()
@@ -4695,6 +4708,33 @@ class TestCD(unittest.TestCase):
         self.assertIn(self.f.new_hnet, self.f.state()["failed"])
         self.assertTrue(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
 
+    def assert_main_refusal_quiet(self):
+        import orchestrate
+        reports = copy.deepcopy(self.f.state()["reports"])
+        starts = len(self.f.events("start"))
+        alarms = len(self.f.events("mailbox"))
+        with mock.patch.dict(os.environ, self.f.env), \
+                mock.patch("orchestrate.gate_g1", wraps=orchestrate.gate_g1) as g1, \
+                mock.patch("orchestrate.gate_g2", wraps=orchestrate.gate_g2) as g2, \
+                mock.patch("orchestrate.gate_g4", wraps=orchestrate.gate_g4) as g4, \
+                mock.patch("orchestrate.vm_test", wraps=orchestrate.vm_test) as g5:
+            for compact in (False, True, False):
+                state = self.f.state()
+                state.pop("evaluated", None)  # Exercise the durable check, past the cache TTL.
+                if compact:
+                    state["attempted"].update({"filler-" + str(i): {
+                        "status": "reserved", "order": state["sequence"] + i + 1} for i in range(201)})
+                    state["sequence"] += 201
+                save_state(self.f.orchestrator, state)
+                if compact:
+                    self.assertNotIn(self.f.key, self.f.state()["attempted"])
+                tick(self.f.orchestrator)
+            for gate in (g1, g2, g4, g5):
+                gate.assert_not_called()
+        self.assertEqual(self.f.state()["reports"], reports)
+        self.assertEqual(len(self.f.events("start")), starts)
+        self.assertEqual(len(self.f.events("mailbox")), alarms)
+
     def test_stop_after_start_same_main_refused_new_main_retries(self):
         self.test_stop_before_backup_never_acks_or_switches()
         first = self.f.terminal()
@@ -4703,10 +4743,14 @@ class TestCD(unittest.TestCase):
         refusal = self.f.terminal()
         self.assertEqual(refusal["reason"], "revision_already_attempted")
         self.assertFalse(self.f.state()["failed"])
-        self.assertFalse(self.f.state()["attempted"])
+        self.assertEqual(self.f.state()["attempted"][self.f.key].get("nixcfg_rev"), self.f.new)
         self.assertFalse(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
         self.assertEqual(self.f.state()["reports"][self.f.key]["result"]["run_id"], first["run_id"])
         self.assertNotEqual(first["run_id"], refusal["run_id"])
+        state = self.f.state()
+        state["attended_remaining"] = 3
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        self.assert_main_refusal_quiet()
         self.f.pin(self.f.new_hnet, 3)
         self.f.new = self.f.commit(self.f.repo)
         # The one-second deadline belonged to the intentional no-ack stop.
@@ -5755,6 +5799,19 @@ def mutants(only=None, start_after=None):
     # Run the same behavioral assertions against real source copies. A zero
     # exit means a guard-removal survived and this entire test must fail.
     cases = [
+        ("OPS748 refused main check removed", "orchestrate.py",
+         [('attempted_at_main(config, state, key, new)', 'False')],
+         "test_stop_after_start_same_main_refused_new_main_retries"),
+        ("OPS748 refused main compared with hausnetz", "orchestrate.py",
+         [('attempted_at_main(config, state, key, new)', 'attempted_at_main(config, state, key, expected)')],
+         "test_stop_after_start_same_main_refused_new_main_retries"),
+        ("OPS748 refusal blocks later mains", "orchestrate.py",
+         [('entry["nixcfg_rev"] == main', 'True')],
+         "test_stop_after_start_same_main_refused_new_main_retries"),
+        ("OPS748 ack timeout blocks later mains", "orchestrate.py",
+         [('scope = {"nixcfg_rev": result["nixcfg_rev"]} if main_scoped_refusal else {}',
+           'scope = {"nixcfg_rev": result["nixcfg_rev"]} if stopped_revision_refusal else {}')],
+         "test_attended_ack_timeout_leaves_release_manual"),
         ("OPS776 G1 ledger written again", "orchestrate.py",
          [('retryable_stop = stop_caused or stopped_revision_refusal or g1_pause',
            'retryable_stop = stop_caused or stopped_revision_refusal')],
@@ -5861,8 +5918,8 @@ def mutants(only=None, start_after=None):
         ("G3 unit allowlist", "common.py", [('all(unit in allowed[action] for unit in units)', 'True')], "test_g3_extra_unit_on_stderr"),
         ("G3 closure allowlist", "common.py", [('name in {"hausnetz", "etc", "etc-json", "etc-pharos-deployment-evidence.json",\n                         "pharos-deployment-evidence"}', 'True')], "test_g3_extra_closure"),
         ("shared deploy lock", "execute.py", [('fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)', 'pass')], "test_lock_busy_is_skip_and_can_retry"),
-        ("pair idempotency", "orchestrate.py", [('key in state["attempted"] or expected in state["failed"]', 'False or expected in state["failed"]'), ('or ledger(config, "attempted", key).exists()', 'or False')], "test_attempted_pair_not_nixcfg_revision"),
-        ("failed target tombstone", "orchestrate.py", [('or ledger(config, "failed", expected).exists()', 'or False'), ('or ledger(config, "attempted", key).exists()', 'or False')], "test_failed_target_survives_bounded_history"),
+        ("pair idempotency", "orchestrate.py", [('attempted_at_main(config, state, key, new)', 'False')], "test_attempted_pair_not_nixcfg_revision"),
+        ("failed target tombstone", "orchestrate.py", [('or ledger(config, "failed", expected).exists()', 'or False'), ('attempted_at_main(config, state, key, new)', 'False')], "test_failed_target_survives_bounded_history"),
         ("executor idempotency", "execute.py", [('\n    if mode != "rehearse" and not trial and attempt.exists():', '\n    if False:'), ('\n        if mode != "rehearse" and not trial and attempt.exists():', '\n        if False:')], "test_idempotency_success_and_executor_duplicate"),
         ("crashed executor detection", "orchestrate.py", [('if response["unit_state"] not in {"active", "activating", "deactivating"}:', 'if False:')], "test_crashed_running_unit_is_failed_once_dry_run"),
         ("run-scoped status identity", "orchestrate.py", [('            and result.get("run_id") == pending["run_id"]', '            and True'), ('isinstance(result, dict) and result.get("run_id") == pending["run_id"]', 'isinstance(result, dict)')], "test_stale_skipped_status_is_ignored"),
@@ -5947,7 +6004,7 @@ def mutants(only=None, start_after=None):
         ("checker URL encoding", "common.py", [('quote(path, safe="/")', 'path')], "test_checker_url_encodes_path_and_refuses_controls"),
         ("checker path validation", "common.py", [('Path(repo).is_absolute() and all(c.isprintable() for c in path)', 'True')], "test_checker_url_encodes_path_and_refuses_controls"),
         ("fetch phase is distinct", "orchestrate.py", [('result["phase"] = "fetch"', 'pass')], "test_hausnetz_fetch_failure_is_distinct_and_retryable"),
-        ("fetch failures have no reservation", "orchestrate.py", [('if not retryable_stop and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and not result.get("trial") and not result.get("rehearsal"):', 'if True:')], "test_hausnetz_fetch_failure_is_distinct_and_retryable"),
+        ("fetch failures have no reservation", "orchestrate.py", [('if (main_scoped_refusal or not retryable_stop) and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and not result.get("trial") and not result.get("rehearsal"):', 'if True:')], "test_hausnetz_fetch_failure_is_distinct_and_retryable"),
         ("pre-pair six hour alarm", "orchestrate.py", [('>= 6 * 60 * 60', '>= 7 * 60 * 60')], "test_pre_pair_failure_alarms_once_after_six_hours_even_dry_run"),
         ("pre-pair alarms once", "orchestrate.py", [('failure["alarmed"] = True', 'failure["alarmed"] = False')], "test_pre_pair_failure_alarms_once_after_six_hours_even_dry_run"),
         ("cached unchanged main", "orchestrate.py", [('evaluated.get("main") == new', 'False')], "test_unchanged_tick_caches_evidence_until_thirty_minutes_or_main_moves"),
@@ -6175,7 +6232,7 @@ def mutants(only=None, start_after=None):
            '                result["failed_units_before_rollback"] = failed_units(diagnostic=True)')],
          "test_failed_units_captured_before_and_after_rollback"),
         ("R2 stopped pair reserved forever", "orchestrate.py",
-         [('if not retryable_stop and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and',
+         [('if (main_scoped_refusal or not retryable_stop) and result["status"] not in {"operator_disabled", "fetch_failed", "vm_test_wait", "preflight_refused"} and',
            'if result["status"] not in {"fetch_failed", "vm_test_wait", "preflight_refused"} and')],
          "test_stopped_pair_retries_after_clear"),
         ("R2 attended ack requested while stopped", "orchestrate.py",
