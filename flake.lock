@@ -582,17 +582,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1795971111,
-        "narHash": "sha256-na/U//GVWVIWSsEWGQVNDtasLmi/QfOtjcT+AW3mbI4=",
+        "lastModified": 1796126818,
+        "narHash": "sha256-xySKfnaaT2FNHWrsSikHGzlrwDA3bpx2XoDUAEIrmxs=",
         "owner": "markus-barta",
         "repo": "hostdash",
-        "rev": "92e672800aefb547b9e1891598df066d21760508",
+        "rev": "5795c607447b2d2b34941b32c5be4cdbe15a2ced",
         "type": "github"
       },
       "original": {
         "owner": "markus-barta",
         "repo": "hostdash",
-        "rev": "92e672800aefb547b9e1891598df066d21760508",
+        "rev": "5795c607447b2d2b34941b32c5be4cdbe15a2ced",
         "type": "github"
       }
     },
