@@ -28,6 +28,9 @@ from common import (ACCEPTANCE_TIMEOUT, EXECUTOR_TERMINAL, Manual, POLL_BUDGET, 
                     child_group_alive, controller_children, kill_group)
 
 
+ALARM_RECIPIENTS = ("mac-lead",)
+
+
 # Fleet login shells are fish: every operation explicitly feeds bash. The
 # controller validates the same inputs again at the remote execution boundary.
 REMOTE = r'''set -euo pipefail
@@ -328,7 +331,7 @@ def alarm(config, result, label="ROLLBACK FAILED", *, pre_pair=False, test=False
         fallback = True
         alarm_route_failed("remote mailbox file missing/invalid")
     else:
-        for recipient in ("mac-lead", "lead"):
+        for recipient in ALARM_RECIPIENTS:
             try:
                 command = ("PATH=$HOME/.local/bin:$PATH mbx send " + recipient
                            + " -f mac-ops " + shlex.join(ticket_args + ["-m", "-"]))
@@ -340,7 +343,7 @@ def alarm(config, result, label="ROLLBACK FAILED", *, pre_pair=False, test=False
                 fallback = True
                 alarm_route_failed("remote mailbox " + recipient)
     if fallback:
-        for recipient in ("mac-lead", "lead"):
+        for recipient in ALARM_RECIPIENTS:
             try:
                 run(config["local_mailbox_command"], ["send", recipient, "-f", "mac-ops",
                     *ticket_args, "-m", "-"], data=message, timeout=45)

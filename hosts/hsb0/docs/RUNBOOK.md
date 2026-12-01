@@ -735,7 +735,7 @@ The gates compare with the **running** `source_revision` from
   If source fetches or running evidence are unavailable before the pair is
   known, the tick writes only a local diagnostic and retries next time: no
   ticket comment, attempted reservation or failed-target tombstone. After six
-  continuous hours it raises one preflight alarm through both mailboxes and
+  continuous hours it raises one preflight alarm through the mac-lead mailbox and
   csb1, including in dry-run mode. A successful preflight resets that episode.
   After a fully evaluated tick, the controller caches the nixcfg main revision
   and running revision. With unchanged main it re-reads running evidence at most
@@ -1017,8 +1017,8 @@ false refuses live mode. No configurable version endpoint or rev field remains.
 The existing local bot reports `auto-rollback` or `ROLLBACK FAILED`. Rollback
 failure also persists a Mac alarm and invokes the configured independent csb1
 sender without moving credentials. Rollback and six-hour preflight alarms send
-the same short revision/generation/reason message on stdin to **both** `mac-lead`
-and `lead`. The remote endpoint comes only from the local, non-repo file
+the same short revision/generation/reason message on stdin to `mac-lead` only.
+The remote endpoint comes only from the local, non-repo file
 `~/.config/inspr/mbx-remote` (`mailboxRemoteFile` option); nixcfg supplies no
 default mailbox host. This file is not a secret, must stay outside nixcfg, and
 contains exactly three `key=value` lines: `host`, `port`, and `user`, in any
@@ -1033,10 +1033,10 @@ ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
   'PATH=$HOME/.local/bin:$PATH mbx send <recipient> -f mac-ops -t <ticket> -m -'
 ```
 
-If the file is missing/invalid or **either** remote send fails, both messages
-also go to the local mailbox via `~/.local/bin/mbx send <recipient> -f mac-ops
--t <ticket> -m -` (`localMailboxCommand` option). Each recipient is attempted
-independently; failure of one cannot suppress the other. Route failures are
+If the file is missing/invalid or the remote send fails, the message
+also goes to the local mailbox via `~/.local/bin/mbx send <recipient> -f mac-ops
+-t <ticket> -m -` (`localMailboxCommand` option). Mailbox failure cannot suppress
+the independent Telegram attempt. Route failures are
 logged by route/recipient without endpoint values or command diagnostics.
 `secondaryTelegramCommand` defaults to SSH to csb1 running
 `sudo -n /run/current-system/sw/bin/hausnetz-cd-alert` with the message on stdin.
@@ -1051,9 +1051,9 @@ Mac:
 hausnetz-cd --test-alarm
 ```
 
-This explicit mode sends one `TEST` message through both remote recipients,
+This explicit mode sends one `TEST` message to the remote mac-lead mailbox,
 the same fallback rules, and csb1 Telegram, even while the timer is disabled.
-Confirm receipt at both leads and in Telegram and inspect route-failure logs.
+Confirm receipt at mac-lead and in Telegram and inspect route-failure logs.
 It does not read/write deployment state, overwrite the persisted alarm, create
 deploy/cache/export paths, or contact the deployment target. It refuses
 `--once`/`--dry-run` combinations. The separate live gate was approved on
@@ -1156,17 +1156,17 @@ and unchanged in both variants; only the supplied expected proofs are wrong.
 
 Exact expected notification counts with healthy delivery routes:
 
-| Variant | hsb0 bot Telegram | csb1 Telegram |                      mbx messages | Final status      |
-| ------- | ----------------: | ------------: | --------------------------------: | ----------------- |
-| A       |                 1 |             0 |                                 0 | `rolled_back`     |
-| B       |                 1 |             1 | 2 (one each to mac-lead and lead) | `rollback_failed` |
+| Variant | hsb0 bot Telegram | csb1 Telegram |         mbx messages | Final status      |
+| ------- | ----------------: | ------------: | -------------------: | ----------------- |
+| A       |                 1 |             0 |                    0 | `rolled_back`     |
+| B       |                 1 |             1 | 1 (to mac-lead only) | `rollback_failed` |
 
 **Every** rehearsal notification starts with the exact `TEST (no action): `
 prefix. There is one hsb0 bot send attempt, never a second bot message for the
 latch. B's full chain uses remote mailbox delivery and the existing fallback:
-missing/invalid endpoint means two local mbx attempts instead of remote sends;
-if either remote recipient fails, both local recipients are additionally
-attempted (two remote + two local attempts, possible duplicate receipt).
+missing/invalid endpoint means one local mbx attempt instead of a remote send;
+if the remote mac-lead send fails, the local mac-lead mailbox is additionally
+attempted (one remote + one local attempt, possible duplicate receipt).
 csb1 is attempted once in every B outcome, including fallback. The optional
 local alarm hook also receives the TEST prefix. Each rehearsal has its own
 ticket result line and never reserves a production revision pair.
@@ -1259,7 +1259,7 @@ deliberate health failure, the counts remain **1 hsb0-bot Telegram, 0 csb1,
 0 mailbox**. A nonzero rollback switch (including exit 4 after activation),
 failed rollback health or mismatched readbacks is a real rollback failure;
 `rollback_failed` retains diagnostics and sets the latch (rehearsal counts:
-**1 hsb0-bot Telegram, 1 csb1, 2 mailbox**, as for B). Readback drift still
+**1 hsb0-bot Telegram, 1 csb1, 1 mailbox**, as for B). Readback drift still
 aborts rehearsal and latches after a switch under the readback safety rules.
 
 #### Trusted acceptance invocation (gate 3 / HNET-611)
@@ -1490,7 +1490,7 @@ and ack-timeout alarms persist their generation/reason and pending alarm before
 sending. The next tick drains pending alarms; stable alarm IDs permit recipient
 deduplication if a crash occurs after delivery but before the local receipt.
 Completed ticks do not resend delivered alarms. Acceptance failure also alarms
-through both mailboxes and csb1. A lost controller times out on hsb0 and rolls
+through the mac-lead mailbox and csb1. A lost controller times out on hsb0 and rolls
 back;
 missing/uncertain status follows the existing UNKNOWN alarm path. Dry-run
 records `acceptance=not_run` and never invokes the adapter.
