@@ -66,13 +66,14 @@
       url = "github:markus-barta/hostdash/92e672800aefb547b9e1891598df066d21760508";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 91: v261130125048.0.0 (sequence 162; hausnetz main db7727d0 = merge of release PR #543). Since 90: activity
-    # eviction and backup changes (internal/activity, HNET-673), the attention columns (HNET-675) and other UI changes,
-    # release data; no nix/, flake, dependency, capability-manifest or acceptance-checker change. Host inputs change:
-    # cd-prepare rc 1 (4 paths under internal/activity), so this is a manual switch without attended ack (OPS-797).
-    # Rollback: previous generation (pin 90); a re-pin below 65 must drop homeAssistant.
+    # HNET pin 92: v261130150931.0.0 (sequence 163; hausnetz main 72f5e899 = merge of release PR #545). Since 91: wire-in
+    # suggestions (HNET-658) behind a Labs switch, off by default, with its Labs row (HNET-698). The capability manifest
+    # changes: with the switch on, the Home Assistant reader may also list the entity registry and read up to 100 entity
+    # states (read-only); host inputs change (18 paths), so this is a manual switch without attended ack (OPS-800).
+    # No nix/, flake, dependency or acceptance-checker change. Rollback: previous generation (pin 91); a re-pin below 65
+    # must drop homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=db7727d0f305872b4640b756ce1a67920494cdd3";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=72f5e8996b0afd8e90f1be296afb57b9bb7d0e76";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
