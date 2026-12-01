@@ -7,6 +7,29 @@
 
 ---
 
+## Farbspiel (OPS-805)
+
+The native `farbspiel.service` provides the explicitly started colour loop for
+`z2m/ez/light/ensis-up` and `z2m/ez/light/ensis-down`. Page and status are
+`GET /` and `GET /api/status` on port 8766. `POST /api/settings` accepts a
+validated subset of `program`, `round`, `brightness`, `offset`, `duration`,
+`end`; `POST /api/start` accepts an empty body or `{}` and resets the timer
+while preserving phase; `POST /api/stop` accepts `{"look":"warm"}` or
+`{"look":"off"}`. Every POST requires exactly one `X-Farbspiel: 1`,
+`Content-Type: application/json`, a body of at most 1024 bytes, and no query.
+Requests use the same local peer, Host, matching Origin and fetch-site boundary
+as Nachtlicht. Errors contain fixed codes; disconnected Start/Stop return 503.
+
+Programs are rainbow (ring), sunset/sea (triangle swing), and party (six steps),
+with below-light offsets 0/90/180 degrees. Phase uses monotonic time and keeps
+its position when round duration changes; smooth messages target the end of
+the fade. Steps are at least one second apart, with two QoS 0, non-retained
+messages per step. MQTT v5 `noLocal` prevents self-triggered stops; retained set
+messages are ignored, and retained availability updates only the status lamps.
+Foreign commands end play and preserve their colour/OFF intent. Settings and
+the last end reason survive restarts; play never resumes automatically.
+See the [runbook](RUNBOOK.md#farbspiel-ops-805) for outage, end-look and credential behavior.
+
 ## Aqara Nightlight (OPS-496)
 
 `aqara-nightlight.service` is a native Python service for light and the 25
