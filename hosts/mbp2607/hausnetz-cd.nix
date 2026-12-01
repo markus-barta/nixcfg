@@ -172,7 +172,7 @@ in
     localMailboxCommand = lib.mkOption {
       type = lib.types.str;
       default = "${home}/.local/bin/mbx";
-      description = "Local mailbox executable used for both recipients if remote delivery is unavailable.";
+      description = "Local mailbox executable used for mac-lead if remote delivery is unavailable.";
     };
     secondaryTelegramCommand = lib.mkOption {
       type = lib.types.listOf lib.types.str;
