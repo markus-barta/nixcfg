@@ -33,8 +33,15 @@ also consume the counter. The service keeps 32 clients in least-recently-used
 order; absent headers preserve the unordered API, and malformed or duplicate
 headers return 400.
 Status `now.sent` is null until the first step after each Start and whenever
-idle; otherwise it contains `{"up": hue, "down": hue}` from the last sent
-step, in degrees rounded to one decimal. Settings alone do not change it.
+idle; otherwise it contains `{"up": hue, "down": hue, "program": p,
+"round": s, "brightness": percent, "offset": degrees}` from the last step
+whose two MQTT handoffs succeeded in the same generation. Hues are in degrees
+rounded to one decimal; the four settings are captured under the payload
+computation lock, with their original types (round, brightness and offset are
+integers). Settings changes, including changes before or between handoffs, do
+not alter that step's snapshot. Failed or superseded handoffs do not replace
+the previous snapshot. Status responses return copies. Stop, foreign commands,
+timer expiry and shutdown clear it; Start clears it until its first step.
 
 Programs are rainbow (ring), sunset/sea (triangle swing), and party (six steps),
 with below-light offsets 0/90/180 degrees. Phase uses monotonic time and keeps
