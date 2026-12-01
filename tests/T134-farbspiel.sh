@@ -65,7 +65,7 @@ else:
     for url in re.findall(r"(?i)url\(\s*([^)]*?)\s*\)", text):
         value = url.strip("\"' ")
         assert value.startswith("#") or (value.startswith("/") and not value.startswith("//")), "external CSS URL"
-    scripts = re.findall(r"<script\b[^>]*>(.*?)</script\s*>", text, re.S | re.I)
+    scripts = re.findall(r"<script\b[^>]*>(.*?)</script\b[^>]*>", text, re.S | re.I)
     assert len(scripts) == 1
     subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
     print("T134: page title, single inline script, node syntax and offline resources verified")
@@ -103,6 +103,7 @@ def evaluate(arguments):
 def verify(result):
     service = result["service"]
     unit = service["serviceConfig"]
+    assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel.py") and "/bin/python3 " in unit["ExecStart"]
     assert unit["LoadCredential"] == ["mqtt:/run/agenix/hsb1-mqtt-client-env"]
     assert unit["DynamicUser"] is True
@@ -145,6 +146,7 @@ else:
       service = { inherit (system.config.systemd.services.farbspiel)
         serviceConfig environment wants after wantedBy; };
       unit = system.config.systemd.units."farbspiel.service".text;
+      unitName = system.config.systemd.units."farbspiel.service".name;
       firewall = { inherit (system.config.networking.firewall) enable allowedTCPPorts; };
       pahoVersion = system.pkgs.python3Packages.paho-mqtt.version;
       imported = builtins.elem "farbspiel.service" (builtins.attrNames system.config.systemd.units);

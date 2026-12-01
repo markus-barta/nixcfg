@@ -45,6 +45,7 @@ in
       ;
   };
   unit = system.config.systemd.units."farbspiel.service".text;
+  unitName = system.config.systemd.units."farbspiel.service".name;
   firewall = { inherit (system.config.networking.firewall) enable allowedTCPPorts; };
   pahoVersion = pkgs.python3Packages.paho-mqtt.version;
   imported = builtins.elem ../hosts/hsb1/farbspiel.nix host.imports;

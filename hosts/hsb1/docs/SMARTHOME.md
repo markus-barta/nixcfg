@@ -19,12 +19,26 @@ while preserving phase; `POST /api/stop` accepts `{"look":"warm"}` or
 `Content-Type: application/json`, a body of at most 1024 bytes, and no query.
 Requests use the same local peer, Host, matching Origin and fetch-site boundary
 as Nachtlicht. Errors contain fixed codes; disconnected Start/Stop return 503.
+An optional, single `X-Farbspiel-Op: <16 lowercase hex>.<n>` orders operations
+per page client, with `n` from 1 to 999999999 and no leading zero. Settings and
+Start/Stop keep independent counters. A counter no greater than the last one
+returns 409 `{"error":"stale"}` without an effect. Check, record and effect
+share the controller lock; validation or disconnected errors reached there
+also consume the counter. The service keeps 32 clients in least-recently-used
+order; absent headers preserve the unordered API, and malformed or duplicate
+headers return 400.
+Status `now.sent` is null until the first step after each Start and whenever
+idle; otherwise it contains `{"up": hue, "down": hue}` from the last sent
+step, in degrees rounded to one decimal. Settings alone do not change it.
 
 Programs are rainbow (ring), sunset/sea (triangle swing), and party (six steps),
 with below-light offsets 0/90/180 degrees. Phase uses monotonic time and keeps
 its position when round duration changes; smooth messages target the end of
 the fade, with hues rounded to one decimal. Party changes both lamps together
 on the six slot boundaries; offsets 0/90/180 select shifts of 0/1/3 slots.
+Settings request an immediate step subject to the one-second floor. In party,
+that extra step is sent only if it leaves at least one full second before the
+next boundary; otherwise the boundary carries the settings without delay.
 Steps are at least one second apart, with two QoS 0, non-retained messages per
 step. Looks may follow a step immediately, but successive looks are at least
 one second apart, with the latest request winning.
