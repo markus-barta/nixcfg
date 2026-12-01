@@ -319,6 +319,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T117-aqara-nightlight.sh
 
+      - name: Verify Farbspiel MQTT, timing and network boundary (OPS-805)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p bash python3 nodejs --run "FARBSPIEL_REQUIRE_PAGE=1 FARBSPIEL_REQUIRE_LOOPBACK=1 bash tests/T134-farbspiel.sh"
+
       - name: Verify hsb1 kiosk and UPS publish survive the boot race (OPS-525)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T118-hsb1-boot-race.sh

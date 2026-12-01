@@ -29,6 +29,7 @@ Home automation hub running Node-RED, Zigbee2MQTT, MQTT broker, and related serv
 | **Web Interface - Home Assistant** | [http://192.168.1.101:8123](http://192.168.1.101:8123)   |
 | **Web Interface - Scrypted**       | [http://192.168.1.101:10443](http://192.168.1.101:10443) |
 | **Aqara nightlight UI**            | [http://192.168.1.101:8765](http://192.168.1.101:8765)   |
+| **Farbspiel UI**                   | [http://192.168.1.101:8766](http://192.168.1.101:8766)   |
 
 ## Features
 
@@ -44,6 +45,7 @@ Home automation hub running Node-RED, Zigbee2MQTT, MQTT broker, and related serv
 | F07 | APC UPS Monitoring      | UPS status via MQTT                           | T118 |
 | F08 | ZFS Storage             | Reliable storage with compression & snapshots | -    |
 | F09 | Aqara nightlight        | Local gateway light and quiet built-in sounds | T117 |
+| F10 | Farbspiel               | Dining-room colour play with manual override  | T134 |
 
 The native `aqara-nightlight.service` (OPS-496) also listens on loopback and
 `100.64.0.7:8765` for tailnet clients. Hub labels **KI-18FB** (`plug`,

@@ -260,7 +260,7 @@ probe_count_is_verified() {
   local host=$1 block=$2 count
   case "$host" in
   hsb0) count=4 ;;
-  hsb1) count=11 ;;
+  hsb1) count=12 ;;
   csb1) count=1 ;;
   hsb8) count=2 ;;
   *) return 1 ;;
@@ -292,6 +292,7 @@ expected_probes=(
   'hsb1|apprise = "http://127.0.0.1:8001/";'
   'hsb1|fritz-tripwire = "http://127.0.0.1:9000/";'
   'hsb1|nachtlicht = "http://127.0.0.1:8765/";'
+  'hsb1|farbspiel = "http://127.0.0.1:8766/";'
   'csb1|pharosd = "http://127.0.0.1:8088/healthz";'
   'hsb8|homeassistant = "http://127.0.0.1:8123/";'
   'hsb8|"adguardhome.service" = "http://127.0.0.1:3000/";'
@@ -340,6 +341,7 @@ expected_hsb1_units=(
   samba-smbd.service
   tm-watch.timer
   aqara-nightlight.service
+  farbspiel.service
 )
 hsb1_units=$(sed -n '/services.hostdash.status = {/,/^  };/p' "$repo_root/hosts/hsb1/configuration.nix" |
   sed -n '/units = \[/,/^[[:space:]]*];/p')
