@@ -5,8 +5,31 @@ let
   page = pkgs.writeText "farbspiel-page.html" (
     builtins.readFile (args.farbspielPage or ./farbspiel-page.html)
   );
+  three = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/three/-/three-0.180.0.tgz";
+    hash = "sha512-o+qycAMZrh+TsE01GqWUxUIKR1AL0S8pq7zDkYOQw8GqfX8b8VoCKYUoHbhiX5j+7hr8XsuHDVU6+gkQJQKg9w==";
+  };
+  scene =
+    pkgs.runCommand "farbspiel-scene.js"
+      {
+        nativeBuildInputs = [
+          pkgs.esbuild
+          pkgs.python3
+        ];
+      }
+      ''
+        mkdir -p node_modules/three
+        tar -xzf ${three} --strip-components=1 -C node_modules/three
+        cp ${./farbspiel-scene.js} scene.js
+        esbuild scene.js --bundle --minify --format=esm --platform=browser \
+          --target=es2020 --legal-comments=eof --outfile=bundle.js --metafile=meta.json
+        python3 ${./farbspiel-bundle-check.py}
+        cp bundle.js "$out"
+      '';
 in
 {
+  # CI builds this asset alone, without building any host system.
+  system.build.farbspielScene = scene;
   systemd.services.farbspiel = {
     description = "LAN Zigbee colour play (OPS-805)";
     wantedBy = [ "multi-user.target" ];
@@ -25,6 +48,7 @@ in
       FARBSPIEL_LISTEN_ADDRESSES = "127.0.0.1,192.168.1.101,100.64.0.7";
       FARBSPIEL_PORT = "8766";
       FARBSPIEL_PAGE_FILE = "${page}";
+      FARBSPIEL_SCENE_FILE = "${scene}";
     };
     serviceConfig = {
       Type = "simple";
