@@ -66,14 +66,14 @@
       url = "github:markus-barta/hostdash/92e672800aefb547b9e1891598df066d21760508";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 93: v261201083402.0.0 (sequence 164; hausnetz main 7ca59ce2 = merge of release PR #554). Since 92, web UI
-    # only: calmer Activity (HNET-674), chart numbers (HNET-702), Building contrast (HNET-691), change count (HNET-704),
-    # duplicate hints (HNET-678), focus (HNET-706); HNET-700 adds predecessor-site tests. Automatic path, attended CD run
-    # (OPS-802): cd-prepare rc 0, no changed host paths, capability manifest unchanged (ca7fcc15…). No nix/, flake,
-    # dependency or acceptance-checker change. Rollback: previous generation (pin 92); a re-pin below 65 must drop
+    # HNET pin 94: v261201102108.0.0 (sequence 165; hausnetz main 49eedde0 = merge of release PR #557). Since 93: a device
+    # that loses some probes goes in and out of Very slow less often (HNET-696), since values survive a restart (HNET-676).
+    # Host inputs change (cd-prepare rc 1: 16 paths under internal/live, activity, history, probe, site and cmd), so this
+    # is a manual switch without attended ack (OPS-804). Capability manifest unchanged (ca7fcc15…); no nix/, flake,
+    # dependency or acceptance-checker change. Rollback: previous generation (pin 93); a re-pin below 65 must drop
     # homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=7ca59ce2406d42809054183f755ada1f61e3920f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=49eedde06f6d68bbba97ed5e874eccd424a46274";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
@@ -108,7 +108,7 @@
     # NIX-583: reviewed recovery, lifetime fences and managed Codex usage (AEON-233).
     # NIX-588/589: release 12 (stable107) brings `aeon-agentd pair`; its signed
     # darwin agentd asset is pinned in pkgs/aeon-agentd-signed (same tag).
-    aeon.url = "github:inspr-at/paimos/v261130125210.0.0"; # 3dedd11ca4bed48796cdf8ecde7239c13dc0d267 (R156, AEON-2664)
+    aeon.url = "github:inspr-at/paimos/v261201060011.0.0"; # 502fe43f027bb6615c81b8993886fd1eee952e4f (R157, AEON-2680)
     # INSPR atelier — public Home Manager + NixOS modules (atelier-pattern
     # graduation; INSPR-27/28). The shared atelier (this library) holds the
     # workstation-side primitives that used to live in modules/shared/ here.
