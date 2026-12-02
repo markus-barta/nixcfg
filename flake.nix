@@ -66,14 +66,15 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 98: v261202083537.0.0 (sequence 169; hausnetz main d27103c2 = merge of release PR #574). Since 97: a switch
-    # restarts hausnetz once after the activation instead of stopping it before (HNET-720: stopIfChanged = false on
-    # hausnetz.service, shorter update gap). Host inputs change (cd-prepare rc 1: 6 paths incl. nix/module.nix and
-    # internal/hostcaps/capabilities.json); the capability manifest changes only by the module fingerprint (ca7fcc15… →
-    # 6a3b4f24…, no capability added). Manual switch without attended ack (OPS-819); no flake or dependency change.
-    # Rollback: previous generation (pin 97); a re-pin below 65 must drop homeAssistant.
+    # HNET pin 99: v261202122911.0.0 (sequence 170; hausnetz main 729c3e48 = merge of release PR "Farbspiel in hausnetz").
+    # Since 98: Lights in Smarthome (HNET-732): hausnetz can show and press Farbspiel on hsb1, enabled on hsb0 by
+    # services.hausnetz.lights.farbspiel and allowedHosts (same commit). Host inputs change (cd-prepare rc 1: 10 paths
+    # incl. nix/module.nix and internal/hostcaps/capabilities.json); the capability manifest changes (6a3b4f24… →
+    # 7c8360bf…: the farbspiel outgoing HTTP target and the allowed-hosts flag, reviewed). Manual switch without
+    # attended ack (OPS-820); no flake or dependency change. Rollback: previous generation (pin 98); a re-pin below 99
+    # must drop lights.farbspiel and allowedHosts, below 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d27103c2f6d60e3a4811e7ac454b36e5ed9f4686";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=729c3e48b15d5afd73fbf31e6161fe8261c0ea39";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
