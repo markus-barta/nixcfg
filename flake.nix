@@ -66,15 +66,14 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 95: v261201132306.0.0 (sequence 166; hausnetz main 9c54c696 = merge of release PR #563). Since 94: choose the
-    # link (HNET-686), level gutter (HNET-660a), lookup wait (HNET-717), and HNET-685: the acceptance checker reports
-    # whether it reached the instance (schema v2, exit 69; the deploy adapter still treats both as a plain fail). Host
-    # inputs change (cd-prepare rc 1: 5 paths under internal/homeassistant, hostcaps, live, server and
-    # scripts/qa-acceptance.mjs), so this is a manual switch without attended ack (OPS-810). Capability manifest unchanged
-    # (ca7fcc15…); no nix/, flake or dependency change. Rollback: previous generation (pin 94); a re-pin below 65 must drop
-    # homeAssistant.
+    # HNET pin 97: v261202055920.0.0 (sequence 168; hausnetz main 8cd54914 = merge of release PR #571). Since 96: probe
+    # name lookups in one first-come queue (HNET-718), Inbox makes no unsaved change by itself (HNET-723) and shows
+    # changed devices first (HNET-724), and the acceptance checker no longer counts a request of the previous view
+    # (HNET-733). Host inputs change (cd-prepare rc 1: internal/probe, internal/suggest, scripts/qa-acceptance.mjs), so
+    # this is a manual switch without attended ack (OPS-818). Capability manifest unchanged (ca7fcc15…); no nix/, flake
+    # or dependency change. Rollback: previous generation (pin 96); a re-pin below 65 must drop homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9c54c6960192bde5298bc41c903b256580dce019";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=8cd549146b6e37ee2e918b6358c598d69d59c2ea";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
