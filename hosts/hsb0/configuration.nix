@@ -166,6 +166,14 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # proxies, no redirects, 4 s timeout, 1 MiB/64 KiB caps, outside the instance lock); the key is
     # the HostDash declaration name, the base keeps /config.js and /status/ at the root after OPS-413.
     hostdashSources."hsb0" = "http://192.168.1.99/";
+    # HNET-732 (pin 99, OPS-820; go for both targets on the Desk, capability review done): Lights in Smarthome.
+    # hausnetz dials only Farbspiel on hsb1 at this literal address (GET /api/status, POST /api/settings, /api/start,
+    # /api/stop; no redirects, no proxy) while a page with the section is open or on a press; Farbspiel accepts
+    # 192.168.1.0/24 peers and Host 192.168.1.101:8766. allowedHosts: a press must carry Host hausnetz.lan (nginx
+    # server_name in hsb0-home) or a literal address, so a page under a foreign name cannot press (DNS rebinding).
+    # A rollback below pin 99 must remove both options.
+    lights.farbspiel = "192.168.1.101:8766";
+    allowedHosts = [ "hausnetz.lan" ];
     firewallInterfaces = [
       "br-+"
       "docker0"
