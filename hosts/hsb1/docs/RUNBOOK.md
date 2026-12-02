@@ -741,7 +741,9 @@ and the existing `http://192.168.1.101:8080/` bookmark. v1 is retired completely
 `scenes/` and `generated-scenes/` under `~/docker/mounts/pixdcon/`: v2 mounts them.
 The unmounted v1 leftovers (`assets/`, `config.json` and its backup) were archived
 on 2026-12-02 to `~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz` and then
-removed (OPS-830); unpack it there to restore them. The v2 container name stays
+removed (OPS-830). To restore them, run on hsb1
+`tar -xzf ~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz -C ~/docker/mounts/pixdcon`.
+The v2 container name stays
 `pixdcon2-edge`; the HTTP probe key stays `pixdcon` on port 8080. The separate
 HostDash card change (HOSTD-86) uses `httpKey: "pixdcon"` while watching
 container `pixdcon2-edge`. The old
@@ -841,7 +843,15 @@ backup directory after `rollback` selects the backup printed by a failed `retire
 No v1 data is changed: its device list remains empty and displays stay assigned
 to v2. This restores the transition/port arrangement, not per-device ownership to v1.
 
-After the switch, **first restore the recorded pre-PIXD-117 system generation**
+After the switch, restore v1's archived files first (OPS-830): the
+pre-PIXD-117 generation bind-mounts `~/docker/mounts/pixdcon/config.json` as a
+file, and a generation rollback cannot bring it back. On hsb1:
+
+```bash
+tar -xzf ~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz -C ~/docker/mounts/pixdcon
+```
+
+Then **restore the recorded pre-PIXD-117 system generation**
 on hsb1 (replace `<recorded-system-path>` with the saved closure):
 
 ```bash
