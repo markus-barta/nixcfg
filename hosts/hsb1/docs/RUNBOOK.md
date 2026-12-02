@@ -737,8 +737,11 @@ ssh mba@192.168.1.101 "zpool status"
 
 `pixdcon2-edge` is the sole display controller, serving `http://hsb1.lan:8080/`
 and the existing `http://192.168.1.101:8080/` bookmark. v1 is retired completely;
-`removeOrphans = true` removes its stopped container at the switch. Keep every
-folder under `~/docker/mounts/pixdcon/` on disk. The v2 container name stays
+`removeOrphans = true` removes its stopped container at the switch. Keep
+`scenes/` and `generated-scenes/` under `~/docker/mounts/pixdcon/`: v2 mounts them.
+The unmounted v1 leftovers (`assets/`, `config.json` and its backup) were archived
+on 2026-12-02 to `~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz` and then
+removed (OPS-830); unpack it there to restore them. The v2 container name stays
 `pixdcon2-edge`; the HTTP probe key stays `pixdcon` on port 8080. The separate
 HostDash card change (HOSTD-86) uses `httpKey: "pixdcon"` while watching
 container `pixdcon2-edge`. The old
@@ -1650,7 +1653,7 @@ ssh mba@192.168.1.101 "journalctl -f"
 ~/docker/mounts/zigbee2mqtt/       # Z2M config + database
 ~/docker/mounts/mosquitto/         # MQTT config + data
 ~/docker/mounts/scrypted/volume/   # Camera configs
-~/docker/mounts/pixdcon/           # Retained v1 data; scenes and generated-scenes used by v2
+~/docker/mounts/pixdcon/           # scenes and generated-scenes, mounted by v2 (v1 leftovers: OPS-830 archive)
 ~/docker/mounts/pixdcon2-edge/     # Live v2 config and runtime data
 ~/docker/mounts/matter-server/     # Matter credentials
 
