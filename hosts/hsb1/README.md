@@ -282,7 +282,8 @@ Services use host or bridge networking as declared in `docker/compose-spec.nix`:
 | **zigbee2mqtt**         | Zigbee bridge                                          | 8888       |
 
 PIXD-117 retires v1 completely. v2 keeps the existing `http://192.168.1.101:8080/`
-bookmark. Retain all `~/docker/mounts/pixdcon/` data; see the
+bookmark. `~/docker/mounts/pixdcon/` keeps the folders v2 mounts; the unmounted v1
+leftovers are archived (OPS-830); see the
 [retirement and rollback procedure](docs/RUNBOOK.md#pixdcon2-edge-pixd-117) before switching.
 
 ## Native Services

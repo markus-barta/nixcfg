@@ -44,8 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 8c198cb (PIXD-128: funkeykid scene and pictures removed from the image, #47); updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-8c198cb@sha256:46e40455a4a9372ee0a0d90c916bb608beb19027c76df4d057da5e5e81d8ae56";
+  # pixdcon main 4178335 (PIXD-135 v1 removed, #50; PIXD-136 photo frames, #51); amd64 image built locally during the
+  # GitHub Actions outage of 2026-12-02 (Markus: bypass, checks run locally), tag sha-<short>-local; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-4178335-local@sha256:294cabf0cdb42b34aaa7d21673eda3c7af8aa508fb9a328f93783e4db73370c7";
 in
 {
   services = {
