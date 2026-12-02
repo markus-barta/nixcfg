@@ -66,15 +66,15 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 99: v261202122911.0.0 (sequence 170; hausnetz main 729c3e48 = merge of release PR "Farbspiel in hausnetz").
-    # Since 98: Lights in Smarthome (HNET-732): hausnetz can show and press Farbspiel on hsb1, enabled on hsb0 by
-    # services.hausnetz.lights.farbspiel and allowedHosts (same commit). Host inputs change (cd-prepare rc 1: 10 paths
-    # incl. nix/module.nix and internal/hostcaps/capabilities.json); the capability manifest changes (6a3b4f24… →
-    # 7c8360bf…: the farbspiel outgoing HTTP target and the allowed-hosts flag, reviewed). Manual switch without
-    # attended ack (OPS-820); no flake or dependency change. Rollback: previous generation (pin 98); a re-pin below 99
-    # must drop lights.farbspiel and allowedHosts, below 65 also homeAssistant.
+    # HNET pin 100: v261202151158.0.0 (sequence 171; hausnetz main a079a560 = merge of release PR #579). Since 99: known
+    # names only (HNET-735): a new hostCheck option can refuse requests whose Host header is not a literal address or one
+    # of allowedHosts; hsb0 leaves it unset (observe only), allowedHosts stays [ "hausnetz.lan" ] from pin 99. Host inputs
+    # change (cd-prepare rc 1: 8 paths incl. nix/module.nix and internal/hostcaps/capabilities.json); the capability
+    # manifest changes 7c8360bf… → 0231f445… (reviewed). Manual switch without attended ack (OPS-829); no flake or dependency
+    # change. Rollback: previous generation (pin 99); a re-pin below 99 must drop lights.farbspiel and allowedHosts, below
+    # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=729c3e48b15d5afd73fbf31e6161fe8261c0ea39";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=a079a56072c4bb55c0496adac9a67a7ae3426628";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
