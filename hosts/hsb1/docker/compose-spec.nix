@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main a40ab28 (PIXD-136: #53 frame confirmation + prewarm, #54 contract 2.1.0 frame-drawn captions);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-a40ab28@sha256:87e871c49cd06e575c70f07975f5211cf40989b06031cdfa33f24af78e3e26e8";
+  # pixdcon main 09ff83d (PIXD-114 UI night 1, #56: one Devices page with photo frames, overlays where they act,
+  # frame settings save on change; #55 iPad next_at/screen); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-09ff83d@sha256:dc7d54e950d08ccea1d35dc87d300c53c93831155944d07801ee191496312849";
 in
 {
   services = {
