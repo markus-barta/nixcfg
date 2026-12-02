@@ -251,8 +251,9 @@ def load_backup(directory=None):
 
 
 def recovery(directory):
-    print('Recovery: if v2 is on :8080 or v1 is absent, first restore the recorded '
-          'pre-PIXD-117 system generation ON hsb1: '
+    print('Recovery: if v2 is on :8080 or v1 is absent, first restore v1\'s archived files ON hsb1 '
+          '(tar -xzf ~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz -C ~/docker/mounts/pixdcon), '
+          'then the recorded pre-PIXD-117 system generation: '
           'sudo nix-env -p /nix/var/nix/profiles/system --set <recorded-system-path> && '
           'sudo <recorded-system-path>/bin/switch-to-configuration switch. '
           'Setting the profile makes rollback survive reboot (restores v1 and v2 :8082); '
