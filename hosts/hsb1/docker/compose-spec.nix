@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 4178335 (PIXD-135 v1 removed, #50; PIXD-136 photo frames, #51); amd64 image built locally during the
-  # GitHub Actions outage of 2026-12-02 (Markus: bypass, checks run locally), tag sha-<short>-local; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-4178335-local@sha256:294cabf0cdb42b34aaa7d21673eda3c7af8aa508fb9a328f93783e4db73370c7";
+  # pixdcon main b071822 (PIXD-136 frames polish, #52: iPad caption font, overlay styles, full-album rounds,
+  # progress, new frames page); multi-arch image built by CI (Actions back); updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-b071822@sha256:16292f4e343113779a8185de6783371c36a7f6d1af9211c7591f9e74443bb250";
 in
 {
   services = {
