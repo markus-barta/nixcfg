@@ -66,12 +66,14 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 96: v261201174638.0.0 (sequence 167; hausnetz main df8655e9 = merge of release PR #566). Since 95: Activity
-    # keeps last night in reach (HNET-714), a test-only child guard fix (HNET-666). Automatic path, attended CD run (OPS-813):
-    # cd-prepare rc 0, no changed host paths, capability manifest unchanged (ca7fcc15…). No nix/, flake, dependency or
-    # acceptance-checker change. Rollback: previous generation (pin 95); a re-pin below 65 must drop homeAssistant.
+    # HNET pin 97: v261202055920.0.0 (sequence 168; hausnetz main 8cd54914 = merge of release PR #571). Since 96: probe
+    # name lookups in one first-come queue (HNET-718), Inbox makes no unsaved change by itself (HNET-723) and shows
+    # changed devices first (HNET-724), and the acceptance checker no longer counts a request of the previous view
+    # (HNET-733). Host inputs change (cd-prepare rc 1: internal/probe, internal/suggest, scripts/qa-acceptance.mjs), so
+    # this is a manual switch without attended ack (OPS-818). Capability manifest unchanged (ca7fcc15…); no nix/, flake
+    # or dependency change. Rollback: previous generation (pin 96); a re-pin below 65 must drop homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=df8655e9132f6e6f9f2ee83d438f74181947ce6e";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=8cd549146b6e37ee2e918b6358c598d69d59c2ea";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
