@@ -66,14 +66,14 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 97: v261202055920.0.0 (sequence 168; hausnetz main 8cd54914 = merge of release PR #571). Since 96: probe
-    # name lookups in one first-come queue (HNET-718), Inbox makes no unsaved change by itself (HNET-723) and shows
-    # changed devices first (HNET-724), and the acceptance checker no longer counts a request of the previous view
-    # (HNET-733). Host inputs change (cd-prepare rc 1: internal/probe, internal/suggest, scripts/qa-acceptance.mjs), so
-    # this is a manual switch without attended ack (OPS-818). Capability manifest unchanged (ca7fcc15…); no nix/, flake
-    # or dependency change. Rollback: previous generation (pin 96); a re-pin below 65 must drop homeAssistant.
+    # HNET pin 98: v261202083537.0.0 (sequence 169; hausnetz main d27103c2 = merge of release PR #574). Since 97: a switch
+    # restarts hausnetz once after the activation instead of stopping it before (HNET-720: stopIfChanged = false on
+    # hausnetz.service, shorter update gap). Host inputs change (cd-prepare rc 1: 6 paths incl. nix/module.nix and
+    # internal/hostcaps/capabilities.json); the capability manifest changes only by the module fingerprint (ca7fcc15… →
+    # 6a3b4f24…, no capability added). Manual switch without attended ack (OPS-819); no flake or dependency change.
+    # Rollback: previous generation (pin 97); a re-pin below 65 must drop homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=8cd549146b6e37ee2e918b6358c598d69d59c2ea";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d27103c2f6d60e3a4811e7ac454b36e5ed9f4686";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
