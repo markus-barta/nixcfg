@@ -6,8 +6,9 @@
 #    decrypts with age >= 1.3, and a host without the module keeps its paths.
 # 2. Behaviour: the generated activation snippet runs in a scratch root and
 #    must create a 0400 hybrid identity plus an age1pq1 recipient, keep the same
-#    identity on a second run, set aside an empty leftover, and round-trip a
-#    throwaway value (no real secret is touched).
+#    identity on a second run, round-trip a throwaway value, set aside empty or
+#    malformed files (age refuses every -i list with a malformed identity), and
+#    never fail the activation under NixOS' ERR trap. No real secret is touched.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,7 +19,8 @@ paths="$(ev hsb1 age.identityPaths)"
 deps="$(ev hsb1 system.activationScripts.agenixInstall.deps)"
 agebin="$(nix eval --raw "${flake}#nixosConfigurations.hsb1.config.age.ageBin")"
 script="$(nix eval --raw "${flake}#nixosConfigurations.hsb1.config.system.activationScripts.pqAgeIdentity.text")"
-other="$(ev hsb0 age.identityPaths)"
+# hsb9: a host without the module and without private inputs (CI shard safe).
+other="$(ev hsb9 age.identityPaths)"
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "$paths" "$deps" "$agebin" "$other" <<'PY'
 import json, re, sys
@@ -34,7 +36,7 @@ m = re.search(r"-age-(\d+)\.(\d+)\.(\d+)/bin/age$", agebin)
 if not m or tuple(map(int, m.groups())) < (1, 3, 0):
     fail.append(f"agenix must decrypt with age >= 1.3: {agebin}")
 if any("pq-identity" in p for p in other):
-    fail.append(f"hsb0 must not get the pilot identity: {other}")
+    fail.append(f"hsb9 must not get the pilot identity: {other}")
 for f in fail:
     print("FAIL", f)
 if fail:
@@ -54,7 +56,12 @@ trap 'chmod -R u+w "$work" 2>/dev/null; rm -r "$work"' EXIT
 snippet="$(printf '%s\n' "$script" |
   sed -e "s|/etc/age/|$work/etc/age/|g" -e 's/-o root -g root //' -e 's/chown root:root /true /' \
     -e "s|$(dirname "$agebin")/|$agedir/|g")"
-run() { bash -euo pipefail -c "$snippet"; }
+# Same frame as NixOS' activation script: no -e, an ERR trap, exit with _status.
+run() {
+  bash -c "_status=0; trap '_status=1 _localstatus=\$?' ERR; _localstatus=0
+$snippet
+exit \$_status"
+}
 
 run >/dev/null
 id="$work/etc/age/pq-identity.txt"
@@ -92,16 +99,47 @@ if printf '%s' "$probe" | "$agedir/age" -R "$rc" | "$agedir/age" -d -i "$work/cl
   exit 1
 fi
 
-chmod u+w "$id"
-: >"$id"
-run >/dev/null
-leftovers=("$work"/etc/age/pq-identity.txt.empty-*)
-if [ ! -e "${leftovers[0]}" ]; then
-  echo "FAIL empty leftover not set aside"
+for bad in empty malformed; do
+  chmod u+w "$id"
+  if [ "$bad" = empty ]; then : >"$id"; else printf 'not an age identity\n' >"$id"; fi
+  run >/dev/null 2>&1 || {
+    echo "FAIL activation failed with a $bad identity file"
+    exit 1
+  }
+  if [ ! -s "$id" ] || ! "$agedir/age-keygen" -y "$id" 2>/dev/null | grep -q '^age1pq1'; then
+    echo "FAIL no valid identity after a $bad file"
+    exit 1
+  fi
+done
+leftovers=("$work"/etc/age/pq-identity.txt.invalid-*)
+if [ "${#leftovers[@]}" -lt 1 ] || [ ! -e "${leftovers[0]}" ]; then
+  echo "FAIL unusable identity files were not set aside"
   exit 1
 fi
-if [ ! -s "$id" ] || ! grep -q '^age1pq1' "$rc"; then
-  echo "FAIL no new identity after an empty leftover"
+temps=("$work"/etc/age/.pq-identity.new.*)
+if [ -e "${temps[0]}" ]; then
+  echo "FAIL a staging file was left behind"
   exit 1
 fi
-echo "ok behaviour: 0400 hybrid identity, 0444 age1pq1 recipient, idempotent, round trip, classic key refused, empty leftover replaced"
+
+# A failing step must only warn: the activation still exits 0 and no identity appears.
+fresh="$(mktemp -d)"
+mkdir -p "$fresh/etc"
+chmod 0555 "$fresh/etc"
+snippet2="${snippet//$work/$fresh}"
+out="$(bash -c "_status=0; trap '_status=1 _localstatus=\$?' ERR; _localstatus=0
+$snippet2
+exit \$_status" 2>&1)" || {
+  chmod 0755 "$fresh/etc"
+  rm -r "$fresh"
+  echo "FAIL a failed identity step failed the activation: $out"
+  exit 1
+}
+chmod 0755 "$fresh/etc"
+if [ -e "$fresh/etc/age/pq-identity.txt" ] || ! grep -q 'WARNING: hybrid identity step failed' <<<"$out"; then
+  rm -r "$fresh"
+  echo "FAIL expected only a warning and no identity: $out"
+  exit 1
+fi
+rm -r "$fresh"
+echo "ok behaviour: 0400 hybrid identity, 0444 age1pq1 recipient, idempotent, round trip, classic key refused, empty and malformed files set aside, failures only warn"

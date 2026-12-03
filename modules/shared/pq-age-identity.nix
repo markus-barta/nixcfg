@@ -61,30 +61,43 @@ in
 
     system.activationScripts.pqAgeIdentity = {
       deps = [ "specialfs" ];
+      # Everything runs in one subshell whose failure only prints a warning:
+      # this step must never fail the activation (NixOS' ERR trap) and must
+      # never leave an unusable file at the identity path, because age refuses
+      # to decrypt when any -i identity is malformed, even if another one fits.
       text = ''
-        _pq_id=${lib.escapeShellArg cfg.identityPath}
-        _pq_rcpt=${lib.escapeShellArg cfg.recipientPath}
-        install -d -m 0755 -o root -g root "$(dirname "$_pq_id")" "$(dirname "$_pq_rcpt")"
-        if [ ! -s "$_pq_id" ]; then
-          # An empty leftover is the only file we may replace.
-          [ -e "$_pq_id" ] && [ ! -s "$_pq_id" ] && mv -f "$_pq_id" "$_pq_id.empty-$(date +%s)"
-          if ( umask 077 && ${age}/bin/age-keygen -pq -o "$_pq_id" 2>/dev/null ); then
-            echo "[pq-age] generated a hybrid age identity at $_pq_id"
-          else
-            echo "[pq-age] WARNING: could not generate $_pq_id; agenix keeps using the SSH host keys" >&2
+        (
+          _pq_id=${lib.escapeShellArg cfg.identityPath}
+          _pq_rcpt=${lib.escapeShellArg cfg.recipientPath}
+          _pq_keygen=${age}/bin/age-keygen
+          _pq_dir="$(dirname "$_pq_id")"
+          _pq_valid() { [ -s "$1" ] && "$_pq_keygen" -y "$1" 2>/dev/null | grep -q '^age1pq1'; }
+          install -d -m 0755 -o root -g root "$_pq_dir" "$(dirname "$_pq_rcpt")" || exit 1
+          if [ -e "$_pq_id" ] && ! _pq_valid "$_pq_id"; then
+            # Keep it for inspection, but outside agenix's identity paths.
+            mv -f "$_pq_id" "$_pq_id.invalid-$(date +%s)" || exit 1
+            echo "[pq-age] WARNING: set aside an unusable $_pq_id" >&2
           fi
-        fi
-        if [ -s "$_pq_id" ]; then
-          chown root:root "$_pq_id"
-          chmod 0400 "$_pq_id"
-          if ${age}/bin/age-keygen -y "$_pq_id" > "$_pq_rcpt.tmp" 2>/dev/null && grep -q '^age1pq1' "$_pq_rcpt.tmp"; then
-            chmod 0444 "$_pq_rcpt.tmp"
-            mv -f "$_pq_rcpt.tmp" "$_pq_rcpt"
+          if [ ! -e "$_pq_id" ]; then
+            # Stage, validate, then publish with one rename (never a partial file).
+            _pq_new="$_pq_dir/.pq-identity.new.$$"
+            rm -f "$_pq_new" || exit 1
+            ( umask 077 && "$_pq_keygen" -pq -o "$_pq_new" 2>/dev/null ) || { rm -f "$_pq_new"; exit 1; }
+            _pq_valid "$_pq_new" || { rm -f "$_pq_new"; exit 1; }
+            { chown root:root "$_pq_new" && chmod 0400 "$_pq_new" && mv -n "$_pq_new" "$_pq_id"; } || { rm -f "$_pq_new"; exit 1; }
+            rm -f "$_pq_new"
+            echo "[pq-age] generated a hybrid age identity at $_pq_id"
+          fi
+          _pq_valid "$_pq_id" || exit 1
+          { chown root:root "$_pq_id" && chmod 0400 "$_pq_id"; } || exit 1
+          if "$_pq_keygen" -y "$_pq_id" > "$_pq_rcpt.tmp" 2>/dev/null && grep -q '^age1pq1' "$_pq_rcpt.tmp" \
+            && chmod 0444 "$_pq_rcpt.tmp" && mv -f "$_pq_rcpt.tmp" "$_pq_rcpt"; then
+            :
           else
             rm -f "$_pq_rcpt.tmp"
-            echo "[pq-age] WARNING: $_pq_id is not a hybrid identity; recipient not written" >&2
+            exit 1
           fi
-        fi
+        ) || echo "[pq-age] WARNING: hybrid identity step failed; agenix keeps using the SSH host keys" >&2
       '';
     };
 
