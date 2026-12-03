@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main ac4ea0b (PIXD-136 #70: a page change lands on a range's step, chosen years need a year; #71: year chips);
+  # pixdcon main a9104a1 (PIXD-136 #72: the newest year by value when "Chosen years" is picked);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-ac4ea0b@sha256:df5cc4c37b041849eee4173d65f0853521dd5c17a2fa212433a3160d0c50b169";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-a9104a1@sha256:f252d552838bd70e806d0cefea9a4eea274ddb5da41857127518726dbd9b2809";
 in
 {
   services = {
