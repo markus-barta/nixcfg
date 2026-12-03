@@ -130,17 +130,21 @@ cmp -s "$id" "$active" || {
   exit 1
 }
 
-# Quarantine that cannot happen (read-only directory): agenix must not see the
-# malformed file, and a classic file must still decrypt through agenix's loop.
+# Quarantine that cannot happen (read-only file system, immutable file): a
+# stand-in mv refuses every set-aside rename. agenix must not see the malformed
+# file, and a classic file must still decrypt through agenix's own loop.
 chmod u+w "$id"
 printf 'not an age identity\n' >"$id"
-chmod 0555 "$work/etc/age"
-out="$(run 2>&1)" || {
-  chmod 0755 "$work/etc/age"
+mkdir -p "$work/fakebin"
+realmv="$(command -v mv)"
+# shellcheck disable=SC2016 # the stand-in's $* and $@ must stay literal
+printf '#!%s\ncase "${*: -1}" in *.invalid-*) echo "mv: simulated failure" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
+  "$(command -v bash)" "$realmv" >"$work/fakebin/mv"
+chmod +x "$work/fakebin/mv"
+out="$(PATH="$work/fakebin:$PATH" run 2>&1)" || {
   echo "FAIL activation failed when quarantine was impossible: $out"
   exit 1
 }
-chmod 0755 "$work/etc/age"
 if [ -e "$active" ] || ! grep -q 'WARNING: hybrid identity step failed' <<<"$out"; then
   echo "FAIL a malformed identity reached agenix or no warning: $out"
   exit 1
