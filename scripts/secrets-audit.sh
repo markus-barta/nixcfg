@@ -78,6 +78,16 @@ if grep -qF '/*' <<<"$declarations_source"; then
   echo "${RED}error:${RESET} secrets.nix uses block comments — audit script only handles line comments. Extend before trusting output." >&2
   exit 2
 fi
+# OPS-841: hybrid-only (post-quantum) files are declared in secrets-pq.nix,
+# kept apart so `agenix --rekey` never tries them; the audit reads both.
+if [[ -f "$SECRETS_DIR/secrets-pq.nix" ]]; then
+  pq_source="$(sed 's|#.*||' "$SECRETS_DIR/secrets-pq.nix")"
+  if grep -qF '/*' <<<"$pq_source"; then
+    echo "${RED}error:${RESET} secrets-pq.nix uses block comments — audit script only handles line comments. Extend before trusting output." >&2
+    exit 2
+  fi
+  declarations_source+=$'\n'"$pq_source"
+fi
 declared="$(grep -oE '"[^"]+\.age"' <<<"$declarations_source" | tr -d '"' | sort -u)"
 
 # Compute deltas

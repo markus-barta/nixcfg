@@ -17,16 +17,42 @@
 #   1. every .age file is declared, and every declaration has a file;
 #   2. declared recipients == the file's actual recipient stanzas (rekey drift);
 #   3. every secret a host declares lists that host as a recipient (comment-aware).
+#
+# OPS-841: post-quantum hybrid-only files are declared in secrets/secrets-pq.nix
+# (kept out of secrets.nix so `agenix --rekey` with classic identities never
+# tries them). Their ML-KEM-768 + X25519 stanzas are anonymous, so check 2 for
+# them compares the stanza type and count with the declared age1pq1 recipients,
+# validated by age itself (age-inspect --json, age -r).
+# Known limit (accepted on the Desk 2026-12-03, b448b3d7): age-inspect checks the
+# framing, not each hybrid stanza's argument count or decoded sizes. A real
+# decrypt on the consumer host and on the recovery host csb1 (hash compare,
+# nothing printed) is therefore required before a new hybrid file is committed.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 declarations="$(nix eval --json --file "${repo}/secrets/secrets.nix")"
+pq_declarations='{}'
+age_dir=""
+if [ -e "${repo}/secrets/secrets-pq.nix" ]; then
+  pq_declarations="$(nix eval --json --file "${repo}/secrets/secrets-pq.nix")"
+  # Hybrid files are validated by age 1.3 itself (age-inspect, age -r). On Linux
+  # (CI) use hsb1's own age; elsewhere pass T47_AGE_BIN_DIR (an age >= 1.3 bin dir).
+  if [ -n "${T47_AGE_BIN_DIR:-}" ]; then
+    age_dir="$T47_AGE_BIN_DIR"
+  else
+    age_dir="$(nix build --no-link --print-out-paths "${repo}#nixosConfigurations.hsb1.pkgs.age")/bin"
+  fi
+fi
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" "${declarations}" <<'PY'
-import base64, glob, hashlib, json, os, re, sys
+PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" "${declarations}" "${pq_declarations}" "${age_dir}" <<'PY'
+import base64, glob, hashlib, json, os, re, subprocess, sys
 
-repo, declarations = sys.argv[1], json.loads(sys.argv[2])
+repo, declarations, pq_declarations, age_dir = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
 failures = []
+for name in sorted(set(declarations) & set(pq_declarations)):
+    failures.append(f"{name}: declared in both secrets.nix and secrets-pq.nix")
+classic_declarations = declarations
+declarations = {**declarations, **pq_declarations}
 
 
 def recipient_tag(public_key: str) -> str | None:
@@ -57,9 +83,62 @@ for name in declarations:
 
 # 2. declared recipients vs the ciphertext's own stanzas
 STANZA = re.compile(r"^-> (ssh-ed25519|ssh-rsa|X25519|scrypt) (\S+)", re.M)
+ANY_STANZA = re.compile(r"^-> (\S+)", re.M)
+PQ_TYPE = "mlkem768x25519"
+PQ_RECIPIENT = re.compile(r"age1pq1[02-9ac-hj-np-z]+")
+
+
+def age_accepts_recipient(key: str) -> bool:
+    """age itself parses the recipient (bech32 checksum, padding, key length)."""
+    run = subprocess.run([os.path.join(age_dir, "age"), "-r", key, "-o", os.devnull], input=b"", capture_output=True)
+    return run.returncode == 0
+
+
+def age_inspect(path: str):
+    """age-inspect parses the whole header and payload framing; None if age rejects the file."""
+    run = subprocess.run([os.path.join(age_dir, "age-inspect"), "--json", path], capture_output=True, text=True)
+    if run.returncode != 0:
+        return None
+    try:
+        return json.loads(run.stdout)
+    except ValueError:
+        return None
+
+
 for name in files:
-    entry = declarations.get(name)
-    if not entry:
+    if name not in pq_declarations:
+        continue
+    keys = pq_declarations[name].get("publicKeys") or []
+    if not keys:
+        failures.append(f"{name}: declares an empty recipient list")
+        continue
+    if not all(isinstance(k, str) and PQ_RECIPIENT.fullmatch(k) and age_accepts_recipient(k) for k in keys):
+        failures.append(f"{name}: secrets-pq.nix entries may list only age1pq1 recipients that age accepts (no mixing)")
+        continue
+    if len(keys) != len(set(keys)):
+        failures.append(f"{name}: duplicate hybrid recipient declared")
+        continue
+    info = age_inspect(os.path.join(secrets_dir, name))
+    if info is None or info.get("version") != "age-encryption.org/v1" or info.get("armor"):
+        failures.append(f"{name}: age-inspect rejects it (malformed header, stanza or truncated payload)")
+        continue
+    types = info.get("stanza_types") or []
+    if info.get("postquantum") != "yes":
+        failures.append(f"{name}: age-inspect says the file is not post-quantum")
+    elif not types:
+        failures.append(f"{name}: no age recipient stanzas found (not an age file?)")
+    elif set(types) != {PQ_TYPE}:
+        failures.append(f"{name}: hybrid-only file carries other stanza types {sorted(set(types) - {PQ_TYPE})}")
+    elif len(types) != len(keys):
+        failures.append(
+            f"{name}: {len(keys)} declared hybrid recipient(s) but {len(types)} {PQ_TYPE} stanza(s). Re-wrap it."
+        )
+for name in files:
+    entry = classic_declarations.get(name)
+    if not entry or name in pq_declarations:
+        continue
+    if any(isinstance(k, str) and k.startswith("age1pq1") for k in entry.get("publicKeys") or []):
+        failures.append(f"{name}: age1pq1 recipients belong in secrets-pq.nix (rekey cannot open hybrid files)")
         continue
     keys = entry.get("publicKeys") or []
     if not keys:
@@ -88,9 +167,10 @@ for name in files:
 # 3. a host must be able to read what it declares
 DECL = re.compile(r"\.\./\.\./secrets/([A-Za-z0-9._/-]+\.age)")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-expressions = dict(
-    re.findall(r'"([^"]+\.age)"\.publicKeys\s*=\s*([^;]+);', open(os.path.join(secrets_dir, "secrets.nix")).read())
-)
+rules_text = open(os.path.join(secrets_dir, "secrets.nix")).read()
+if os.path.exists(os.path.join(secrets_dir, "secrets-pq.nix")):
+    rules_text += "\n" + open(os.path.join(secrets_dir, "secrets-pq.nix")).read()
+expressions = dict(re.findall(r'"([^"]+\.age)"\.publicKeys\s*=\s*([^;]+);', rules_text))
 for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     host = os.path.basename(host_dir.rstrip("/"))
     referenced: set[str] = set()
