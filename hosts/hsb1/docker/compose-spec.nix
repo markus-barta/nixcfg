@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 6ce47a5 (PIXD-136 #63: Inkplate setting menu_previews; PIXD-114 #64: device drawings as the real frames);
+  # pixdcon main dfa073a (PIXD-136 #65: choose the Inkplate's next photo from the page; mark_battery/mark_charging);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-6ce47a5@sha256:4cbc141adf2671bc6fea4b4cb7ae1d4b8074cb7fd891c24653ab35668dc583b0";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-dfa073a@sha256:6ce6c16c0487d4f177969c6196a8347d4c36e90f632c73330462ecf93c951940";
 in
 {
   services = {
