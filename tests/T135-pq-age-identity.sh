@@ -26,8 +26,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 - "$paths" "$deps" "$agebin" "$other" <<'PY'
 import json, re, sys
 paths, deps, agebin, other = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3], json.loads(sys.argv[4])
 fail = []
-if paths[-1:] != ["/etc/age/pq-identity.txt"]:
-    fail.append(f"hsb1 identityPaths must end with the hybrid identity: {paths}")
+if paths[-1:] != ["/run/age-pq/identity.txt"]:
+    fail.append(f"hsb1 identityPaths must end with the validated runtime copy: {paths}")
+if any(p.startswith("/etc/age/") for p in paths):
+    fail.append(f"agenix must never read the stored identity directly: {paths}")
 if not any(p.startswith("/etc/ssh/ssh_host_") for p in paths):
     fail.append(f"hsb1 identityPaths lost the SSH host keys: {paths}")
 if "pqAgeIdentity" not in deps:
@@ -36,6 +38,8 @@ m = re.search(r"-age-(\d+)\.(\d+)\.(\d+)/bin/age$", agebin)
 if not m or tuple(map(int, m.groups())) < (1, 3, 0):
     fail.append(f"agenix must decrypt with age >= 1.3: {agebin}")
 if any("pq-identity" in p for p in other):
+    fail.append(f"hsb9 must not get the pilot identity: {other}")
+if any("age-pq" in p for p in other):
     fail.append(f"hsb9 must not get the pilot identity: {other}")
 for f in fail:
     print("FAIL", f)
@@ -54,7 +58,7 @@ work="$(mktemp -d)"
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -r "$work"' EXIT
 # Run the real snippet against a scratch root; only ownership calls are neutralised (CI is not root).
 snippet="$(printf '%s\n' "$script" |
-  sed -e "s|/etc/age/|$work/etc/age/|g" -e 's/-o root -g root //' -e 's/chown root:root /true /' \
+  sed -e "s|/etc/age/|$work/etc/age/|g" -e "s|/run/age-pq/|$work/run/age-pq/|g" -e 's/-o root -g root //' -e 's/chown root:root /true /' \
     -e "s|$(dirname "$agebin")/|$agedir/|g")"
 # Same frame as NixOS' activation script: no -e, an ERR trap, exit with _status.
 run() {
@@ -66,6 +70,11 @@ exit \$_status"
 run >/dev/null
 id="$work/etc/age/pq-identity.txt"
 rc="$work/etc/age/pq-recipient.txt"
+active="$work/run/age-pq/identity.txt"
+if [ "$(stat -c %a "$active" 2>/dev/null || stat -f %Lp "$active")" != 400 ] || ! cmp -s "$id" "$active"; then
+  echo "FAIL runtime copy missing, wrong mode or different from the identity"
+  exit 1
+fi
 [ "$(stat -c %a "$id" 2>/dev/null || stat -f %Lp "$id")" = 400 ] || {
   echo "FAIL identity mode"
   exit 1
@@ -112,10 +121,47 @@ for bad in empty malformed; do
   fi
 done
 leftovers=("$work"/etc/age/pq-identity.txt.invalid-*)
-if [ "${#leftovers[@]}" -lt 1 ] || [ ! -e "${leftovers[0]}" ]; then
-  echo "FAIL unusable identity files were not set aside"
+if [ "${#leftovers[@]}" -lt 2 ] || [ ! -e "${leftovers[0]}" ]; then
+  echo "FAIL both unusable identity files must be kept (unique names): ${#leftovers[@]}"
   exit 1
 fi
+cmp -s "$id" "$active" || {
+  echo "FAIL runtime copy not refreshed after a replacement"
+  exit 1
+}
+
+# Quarantine that cannot happen (read-only directory): agenix must not see the
+# malformed file, and a classic file must still decrypt through agenix's loop.
+chmod u+w "$id"
+printf 'not an age identity\n' >"$id"
+chmod 0555 "$work/etc/age"
+out="$(run 2>&1)" || {
+  chmod 0755 "$work/etc/age"
+  echo "FAIL activation failed when quarantine was impossible: $out"
+  exit 1
+}
+chmod 0755 "$work/etc/age"
+if [ -e "$active" ] || ! grep -q 'WARNING: hybrid identity step failed' <<<"$out"; then
+  echo "FAIL a malformed identity reached agenix or no warning: $out"
+  exit 1
+fi
+printf '%s' "$probe" | "$agedir/age" -r "$("$agedir/age-keygen" -y "$work/classic.txt")" -o "$work/classic.age"
+ids=()
+for identity in "$work/classic.txt" "$active"; do # agenix's own identity loop
+  test -r "$identity" || continue
+  ids+=(-i "$identity")
+done
+got="$("$agedir/age" --decrypt "${ids[@]}" "$work/classic.age")" || got=""
+[ "$got" = "$probe" ] || {
+  echo "FAIL classic decryption broke while the stored identity was malformed"
+  exit 1
+}
+rm -f "$id"
+run >/dev/null 2>&1
+cmp -s "$id" "$active" || {
+  echo "FAIL no recovery after the directory became writable again"
+  exit 1
+}
 temps=("$work"/etc/age/.pq-identity.new.*)
 if [ -e "${temps[0]}" ]; then
   echo "FAIL a staging file was left behind"
@@ -142,4 +188,4 @@ if [ -e "$fresh/etc/age/pq-identity.txt" ] || ! grep -q 'WARNING: hybrid identit
   exit 1
 fi
 rm -r "$fresh"
-echo "ok behaviour: 0400 hybrid identity, 0444 age1pq1 recipient, idempotent, round trip, classic key refused, empty and malformed files set aside, failures only warn"
+echo "ok behaviour: 0400 hybrid identity + validated runtime copy, 0444 age1pq1 recipient, idempotent, round trip, classic key refused, empty and malformed files kept under unique names, impossible quarantine keeps agenix working, failures only warn"
