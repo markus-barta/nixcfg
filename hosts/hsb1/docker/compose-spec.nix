@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 332c375 (PIXD-136 #67: Inkplate marks hidden at the frame, caption and preview);
+  # pixdcon main a08d2bb (PIXD-136 #68: iPad settings v2, spec-shaped choices and set kind);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-332c375@sha256:194a2ea784b054dbe2886ce68aa08f9f53208e40bb2abfa76a5222b9c30a1baa";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-a08d2bb@sha256:2cfedf3fd3f28c4ec300a9eae9b0e534fd2eaf5cafe0a9edb86019eb3523b221";
 in
 {
   services = {
