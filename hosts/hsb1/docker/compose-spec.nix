@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main e2bc733 (PIXD-136 #66: the iPad's held flag, 'waits for charging' on the page);
+  # pixdcon main 332c375 (PIXD-136 #67: Inkplate marks hidden at the frame, caption and preview);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-e2bc733@sha256:ce9bc8c2d0d56983c9bba07c7d81ce9ef894c36c328bdc94e92101b6b0ce2684";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-332c375@sha256:194a2ea784b054dbe2886ce68aa08f9f53208e40bb2abfa76a5222b9c30a1baa";
 in
 {
   services = {
