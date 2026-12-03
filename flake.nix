@@ -66,14 +66,16 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 103: v261203093314.0.0 (sequence 174; hausnetz main 19091611 = merge of release PR #589). Since 102:
-    # exact Last seen (HNET-759) and one shared status word per device state (HNET-760). Host inputs change (cd-prepare
-    # rc 1: internal/live/change.go and live.go); the capability manifest stays 1fc573f4…. No hsb0 config change
-    # (lights.farbspiel and allowedHosts as since pin 99, hostCheck unset). Manual switch without attended ack (OPS-839);
-    # no flake or dependency change. Rollback: previous generation (pin 102); a re-pin below 99 must drop
-    # lights.farbspiel and allowedHosts, below 65 also homeAssistant.
+    # HNET pin 104: v261203143712.0.0 (sequence 175; hausnetz main 82d36bd3 = merge of release PR #592). Since 103:
+    # calm lamp preview with an owner caption under Farbspiel (HNET-763) and one hidden item. Host inputs change
+    # (cd-prepare rc 1: 14 paths incl. nix/module.nix); the capability manifest moves 1fc573f4… -> f13f991c… (operator
+    # review YES on HNET-763 at exactly that manifest). hsb0 adds lights.farbspielLabel (new option, display text only);
+    # lights.farbspiel and allowedHosts as since pin 99, hostCheck unset. Manual switch without attended ack (OPS-842);
+    # no flake or dependency change. Rollback: remove lights.farbspielLabel FIRST (pin 103's module refuses it), then
+    # the previous generation (pin 103); a re-pin below 99 must also drop lights.farbspiel and allowedHosts, below 65
+    # also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=190916117a575f8ed552c559afe83060303f4dda";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=82d36bd399afee8ce898a5605429f11a5374e564";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {

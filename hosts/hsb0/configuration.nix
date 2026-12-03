@@ -173,6 +173,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # server_name in hsb0-home) or a literal address, so a page under a foreign name cannot press (DNS rebinding).
     # A rollback below pin 99 must remove both options.
     lights.farbspiel = "192.168.1.101:8766";
+    # HNET-763 (pin 104, OPS-842; capability review YES): the caption under Farbspiel's name on the Control page,
+    # display text only (sent to no service). Keeps today's caption; the empty default would drop it. A rollback
+    # below pin 104 must remove this option first (older modules refuse it).
+    lights.farbspielLabel = "Ensis pendant, dining room";
     allowedHosts = [ "hausnetz.lan" ];
     firewallInterfaces = [
       "br-+"
