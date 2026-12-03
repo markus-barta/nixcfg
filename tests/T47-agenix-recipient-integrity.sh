@@ -21,7 +21,12 @@
 # OPS-841: post-quantum hybrid-only files are declared in secrets/secrets-pq.nix
 # (kept out of secrets.nix so `agenix --rekey` with classic identities never
 # tries them). Their ML-KEM-768 + X25519 stanzas are anonymous, so check 2 for
-# them compares the stanza type and count with the declared age1pq1 recipients.
+# them compares the stanza type and count with the declared age1pq1 recipients,
+# validated by age itself (age-inspect --json, age -r).
+# Known limit (accepted on the Desk 2026-12-03, b448b3d7): age-inspect checks the
+# framing, not each hybrid stanza's argument count or decoded sizes. A real
+# decrypt on the consumer host and on the recovery host csb1 (hash compare,
+# nothing printed) is therefore required before a new hybrid file is committed.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
