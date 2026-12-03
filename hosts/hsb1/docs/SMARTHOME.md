@@ -9,6 +9,11 @@
 
 ## Farbspiel (OPS-805)
 
+The optional 3D pendant preview loads the locally bundled three.js 0.180.0
+module from guarded `GET /scene.js`; it needs no CDN or external assets (OPS-814).
+If the module or WebGL is unavailable, the page keeps its SVG preview and the
+lamp controls continue to work.
+
 The native `farbspiel.service` provides the explicitly started colour loop for
 `z2m/ez/light/ensis-up` and `z2m/ez/light/ensis-down`. Page and status are
 `GET /` and `GET /api/status` on port 8766. `POST /api/settings` accepts a
@@ -28,8 +33,15 @@ also consume the counter. The service keeps 32 clients in least-recently-used
 order; absent headers preserve the unordered API, and malformed or duplicate
 headers return 400.
 Status `now.sent` is null until the first step after each Start and whenever
-idle; otherwise it contains `{"up": hue, "down": hue}` from the last sent
-step, in degrees rounded to one decimal. Settings alone do not change it.
+idle; otherwise it contains `{"up": hue, "down": hue, "program": p,
+"round": s, "brightness": percent, "offset": degrees}` from the last step
+whose two MQTT handoffs succeeded in the same generation. Hues are in degrees
+rounded to one decimal; the four settings are captured under the payload
+computation lock, with their original types (round, brightness and offset are
+integers). Settings changes, including changes before or between handoffs, do
+not alter that step's snapshot. Failed or superseded handoffs do not replace
+the previous snapshot. Status responses return copies. Stop, foreign commands,
+timer expiry and shutdown clear it; Start clears it until its first step.
 
 Programs are rainbow (ring), sunset/sea (triangle swing), and party (six steps),
 with below-light offsets 0/90/180 degrees. Phase uses monotonic time and keeps
@@ -47,6 +59,89 @@ messages are ignored, and retained availability updates only the status lamps.
 Foreign commands end play and preserve their colour/OFF intent. Settings and
 the last end reason survive restarts; play never resumes automatically.
 See the [runbook](RUNBOOK.md#farbspiel-ops-805) for outage, end-look and credential behavior.
+
+## Offline light service fakes (OPS-815)
+
+Run `python3 -B tests/fakes/hsb1_lights.py` from a test checkout. Keep stdin open;
+its first stdout line is `{"farbspiel": <port>, "nachtlicht": <port>, "control": <port>}`.
+Ports default to free ports; `--farbspiel-port`, `--nachtlicht-port` and
+`--control-port` select fixed ones. `--bind` accepts IPv4 loopback literals only.
+Connect to loopback, including when sending `Host: 192.168.1.101`.
+Each real handler keeps its production Host allowlist and additionally accepts
+those same hostnames with its selected fake port, including
+`192.168.1.101:<fake-port>`. A present Origin must match that exact Host,
+including the port. Peer, fetch-site, duplicate-header, method and action-header
+checks remain the real ones (`X-Farbspiel: 1` plus JSON for Farbspiel POSTs;
+`X-Nightlight: 1` for Nachtlicht actions).
+
+The separate control port accepts `GET /state`, `GET /calls` and JSON
+`POST /control`, with its loopback Host and no Origin. Example control bodies:
+
+```json
+{"service":"farbspiel","state":{"mqtt":"connected","running":true,"settings":{"brightness":37}},"clear_calls":true}
+{"service":"farbspiel","clear_queue":true,"queue":["stale","internal_error",{"outcome":"slow_reply","seconds":0.5}]}
+{"service":"nachtlicht","state":{"lights":{"plug":{"rgb":"123456","bri":23,"illumination":7}},"presets":{"plug":[{"id":"nacht","name":"Test","rgb":"123456","bri":17}]}}}
+{"service":"nachtlicht","queue":["hub_busy","device_error","timeout",{"outcome":"slow_ndjson","seconds":0.1},"stream_cut"]}
+{"service":"nachtlicht","clear_queue":true,"queue":[{"outcome":"stream_cut","after_progress":2,"seconds":0.1}]}
+{"service":"farbspiel","queue":[{"outcome":"connection_refused","seconds":0.5}]}
+```
+
+Queues append; `clear_queue: true` clears that service's pending outcomes before
+appending replacements. Guard refusals leave queues untouched. A Farbspiel
+outcome normally activates at the next controller call (including status).
+`stale` waits for a POST with a valid `X-Farbspiel-Op`, e.g.
+`0123456789abcdef.1`; status and headerless actions leave it queued. It raises
+the stored counter for that client and operation kind, and the real controller
+then rejects the operation. Farbspiel also supports `mqtt_disconnected`,
+`foreign_end` and `timer_end`. Disconnect persists until control reconnects it
+or an end outcome reconnects MQTT. End outcomes use the real controller; a
+zero-duration timer becomes 15 minutes and the clock advances past it.
+
+The real Farbspiel worker runs against the real clock (with that offset for
+`timer_end`). Control starts, one-second restart floors, end looks and delayed
+foreign corrections progress without another POST. Poll status for `now.sent`
+after starting; the immediate start response can still contain null. Setting
+`running: false` uses the real stop with the configured end look. A control
+start/stop while effectively disconnected returns 400 before applying settings
+or changing queues. Idle page/status reads alone produce no device commands;
+while running, worker commands can appear independently of HTTP requests.
+
+Nachtlicht `hub_busy` activates for any valid hub's real page-command scope,
+including `/preset`, `/settings`, `/signal` and `/seen`, before dispatch validates
+the value. Unknown hubs leave it queued. Other device outcomes activate only
+when dispatch reaches a device call; invalid values may therefore leave them
+queued. `timeout` delays each attempt; `slow_ndjson` delays between real
+progress lines. `/set` readback makes at most one additional delayed attempt.
+`stream_cut` waits for NDJSON and defaults to an incomplete final JSON line;
+`after_progress: N` instead cuts immediately after N complete progress lines
+and an incomplete next line (N = 1–4). Request NDJSON with
+`Accept: application/x-ndjson` on a real streaming endpoint such as `/get`.
+`connection_refused` must be the sole queued entry: it immediately closes that
+service's listener before control acknowledges, then reopens the same port.
+The control listener stays available. A failed same-port rebind stops the
+process with a diagnostic and exit code 2. `slow_reply`, `connection_refused`,
+`hub_busy`, `timeout`, `slow_ndjson` and `stream_cut` accept `seconds`, default
+0.1, maximum 30; `timeout` and streaming delays apply per device attempt,
+`hub_busy` waits once. Other outcomes reject `seconds`.
+
+`/calls` returns `calls` (service, method, path, safe header pairs, consumed body)
+and `device_calls`. Logs retain the latest 1000 entries each; pending queues
+are capped at 100. Authorization/cookies, unknown query values and unrecognized
+bodies are omitted or redacted. Clear logs while idle to assert that page/status
+reads send no commands. Both real pages are served;
+the optional built scene is absent, so real `/scene.js` returns 404.
+No device library is needed or contacted, all mutable files live in a temporary
+directory, and the Nachtlicht signal engine stays stopped. A process-wide audit
+hook refuses non-loopback connections, datagrams, binds and name lookups;
+listeners skip reverse DNS, service launchers/MQTT constructors are blocked,
+and hub addresses are loopback placeholders. Constructing a fake installs the
+audit hook for the process's lifetime; use a dedicated test process.
+`/desk` and `/desk-test` retain
+the real adult-header/JSON checks and credential refusal. Do not supply real
+credentials: inherited `MQTT_*`, `MIIO_*`, `AQARA_*`, `FARBSPIEL_*`,
+`NIGHTLIGHT_*`, `LISTEN_*`, `STATE_DIRECTORY` or systemd credential-directory
+variables cause startup refusal, even when empty. SIGTERM, SIGINT and stdin EOF
+stop the process, close outstanding connections and clean its temporary state.
 
 ## Aqara Nightlight (OPS-496)
 

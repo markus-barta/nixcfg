@@ -1,6 +1,7 @@
-# OPS-805: real NixOS unit evaluation without a build or private flake inputs.
+# OPS-805/OPS-814: scoped unit evaluation, or the production scene derivation only.
 {
   nixpkgs ? (builtins.getFlake (toString ../.)).inputs.nixpkgs.outPath,
+  sceneOnly ? false,
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
@@ -34,21 +35,24 @@ let
         builtins.toFile "farbspiel-fixture.html" "<title>Farbspiel</title><script>void 0;</script>";
   };
 in
-{
-  service = {
-    inherit (system.config.systemd.services.farbspiel)
-      serviceConfig
-      environment
-      wants
-      after
-      wantedBy
-      ;
-  };
-  unit = system.config.systemd.units."farbspiel.service".text;
-  unitName = system.config.systemd.units."farbspiel.service".name;
-  firewall = { inherit (system.config.networking.firewall) enable allowedTCPPorts; };
-  pahoVersion = pkgs.python3Packages.paho-mqtt.version;
-  imported = builtins.elem ../hosts/hsb1/farbspiel.nix host.imports;
-  http = host.services.hostdash.status.httpProbes.farbspiel;
-  monitored = builtins.elem "farbspiel.service" host.services.hostdash.status.units;
-}
+if sceneOnly then
+  system.config.system.build.farbspielScene
+else
+  {
+    service = {
+      inherit (system.config.systemd.services.farbspiel)
+        serviceConfig
+        environment
+        wants
+        after
+        wantedBy
+        ;
+    };
+    unit = system.config.systemd.units."farbspiel.service".text;
+    unitName = system.config.systemd.units."farbspiel.service".name;
+    firewall = { inherit (system.config.networking.firewall) enable allowedTCPPorts; };
+    pahoVersion = pkgs.python3Packages.paho-mqtt.version;
+    imported = builtins.elem ../hosts/hsb1/farbspiel.nix host.imports;
+    http = host.services.hostdash.status.httpProbes.farbspiel;
+    monitored = builtins.elem "farbspiel.service" host.services.hostdash.status.units;
+  }

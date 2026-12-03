@@ -44,8 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 8c198cb (PIXD-128: funkeykid scene and pictures removed from the image, #47); updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-8c198cb@sha256:46e40455a4a9372ee0a0d90c916bb608beb19027c76df4d057da5e5e81d8ae56";
+  # pixdcon main e52f9fd (PIXD-114 #60: a frame's announced time that has passed is not shown);
+  # multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-e52f9fd@sha256:136d4766ab27c6479b37926da1ae547f1e386056e1a43e5a330b1537a99a94eb";
 in
 {
   services = {

@@ -59,21 +59,21 @@
       url = "github:markus-barta/joedesk/dad48e07f331562164da192106d2d11645b3c074";
       flake = false;
     };
-    # HOSTD-96: hsb1 Farbspiel card (#39).
-    # Before: HOSTD-93 sign-in expired and cs1 probes (#38), HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
+    # HOSTD-95: push relay and Joe stager cards, row for containers without a card (#40).
+    # Before: HOSTD-96 hsb1 Farbspiel card (#39), HOSTD-93 sign-in expired and cs1 probes (#38), HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
     # HOSTD-89 (#34), HOSTD-85/86/87 (#31-#33), HOSTD-83 glass-LED board (#30).
     hostdash = {
-      url = "github:markus-barta/hostdash/5795c607447b2d2b34941b32c5be4cdbe15a2ced";
+      url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 94: v261201102108.0.0 (sequence 165; hausnetz main 49eedde0 = merge of release PR #557). Since 93: a device
-    # that loses some probes goes in and out of Very slow less often (HNET-696), since values survive a restart (HNET-676).
-    # Host inputs change (cd-prepare rc 1: 16 paths under internal/live, activity, history, probe, site and cmd), so this
-    # is a manual switch without attended ack (OPS-804). Capability manifest unchanged (ca7fcc15…); no nix/, flake,
-    # dependency or acceptance-checker change. Rollback: previous generation (pin 93); a re-pin below 65 must drop
-    # homeAssistant.
+    # HNET pin 102: v261203034827.0.0 (sequence 173; hausnetz main 3d3802e2 = merge of release PR #586). Since 101:
+    # maintenance and reliability (live connection and probe handling). Host inputs change (cd-prepare rc 1: 7 paths
+    # under internal/live and internal/probe); the capability manifest stays 1fc573f4…. No hsb0 config change
+    # (lights.farbspiel and allowedHosts as since pin 99, hostCheck unset). Manual switch without attended ack (OPS-835);
+    # no flake or dependency change. Rollback: previous generation (pin 101); a re-pin below 99 must drop
+    # lights.farbspiel and allowedHosts, below 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=49eedde06f6d68bbba97ed5e874eccd424a46274";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3d3802e2f09e3ef7e52bb0bb8af4697c62fb2a72";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {

@@ -24,6 +24,20 @@ play on boot, MQTT reconnect or a bridge state update. Settings and `last_end`
 persist atomically by the worker after MQTT handoffs in
 `/var/lib/farbspiel/settings.json`; damaged state uses defaults and logs a fixed
 message. A failed write keeps the live settings.
+
+`FARBSPIEL_SCENE_FILE` points to the immutable Nix-built three.js module, served
+at `/scene.js` with a SHA-256 ETag, same-origin resource policy and
+`default-src 'none'` CSP (OPS-814). Scene writes share a 30-second deadline;
+disconnected or slower clients close quietly and can use the SVG fallback.
+Missing, unreadable, empty or oversized assets log
+`farbspiel: scene unavailable; /scene.js returns 404` once at startup and leave
+the SVG fallback and lamp controls available; a malformed store path fails closed.
+The first build fetches the hash-pinned three.js archive from npm. A bundle
+checker failure blocks the hsb1 build; CI builds the production scene separately
+with `nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link`.
+CI fetches the archive after its cache snapshot on every full-suite run, so an
+npm outage beyond fetch retries blocks required shard 2.
+
 Inspect with `systemctl status farbspiel.service`, `journalctl -u farbspiel.service`
 and `curl --fail http://127.0.0.1:8766/api/status`. Never print the credentials:
 systemd loads the existing agenix MQTT env file as credential `mqtt` at the
@@ -723,8 +737,13 @@ ssh mba@192.168.1.101 "zpool status"
 
 `pixdcon2-edge` is the sole display controller, serving `http://hsb1.lan:8080/`
 and the existing `http://192.168.1.101:8080/` bookmark. v1 is retired completely;
-`removeOrphans = true` removes its stopped container at the switch. Keep every
-folder under `~/docker/mounts/pixdcon/` on disk. The v2 container name stays
+`removeOrphans = true` removes its stopped container at the switch. Keep
+`scenes/` and `generated-scenes/` under `~/docker/mounts/pixdcon/`: v2 mounts them.
+The unmounted v1 leftovers (`assets/`, `config.json` and its backup) were archived
+on 2026-12-02 to `~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz` and then
+removed (OPS-830). To restore them, run on hsb1
+`tar -xzf ~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz -C ~/docker/mounts/pixdcon`.
+The v2 container name stays
 `pixdcon2-edge`; the HTTP probe key stays `pixdcon` on port 8080. The separate
 HostDash card change (HOSTD-86) uses `httpKey: "pixdcon"` while watching
 container `pixdcon2-edge`. The old
@@ -824,7 +843,15 @@ backup directory after `rollback` selects the backup printed by a failed `retire
 No v1 data is changed: its device list remains empty and displays stay assigned
 to v2. This restores the transition/port arrangement, not per-device ownership to v1.
 
-After the switch, **first restore the recorded pre-PIXD-117 system generation**
+After the switch, restore v1's archived files first (OPS-830): the
+pre-PIXD-117 generation bind-mounts `~/docker/mounts/pixdcon/config.json` as a
+file, and a generation rollback cannot bring it back. On hsb1:
+
+```bash
+tar -xzf ~/docker/mounts/pixdcon-v1-leftovers-20261202.tar.gz -C ~/docker/mounts/pixdcon
+```
+
+Then **restore the recorded pre-PIXD-117 system generation**
 on hsb1 (replace `<recorded-system-path>` with the saved closure):
 
 ```bash
@@ -1636,7 +1663,7 @@ ssh mba@192.168.1.101 "journalctl -f"
 ~/docker/mounts/zigbee2mqtt/       # Z2M config + database
 ~/docker/mounts/mosquitto/         # MQTT config + data
 ~/docker/mounts/scrypted/volume/   # Camera configs
-~/docker/mounts/pixdcon/           # Retained v1 data; scenes and generated-scenes used by v2
+~/docker/mounts/pixdcon/           # scenes and generated-scenes, mounted by v2 (v1 leftovers: OPS-830 archive)
 ~/docker/mounts/pixdcon2-edge/     # Live v2 config and runtime data
 ~/docker/mounts/matter-server/     # Matter credentials
 
