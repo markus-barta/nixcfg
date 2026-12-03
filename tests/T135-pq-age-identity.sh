@@ -52,7 +52,8 @@ work="$(mktemp -d)"
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -r "$work"' EXIT
 # Run the real snippet against a scratch root; only ownership calls are neutralised (CI is not root).
 snippet="$(printf '%s\n' "$script" |
-  sed -e "s|/etc/age/|$work/etc/age/|g" -e 's/-o root -g root //' -e 's/chown root:root /true /')"
+  sed -e "s|/etc/age/|$work/etc/age/|g" -e 's/-o root -g root //' -e 's/chown root:root /true /' \
+    -e "s|$(dirname "$agebin")/|$agedir/|g")"
 run() { bash -euo pipefail -c "$snippet"; }
 
 run >/dev/null
