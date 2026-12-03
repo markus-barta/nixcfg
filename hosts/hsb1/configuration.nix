@@ -39,6 +39,7 @@ in
     ./mailbridge-watch.nix # OPS-196: OAuth/queue health, independently watched by tailnet-watch
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
+    ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (pilot)
     ../../modules/uzumaki # Consolidated module: fish, zellij, stasysmo
     ../../modules/funkeykid.nix
     ../../modules/zufahrt-gateway # HAUSV-916 — Howie's /zufahrt + /zufahrt5 gateway (tag:paper-desk only)
@@ -829,6 +830,10 @@ in
   # ============================================================================
 
   # Fritz!Box SMB credentials for Plex media mount
+  # OPS-841 (PQC pilot): host-local ML-KEM-768 + X25519 age identity, added to
+  # age.identityPaths next to the SSH host keys. No secret uses it yet.
+  services.pqAgeIdentity.enable = true;
+
   age.secrets.fritzbox-smb-credentials = {
     file = ../../secrets/fritzbox-smb-credentials.age;
     mode = "400";
