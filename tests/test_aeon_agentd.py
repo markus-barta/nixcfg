@@ -401,7 +401,7 @@ class HomeManagerTests(unittest.TestCase):
         home = str(Path(e["pairedStateRootDefault"]).parents[3])
         script = Path(e["pairedPreflightScript"]).read_text()
         config = json.loads(json.loads(re.search(r"json\.loads\((\".*\")\)", script).group(1)))
-        # The pinned release (502fe43f, R157, AEON-2680) has `pair` (AEON-333, since release 12).
+        # The pinned release (b066f925, R158, AEON-2686) has `pair` (AEON-333, since release 12).
         self.assertEqual(config["pairHint"], "run `aeon-agentd pair --workspace " + e["workspace"]
                          + " --state-root '" + e["pairedStateRootDefault"] + "' --url https://aeon.barta.cm"
                          + " --harness claude --node-path " + home + "/.local/share/aeon-agentd/bin/node"
@@ -477,8 +477,8 @@ class HomeManagerTests(unittest.TestCase):
 
     def test_argv_matches_exact_reviewed_release(self):
         lock = json.loads((ROOT / "flake.lock").read_text())["nodes"]["aeon"]
-        self.assertEqual(lock["locked"]["rev"], "502fe43f027bb6615c81b8993886fd1eee952e4f")
-        self.assertEqual(lock["locked"]["narHash"], "sha256-Yqw3LSWsOrLFZ8aQYC2y1l+7CDn7jrfSYj8Ac+d2tZk=")
+        self.assertEqual(lock["locked"]["rev"], "b066f925d2ab923f04bb7614fbf5e68b8ed05eb8")
+        self.assertEqual(lock["locked"]["narHash"], "sha256-OxI5s4+IVY72lQuvX8n+63rDUyOItGokZEoWPcbRNY8=")
         source = subprocess.check_output(["nix", "eval", "--impure", "--raw", "--expr",
             f'(builtins.getFlake "{ROOT}").inputs.aeon.outPath'], cwd=ROOT, text=True).strip()
         main = (Path(source) / "cmd/aeon-agentd/main.go").read_text()
