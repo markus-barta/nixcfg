@@ -178,6 +178,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # below pin 104 must remove this option first (older modules refuse it).
     lights.farbspielLabel = "Ensis pendant, dining room";
     allowedHosts = [ "hausnetz.lan" ];
+    # HNET-735 step 2 (OPS-843): refuse (421) every write and every read beyond the page, its files, /healthz
+    # and /readyz whose Host is neither a literal address, localhost nor allowedHosts. The 24 h observe window
+    # from 2026-12-02 20:35 logged no request that enforce would refuse. Rollback: remove this line (observe).
+    hostCheck = "enforce";
     firewallInterfaces = [
       "br-+"
       "docker0"
