@@ -72,6 +72,10 @@ for name in declarations:
 STANZA = re.compile(r"^-> (ssh-ed25519|ssh-rsa|X25519|scrypt) (\S+)", re.M)
 ANY_STANZA = re.compile(r"^-> (\S+)", re.M)
 PQ_TYPE = "mlkem768x25519"
+# bech32 data characters; an ML-KEM-768 + X25519 recipient is 1959 characters long.
+PQ_RECIPIENT = re.compile(r"age1pq1[02-9ac-hj-np-z]{1952}")
+HEADER_MAX = 65536
+PQ_HEADER = re.compile(rb"\Aage-encryption\.org/v1\n(.*?\n)--- [A-Za-z0-9+/]{43}\n", re.S)
 for name in files:
     if name not in pq_declarations:
         continue
@@ -79,19 +83,31 @@ for name in files:
     if not keys:
         failures.append(f"{name}: declares an empty recipient list")
         continue
-    if not all(isinstance(k, str) and k.startswith("age1pq1") for k in keys):
-        failures.append(f"{name}: secrets-pq.nix entries may list only age1pq1 recipients (age refuses mixing)")
+    if not all(isinstance(k, str) and PQ_RECIPIENT.fullmatch(k) for k in keys):
+        failures.append(f"{name}: secrets-pq.nix entries may list only well-formed age1pq1 recipients (age refuses mixing)")
+        continue
+    if len(keys) != len(set(keys)):
+        failures.append(f"{name}: duplicate hybrid recipient declared")
         continue
     with open(os.path.join(secrets_dir, name), "rb") as handle:
-        header = handle.read(32768).decode("utf-8", "replace").split("\n---", 1)[0]
-    types = ANY_STANZA.findall(header)
+        raw = handle.read(HEADER_MAX + 1)
+    # A complete age v1 header: the magic line, stanzas, then the MAC line
+    # ("--- " + 43 base64 characters) and a payload after it.
+    m = PQ_HEADER.match(raw)
+    if not raw.startswith(b"age-encryption.org/v1\n") or not m:
+        failures.append(f"{name}: not a complete age v1 header (magic line or MAC line missing, or header > {HEADER_MAX} bytes)")
+        continue
+    if len(raw) <= m.end():
+        failures.append(f"{name}: no payload after the header (truncated file)")
+        continue
+    types = ANY_STANZA.findall(m.group(1).decode("ascii", "replace"))
     if not types:
         failures.append(f"{name}: no age recipient stanzas found (not an age file?)")
     elif set(types) != {PQ_TYPE}:
         failures.append(f"{name}: hybrid-only file carries other stanza types {sorted(set(types) - {PQ_TYPE})}")
-    elif len(types) != len(set(keys)):
+    elif len(types) != len(keys):
         failures.append(
-            f"{name}: {len(set(keys))} declared hybrid recipient(s) but {len(types)} {PQ_TYPE} stanza(s). Re-wrap it."
+            f"{name}: {len(keys)} declared hybrid recipient(s) but {len(types)} {PQ_TYPE} stanza(s). Re-wrap it."
         )
 for name in files:
     entry = classic_declarations.get(name)
