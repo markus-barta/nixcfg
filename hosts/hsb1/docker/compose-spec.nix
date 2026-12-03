@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main a08d2bb (PIXD-136 #68: iPad settings v2, spec-shaped choices and set kind);
+  # pixdcon main 21e5615 (PIXD-136 #69: the iPad's Night now and Sync as proper buttons);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-a08d2bb@sha256:2cfedf3fd3f28c4ec300a9eae9b0e534fd2eaf5cafe0a9edb86019eb3523b221";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-21e5615@sha256:26d9626dafe67b80c56e5d61faf114923725f5d3198badf93b5e099f2258f816";
 in
 {
   services = {
