@@ -829,11 +829,19 @@ in
   # AGENIX SECRETS
   # ============================================================================
 
-  # Fritz!Box SMB credentials for Plex media mount
   # OPS-841 (PQC pilot): host-local ML-KEM-768 + X25519 age identity, added to
-  # age.identityPaths next to the SSH host keys. No secret uses it yet.
+  # age.identityPaths next to the SSH host keys. The pilot canary (secrets-pq.nix) uses it.
   services.pqAgeIdentity.enable = true;
 
+  # OPS-841 step B: throwaway canary wrapped only to hsb1's and csb1's hybrid
+  # recipients (secrets/secrets-pq.nix). No service reads it; it proves that
+  # agenix decrypts a hybrid-only file with the runtime identity copy.
+  age.secrets.hsb1-pqc-canary = {
+    file = ../../secrets/hsb1-pqc-canary.age;
+    mode = "0400";
+  };
+
+  # Fritz!Box SMB credentials for Plex media mount
   age.secrets.fritzbox-smb-credentials = {
     file = ../../secrets/fritzbox-smb-credentials.age;
     mode = "400";
