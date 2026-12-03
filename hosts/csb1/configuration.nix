@@ -191,6 +191,7 @@ in
     ../../modules/kernel-cve-guard.nix
     ../../modules/hostdash-status.nix # OPS-775 — same-origin board evidence
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (recovery host for the pilot)
     ./peer-watch.nix # OPS-107: watch csb0's poller so its silence is noticed
     ./tailnet-watch.nix # OPS-181: page when this host's tailnet view is persistently broken
     ./aeon-watch.nix # OPS-307: API 5xx rate plus public DB/authentication-path probes
@@ -1579,6 +1580,11 @@ in
   # symlink into the legacy tree; the spec's env_file has read
   # /run/agenix/traefik-variables since OPS-121. (Valid regardless of the
   # legacy tree's fate — the NIX-116 archive itself was reverted.)
+  # OPS-841 (PQC pilot): host-local ML-KEM-768 + X25519 age identity. csb1 is the
+  # recovery host: hybrid-only files for other hosts also name csb1's recipient, so
+  # csb1 can re-wrap them if their host is lost. No secret uses it yet.
+  services.pqAgeIdentity.enable = true;
+
   age.secrets.traefik-variables = {
     file = ../../secrets/traefik-variables.age;
     path = "/run/agenix/traefik-variables";
