@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main e52f9fd (PIXD-114 #60: a frame's announced time that has passed is not shown);
+  # pixdcon main 9318a6f (PIXD-136 #63: Inkplate setting menu_previews; #62 test only);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-e52f9fd@sha256:136d4766ab27c6479b37926da1ae547f1e386056e1a43e5a330b1537a99a94eb";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-9318a6f@sha256:f1ad1c905fcf6526d5e3918e00a0e91c9967e8ed964c8eaf59c9ef3e94c1e68b";
 in
 {
   services = {
