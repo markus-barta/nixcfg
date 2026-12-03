@@ -75,7 +75,60 @@ PQ_TYPE = "mlkem768x25519"
 # bech32 data characters; an ML-KEM-768 + X25519 recipient is 1959 characters long.
 PQ_RECIPIENT = re.compile(r"age1pq1[02-9ac-hj-np-z]{1952}")
 HEADER_MAX = 65536
-PQ_HEADER = re.compile(rb"\Aage-encryption\.org/v1\n(.*?\n)--- [A-Za-z0-9+/]{43}\n", re.S)
+MIN_PAYLOAD = 32  # 16-byte nonce + at least one 16-byte-tagged (possibly empty) chunk
+BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def bech32_ok(text: str) -> bool:
+    """BIP-173 checksum (age uses bech32 without the 90-character limit)."""
+    hrp, _, data = text.rpartition("1")
+    if not hrp or len(data) < 6 or any(c not in BECH32 for c in data):
+        return False
+    values = [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + [BECH32.index(c) for c in data]
+    chk = 1
+    for v in values:
+        top = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ v
+        for i, g in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
+            chk ^= g if (top >> i) & 1 else 0
+    return chk == 1
+
+
+def parse_header(raw: bytes):
+    """Return (stanza types, header length) of a complete age v1 header, or an error string.
+
+    Each stanza is "-> type args" followed by base64 body lines of 64 characters,
+    ended by a shorter line; the header ends with "--- " + 43 base64 characters.
+    """
+    if not raw.startswith(b"age-encryption.org/v1\n"):
+        return "missing the age v1 magic line"
+    pos, types = len(b"age-encryption.org/v1\n"), []
+    while True:
+        end = raw.find(b"\n", pos)
+        if end < 0:
+            return f"header incomplete or larger than {HEADER_MAX} bytes"
+        line = raw[pos:end]
+        if line.startswith(b"--- "):
+            if not re.fullmatch(rb"--- [A-Za-z0-9+/]{43}", line):
+                return "malformed MAC line"
+            return types, end + 1
+        if not line.startswith(b"-> ") or len(line.split()) < 2:
+            return "malformed stanza line"
+        types.append(line.split()[1].decode("ascii", "replace"))
+        pos, body = end + 1, 0
+        while True:  # body lines until one shorter than 64 characters
+            end = raw.find(b"\n", pos)
+            if end < 0:
+                return "stanza body incomplete"
+            chunk = raw[pos:end]
+            if not re.fullmatch(rb"[A-Za-z0-9+/]*", chunk) or len(chunk) > 64:
+                return "malformed stanza body"
+            body += len(chunk)
+            pos = end + 1
+            if len(chunk) < 64:
+                break
+        if body == 0 and types[-1] == PQ_TYPE:
+            return "hybrid stanza without a body"
 for name in files:
     if name not in pq_declarations:
         continue
@@ -83,24 +136,22 @@ for name in files:
     if not keys:
         failures.append(f"{name}: declares an empty recipient list")
         continue
-    if not all(isinstance(k, str) and PQ_RECIPIENT.fullmatch(k) for k in keys):
+    if not all(isinstance(k, str) and PQ_RECIPIENT.fullmatch(k) and bech32_ok(k) for k in keys):
         failures.append(f"{name}: secrets-pq.nix entries may list only well-formed age1pq1 recipients (age refuses mixing)")
         continue
     if len(keys) != len(set(keys)):
         failures.append(f"{name}: duplicate hybrid recipient declared")
         continue
     with open(os.path.join(secrets_dir, name), "rb") as handle:
-        raw = handle.read(HEADER_MAX + 1)
-    # A complete age v1 header: the magic line, stanzas, then the MAC line
-    # ("--- " + 43 base64 characters) and a payload after it.
-    m = PQ_HEADER.match(raw)
-    if not raw.startswith(b"age-encryption.org/v1\n") or not m:
-        failures.append(f"{name}: not a complete age v1 header (magic line or MAC line missing, or header > {HEADER_MAX} bytes)")
+        raw = handle.read()
+    parsed = parse_header(raw[:HEADER_MAX])
+    if isinstance(parsed, str):
+        failures.append(f"{name}: not a complete age v1 file ({parsed})")
         continue
-    if len(raw) <= m.end():
-        failures.append(f"{name}: no payload after the header (truncated file)")
+    types, header_len = parsed
+    if len(raw) - header_len < MIN_PAYLOAD:
+        failures.append(f"{name}: payload shorter than {MIN_PAYLOAD} bytes (truncated file)")
         continue
-    types = ANY_STANZA.findall(m.group(1).decode("ascii", "replace"))
     if not types:
         failures.append(f"{name}: no age recipient stanzas found (not an age file?)")
     elif set(types) != {PQ_TYPE}:
