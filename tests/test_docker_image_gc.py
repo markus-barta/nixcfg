@@ -5821,7 +5821,10 @@ class Isolation12dRegressionTests(unittest.TestCase):
             if (info.st_dev, info.st_ino) == (switch_info.st_dev, switch_info.st_ino):
                 r.publish_events(fixture.tmp / 'retained', dict(at=time.monotonic(), virtual_s=clock.t - started))
                 if not real_proc:
-                    (fixture.tmp / 'locks').write_text(f'1: FLOCK ADVISORY WRITE {os.getpid()} {os.major(info.st_dev):x}:{os.minor(info.st_dev):x}:{info.st_ino} 0 EOF\n')
+                    with (fixture.tmp / 'model-guard').open('rb') as guard:
+                        fcntl.flock(guard, fcntl.LOCK_EX)
+                        (fixture.tmp / 'locks').write_text(f'1: FLOCK ADVISORY WRITE {os.getpid()} {os.major(info.st_dev):x}:{os.minor(info.st_dev):x}:{info.st_ino} 0 EOF\n')
+                        r.publish_events(fixture.tmp / 'visible', dict(at=time.monotonic()))
         gc.fcntl = types.SimpleNamespace(flock=tracked_flock, LOCK_EX=fcntl.LOCK_EX, LOCK_NB=fcntl.LOCK_NB, LOCK_UN=fcntl.LOCK_UN)
         api = fixture.api(); requests = []
         def engine(method, path, **kw):
@@ -5853,20 +5856,29 @@ class Isolation12dRegressionTests(unittest.TestCase):
         r = self.r; root = self.root
         switch = root / 'switch'; switch.touch()
         (root / 'locks').write_text('')
+        (root / 'model-guard').touch()
         (root / 'proc' / '9876').mkdir(parents=True)
         (root / 'proc' / '9876' / 'stat').write_text('9876 (unrelated holder) S 0 0 0\n')
         lane = object.__new__(r.Lane)
         lane.root = root; lane.paths = {'SWITCH_LOCK': str(switch)}
         lane.case = 'never-switch-lock'; lane.stop_plan = r.STOP_PLAN[lane.case]
         lane.processes = []; lane.engines = []
-        samples, sampler_locks = [], []
+        samples, sample_starts, sampler_locks = [], [], []
         observer_type = getattr(r, 'SwitchLockObserver', None)
         def observer(path, pid):
             item = observer_type(path, pid, locks_path='/proc/locks' if real_proc else root / 'locks',
                                  proc_path='/proc' if real_proc else root / 'proc')
             sample = item.sample
             def record():
-                result = sample(); samples.append((time.monotonic(), result)); return result
+                # Serialize the modeled row and its visibility record against
+                # sampling; the guard is separate from the observed inode.
+                with (root / 'model-guard').open('rb') as guard:
+                    fcntl.flock(guard, fcntl.LOCK_SH)
+                    started = time.monotonic()
+                    result = sample()
+                    samples.append((time.monotonic(), result))
+                    sample_starts.append((started, result))
+                    return result
             item.sample = record
             return item
         def start(constants):
@@ -5934,7 +5946,10 @@ class Isolation12dRegressionTests(unittest.TestCase):
                 if mutant and not real_proc:
                     held = json.loads((root / 'retained').read_text())
                     self.assertEqual(held['virtual_s'], 45)
-                    following = [rows for at, rows in samples if at >= held['at']]
+                    visible = json.loads((root / 'visible').read_text())
+                    # Completion can follow acquisition even for an empty read.
+                    # Require the first read begun after the row was written.
+                    following = [rows for at, rows in sample_starts if at >= visible['at']]
                     self.assertTrue(following and following[0], 'holder was not detected on the next sample')
                 self.assertEqual(sum(bool(rows) for _, rows in samples), 1)
                 self.assertIn(str(9876 if post_holder else lane.processes[0].pid), str(failure))
