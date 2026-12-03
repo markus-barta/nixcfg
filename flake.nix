@@ -66,14 +66,14 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 101: v261202201238.0.0 (sequence 172; hausnetz main 8c883e56 = merge of release PR #581). Since 100: a
-    # control page for the lights (HNET-750). Host inputs change (cd-prepare rc 1: 5 paths incl. nix/module.nix,
-    # internal/hostcaps/capabilities.json and the vendored Farbspiel scene); the capability manifest changes 0231f445… →
-    # 1fc573f4… (reviewed). No hsb0 config change (lights.farbspiel and allowedHosts as since pin 99, hostCheck unset).
-    # Manual switch without attended ack (OPS-834); no flake or dependency change. Rollback: previous generation (pin 100);
-    # a re-pin below 99 must drop lights.farbspiel and allowedHosts, below 65 also homeAssistant.
+    # HNET pin 102: v261203034827.0.0 (sequence 173; hausnetz main 3d3802e2 = merge of release PR #586). Since 101:
+    # maintenance and reliability (live connection and probe handling). Host inputs change (cd-prepare rc 1: 7 paths
+    # under internal/live and internal/probe); the capability manifest stays 1fc573f4…. No hsb0 config change
+    # (lights.farbspiel and allowedHosts as since pin 99, hostCheck unset). Manual switch without attended ack (OPS-835);
+    # no flake or dependency change. Rollback: previous generation (pin 101); a re-pin below 99 must drop
+    # lights.farbspiel and allowedHosts, below 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=8c883e564630328c968777fe4010c72e4d8fde1f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3d3802e2f09e3ef7e52bb0bb8af4697c62fb2a72";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
