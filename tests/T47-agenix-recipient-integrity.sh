@@ -27,14 +27,22 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 declarations="$(nix eval --json --file "${repo}/secrets/secrets.nix")"
 pq_declarations='{}'
+age_dir=""
 if [ -e "${repo}/secrets/secrets-pq.nix" ]; then
   pq_declarations="$(nix eval --json --file "${repo}/secrets/secrets-pq.nix")"
+  # Hybrid files are validated by age 1.3 itself (age-inspect, age -r). On Linux
+  # (CI) use hsb1's own age; elsewhere pass T47_AGE_BIN_DIR (an age >= 1.3 bin dir).
+  if [ -n "${T47_AGE_BIN_DIR:-}" ]; then
+    age_dir="$T47_AGE_BIN_DIR"
+  else
+    age_dir="$(nix build --no-link --print-out-paths "${repo}#nixosConfigurations.hsb1.pkgs.age")/bin"
+  fi
 fi
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" "${declarations}" "${pq_declarations}" <<'PY'
-import base64, glob, hashlib, json, os, re, sys
+PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" "${declarations}" "${pq_declarations}" "${age_dir}" <<'PY'
+import base64, glob, hashlib, json, os, re, subprocess, sys
 
-repo, declarations, pq_declarations = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+repo, declarations, pq_declarations, age_dir = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
 failures = []
 for name in sorted(set(declarations) & set(pq_declarations)):
     failures.append(f"{name}: declared in both secrets.nix and secrets-pq.nix")
@@ -72,63 +80,26 @@ for name in declarations:
 STANZA = re.compile(r"^-> (ssh-ed25519|ssh-rsa|X25519|scrypt) (\S+)", re.M)
 ANY_STANZA = re.compile(r"^-> (\S+)", re.M)
 PQ_TYPE = "mlkem768x25519"
-# bech32 data characters; an ML-KEM-768 + X25519 recipient is 1959 characters long.
-PQ_RECIPIENT = re.compile(r"age1pq1[02-9ac-hj-np-z]{1952}")
-HEADER_MAX = 65536
-MIN_PAYLOAD = 32  # 16-byte nonce + at least one 16-byte-tagged (possibly empty) chunk
-BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+PQ_RECIPIENT = re.compile(r"age1pq1[02-9ac-hj-np-z]+")
 
 
-def bech32_ok(text: str) -> bool:
-    """BIP-173 checksum (age uses bech32 without the 90-character limit)."""
-    hrp, _, data = text.rpartition("1")
-    if not hrp or len(data) < 6 or any(c not in BECH32 for c in data):
-        return False
-    values = [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + [BECH32.index(c) for c in data]
-    chk = 1
-    for v in values:
-        top = chk >> 25
-        chk = (chk & 0x1FFFFFF) << 5 ^ v
-        for i, g in enumerate((0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)):
-            chk ^= g if (top >> i) & 1 else 0
-    return chk == 1
+def age_accepts_recipient(key: str) -> bool:
+    """age itself parses the recipient (bech32 checksum, padding, key length)."""
+    run = subprocess.run([os.path.join(age_dir, "age"), "-r", key, "-o", os.devnull], input=b"", capture_output=True)
+    return run.returncode == 0
 
 
-def parse_header(raw: bytes):
-    """Return (stanza types, header length) of a complete age v1 header, or an error string.
+def age_inspect(path: str):
+    """age-inspect parses the whole header and payload framing; None if age rejects the file."""
+    run = subprocess.run([os.path.join(age_dir, "age-inspect"), "--json", path], capture_output=True, text=True)
+    if run.returncode != 0:
+        return None
+    try:
+        return json.loads(run.stdout)
+    except ValueError:
+        return None
 
-    Each stanza is "-> type args" followed by base64 body lines of 64 characters,
-    ended by a shorter line; the header ends with "--- " + 43 base64 characters.
-    """
-    if not raw.startswith(b"age-encryption.org/v1\n"):
-        return "missing the age v1 magic line"
-    pos, types = len(b"age-encryption.org/v1\n"), []
-    while True:
-        end = raw.find(b"\n", pos)
-        if end < 0:
-            return f"header incomplete or larger than {HEADER_MAX} bytes"
-        line = raw[pos:end]
-        if line.startswith(b"--- "):
-            if not re.fullmatch(rb"--- [A-Za-z0-9+/]{43}", line):
-                return "malformed MAC line"
-            return types, end + 1
-        if not line.startswith(b"-> ") or len(line.split()) < 2:
-            return "malformed stanza line"
-        types.append(line.split()[1].decode("ascii", "replace"))
-        pos, body = end + 1, 0
-        while True:  # body lines until one shorter than 64 characters
-            end = raw.find(b"\n", pos)
-            if end < 0:
-                return "stanza body incomplete"
-            chunk = raw[pos:end]
-            if not re.fullmatch(rb"[A-Za-z0-9+/]*", chunk) or len(chunk) > 64:
-                return "malformed stanza body"
-            body += len(chunk)
-            pos = end + 1
-            if len(chunk) < 64:
-                break
-        if body == 0 and types[-1] == PQ_TYPE:
-            return "hybrid stanza without a body"
+
 for name in files:
     if name not in pq_declarations:
         continue
@@ -136,23 +107,20 @@ for name in files:
     if not keys:
         failures.append(f"{name}: declares an empty recipient list")
         continue
-    if not all(isinstance(k, str) and PQ_RECIPIENT.fullmatch(k) and bech32_ok(k) for k in keys):
-        failures.append(f"{name}: secrets-pq.nix entries may list only well-formed age1pq1 recipients (age refuses mixing)")
+    if not all(isinstance(k, str) and PQ_RECIPIENT.fullmatch(k) and age_accepts_recipient(k) for k in keys):
+        failures.append(f"{name}: secrets-pq.nix entries may list only age1pq1 recipients that age accepts (no mixing)")
         continue
     if len(keys) != len(set(keys)):
         failures.append(f"{name}: duplicate hybrid recipient declared")
         continue
-    with open(os.path.join(secrets_dir, name), "rb") as handle:
-        raw = handle.read()
-    parsed = parse_header(raw[:HEADER_MAX])
-    if isinstance(parsed, str):
-        failures.append(f"{name}: not a complete age v1 file ({parsed})")
+    info = age_inspect(os.path.join(secrets_dir, name))
+    if info is None or info.get("version") != "age-encryption.org/v1" or info.get("armor"):
+        failures.append(f"{name}: age-inspect rejects it (malformed header, stanza or truncated payload)")
         continue
-    types, header_len = parsed
-    if len(raw) - header_len < MIN_PAYLOAD:
-        failures.append(f"{name}: payload shorter than {MIN_PAYLOAD} bytes (truncated file)")
-        continue
-    if not types:
+    types = info.get("stanza_types") or []
+    if info.get("postquantum") != "yes":
+        failures.append(f"{name}: age-inspect says the file is not post-quantum")
+    elif not types:
         failures.append(f"{name}: no age recipient stanzas found (not an age file?)")
     elif set(types) != {PQ_TYPE}:
         failures.append(f"{name}: hybrid-only file carries other stanza types {sorted(set(types) - {PQ_TYPE})}")
