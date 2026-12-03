@@ -302,6 +302,9 @@ in
       image = "ghcr.io/inspr-at/aeon:261202170510.0.0-cli@sha256:cb2208a210fc66510c21f980dce316d0babd9e5c092a64f0378ba73e13575400"; # release 158 Humane Hatch (AEON-2686), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
+      # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
+      # default grace); docker's default 10 s would kill it (exit 137).
+      stop_grace_period = "30s";
       environment = [
         "AEON_ENV=prod"
         "AEON_ADDR=:8080"
