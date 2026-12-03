@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main c9387d1 (PIXD-114 UI night 2, #57: first-time clarity, phone layout, Device page, a11y);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-c9387d1@sha256:f924677d290c8bca1ff4ac435f644569c51989a423f2513bc662c332a497468b";
+  # pixdcon main 3db372b (PIXD-136 #58: iPad night mode, yes/no settings, night_until;
+  # PIXD-114 #59: UI night 3, pairing first, final polish); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-3db372b@sha256:340645284145fe92925ab3be43bf06f68dab546f36484134998d56d93a923a51";
 in
 {
   services = {
