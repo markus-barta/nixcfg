@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 1d7b6aa (PIXD-148 #84: a Photos page for the album and the left-out photos; PIXD-144 #82: every
-  # hide and show again in the log); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-1d7b6aa@sha256:188a4df48235b42d39d9874bf5710eb67de68c913e1367bc3bbd3b38467865c1";
+  # pixdcon main b3550cc (PIXD-147 navigation: #84 Photos page, #85 System page; #83 typed settings save when the
+  # field is left; #82 hide and show again in the log); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-b3550cc@sha256:a7fc4b241f036418d64cb53fc9c261d0a6bb15bf12b1b0a9117c19e3b0db5bb1";
 in
 {
   services = {
