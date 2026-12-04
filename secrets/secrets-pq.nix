@@ -53,4 +53,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-mosquitto-conf.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }

@@ -207,7 +207,6 @@ in
   # host so no plaintext touches local disk:
   #   ssh mba@hsb1.lan "docker exec mosquitto cat /mosquitto/config/mosquitto.conf"   | agenix -e secrets/hsb1-mosquitto-conf.age
   #   ssh mba@hsb1.lan "docker exec mosquitto cat /mosquitto/config/mosquitto_passwd" | agenix -e secrets/hsb1-mosquitto-passwd.age
-  "hsb1-mosquitto-conf.age".publicKeys = markus ++ hsb1;
   "hsb1-mosquitto-passwd.age".publicKeys = markus ++ hsb1;
 
   # IR→Sony TV bridge: SONY_TV_PSK (+ optional MQTT creds) for the FLIRC receiver
