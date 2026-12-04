@@ -72,7 +72,9 @@ SECRETS_NIX="$SECRETS_DIR/secrets.nix"
 # "agents/shared/FOO.age"), so retain each file's path below the secrets root.
 disk_paths="$(find "$SECRETS_DIR" -name '*.age' -type f -printf '%P\n' 2>/dev/null ||
   find "$SECRETS_DIR" -name '*.age' -type f | sed "s|^$SECRETS_DIR/||")"
-disk_paths="$(echo "$disk_paths" | sort -u)"
+# OPS-846: runbook-secrets/<host>.age are the per-host operator runbooks (plain age to the
+# operator's SSH key, scripts/runbook-secrets.sh), not agenix files: never declared in the rules.
+disk_paths="$(echo "$disk_paths" | grep -v '^runbook-secrets/' | sort -u)"
 
 # Declared: anything in quoted form `"...age"` in secrets.nix.
 # Strip nix line-comments first (`# …` to end of line) so commented-out
