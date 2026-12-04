@@ -153,7 +153,8 @@ age_path() {
 }
 
 require_secrets_repo() {
-  if [[ ! -d "$SECRETS_REPO/.git" ]]; then
+  # .git is a directory in a clone and a file in a linked worktree; secrets.nix marks the repo.
+  if [[ ! -e "$SECRETS_REPO/.git" || ! -f "$SECRETS_REPO/secrets.nix" ]]; then
     echo -e "${RED}Error: nixcfg-secrets checkout not found at $SECRETS_REPO${NC}"
     echo "Clone git@github.com:markus-barta/nixcfg-secrets.git there, or set NIXCFG_SECRETS."
     exit 1
