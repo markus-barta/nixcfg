@@ -7,8 +7,8 @@
 #    runs plain ssh with the caller's arguments unchanged.
 # 2. Key setup script (run as the current user in a temp dir): fresh key 0400 + public half
 #    0444 derived from it; idempotent; a stale or orphaned .pub is re-derived; a lost private
-#    key is regenerated with a matching .pub; a failure exits non-zero without writing
-#    outside the state directory.
+#    key is regenerated with a matching .pub; a failing ssh-keygen stops the run (errexit)
+#    with no key installed.
 # 3. Every NixOS host renders /etc/gitconfig core.sshCommand = the wrapper and runs the
 #    setup from activation after users, as a warning-only step.
 set -euo pipefail
@@ -81,10 +81,14 @@ chmod u+w "$state/deploy_ed25519" && rm -f "$state/deploy_ed25519"
 "$tmp/setup"
 pair_ok "lost private key"
 [ "$(cksum <"$state/deploy_ed25519")" != "$first" ] || fail "lost key not regenerated"
-chmod u+w "$state/deploy_ed25519" && rm -f "$state/deploy_ed25519" && chmod 0500 "$state"
-if "$tmp/setup" 2>/dev/null; then fail "setup succeeded in an unwritable state dir"; fi
+# errexit holds: a failing ssh-keygen stops the run before anything is installed.
+sed -e "s|@stateDir@|$tmp/state2|g" -e "s|@owner@|$(id -un)|g" -e 's|@sshKeygen@|false|g' \
+  -e 's|@comment@|t136|g' "$repo/modules/shared/nixcfg-secrets-access-setup.sh" >"$tmp/setup-fail"
+chmod +x "$tmp/setup-fail"
+if "$tmp/setup-fail" 2>/dev/null; then fail "setup succeeded although ssh-keygen failed"; fi
+[ ! -e "$tmp/state2/deploy_ed25519" ] && [ ! -e "$tmp/state2/deploy_ed25519.pub" ] ||
+  fail "a failed setup left a key behind"
 [ ! -e /key ] && [ ! -e /key.pub ] || fail "setup wrote outside the state dir"
-chmod 0700 "$state"
 
 # --- 3. every NixOS host wires it
 hosts=$(nix eval --raw "$repo#nixosConfigurations" --apply 'h: builtins.concatStringsSep " " (builtins.attrNames h)')
