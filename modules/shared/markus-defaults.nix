@@ -43,7 +43,9 @@
   lib,
   inputs,
   hostname ? null,
-  secretsDir,
+  # OPS-846: the module system always passes the private input (commonArgs); this
+  # default only serves tests that import this file directly, until secrets/ leaves nixcfg.
+  secretsDir ? ../../secrets,
   ...
 }:
 
