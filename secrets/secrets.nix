@@ -125,28 +125,18 @@ in
   "hsb0-lg-devmode-token.age".publicKeys = markus ++ hsb0;
 
   # NIX-158 phase 3 P2 — hsb1 single-consumer service secrets, migrated from
-  # /home/mba/secrets/*.env plaintext. Edit: agenix -e secrets/<name>.age
-  "hsb1-zigbee2mqtt-env.age".publicKeys = markus ++ hsb1;
-  "hsb1-funkeykid-api-env.age".publicKeys = markus ++ hsb1;
-  "hsb1-opusweb-env.age".publicKeys = markus ++ hsb1;
-  "hsb1-fritz-tripwire-env.age".publicKeys = markus ++ hsb1;
+  # /home/mba/secrets/*.env plaintext. Since OPS-845 hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # NIX-158 phase 3 P3 — shared smarthome env (MQTT logins + many API keys),
-  # consumed by homeassistant + funkeykid + nodered. Edit: agenix -e secrets/hsb1-smarthome-env.age
-  "hsb1-smarthome-env.age".publicKeys = markus ++ hsb1;
+  # consumed by homeassistant + funkeykid + nodered. Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
   # NIX-158 phase 3 P3b — host-level /etc/secrets pair (read by BOTH the kiosk
   # mqtt-volume-control systemd unit AND containers) -> agenix owner root 0644.
-  "hsb1-mqtt-client-env.age".publicKeys = markus ++ hsb1;
   # HAUSV-916: sha256 of Howie's Zufahrt token (the token itself never leaves grok-amy-box).
-  "hsb1-zufahrt-gw-token-sha256.age".publicKeys = markus ++ hsb1;
-  "hsb1-tapo-c210-env.age".publicKeys = markus ++ hsb1;
 
   # Time Machine Samba credentials (tm-markus/tm-mailina shares) — two lines,
-  # "markus <password>" and "mailina <password>". Edit: agenix -e secrets/hsb1-tm-smb-env.age
-  "hsb1-tm-smb-env.age".publicKeys = markus ++ hsb1;
+  # "markus <password>" and "mailina <password>". Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
   # OPS-185: tailnet-watch Telegram target (WATCHTOWER_NOTIFICATION_URL=telegram://…, same
-  # channel as csb1-watchtower-env). Edit: agenix -e secrets/hsb1-tailnet-watch-env.age
-  "hsb1-tailnet-watch-env.age".publicKeys = markus ++ hsb1;
+  # channel as csb1-watchtower-env). Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # NIX-230/235 — hsb8 watchtower env: WATCHTOWER_HTTP_API_TOKEN (must match
   # WATCHTOWER_TOKEN in fleetcom-agent's /opt/fleetcom-agent/.env) +
@@ -167,9 +157,8 @@ in
 
   # Fritz!Box SMB share credentials for Plex on hsb1
   # Format: KEY=VALUE lines (username, password, domain)
-  # Edit: agenix -e secrets/fritzbox-smb-credentials.age
+  # Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
   # TODO: Rename to hsb1-fritzbox-smb.age
-  "fritzbox-smb-credentials.age".publicKeys = markus ++ hsb1;
 
   # Node-RED environment variables (Telegram bot token, etc)
   # Edit: agenix -e secrets/nodered-env.age
@@ -194,49 +183,42 @@ in
   "restic-hetzner-env.age".publicKeys = markus ++ hsb0 ++ hsb1 ++ csb0 ++ csb1 ++ hsb8 ++ hsb9;
 
   # hsb1 specific restic secrets (sub2)
-  "hsb1-restic-ssh-key.age".publicKeys = markus ++ hsb1;
-  "hsb1-restic-env.age".publicKeys = markus ++ hsb1;
 
   # OPUS SmartHome Stream to MQTT Bridge credentials
   # Format: KEY=VALUE lines (.env format)
-  # Edit: agenix -e secrets/opus-stream-hsb1.age
-  "opus-stream-hsb1.age".publicKeys = markus ++ hsb1;
+  # Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # PIXDCON MQTT credentials
   # Format: KEY=VALUE lines (MQTT_PASS)
-  # Edit: agenix -e secrets/hsb1-pixdcon-env.age
-  "hsb1-pixdcon-env.age".publicKeys = markus ++ hsb1;
+  # Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # hsb1 Mosquitto broker (server-side). conf carries the inline OPUS greennet
   # bridge connection (vendor-locked credential, LAN-only) + passwd holds broker
-  # auth hashes — both are secrets, never plaintext in git. Encrypt from the live
-  # host so no plaintext touches local disk:
-  #   ssh mba@hsb1.lan "docker exec mosquitto cat /mosquitto/config/mosquitto.conf"   | agenix -e secrets/hsb1-mosquitto-conf.age
-  #   ssh mba@hsb1.lan "docker exec mosquitto cat /mosquitto/config/mosquitto_passwd" | agenix -e secrets/hsb1-mosquitto-passwd.age
-  "hsb1-mosquitto-conf.age".publicKeys = markus ++ hsb1;
-  "hsb1-mosquitto-passwd.age".publicKeys = markus ++ hsb1;
+  # auth hashes — both are secrets, never plaintext in git. Since OPS-845 both are
+  # hybrid-only: rules in secrets-pq.nix; a new value is wrapped on hsb1 to
+  # pq.hsb1 + pq.csb1 (age -R), never via agenix -e.
 
   # IR→Sony TV bridge: SONY_TV_PSK (+ optional MQTT creds) for the FLIRC receiver
   # returned to hsb1. Contents: a single line `SONY_TV_PSK=<tv pre-shared key>`.
-  # Edit: cd ~/Code/nixcfg && just edit-secret hsb1-ir-bridge-env.age
-  "hsb1-ir-bridge-env.age".publicKeys = markus ++ hsb1;
+  # Hybrid-only since OPS-845 (rule in secrets-pq.nix): wrap a new value on hsb1 to
+  # pq.hsb1 + pq.csb1 (age -R), not via just edit-secret / agenix -e.
 
   # OPS-175 — per-host Resend API key for the namshi/smtp relay container.
   # Content exactly one line: SMARTHOST_PASSWORD=<Resend key "fleet-relay-hsb1",
   # permission "Sending access", domain barta.cm>. User/host/port are non-secret
   # compose env (SMARTHOST_USER=resend, smtp.resend.com:587). Rotate: revoke in the
-  # Resend dashboard, `just edit-secret secrets/hsb1-mailrelay-env.age`, switch.
+  # Resend dashboard, wrap the new value on hsb1 to pq.hsb1 + pq.csb1 (hybrid-only
+  # since OPS-845, rule in secrets-pq.nix), switch.
   # The Hover-era `hsb1-smtp-env.age` was retired in OPS-175 Phase 3 (2026-09-02).
-  "hsb1-mailrelay-env.age".publicKeys = markus ++ hsb1;
 
   # OPS-196 — turbogmailify residue bridge for markus@barta.com (runs on hsb1).
   # Content: the full turbogmailify TOML — IMAP Address/Username/Password for
   # mail.hover.com:993, the Google OAuth "installed" client JSON in `Secrets`,
   # and the `Tokens` JSON printed by `turbogmailify -auth`. Assemble it in a
-  # private dir, then: cd ~/Code/nixcfg/secrets && agenix -e hsb1-turbogmailify-config.age < <file>
-  # Rotate: Hover password → re-edit; Google tokens → re-run -auth, re-edit.
+  # private dir on hsb1 and wrap it there to pq.hsb1 + pq.csb1 (age -R; hybrid-only
+  # since OPS-845, rule in secrets-pq.nix).
+  # Rotate: Hover password → re-wrap; Google tokens → re-run -auth, re-wrap.
   # Plan, gates and rollback: OPS-196 notes.
-  "hsb1-turbogmailify-config.age".publicKeys = markus ++ hsb1;
 
   # OPS-175 — per-host Resend API key for the namshi/smtp relay container.
   # Content exactly one line: SMARTHOST_PASSWORD=<Resend key "fleet-relay-hsb0",
@@ -308,7 +290,6 @@ in
   # Pharos beacon env files. Format: KEY=VALUE with PHAROS_TOKEN only.
   # Issued via pharosd /register, then consumed by pharos-beacon Docker env_file.
   "pharos-beacon-hsb0-env.age".publicKeys = markus ++ hsb0;
-  "pharos-beacon-hsb1-env.age".publicKeys = markus ++ hsb1;
   "pharos-beacon-hsb8-env.age".publicKeys = markus ++ hsb8;
   "pharos-beacon-hsb9-env.age".publicKeys = markus ++ hsb9;
   "pharos-beacon-csb0-env.age".publicKeys = markus ++ csb0;
@@ -503,7 +484,6 @@ in
   #
   # Containment, not remediation: the superseded verifiers remain in this
   # PUBLIC repository's git history.
-  "hsb1-recovery-password.age".publicKeys = markus ++ hsb1;
   "hsb8-recovery-password.age".publicKeys = markus ++ hsb8;
   "hsb9-recovery-password.age".publicKeys = markus ++ hsb9;
 

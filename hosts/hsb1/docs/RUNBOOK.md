@@ -515,7 +515,7 @@ every `.Health` entry is a problem) and `tailscale debug derp-map` (zero regions
 at home on a different provider, so it can still page while netcup is dark.
 Shared OPS-107 engine (two consecutive runs before paging, recovery clears);
 Telegram target from agenix `hsb1-tailnet-watch-env` (`WATCHTOWER_NOTIFICATION_URL`,
-same channel as csb1). Edit the secret with `agenix -e secrets/hsb1-tailnet-watch-env.age`.
+same channel as csb1). Since OPS-845 the secret is hybrid-only (`secrets/secrets-pq.nix`: hsb1 + recovery host csb1); edit it on hsb1 by re-wrapping (`age -R`), not with `agenix -e`.
 
 ```bash
 systemctl status tailnet-watch.timer --no-pager

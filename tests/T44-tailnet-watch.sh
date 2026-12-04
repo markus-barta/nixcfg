@@ -9,7 +9,7 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 checks="${repo}/modules/shared/fleet-alerts/tailnet-watch-checks.py"
-secrets="${repo}/secrets/secrets.nix"
+secrets="${repo}/secrets/secrets-pq.nix" # OPS-845: hsb1-tailnet-watch-env is hybrid-only
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_tailnet_watch_checks.py' -v
@@ -34,7 +34,8 @@ done
 grep -Fq 'age.secrets.csb1-watchtower-env.path' "${repo}/hosts/csb1/tailnet-watch.nix"
 grep -Fq 'age.secrets.hsb1-tailnet-watch-env.path' "${repo}/hosts/hsb1/tailnet-watch.nix"
 grep -Fq '../../secrets/hsb1-tailnet-watch-env.age' "${repo}/hosts/hsb1/tailnet-watch.nix"
-grep -Fq '"hsb1-tailnet-watch-env.age".publicKeys = markus ++ hsb1;' "${secrets}"
+# OPS-845: hybrid-only (hsb1 + recovery host csb1) in secrets-pq.nix; T47 checks the recipients.
+grep -Fq '"hsb1-tailnet-watch-env.age".publicKeys = [' "${secrets}"
 
 # Check-file contract
 grep -Fq '@TAILSCALE_BIN@' "${checks}"
