@@ -198,7 +198,6 @@ in
   # PIXDCON MQTT credentials
   # Format: KEY=VALUE lines (MQTT_PASS)
   # Edit: agenix -e secrets/hsb1-pixdcon-env.age
-  "hsb1-pixdcon-env.age".publicKeys = markus ++ hsb1;
 
   # hsb1 Mosquitto broker (server-side). conf carries the inline OPUS greennet
   # bridge connection (vendor-locked credential, LAN-only) + passwd holds broker
