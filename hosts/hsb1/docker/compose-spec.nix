@@ -44,10 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 127632d (PIXD-151 #88: the retired Devices page's code goes, Displays says pixdcon/MQTT conditions
-  # and releases its listeners; PIXD-152 #89: a fresh Displays opening drops the last visit's idle failures);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-127632d@sha256:77bd842b71d03c4ceb593f213609265295f3ed3ec2d34afdb1e4585b2e763f5e";
+  # pixdcon main 2ec4765 (PIXD-119 #90: the enlarged view of a built-in mode does not date the held frame; the
+  # Displays sidebar's cut content has a tooltip); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2ec4765@sha256:07ed72321e24ca981e40c320cdd3aa7f6754c26fb6291d6bba7358f85cbcecfb";
 in
 {
   services = {
