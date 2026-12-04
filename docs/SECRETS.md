@@ -496,7 +496,7 @@ just --list | grep secret
 
 ```
 TIER 1: NixOS System Secrets (agenix)
-├── Location: secrets/
+├── Location: private repo nixcfg-secrets (flake input; OPS-846)
 ├── Auto-decrypt at boot
 ├── For: System services, Docker
 └── Example: MQTT credentials, DHCP leases
