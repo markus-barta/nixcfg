@@ -216,7 +216,6 @@ in
   # IR→Sony TV bridge: SONY_TV_PSK (+ optional MQTT creds) for the FLIRC receiver
   # returned to hsb1. Contents: a single line `SONY_TV_PSK=<tv pre-shared key>`.
   # Edit: cd ~/Code/nixcfg && just edit-secret hsb1-ir-bridge-env.age
-  "hsb1-ir-bridge-env.age".publicKeys = markus ++ hsb1;
 
   # OPS-175 — per-host Resend API key for the namshi/smtp relay container.
   # Content exactly one line: SMARTHOST_PASSWORD=<Resend key "fleet-relay-hsb1",

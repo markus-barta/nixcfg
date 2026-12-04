@@ -33,4 +33,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-ir-bridge-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
