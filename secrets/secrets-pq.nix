@@ -25,4 +25,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-zufahrt-gw-token-sha256.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
