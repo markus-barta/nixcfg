@@ -57,4 +57,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-mosquitto-passwd.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
