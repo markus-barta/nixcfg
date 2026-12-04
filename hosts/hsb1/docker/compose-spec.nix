@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 6e4c83b (PIXD-141 #79: a pixel display's options and the automation override in the Display
-  # Admin; PIXD-142 #80: what each "Photos from" choice shows); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-6e4c83b@sha256:89d05895af0716351e37604c734b4c120f94d2e2292ba51822c01d518eb94688";
+  # pixdcon main 1d7b6aa (PIXD-148 #84: a Photos page for the album and the left-out photos; PIXD-144 #82: every
+  # hide and show again in the log); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-1d7b6aa@sha256:188a4df48235b42d39d9874bf5710eb67de68c913e1367bc3bbd3b38467865c1";
 in
 {
   services = {
