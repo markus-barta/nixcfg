@@ -21,4 +21,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-tailnet-watch-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
