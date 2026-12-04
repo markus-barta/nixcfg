@@ -73,14 +73,15 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=9e81ff34bf3306f0e73cdc14fb5c52629d908ff8";
       flake = false;
     };
-    # HNET pin 105: v261204102309.0.0 (sequence 176; hausnetz main 0c3f2b5a = merge of release PR #596). Since 104:
-    # field-wise probe overrides (HNET-756) and per-runner long-open QA limits (HNET-663). No nix, flake, Go module or
-    # capability change (manifest stays f13f991c…, recomputed by MAC-LEAD from git archive). No hsb0 config change
-    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD (OPS-848). Rollback: previous generation (pin 104); a re-pin below 104 must drop
-    # lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65 also homeAssistant.
+    # HNET pin 106: v261204152657.0.0 (sequence 177; hausnetz main 16308333 = merge of release PR #598). Since 105:
+    # discovery address-change rule and kept values (HNET-731: read and kept only; nothing writes them before HNET-741,
+    # so a rollback meets no new stored data). No nix, flake, Go module or capability change (manifest stays f13f991c…).
+    # No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce
+    # since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-851). Rollback: previous generation (pin 105); a re-pin
+    # below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65 also
+    # homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0c3f2b5af60e686569bfeaa166210cff84a8912f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=16308333cff9547d2dd5ec00fc88fb9582d371a0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
