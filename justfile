@@ -728,35 +728,54 @@ push-local:
     attic push --ignore-upstream-cache-filter main `which clion` --no-closure
     attic push --ignore-upstream-cache-filter main `which goland` --no-closure
 
-# Rekey the agenix secrets using ~/.ssh/agenix
+# OPS-846: the agenix files and rules live in the private repo
+# markus-barta/nixcfg-secrets. These recipes run in a local checkout of it
+# (default: a sibling of this repo; override with NIXCFG_SECRETS). After a
+# change: commit + push there, then `just secrets-pin` here.
+secrets_repo := env_var_or_default("NIXCFG_SECRETS", justfile_directory() / ".." / "nixcfg-secrets")
+
+# Rekey the agenix secrets using ~/.ssh/agenix (classic rules only; secrets-pq.nix is never rekeyed)
 [group('agenix')]
 rekey-fallback:
-    cd ./secrets && agenix -i ~/.ssh/agenix --rekey
+    cd {{ secrets_repo }} && agenix -i ~/.ssh/agenix --rekey
 
-# Rekey the agenix secrets
+# Rekey the agenix secrets (classic rules only; secrets-pq.nix is never rekeyed)
 [group('agenix')]
 rekey:
-    cd ./secrets && agenix --rekey
+    cd {{ secrets_repo }} && agenix --rekey
+
+# Pin nixcfg to the pushed HEAD of the nixcfg-secrets checkout (flake.nix rev + lock)
+[group('agenix')]
+secrets-pin:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rev=$(git -C {{ secrets_repo }} rev-parse HEAD)
+    git -C {{ secrets_repo }} fetch -q origin main
+    git -C {{ secrets_repo }} merge-base --is-ancestor "$rev" origin/main || { echo "push nixcfg-secrets main first ($rev is not on origin/main)" >&2; exit 1; }
+    perl -pi -e "s|(nixcfg-secrets\?rev=)[0-9a-f]{40}|\${1}$rev|" flake.nix
+    nix flake lock --update-input nixcfg-secrets
+    echo "nixcfg-secrets pinned to $rev; commit flake.nix + flake.lock"
 
 # Show ssh keys for agenix
 [group('agenix')]
 keyscan:
     ssh-keyscan localhost
 
-# Audit drift between secrets/*.age and secrets/secrets.nix declarations
+# Audit drift between the nixcfg-secrets *.age files and secrets.nix declarations
+# (the locked input by default; SECRETS_DIR=<checkout> just secrets-audit for a checkout)
 # Usage: just secrets-audit          # Human report; exit 1 on drift
 # just secrets-audit --json   # Machine output (requires jq)
 [group('agenix')]
 secrets-audit *args='':
     ./scripts/secrets-audit.sh {{ args }}
 
-# Edit secrets using agenix (recommended workflow)
-# Usage: just edit-secret secrets/SECRETNAME.age
-
-# Example: just edit-secret secrets/static-leases-miniserver99.age
+# Edit a classic secret with agenix in the nixcfg-secrets checkout. Hybrid-only
+# files (secrets-pq.nix) are never edited this way: re-wrap them on a host (pq-rewrap).
+# Usage: just edit-secret SECRETNAME.age     (then commit there, then `just secrets-pin`)
+# Example: just edit-secret static-leases-hsb0.age
 [group('agenix')]
 edit-secret secret-file:
-    agenix -e {{ secret-file }}
+    cd {{ secrets_repo }} && agenix -e {{ secret-file }}
 
 # Edit AdGuard static DHCP leases with validation (naming, IP range, dup checks)
 # Usage: just leases-edit [hsb0|hsb8]   (default hsb0); re-encrypts only if valid

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # OPS-188: the agenix declaration and the ciphertext must agree.
 #
-# `secrets/secrets.nix` says who MAY decrypt each secret; the `.age` file records
+# `secrets.nix` (private nixcfg-secrets input, OPS-846) says who MAY decrypt each secret; the `.age` file records
 # who actually CAN. Nothing kept them in sync: adding a host to a recipient list
 # without `just rekey`, or producing a file for the wrong recipients, is invisible
 # until that host fails to activate — on a remote host, after a switch. (2026-08-21,
@@ -18,7 +18,7 @@
 #   2. declared recipients == the file's actual recipient stanzas (rekey drift);
 #   3. every secret a host declares lists that host as a recipient (comment-aware).
 #
-# OPS-841: post-quantum hybrid-only files are declared in secrets/secrets-pq.nix
+# OPS-841: post-quantum hybrid-only files are declared in secrets-pq.nix (same input)
 # (kept out of secrets.nix so `agenix --rekey` with classic identities never
 # tries them). Their ML-KEM-768 + X25519 stanzas are anonymous, so check 2 for
 # them compares the stanza type and count with the declared age1pq1 recipients,
@@ -30,11 +30,13 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-declarations="$(nix eval --json --file "${repo}/secrets/secrets.nix")"
+# OPS-846: the ciphertexts and both rule files live in the private nixcfg-secrets input.
+secrets_dir="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")"
+declarations="$(nix eval --json --file "${secrets_dir}/secrets.nix")"
 pq_declarations='{}'
 age_dir=""
-if [ -e "${repo}/secrets/secrets-pq.nix" ]; then
-  pq_declarations="$(nix eval --json --file "${repo}/secrets/secrets-pq.nix")"
+if [ -e "${secrets_dir}/secrets-pq.nix" ]; then
+  pq_declarations="$(nix eval --json --file "${secrets_dir}/secrets-pq.nix")"
   # Hybrid files are validated by age 1.3 itself (age-inspect, age -r). On Linux
   # (CI) use hsb1's own age; elsewhere pass T47_AGE_BIN_DIR (an age >= 1.3 bin dir).
   if [ -n "${T47_AGE_BIN_DIR:-}" ]; then
@@ -44,10 +46,11 @@ if [ -e "${repo}/secrets/secrets-pq.nix" ]; then
   fi
 fi
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" "${declarations}" "${pq_declarations}" "${age_dir}" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" "${declarations}" "${pq_declarations}" "${age_dir}" "${secrets_dir}" <<'PY'
 import base64, glob, hashlib, json, os, re, subprocess, sys
 
 repo, declarations, pq_declarations, age_dir = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
+secrets_dir = sys.argv[5]
 failures = []
 for name in sorted(set(declarations) & set(pq_declarations)):
     failures.append(f"{name}: declared in both secrets.nix and secrets-pq.nix")
@@ -67,7 +70,6 @@ def recipient_tag(public_key: str) -> str | None:
     return base64.b64encode(hashlib.sha256(blob).digest()[:4]).decode().rstrip("=")
 
 
-secrets_dir = os.path.join(repo, "secrets")
 files = sorted(
     os.path.relpath(p, secrets_dir)
     for p in glob.glob(os.path.join(secrets_dir, "**", "*.age"), recursive=True)
@@ -165,12 +167,18 @@ for name in files:
         )
 
 # 3. a host must be able to read what it declares
-DECL = re.compile(r"\.\./\.\./secrets/([A-Za-z0-9._/-]+\.age)")
+# OPS-846: hosts declare files as `secretPath "<name>.age"` (flake commonArgs). Existence
+# checks under "${secretsDir}/…" are not declarations (AdGuard peers, optional secrets).
+DECL = re.compile(r'secretPath\s+"([A-Za-z0-9._/-]+\.age)"')
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 rules_text = open(os.path.join(secrets_dir, "secrets.nix")).read()
 if os.path.exists(os.path.join(secrets_dir, "secrets-pq.nix")):
     rules_text += "\n" + open(os.path.join(secrets_dir, "secrets-pq.nix")).read()
 expressions = dict(re.findall(r'"([^"]+\.age)"\.publicKeys\s*=\s*([^;]+);', rules_text))
+# Guard against a silently empty scan (the old ../../secrets pattern matched nothing
+# after OPS-846 #1463): every server with agenix files must yield declarations.
+WIRED_HOSTS = {"csb0", "csb1", "hsb0", "hsb1", "hsb8", "hsb9"}
+total_referenced = 0
 for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     host = os.path.basename(host_dir.rstrip("/"))
     referenced: set[str] = set()
@@ -180,6 +188,9 @@ for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
                 if line.lstrip().startswith("#"):
                     continue  # a commented-out declaration deploys nothing
                 referenced |= set(DECL.findall(line))
+    if host in WIRED_HOSTS and not referenced:
+        failures.append(f"{host}: no secretPath declarations found; the wiring scan pattern drifted")
+    total_referenced += len(referenced)
     for name in sorted(referenced):
         if name not in expressions:
             failures.append(f"{host}: declares {name}, which secrets.nix does not list")
@@ -190,11 +201,13 @@ for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
                 f"({expressions[name].strip()}) — activation on {host} would fail to decrypt it"
             )
 
+if total_referenced < 100:
+    failures.append(f"only {total_referenced} host declarations found (expected well over 100); the wiring scan pattern drifted")
 if failures:
     print(f"T47: {len(failures)} agenix integrity failure(s):", file=sys.stderr)
     for failure in failures:
         print(f"  - {failure}", file=sys.stderr)
     raise SystemExit(1)
-print(f"T47: {len(files)} secrets — declarations, ciphertext recipients and host wiring agree")
+print(f"T47: {len(files)} secrets — declarations, ciphertext recipients and host wiring agree ({total_referenced} host declarations)")
 PY
 echo "T47 ok"

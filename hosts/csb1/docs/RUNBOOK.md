@@ -1748,7 +1748,7 @@ prepared structural update through agenix in an interactive terminal only
 EDITOR with stdin copying outside a terminal, so the TTY guard is required:
 
 ```sh
-test -t 0 && EDITOR="$PWD/scripts/nix501-paimos-provider-editor.sh" just edit-secret secrets/csb1-aithema-workspace-config.age
+test -t 0 && EDITOR="$PWD/scripts/nix501-paimos-provider-editor.sh" just edit-secret csb1-aithema-workspace-config.age
 git diff --stat -- secrets/csb1-aithema-workspace-config.age
 ```
 

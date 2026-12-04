@@ -180,6 +180,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T136-nixcfg-secrets-access.sh
 
+      - name: Verify no ciphertext or local secrets paths in public nixcfg (OPS-846)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T137-no-ciphertext-in-nixcfg.sh
+
       - name: Verify current-system Attic push contract (NIX-24)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T65-attic-current-system.sh

@@ -2,7 +2,7 @@
 #
 # leases-edit.sh — edit AdGuard static DHCP leases (agenix-encrypted) with validation.
 #
-# Wraps `agenix -e secrets/static-leases-<host>.age`, inserting a validation pass
+# Wraps `agenix -e static-leases-<host>.age` in the nixcfg-secrets checkout, inserting a validation pass
 # between your editor and re-encryption so a typo can't silently break DHCP. The
 # age file is re-encrypted ONLY if validation passes; aborting leaves it untouched.
 #
@@ -20,6 +20,11 @@
 # Run from the repo root (the just recipes do this for you).
 
 set -euo pipefail
+
+# OPS-846: the encrypted leases live in the private repo markus-barta/nixcfg-secrets
+# (files and secrets.nix at its root). Default: a sibling checkout of this nixcfg;
+# override with NIXCFG_SECRETS. After an edit: commit + push there, then `just secrets-pin`.
+SECRETS_REPO="${NIXCFG_SECRETS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/nixcfg-secrets}"
 
 # --------------------------------------------------------------------------- #
 # Per-host network parameters. Static reservations must sit OUTSIDE the dynamic
@@ -215,7 +220,7 @@ if [ "${1:-}" = "--check" ]; then
   net_params "$host"
   tmp="$(mktemp)"
   trap 'rm -f "$tmp"' EXIT
-  agenix -d "secrets/static-leases-${host}.age" >"$tmp"
+  (cd "$SECRETS_REPO" && agenix -d "static-leases-${host}.age") >"$tmp"
   if out="$(validate "$tmp")"; then
     [ -n "$out" ] && printf '%s\n' "$out"
     echo "✓ static-leases-${host}: valid"
@@ -247,4 +252,9 @@ export LEASES_REAL_EDITOR="${VISUAL:-${EDITOR:-nano}}"
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 export EDITOR="$self"
 export VISUAL="$self"
-exec agenix -e "secrets/static-leases-${host}.age"
+[ -f "$SECRETS_REPO/secrets.nix" ] || {
+  echo "✗ no nixcfg-secrets checkout at $SECRETS_REPO (set NIXCFG_SECRETS)" >&2
+  exit 1
+}
+cd "$SECRETS_REPO"
+exec agenix -e "static-leases-${host}.age"

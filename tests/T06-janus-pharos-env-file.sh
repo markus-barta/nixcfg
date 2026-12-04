@@ -23,8 +23,10 @@ PROVIDER_SMOKE="$REPO_ROOT/hosts/csb1/docker/janus/pharos-provider-smoke/run.sh"
 PROD_RUNTIME="$REPO_ROOT/hosts/csb1/docker/janus/pharos-production/runtime-lib.sh"
 COMPOSE_FILE="$REPO_ROOT/hosts/csb1/docker/compose-spec.nix"
 CSB1_CONFIG="$REPO_ROOT/hosts/csb1/configuration.nix"
-SECRETS_DECLARATIONS="$REPO_ROOT/secrets/secrets.nix"
-PROVIDER_AGENIX_ARTIFACT="$REPO_ROOT/secrets/csb1-hetzner-cloud-provider-env.age"
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+SECRETS_DIR=$(bash "$REPO_ROOT/tests/lib/secrets-dir.sh" "$REPO_ROOT")
+SECRETS_DECLARATIONS="$SECRETS_DIR/secrets.nix"
+PROVIDER_AGENIX_ARTIFACT="$SECRETS_DIR/csb1-hetzner-cloud-provider-env.age"
 AGENIX_CATALOG="$REPO_ROOT/hosts/csb1/docker/janus/catalog/agenix-catalog.json"
 
 bash -n "$PROD_IMPORT"

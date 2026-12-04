@@ -127,8 +127,10 @@ jq -e '
   and .credentialFile == "/run/credentials/aithema-workspace.service/paimos-conversation-api-key"
 ' <<<"$selector_json" >/dev/null
 
+# OPS-846: the rules live in the private nixcfg-secrets input.
+secrets_dir=$(bash "$repo_root/tests/lib/secrets-dir.sh" "$repo_root")
 recipients=$(nix eval --impure --json --expr \
-  "(import $repo_root/secrets/secrets.nix).\"csb1-aithema-paimos-conversation-key.age\".publicKeys")
+  "(import $secrets_dir/secrets.nix).\"csb1-aithema-paimos-conversation-key.age\".publicKeys")
 jq -e 'length == 3 and all(.[]; startswith("ssh-ed25519 "))' \
   <<<"$recipients" >/dev/null
 

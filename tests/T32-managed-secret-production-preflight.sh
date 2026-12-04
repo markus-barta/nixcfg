@@ -21,7 +21,9 @@ compose="${repo}/hosts/csb1/docker/compose-spec.nix"
 contract="${repo}/hosts/csb1/docker/janus/managed-service-production"
 pharos_contract="${repo}/hosts/csb1/docker/janus/pharos-production"
 pharos_release="${repo}/pharos-release.json"
-secrets_nix="${repo}/secrets/secrets.nix"
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+secrets_dir=$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")
+secrets_nix="${secrets_dir}/secrets.nix"
 zero_digest="sha256:$(printf '0%.0s' {1..64})"
 activation="$(
   nix eval --json \
@@ -259,7 +261,7 @@ for name in \
   host-signing-key \
   age-identity \
   host-agent-token; do
-  encrypted="${repo}/secrets/csb1-janus-managed-${name}.age"
+  encrypted="${secrets_dir}/csb1-janus-managed-${name}.age"
   test -s "${encrypted}"
   test "$(wc -c <"${encrypted}" | tr -d ' ')" != "578"
   grep -Fq "\"csb1-janus-managed-${name}.age\".publicKeys = markus ++ csb1;" \

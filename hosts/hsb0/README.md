@@ -266,7 +266,7 @@ just switch
 just switch
 
 # Edit static leases (using agenix)
-just edit-secret secrets/static-leases-hsb0.age
+just edit-secret static-leases-hsb0.age
 
 # Update flake inputs and rebuild
 just upgrade

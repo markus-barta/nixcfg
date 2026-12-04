@@ -4,10 +4,13 @@
   lib,
   config,
   inputs,
-  # OPS-846: the module system always passes the private input (commonArgs); these
-  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
-  secretPath ? (rel: ../../secrets + "/${rel}"),
-  secretsDir ? ../../secrets,
+  # OPS-846: always passed by the module system (flake commonArgs, private nixcfg-secrets
+  # input). A direct import (tests) must pass stubs; these defaults only explain that.
+  secretPath ? (
+    rel:
+    throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
+  ),
+  secretsDir ? throw "OPS-846: secretsDir comes from flake commonArgs; pass a stub when importing this file directly",
   ...
 }:
 let
@@ -341,7 +344,7 @@ in
       # Validate JSON format
       if ! ${pkgs.jq}/bin/jq empty "$static_leases_file" 2>/dev/null; then
         echo "ERROR: Invalid JSON in static leases file: $static_leases_file"
-        echo "Use 'agenix -e secrets/static-leases-hsb8.age' to fix the format."
+        echo "Use 'agenix -e static-leases-hsb8.age (in the nixcfg-secrets checkout)' to fix the format."
         exit 1
       fi
 
@@ -691,7 +694,7 @@ in
   # ============================================================================
   # Static DHCP leases: encrypted JSON array in git, decrypted at activation
   # Format: [{"mac": "AA:BB:CC:DD:EE:FF", "ip": "192.168.1.100", "hostname": "device-name"}]
-  # Edit with: agenix -e secrets/static-leases-hsb8.age
+  # Edit with: agenix -e static-leases-hsb8.age (in the nixcfg-secrets checkout)
   # ============================================================================
 
   age.secrets.static-leases-hsb8 = lib.mkIf enableAdGuard {

@@ -3,9 +3,6 @@
 # This is the shared, value-free source for module and Compose wiring. It does
 # not create or contain the API key. Activation requires a separately reviewed
 # real Paimos project and exact authenticated Janus session subjects.
-let
-  credentialFile = ../../secrets + "/csb1-janus-flow-api-key.age";
-in
 {
   # NIX-574: reviewed human reviewer, sandbox33 scope and encrypted key.
   # This binding grants only the dedicated UX test subject read-only Flow access.
@@ -28,8 +25,11 @@ in
   hostApiKeyFile = "/run/janus-flow-credential/api-key";
   # Only ciphertext is fingerprinted. Both consumers reject activation while
   # this is null; the real artifact and active=true receive one exact review.
-  credentialRevision =
-    if builtins.pathExists credentialFile then builtins.hashFile "sha256" credentialFile else null;
+  # OPS-846: the ciphertext moved to the private nixcfg-secrets input, which this
+  # argument-free file (also imported by compose-spec.nix) cannot read. Janus is
+  # retired (2026-10-31), so the revision stays null and activation fails closed;
+  # a reactivation passes the fingerprint in from configuration.nix (secretPath).
+  credentialRevision = null;
 
   # NIX-574: exact human test subject and dedicated throwaway project only.
   bindings = [

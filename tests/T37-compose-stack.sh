@@ -197,7 +197,8 @@ print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK"
 ' <<<"${csb1_contract}"
   # NIX-384: once the pull token exists, both root-run units must log in to
   # ghcr.io before compose touches the private inspr-auth image.
-  if [ -f "${repo}/secrets/csb1-inspr-site-ghcr-pull.age" ]; then
+  # OPS-846: the ciphertext lives in the private nixcfg-secrets input.
+  if [ -f "$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")/csb1-inspr-site-ghcr-pull.age" ]; then
     for unit in compose-csb1 compose-csb1-update; do
       pre_start="$(nix eval --raw "${repo}#nixosConfigurations.csb1.config.systemd.services.\"${unit}\".preStart")"
       grep -q 'docker login ghcr.io' <<<"${pre_start}" ||

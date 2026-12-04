@@ -10,7 +10,8 @@ dump_as_backup="${repo}/hosts/csb1/docker/hausv-postgres/dump-as-backup-role.sh"
 backup="${repo}/hosts/csb1/docker/restic-cron/hetzner/run_backup.sh"
 drill="${repo}/hosts/csb1/scripts/hausv-postgres-restore-drill.sh"
 runbook="${repo}/hosts/csb1/docs/RUNBOOK.md"
-secrets="${repo}/secrets/secrets.nix"
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+secrets="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")/secrets.nix"
 
 nix-instantiate --parse "${host}" >/dev/null
 nix-instantiate --parse "${compose}" >/dev/null
