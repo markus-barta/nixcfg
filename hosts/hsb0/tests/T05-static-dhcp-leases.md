@@ -121,7 +121,7 @@ journalctl -u adguardhome -n 100 | grep lease
 
 ## Notes
 
-- Static leases stored encrypted in git (`secrets/static-leases-hsb0.age`)
+- Static leases stored encrypted in git (`nixcfg-secrets/static-leases-hsb0.age`)
 - Decrypted at boot by agenix to `/run/agenix/static-leases-hsb0`
 - Merged with dynamic leases via preStart script using jq
 - Format: JSON array of objects with `mac`, `ip` and `hostname` fields; never print entries.

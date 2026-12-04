@@ -2113,8 +2113,8 @@ once and inspect `journalctl -u lg-devmode-notify-test`. This invokes
 token, touching renewal state or calling LG. Status 0 means relay acceptance;
 status 2 means failure or no transport. Confirm receipt in Amy's inbox as well.
 
-Replace the token using `just edit-secret secrets/hsb0-lg-devmode-token.age`
-(agenix), preserving one line `LG_DEVMODE_TOKEN=<64 hex characters>`; apply it in
+Replace the token using `just edit-secret hsb0-lg-devmode-token.age`
+(agenix, in the nixcfg-secrets checkout; then `just secrets-pin`), preserving one line `LG_DEVMODE_TOKEN=<64 hex characters>`; apply it in
 the normal approved hsb0 deployment. Developer Mode reinstallation changes the
 token. Never send it by message, print it, or put it in a command argument.
 
@@ -2237,14 +2237,19 @@ sudo flock -w 900 /run/hsb0-deploy.lock bash -c '
 **Restore static leases from git history:**
 
 ```bash
+# OPS-846: the leases live in the private repo nixcfg-secrets (since 2026-12-04;
+# older versions: git log -- nixcfg-secrets/static-leases-hsb0.age in nixcfg).
+cd ~/Code/nixcfg-secrets
 # Find the commit with the desired version
-git log secrets/static-leases-hsb0.age
+git log -- static-leases-hsb0.age
 
-# Extract the file from a specific commit
-git show COMMIT:secrets/static-leases-hsb0.age > secrets/static-leases-hsb0.age
-
-# Verify and redeploy
+# Extract the file from a specific commit, verify, commit and push
+git show COMMIT:static-leases-hsb0.age > static-leases-hsb0.age
 agenix -d static-leases-hsb0.age | jq empty
+git add static-leases-hsb0.age && git commit -m "restore static leases" && git push
+
+# Pin the restored version in nixcfg (PR + review as usual), then redeploy
+cd ~/Code/nixcfg && just secrets-pin
 flock -w 900 /run/hsb0-deploy.lock just switch
 ```
 

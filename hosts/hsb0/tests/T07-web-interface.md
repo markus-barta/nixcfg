@@ -34,7 +34,7 @@ open http://192.168.1.99:3000
 ### Step 3: Login to Interface
 
 Use username `admin`; Markus holds the password in the Markus-only
-`secrets/adguard-admin-password.age`. OPS uses the temporary status-only probe
+`nixcfg-secrets/adguard-admin-password.age`. OPS uses the temporary status-only probe
 in the RUNBOOK during cutover.
 
 **Expected**: Successfully logs in to dashboard
@@ -98,8 +98,8 @@ journalctl -u adguardhome -f
 ### Can't Login
 
 - The admin users list comes from `/run/agenix/hsb0-adguard-users`, encrypted
-  in `secrets/hsb0-adguard-users.age`; the password is encrypted separately
-  in the Markus-only `secrets/adguard-admin-password.age`.
+  in `nixcfg-secrets/hsb0-adguard-users.age`; the password is encrypted separately
+  in the Markus-only `nixcfg-secrets/adguard-admin-password.age`.
 - Never display the runtime secret, verifier, login request body, or YAML.
 - Follow the rotation procedure in [RUNBOOK](../docs/RUNBOOK.md#adguard-admin-rotation-ops-372).
 

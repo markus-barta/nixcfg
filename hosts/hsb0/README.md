@@ -164,7 +164,7 @@ Filesystems:
 - ✅ **Boot Media**: USB stick with NixOS minimal ISO (nixos-minimal-25.05 or later)
 - ✅ **Source Machine**: miniserver24 (192.168.1.101) or your Mac
 - ✅ **Network**: All machines on same network (192.168.1.x)
-- ✅ **Static Lease Data**: Encrypted in `secrets/static-leases-hsb0.age` (managed by agenix)
+- ✅ **Static Lease Data**: Encrypted in `nixcfg-secrets/static-leases-hsb0.age` (managed by agenix)
 
 ### Step 1: Boot from USB
 
@@ -322,7 +322,7 @@ just switch
 
 ### Overview
 
-All 107 static DHCP leases are managed using **agenix** (encrypted secrets). The encrypted file `secrets/static-leases-hsb0.age` contains a **JSON array** that is:
+All 107 static DHCP leases are managed using **agenix** (encrypted secrets). The encrypted file `nixcfg-secrets/static-leases-hsb0.age` contains a **JSON array** that is:
 
 - ✅ **Single Source of Truth**: The `.age` file in git is the canonical source
 - ✅ **Encrypted**: Uses dual-key encryption (your SSH key + hsb0 host key)
@@ -453,7 +453,7 @@ Static leases are encrypted with **two keys** in `secrets.nix`:
 
 The static leases are backed up in multiple locations:
 
-1. **Git Repository** - `secrets/static-leases-hsb0.age` (encrypted, primary backup)
+1. **Git Repository** - `nixcfg-secrets/static-leases-hsb0.age` (encrypted, primary backup)
 2. **GitHub** - Pushed to remote repository
 3. **Time Machine** on your Mac (includes git repo)
 4. **ZFS snapshots** on hsb0 (decrypted file in `/run/agenix/`)
@@ -488,9 +488,10 @@ agenix -d static-leases-hsb0.age | jq 'length'
 # Revert to previous configuration
 sudo nixos-rebuild switch --rollback
 
-# Or restore from git history
-git log secrets/static-leases-hsb0.age
-git show COMMIT:secrets/static-leases-hsb0.age > /tmp/restored.age
+# Or restore from git history (OPS-846: nixcfg-secrets since 2026-12-04;
+# older versions: git log -- nixcfg-secrets/static-leases-hsb0.age in nixcfg)
+git -C ~/Code/nixcfg-secrets log -- static-leases-hsb0.age
+git -C ~/Code/nixcfg-secrets show COMMIT:static-leases-hsb0.age > /tmp/restored.age
 ```
 
 ### Migration from Nix to JSON Format
@@ -515,8 +516,10 @@ agenix -e static-leases-hsb0.age
 agenix -d static-leases-hsb0.age | jq empty
 
 # 5. Deploy
-git add secrets/static-leases-hsb0.age
-git commit -m "chore: migrate static leases to JSON format"
+# OPS-846: commit in the nixcfg-secrets checkout, then pin that commit in nixcfg
+(cd ~/Code/nixcfg-secrets && git add static-leases-hsb0.age && git commit -m "chore: migrate static leases to JSON format" && git push)
+cd ~/Code/nixcfg && just secrets-pin && git add flake.nix flake.lock
+git commit -m "chore: pin migrated static leases"
 just switch
 ```
 
@@ -631,15 +634,15 @@ ssh mba@192.168.1.99 "sudo tcpdump -i enp2s0f0 -vvv -n 'udp port 67 or udp port 
 
 hsb0 monitors a USB-connected **APC Back-UPS ES 350** and publishes status to MQTT every minute for home automation integration. The UPS provides power protection for critical network infrastructure (DNS/DHCP server).
 
-| Item                 | Value                                      |
-| -------------------- | ------------------------------------------ |
-| **UPS Model**        | APC Back-UPS ES 350                        |
-| **Connection**       | USB                                        |
-| **Daemon**           | `apcupsd` (NixOS native)                   |
-| **MQTT Topic**       | `home/vr/battery/ups350`                   |
-| **MQTT Broker**      | hsb1 (192.168.1.101)                       |
-| **Publish Interval** | Every 1 minute                             |
-| **Credentials**      | Agenix-encrypted (`secrets/mqtt-hsb0.age`) |
+| Item                 | Value                                             |
+| -------------------- | ------------------------------------------------- |
+| **UPS Model**        | APC Back-UPS ES 350                               |
+| **Connection**       | USB                                               |
+| **Daemon**           | `apcupsd` (NixOS native)                          |
+| **MQTT Topic**       | `home/vr/battery/ups350`                          |
+| **MQTT Broker**      | hsb1 (192.168.1.101)                              |
+| **Publish Interval** | Every 1 minute                                    |
+| **Credentials**      | Agenix-encrypted (`nixcfg-secrets/mqtt-hsb0.age`) |
 
 ### Architecture
 
@@ -722,7 +725,7 @@ systemd.timers.ups-mqtt-publish = {
 };
 ```
 
-**MQTT credentials** (`secrets/mqtt-hsb0.age`):
+**MQTT credentials** (`nixcfg-secrets/mqtt-hsb0.age`):
 
 ```bash
 # Edit with: agenix -e mqtt-hsb0.age

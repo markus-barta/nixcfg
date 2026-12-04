@@ -36,7 +36,7 @@ While some services are managed directly by NixOS (e.g., `openssh`, `zfs`), othe
 
 Secrets are never stored in plain text.
 
-1.  **Agenix (Tier 1)**: Encrypted `.age` files in `secrets/`.
+1.  **Agenix (Tier 1)**: Encrypted `.age` files in the private repo `markus-barta/nixcfg-secrets` (flake input `nixcfg-secrets`, OPS-846).
 2.  **Decryption**: Handled by NixOS during activation.
 3.  **Runtime**: Secrets appear in `/run/agenix/`.
 4.  **Docker Integration**: Compose files reference `/run/agenix/<secret>` for environment variables and password files.

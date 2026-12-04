@@ -68,12 +68,12 @@
 │  TIER 1: System Secrets (NixOS servers)                                     │
 │  Location: secrets/                                                         │
 │  Tool: agenix (automatic decryption at boot)                                │
-│  Commands: just edit-secret secrets/foo.age, just rekey                     │
+│  Commands: just edit-secret foo.age, just rekey                     │
 │  Use for: MQTT credentials, API keys for services, system passwords         │
 │                                                                             │
 │  ⚠️ DANGER: The Rekeying Protocol                                           │
 │  Global rekeys can SILENTLY WIPE secrets if your SSH key is missing.        │
-│  1. Check file sizes: `ls -l secrets/*.age`                                 │
+│  1. Check file sizes: `ls -l ~/Code/nixcfg-secrets/*.age`                   │
 │  2. Look for "578 bytes" (corrupted/empty header only)                      │
 │  3. Verify with `git diff --stat` BEFORE committing                         │
 │                                                                             │
@@ -459,7 +459,7 @@ just private-decrypt-all
 
 | Tier  | What            | Where                         | Tool   | Commands                            |
 | ----- | --------------- | ----------------------------- | ------ | ----------------------------------- |
-| **1** | System services | `secrets/`                    | agenix | `just edit-secret secrets/foo.age`  |
+| **1** | System services | `nixcfg-secrets/` (private)   | agenix | `just edit-secret foo.age`          |
 | **2** | Runbook docs    | `hosts/*/runbook-secrets.age` | age    | `just decrypt-runbook-secrets hsb0` |
 | **3** | Private secrets | `~/Secrets/`                  | age    | `just private-decrypt tapo-c210`    |
 
@@ -467,7 +467,7 @@ just private-decrypt-all
 
 ```bash
 # Tier 1: NixOS system secrets
-just edit-secret secrets/mqtt-hsb0.age
+just edit-secret mqtt-hsb0.age
 just rekey
 just keyscan
 
@@ -551,7 +551,7 @@ ffmpeg -i "rtsp://admin:${stream_token}@192.168.1.50:554/stream1" ...
 
 #### Pattern 1: MQTT Client Credentials (Standardized)
 
-**Files**: `secrets/mqtt-hsb0.age`, `secrets/mqtt-csb0.age`  
+**Files**: `nixcfg-secrets/mqtt-hsb0.age`, `nixcfg-secrets/mqtt-csb0.age`  
 **Content**: `MQTT_HOST=localhost\nMQTT_USER=smarthome\nMQTT_PASS=secret`  
 **Use**: MQTT client services (Node-RED, UPS monitoring, etc.)  
 **Format**: Environment variables for service configuration
@@ -570,7 +570,7 @@ systemd.services.ups-mqtt.serviceConfig.EnvironmentFile =
 
 #### Pattern 2: Mosquitto Broker Configuration (Legacy but Functional)
 
-**Files**: `secrets/mosquitto-conf.age`, `secrets/mosquitto-passwd.age`  
+**Files**: `nixcfg-secrets/mosquitto-conf.age`, `nixcfg-secrets/mosquitto-passwd.age`  
 **Content**:
 
 - `mosquitto-conf.age`: Mosquitto configuration file (mosquitto.conf format)
@@ -638,7 +638,7 @@ just decrypt-runbook-secrets hsb8
 
 **What gets committed:**
 
-- ✅ `secrets/*.age` (encrypted)
+- ✅ `*.age` in the private repo nixcfg-secrets (encrypted; never in public nixcfg, T137)
 - ✅ `hosts/*/runbook-secrets.age` (encrypted)
 - ✅ `~/Secrets/encrypted/` (encrypted)
 
@@ -665,7 +665,7 @@ just decrypt-runbook-secrets hsb8
 
 ```bash
 # Tier 1: NixOS (agenix)
-just edit-secret secrets/NAME.age
+just edit-secret NAME.age
 just rekey
 just keyscan
 
@@ -798,7 +798,7 @@ just --list | grep secret
 
 **For server system secrets:**
 
-- Tier 1: `secrets/`
+- Tier 1: private repo `markus-barta/nixcfg-secrets` (flake input `nixcfg-secrets`)
 
 **For emergency documentation:**
 
@@ -856,7 +856,7 @@ just private-list
 
 ```bash
 # System secrets
-just edit-secret secrets/foo.age
+just edit-secret foo.age
 
 # Runbook docs
 just decrypt-runbook-secrets hsb0

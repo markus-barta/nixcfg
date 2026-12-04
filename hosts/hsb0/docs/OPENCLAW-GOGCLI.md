@@ -20,7 +20,7 @@ Do **not** start in Google Workspace Admin Console unless you later move Merlin 
 
 ## Fresh Start After Secret Exposure
 
-- rotate `secrets/hsb0-gogcli-keyring-password.age` before continuing
+- rotate `nixcfg-secrets/hsb0-gogcli-keyring-password.age` before continuing
 - treat any old gog keyring data as untrusted; recreate auth from scratch
 - if you already downloaded an OAuth client JSON to an unsafe place, delete it and download/store a fresh copy securely
 - the old Google Cloud project created during failed setup was deleted; setup now starts from zero with Merlin's own account
@@ -160,7 +160,7 @@ This makes the token survive container rebuilds because `/home/node/.config/merl
 | `hosts/hsb0/docker/openclaw-gateway/entrypoint.sh` | Writes Merlin gog env including `GOG_ACCOUNT`    |
 | `hosts/hsb0/docker/openclaw-gateway/Dockerfile`    | Bakes gog into the image                         |
 | `hosts/hsb0/docs/OPENCLAW-RUNBOOK.md`              | Canonical auth procedure                         |
-| `secrets/hsb0-openclaw-github-pat.age`             | 1Password item: `hsb0-openclaw-merlin-workspace` |
+| `nixcfg-secrets/hsb0-openclaw-github-pat.age`      | 1Password item: `hsb0-openclaw-merlin-workspace` |
 | `/home/node/.config/gogcli/`                       | Transient gog runtime config                     |
 | `/home/node/.config/merlin/gogcli/`                | Merlin persistent config mount                   |
 | `/var/lib/openclaw-gateway/merlin-gogcli/`         | Host-side persistent volume                      |

@@ -58,7 +58,7 @@ Gateway capability used by separately authorized paper clients.
 
 ## Credentials (agenix)
 
-Password secret: `secrets/hsb0-ib-gateway-password.age` (decryptable by Markus +
+Password secret: `nixcfg-secrets/hsb0-ib-gateway-password.age` (decryptable by Markus +
 hsb0). Body must be the **raw paper password only** (no `KEY=`, no quotes,
 preferably no trailing newline). Login identity: see the private PPM runbook `host-hsb0`.
 Volume mount + `TWS_PASSWORD_FILE` are active.
@@ -67,7 +67,7 @@ The required root-owned (0400) agenix env file `hsb0-ib-desk-env` supplies
 `IB_DESK_ACCOUNT` to the executor, pusher and official reader, and `TWS_USERID`
 to the Gateway through Compose `env_file`. These are the only two keys; see
 the private PPM runbook `host-hsb0` for their values. OPS creates
-`secrets/hsb0-ib-desk-env.age` with the same recipients as the hsb0 env secrets
+`nixcfg-secrets/hsb0-ib-desk-env.age` with the same recipients as the hsb0 env secrets
 before evaluation/activation. A missing env file makes Compose refuse to load
 the whole `docker` project, blocking reconcile for every hsb0 service and the
 HOSTD-58 `compose restart`; running containers keep their old configuration.

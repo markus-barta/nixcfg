@@ -499,7 +499,7 @@ dispatch token, manifests or the access policy. Those two agenix declarations st
 for a rollback. `PHAROS_ALLOWED_OPERATORS` is the only way into the page.
 
 The read-only `pharos` CLI uses one operator token. csb1 holds only its SHA-256,
-`secrets/csb1-pharos-operator-token-hash.age`, read once at start. The token is
+`nixcfg-secrets/csb1-pharos-operator-token-hash.age`, read once at start. The token is
 `secrets/agents/host/mbp2607/PHAROS_OPERATOR.age`, which Home Manager places at
 `~/.inspr/secrets/agents/PHAROS_OPERATOR.env`. Like every agent secret it is one
 `PHAROS_OPERATOR_TOKEN=<token>` line (OPS-612), so sourcing it is safe. Use it as
@@ -860,7 +860,7 @@ The provider volume and value-free hash projection are mounted independently;
 `pharosd` never mounts Janus's private producer volume.
 
 Enrollment is an attended human step. From the workstation, edit
-`secrets/csb1-hetzner-cloud-provider-env.age` with agenix and enter exactly one
+`nixcfg-secrets/csb1-hetzner-cloud-provider-env.age` with agenix and enter exactly one
 `PHAROS_HCLOUD_API_TOKEN=...` assignment. Never paste the value into a shell
 argument, agent chat, PPM, Git plaintext, or command output. After the encrypted
 artifact is reviewed and deployed with `just switch`, run on csb1:
@@ -1106,8 +1106,8 @@ reason and exact reviewed revision in PPM before resuming normal operations.
 
 ### AEON review GitHub App secrets (OPS-269)
 
-The App key and webhook secret are encrypted in `secrets/csb1-aeon-review-app-key.age`
-and `secrets/csb1-aeon-review-webhook-secret.age` for Markus and csb1. Agenix decrypts
+The App key and webhook secret are encrypted in `nixcfg-secrets/csb1-aeon-review-app-key.age`
+and `nixcfg-secrets/csb1-aeon-review-webhook-secret.age` for Markus and csb1. Agenix decrypts
 root-only copies; on every start, `aeon-secrets.service` atomically reinstalls them
 as physical files `/var/lib/aeon-secrets/review-app-key.pem` and
 `/var/lib/aeon-secrets/review-webhook-secret`, owned by `65532:65532` with mode `0400`,
@@ -1416,7 +1416,7 @@ SSL Error 526 (Cloudflare) → CF API token expired; see below
 
 ### SSL / TLS Certificate Renewal (Cloudflare DNS-01)
 
-Traefik uses `secrets/traefik-variables.age` (shared with csb0) for ACME DNS-01 via Cloudflare API.
+Traefik uses `nixcfg-secrets/traefik-variables.age` (shared with csb0) for ACME DNS-01 via Cloudflare API.
 
 **Symptom:** Cloudflare Error 526 on all `*.barta.cm` services; Traefik logs show:
 `status code 403 — 9109: Invalid access token`
@@ -1756,7 +1756,7 @@ EDITOR with stdin copying outside a terminal, so the TTY guard is required:
 
 ```sh
 test -t 0 && EDITOR="$PWD/scripts/nix501-paimos-provider-editor.sh" just edit-secret csb1-aithema-workspace-config.age
-git diff --stat -- secrets/csb1-aithema-workspace-config.age
+git -C "${NIXCFG_SECRETS:-$HOME/Code/nixcfg-secrets}" diff --stat -- csb1-aithema-workspace-config.age
 ```
 
 Run from the reviewed candidate worktree. Before committing, verify the
@@ -1766,7 +1766,7 @@ OpenRouter entry/default, existing policy fields, and inherited project
 providers. It adds only `paimos-codex-worker-1` and refuses a conflicting binding
 or changed cost-policy prerequisite without printing the configuration.
 Install the already-downloaded encrypted enrollment file separately as
-`secrets/csb1-aithema-paimos-conversation-key.age`; its approved SHA256 is
+`nixcfg-secrets/csb1-aithema-paimos-conversation-key.age`; its approved SHA256 is
 `cdeb17fd2d006fba14387d9e24666ba5d1a0db403dcb461b950c38742eaee0b1`.
 Its recipients are csb1 and the two current personal ed25519 keys, as declared
 in `secrets.nix`. Do not rekey other files or add the legacy RSA key.

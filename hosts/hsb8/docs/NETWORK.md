@@ -13,7 +13,7 @@
 - Buffer: `192.168.1.222 – 192.168.1.224` (reserved for future statics)
 - Dynamic: `192.168.1.225 – 192.168.1.254` (30 slots, handed out by hsb8 AdGuard)
 
-> ⚠️ **MAC addresses live only in `secrets/static-leases-hsb8.age`** (agenix-encrypted). Never paste MACs into this file. Reference devices by IP + hostname + location.
+> ⚠️ **MAC addresses live only in `nixcfg-secrets/static-leases-hsb8.age`** (agenix-encrypted). Never paste MACs into this file. Reference devices by IP + hostname + location.
 
 ---
 
@@ -47,7 +47,7 @@ Internet
 - FRITZ!Box handles WAN (internet uplink) and is the default gateway.
 - hsb8 handles **DHCP** (dynamic range `.225–.254`) and **DNS** (AdGuard Home, upstream Cloudflare).
 - Orbi mesh provides Wi-Fi. If an Orbi node is offline, devices bound to it lose Wi-Fi.
-- Static IPs (`.2`–`.221`) are managed via **agenix-encrypted static leases** on hsb8 (see `secrets/static-leases-hsb8.age`).
+- Static IPs (`.2`–`.221`) are managed via **agenix-encrypted static leases** on hsb8 (see `nixcfg-secrets/static-leases-hsb8.age`).
 - **Rule:** statics and the dynamic range must not overlap. Buffer `.222–.224` is reserved for growth.
 
 ---
@@ -84,7 +84,7 @@ The device comments in LanScan / AdGuard follow a `FLOOR-ROOM name` pattern.
 
 ## Core Device Inventory (static, by IP)
 
-**Source of truth for MACs:** `secrets/static-leases-hsb8.age` (edit via `agenix -e`).
+**Source of truth for MACs:** `nixcfg-secrets/static-leases-hsb8.age` (edit via `agenix -e`).
 This table is derived from the AdGuard lease list + LanScan comments — **IPs and labels only**.
 
 | IP            | Hostname / Label   | Location | Role                              |
@@ -107,7 +107,7 @@ This table is derived from the AdGuard lease list + LanScan comments — **IPs a
 
 **Dynamic range `192.168.1.225–254`** is handed out to phones, tablets, laptops, visitors, and any device without a static lease. Actual addresses rotate — check LanScan or hsb8 AdGuard UI for the current mapping.
 
-Full static list lives in `secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
+Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
 
 > ⚠️ Known stale statics (MACs no longer match the real device — device currently gets a dynamic lease instead):
 >
@@ -232,4 +232,4 @@ Look for conflict / duplicate server warnings. The FRITZ!Box's own DHCP must sta
 - [hsb8 README](../README.md) — full host documentation
 - [ip-100.md](../ip-100.md) — hsb8 identity card (static IP, gateway, DNS)
 - [enable-ww87.md](./enable-ww87.md) — location switching guide
-- `secrets/static-leases-hsb8.age` — **agenix-encrypted** MAC → IP mapping (edit with `agenix -e`)
+- `nixcfg-secrets/static-leases-hsb8.age` — **agenix-encrypted** MAC → IP mapping (edit with `agenix -e`)
