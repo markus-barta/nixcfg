@@ -6,6 +6,7 @@
   lib,
   config,
   inputs,
+  secretsDir,
   ...
 }:
 
@@ -392,7 +393,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   # ============================================================================
   # age.secrets.nixfleet-token.file = ../../secrets/nixfleet-token.age;
   age.secrets.nodered-env = {
-    file = "${import ../../lib/secrets-dir.nix}/nodered-env.age";
+    file = "${secretsDir}/nodered-env.age";
     owner = "mba";
   };
 
@@ -402,7 +403,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   # verifier. Ordering is safe — agenixInstall precedes users in the activation
   # script (verified per host: csb0 60/411, csb1 60/951).
   age.secrets.csb0-recovery-password = {
-    file = "${import ../../lib/secrets-dir.nix}/csb0-recovery-password.age";
+    file = "${secretsDir}/csb0-recovery-password.age";
     owner = "root";
     group = "root";
     mode = "0400";
@@ -411,39 +412,39 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   # OPS-104: HA tokens + Telegram credentials for the fleet alert poller
   # (units and targets live in ./ops-alerts.nix). Root-owned — the poller runs
   # as root and nothing else needs to read it.
-  age.secrets.csb0-ops-alerts-env.file = "${import ../../lib/secrets-dir.nix}/csb0-ops-alerts-env.age";
+  age.secrets.csb0-ops-alerts-env.file = "${secretsDir}/csb0-ops-alerts-env.age";
   # NIX-356: 0400 — the compose service pins `user: 1883:1883`, so mosquitto
   # reads both ro bind mounts as their owner; nothing on the host side needs
   # group or world bits.
   age.secrets.mosquitto-passwd = {
-    file = "${import ../../lib/secrets-dir.nix}/mosquitto-passwd.age";
+    file = "${secretsDir}/mosquitto-passwd.age";
     mode = "0400";
     owner = "1883";
     group = "1883";
   };
   age.secrets.mosquitto-conf = {
-    file = "${import ../../lib/secrets-dir.nix}/mosquitto-conf.age";
+    file = "${secretsDir}/mosquitto-conf.age";
     mode = "0400";
     owner = "1883";
     group = "1883";
   };
   age.secrets.restic-hetzner-ssh-key = {
-    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-ssh-key.age";
+    file = "${secretsDir}/restic-hetzner-ssh-key.age";
     owner = "mba";
   };
   age.secrets.restic-hetzner-env = {
-    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-env.age";
+    file = "${secretsDir}/restic-hetzner-env.age";
     owner = "mba";
   };
   age.secrets.uptime-kuma-env = {
-    file = "${import ../../lib/secrets-dir.nix}/uptime-kuma-env.age";
+    file = "${secretsDir}/uptime-kuma-env.age";
     owner = "mba";
   };
   # NIX-356: 0400 — the spec's env_file reads /run/agenix/traefik-variables
   # client-side via the root-run composeStack units (OPS-121); the declared
   # path is only the compatibility symlink. Mirrors the csb1 flip (NIX-353).
   age.secrets.traefik-variables = {
-    file = "${import ../../lib/secrets-dir.nix}/traefik-variables.age";
+    file = "${secretsDir}/traefik-variables.age";
     path = "/var/lib/csb0-docker/traefik/variables.env";
     owner = "root";
     group = "root";
@@ -457,9 +458,9 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   # raw token (single line). Requires csb0 as a recipient of the ciphertext
   # (secrets.nix) and Markus's one-file rekey before this host can decrypt it.
   age.secrets.csb1-inspr-site-ghcr-pull =
-    lib.mkIf (builtins.pathExists "${import ../../lib/secrets-dir.nix}/csb1-inspr-site-ghcr-pull.age")
+    lib.mkIf (builtins.pathExists "${secretsDir}/csb1-inspr-site-ghcr-pull.age")
       {
-        file = "${import ../../lib/secrets-dir.nix}/csb1-inspr-site-ghcr-pull.age";
+        file = "${secretsDir}/csb1-inspr-site-ghcr-pull.age";
         path = "/run/agenix/csb1-inspr-site-ghcr-pull";
         owner = "root";
         group = "root";
@@ -468,7 +469,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
 
   # NIX-356: 0400 — read client-side by the root-run compose units only.
   age.secrets.csb-hostdash-oauth2-proxy-env = {
-    file = "${import ../../lib/secrets-dir.nix}/csb-hostdash-oauth2-proxy-env.age";
+    file = "${secretsDir}/csb-hostdash-oauth2-proxy-env.age";
     path = "/run/agenix/csb-hostdash-oauth2-proxy-env";
     owner = "root";
     group = "root";
@@ -477,7 +478,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
 
   # Joe board inbox machine token (shared with hsb0 pusher). Raw token bytes.
   age.secrets.joe-board-push-token = {
-    file = "${import ../../lib/secrets-dir.nix}/joe-board-push-token.age";
+    file = "${secretsDir}/joe-board-push-token.age";
     path = "/run/agenix/joe-board-push-token";
     owner = "root";
     group = "root";
@@ -495,7 +496,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   # mqtt-hsb0 pattern in docs/SECRETS.md; no interactive mba workflow exists
   # for this file (the former mba ownership was historical).
   age.secrets.mqtt-csb0 = {
-    file = "${import ../../lib/secrets-dir.nix}/mqtt-csb0.age";
+    file = "${secretsDir}/mqtt-csb0.age";
     owner = "root";
     group = "root";
     mode = "0400";
@@ -515,7 +516,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-csb0-env = {
-    file = "${import ../../lib/secrets-dir.nix}/pharos-beacon-csb0-env.age";
+    file = "${secretsDir}/pharos-beacon-csb0-env.age";
     path = "/run/agenix/pharos-beacon-csb0-env";
     owner = "mba";
     group = "users";

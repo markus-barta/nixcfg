@@ -3,6 +3,7 @@
   config,
   pkgs,
   lib,
+  secretsDir,
   ...
 }:
 let
@@ -93,7 +94,7 @@ let
 in
 {
   age.secrets.hsb0-lg-devmode-token = {
-    file = "${import ../../lib/secrets-dir.nix}/hsb0-lg-devmode-token.age";
+    file = "${secretsDir}/hsb0-lg-devmode-token.age";
     owner = "root";
     group = "root";
     mode = "0400";

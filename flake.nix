@@ -75,8 +75,8 @@
     # the previous generation (pin 103); a re-pin below 99 must also drop lights.farbspiel and allowedHosts, below 65
     # also homeAssistant.
     # OPS-846: agenix ciphertexts + recipient rules live in this private repo (nixcfg stays public).
-    # Consumers resolve it through lib/secrets-dir.nix (reads this input's flake.lock node), so plain
-    # files and modules need no extra arguments. Bump: commit in nixcfg-secrets, then pin + lock here.
+    # Consumers get it as the module argument `secretsDir` (commonArgs below).
+    # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=9e81ff34bf3306f0e73cdc14fb5c52629d908ff8";
       flake = false;
@@ -259,6 +259,10 @@
       # Shared args for all configurations
       commonArgs = {
         lib-utils = import ./lib/utils.nix { inherit (nixpkgs) lib; };
+        # OPS-846: agenix ciphertexts + recipient rules from the private input. Use it as
+        # "${secretsDir}/<name>.age". A locked flake input is reused from the Nix store by
+        # every user and offline, so a host needs the source copied once per pin, not a key.
+        secretsDir = inputs.nixcfg-secrets.outPath;
       };
 
       # ════════════════════════════════════════════════════════════════════════

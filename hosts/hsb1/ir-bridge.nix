@@ -14,6 +14,7 @@
 {
   config,
   pkgs,
+  secretsDir,
   ...
 }:
 let
@@ -28,7 +29,7 @@ in
 {
   # SONY_TV_PSK + MQTT_USER/MQTT_PASS — decrypted to /run/agenix/hsb1-ir-bridge-env
   age.secrets.hsb1-ir-bridge-env = {
-    file = "${import ../../lib/secrets-dir.nix}/hsb1-ir-bridge-env.age";
+    file = "${secretsDir}/hsb1-ir-bridge-env.age";
     owner = "mba";
     mode = "0400";
   };

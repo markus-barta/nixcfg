@@ -9,6 +9,7 @@
   config,
   pkgs,
   lib,
+  secretsDir,
   ...
 }:
 let
@@ -28,7 +29,7 @@ let
 in
 {
   age.secrets.hsb1-tailnet-watch-env = {
-    file = "${import ../../lib/secrets-dir.nix}/hsb1-tailnet-watch-env.age";
+    file = "${secretsDir}/hsb1-tailnet-watch-env.age";
     owner = "root";
     group = "root";
     mode = "0400";

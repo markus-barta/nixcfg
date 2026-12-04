@@ -4,6 +4,7 @@
   lib,
   config,
   inputs,
+  secretsDir,
   ...
 }:
 let
@@ -236,7 +237,7 @@ in
   # Based on miniserver99's proven configuration
   # Web interface: http://192.168.1.100:3000
   services.adguardhome = lib.mkIf enableAdGuard {
-    usersSecretFile = "${import ../../lib/secrets-dir.nix}/hsb8-adguard-users.age";
+    usersSecretFile = "${secretsDir}/hsb8-adguard-users.age";
     # Existence guard only; hsb8 never decrypts the peer's ciphertext.
     usersSecretPeers = [ (../../secrets + "/hsb0-adguard-users.age") ];
     enable = true;
@@ -691,7 +692,7 @@ in
   # ============================================================================
 
   age.secrets.static-leases-hsb8 = lib.mkIf enableAdGuard {
-    file = "${import ../../lib/secrets-dir.nix}/static-leases-hsb8.age";
+    file = "${secretsDir}/static-leases-hsb8.age";
     # Agenix creates /run/agenix/static-leases-hsb8 automatically
     # The 'path' attribute is optional and defaults to /run/agenix/<secret-name>
     mode = "444"; # World-readable (not sensitive data, just DHCP assignments)
@@ -735,7 +736,7 @@ in
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb8-env = {
-    file = "${import ../../lib/secrets-dir.nix}/pharos-beacon-hsb8-env.age";
+    file = "${secretsDir}/pharos-beacon-hsb8-env.age";
     path = "/run/agenix/pharos-beacon-hsb8-env";
     owner = "mba";
     group = "users";
@@ -748,7 +749,7 @@ in
   # MOVE ONLY — password unchanged; the encrypted value is byte-identical to the
   # live /etc/shadow entry, verified before encrypting.
   age.secrets.hsb8-recovery-password = {
-    file = "${import ../../lib/secrets-dir.nix}/hsb8-recovery-password.age";
+    file = "${secretsDir}/hsb8-recovery-password.age";
     owner = "root";
     group = "root";
     mode = "0400";
@@ -758,10 +759,10 @@ in
   # default 0400 root; the container reads via bind. csb0/hsb0 pattern; the
   # explicit mode=444 that broke hsb0 for 7 months is deliberately absent).
   age.secrets.restic-hetzner-ssh-key = {
-    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-ssh-key.age";
+    file = "${secretsDir}/restic-hetzner-ssh-key.age";
   };
   age.secrets.restic-hetzner-env = {
-    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-env.age";
+    file = "${secretsDir}/restic-hetzner-env.age";
   };
 
   # ============================================================================

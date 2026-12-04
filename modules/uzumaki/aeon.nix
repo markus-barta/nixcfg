@@ -14,6 +14,7 @@
   config,
   lib,
   pkgs,
+  secretsDir,
   ...
 }:
 
@@ -67,7 +68,7 @@ in
 
       encryptedDir = lib.mkOption {
         type = lib.types.path;
-        default = "${import ../../lib/secrets-dir.nix}/aeon";
+        default = "${secretsDir}/aeon";
         description = "Directory holding the sealed <name>.age files.";
       };
 
