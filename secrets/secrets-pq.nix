@@ -101,4 +101,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "opus-stream-hsb1.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }

@@ -187,7 +187,6 @@ in
   # OPUS SmartHome Stream to MQTT Bridge credentials
   # Format: KEY=VALUE lines (.env format)
   # Edit: agenix -e secrets/opus-stream-hsb1.age
-  "opus-stream-hsb1.age".publicKeys = markus ++ hsb1;
 
   # PIXDCON MQTT credentials
   # Format: KEY=VALUE lines (MQTT_PASS)
