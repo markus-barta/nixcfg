@@ -188,7 +188,6 @@ in
 
   # hsb1 specific restic secrets (sub2)
   "hsb1-restic-ssh-key.age".publicKeys = markus ++ hsb1;
-  "hsb1-restic-env.age".publicKeys = markus ++ hsb1;
 
   # OPUS SmartHome Stream to MQTT Bridge credentials
   # Format: KEY=VALUE lines (.env format)
