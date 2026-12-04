@@ -66,7 +66,7 @@
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  TIER 1: System Secrets (NixOS servers)                                     │
-│  Location: secrets/                                                         │
+│  Location: private repo nixcfg-secrets (flake input, OPS-846)               │
 │  Tool: agenix (automatic decryption at boot)                                │
 │  Commands: just edit-secret foo.age, just rekey                     │
 │  Use for: MQTT credentials, API keys for services, system passwords         │
@@ -873,8 +873,8 @@ just private-decrypt tapo-c210
 
 - PPM issue / planning record for retired macOS secrets management
 - `justfile` - All just commands
-- `secrets.nix` - Tier 1 key definitions
-- `secrets/NAMING-PATTERN.md` - Naming standards and migration guide
+- `secrets.nix` (private repo nixcfg-secrets) - Tier 1 key definitions
+- `NAMING-PATTERN.md` (private repo nixcfg-secrets) - Naming standards and migration guide
 - `scripts/runbook-secrets.sh` - Tier 2 tooling
 
 ---
