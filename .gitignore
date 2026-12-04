@@ -101,3 +101,5 @@ __pycache__/
 # OPS-846: agenix ciphertexts live in the private repo markus-barta/nixcfg-secrets.
 # Never commit them here again (T137 fails on any other tracked .age file).
 /secrets/
+# OPS-846: encrypted runbooks live in the private nixcfg-secrets repo (runbook-secrets/<host>.age)
+hosts/*/runbook-secrets.age

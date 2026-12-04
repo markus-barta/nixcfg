@@ -19,7 +19,7 @@
 │      NO  → Continue...                                                      │
 │                                                                             │
 │  Q2: Is it for emergency documentation (runbook)?                           │
-│      YES → Use Tier 2: hosts/*/runbook-secrets.age (manual)                 │
+│      YES → Use Tier 2: nixcfg-secrets/runbook-secrets/<host>.age (manual)   │
 │            Commands: just decrypt-runbook-secrets <host>                    │
 │      NO  → Continue...                                                      │
 │                                                                             │
@@ -78,7 +78,7 @@
 │  3. Verify with `git diff --stat` BEFORE committing                         │
 │                                                                             │
 │  TIER 2: Runbook Secrets (all hosts)                                        │
-│  Location: hosts/<host>/runbook-secrets.age                                 │
+│  Location: nixcfg-secrets/runbook-secrets/<host>.age (private repo)         │
 │  Tool: age (manual decryption)                                              │
 │  Commands: just decrypt-runbook-secrets <host>                              │
 │  Use for: Emergency docs, 1Password refs, network info                      │
@@ -457,11 +457,11 @@ just private-decrypt-all
 
 ### Three Tiers of Secrets
 
-| Tier  | What            | Where                         | Tool   | Commands                            |
-| ----- | --------------- | ----------------------------- | ------ | ----------------------------------- |
-| **1** | System services | `nixcfg-secrets/` (private)   | agenix | `just edit-secret foo.age`          |
-| **2** | Runbook docs    | `hosts/*/runbook-secrets.age` | age    | `just decrypt-runbook-secrets hsb0` |
-| **3** | Private secrets | `~/Secrets/`                  | age    | `just private-decrypt tapo-c210`    |
+| Tier  | What            | Where                                       | Tool   | Commands                            |
+| ----- | --------------- | ------------------------------------------- | ------ | ----------------------------------- |
+| **1** | System services | `nixcfg-secrets/` (private)                 | agenix | `just edit-secret foo.age`          |
+| **2** | Runbook docs    | `nixcfg-secrets/runbook-secrets/<host>.age` | age    | `just decrypt-runbook-secrets hsb0` |
+| **3** | Private secrets | `~/Secrets/`                                | age    | `just private-decrypt tapo-c210`    |
 
 ### All Available Commands
 
@@ -502,7 +502,7 @@ TIER 1: NixOS System Secrets (agenix)
 └── Example: MQTT credentials, DHCP leases
 
 TIER 2: Runbook Secrets (age)
-├── Location: hosts/<host>/runbook-secrets.age
+├── Location: nixcfg-secrets/runbook-secrets/<host>.age (private repo)
 ├── Manual decrypt
 ├── For: Emergency documentation
 └── Example: 1Password references, network info
@@ -605,7 +605,7 @@ Both patterns are valid and serve complementary purposes in the MQTT infrastruct
 
 ### Emergency Access (Tier 2)
 
-**File**: `hosts/hsb8/runbook-secrets.age`  
+**File**: `nixcfg-secrets/runbook-secrets/hsb8.age` (private repo)  
 **Content**: Markdown with 1Password references  
 **Use**: Emergency server recovery
 
@@ -640,7 +640,7 @@ just decrypt-runbook-secrets hsb8
 **What gets committed:**
 
 - ✅ `*.age` in the private repo nixcfg-secrets (encrypted; never in public nixcfg, T137)
-- ✅ `hosts/*/runbook-secrets.age` (encrypted)
+- ✅ `runbook-secrets/<host>.age` (encrypted, in the private nixcfg-secrets repo)
 - ✅ `~/Secrets/encrypted/` (encrypted)
 
 **What never gets committed:**
@@ -804,7 +804,7 @@ just --list | grep secret
 
 **For emergency documentation:**
 
-- Tier 2: `hosts/*/runbook-secrets.age`
+- Tier 2: `nixcfg-secrets/runbook-secrets/<host>.age` (private repo)
 
 ### "Which command should I use?"
 

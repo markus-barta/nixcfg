@@ -287,7 +287,7 @@ When user says "audit this host" or "check compliance":
 ```text
 □ Required files exist (README.md, RUNBOOK.md, tests/)
 □ IP marker file matches README Quick Reference
-□ runbook-secrets.age exists and is reasonable size (>1KB)
+□ nixcfg-secrets/runbook-secrets/<host>.age exists and is reasonable size (>1KB) (OPS-846: private repo)
 □ README ports/services match actual config
 □ No plain text secrets in configuration.nix
 □ Each service has a test in tests/

@@ -13,7 +13,7 @@ fail() {
 # Known exception, not agenix: the per-host encrypted sysop runbooks
 # (hosts/<host>/runbook-secrets.age, scripts/runbook-secrets.sh). Whether they move to
 # nixcfg-secrets too is a separate decision (OPS-846 follow-up); nothing else may appear.
-tracked_age=$(git -C "$repo" ls-files -- '*.age' | grep -vxE 'hosts/[a-z0-9-]+/runbook-secrets\.age' || true)
+tracked_age=$(git -C "$repo" ls-files -- '*.age' || true)
 [ -z "$tracked_age" ] || fail "tracked .age files (move them to nixcfg-secrets): $(tr '\n' ' ' <<<"$tracked_age")"
 git -C "$repo" ls-files --error-unmatch secrets >/dev/null 2>&1 && fail "secrets/ is tracked again"
 for rules in secrets.nix .agenix.toml; do

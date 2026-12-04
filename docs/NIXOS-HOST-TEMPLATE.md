@@ -17,7 +17,7 @@ hosts/<hostname>/
 ├── disk-config.zfs.nix         # ZFS layout (if using ZFS)
 ├── README.md                   # Host overview + Quick Reference
 ├── ip-<address>.md             # IP marker file (see below)
-├── runbook-secrets.age         # Encrypted secrets for Git (NOT consumed by NixOS!)
+├── (runbook: nixcfg-secrets/runbook-secrets/<host>.age, private repo, OPS-846)
 │
 ├── docs/
 │   └── RUNBOOK.md              # Operational procedures (REQUIRED)
@@ -52,12 +52,12 @@ hosts/<hostname>/
 
 ### Secrets & Tests
 
-| File                         | Purpose                                          | Required |
-| ---------------------------- | ------------------------------------------------ | -------- |
-| `secrets/runbook-secrets.md` | Gitignored credentials reference (plain text)    | ✅ Yes   |
-| `runbook-secrets.age`        | Encrypted backup for Git (NOT consumed by NixOS) | ✅ Yes   |
-| `tests/README.md`            | Test documentation                               | ✅ Yes   |
-| `tests/T00-nixos-base.sh`    | Base system verification                         | ✅ Yes   |
+| File                                        | Purpose                                                      | Required         |
+| ------------------------------------------- | ------------------------------------------------------------ | ---------------- |
+| `secrets/runbook-secrets.md`                | Gitignored credentials reference (plain text)                | ✅ Yes           |
+| `nixcfg-secrets/runbook-secrets/<host>.age` | Encrypted backup in the private repo (NOT consumed by NixOS) | ✅ Yes (private) |
+| `tests/README.md`                           | Test documentation                                           | ✅ Yes           |
+| `tests/T00-nixos-base.sh`                   | Base system verification                                     | ✅ Yes           |
 
 > ⚠️ **Important**: The `.age` file is purely for storing secrets in Git. NixOS does NOT consume it.
 > Use `just decrypt-runbook-secrets <hostname>` to edit, then `just encrypt-runbook-secrets <hostname>` to save.
@@ -177,7 +177,7 @@ Operational procedures for <hostname>.
 
 ## runbook-secrets.md Template
 
-> This file lives in `secrets/runbook-secrets.md` (gitignored). Encrypt to `runbook-secrets.age` for Git storage.
+> This file lives in `secrets/runbook-secrets.md` (gitignored). Encrypt with `just encrypt-runbook-secrets <host>`: the copy goes to `nixcfg-secrets/runbook-secrets/<host>.age` (private repo, OPS-846).
 > The `.age` file is purely for backup — NixOS does NOT consume it.
 
 ```markdown
@@ -189,7 +189,7 @@ Operational procedures for <hostname>.
 **Encryption**: age (markus@barta.com key)
 
 > ⚠️ **SENSITIVE** - This file contains ALL credentials for <hostname>.
-> Keep in gitignored `secrets/` folder or encrypted as `runbook-secrets.age`.
+> Keep in gitignored `secrets/` folder or encrypted as `nixcfg-secrets/runbook-secrets/<host>.age` (private repo).
 
 ---
 
@@ -272,7 +272,7 @@ Test procedures for verifying <hostname> functionality.
 - [ ] Create `README.md` with Quick Reference
 - [ ] Create `docs/RUNBOOK.md`
 - [ ] Create `secrets/runbook-secrets.md` (populate credentials locally)
-- [ ] Encrypt: `just encrypt-runbook-secrets <hostname>` → creates `runbook-secrets.age`
+- [ ] Encrypt: `just encrypt-runbook-secrets <hostname>` → creates `nixcfg-secrets/runbook-secrets/<hostname>.age`; commit + push in nixcfg-secrets
 - [ ] Create IP marker: `touch ip-<address>.md`
 - [ ] Create `tests/README.md`
 - [ ] Create `tests/T00-nixos-base.sh`

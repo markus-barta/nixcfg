@@ -9,8 +9,13 @@
 #   ./scripts/runbook-secrets.sh list             # List hosts with secrets
 #
 # Files:
-#   hosts/<host>/secrets/runbook-secrets.md  - Plain text (gitignored)
-#   hosts/<host>/runbook-secrets.age         - Encrypted (committed)
+#   hosts/<host>/secrets/runbook-secrets.md       - Plain text (gitignored, this checkout)
+#   <nixcfg-secrets>/runbook-secrets/<host>.age   - Encrypted (committed in the PRIVATE repo)
+#
+# OPS-846: the encrypted copies live in the private repo markus-barta/nixcfg-secrets
+# (checkout: $NIXCFG_SECRETS, default ../nixcfg-secrets), never in public nixcfg.
+# Nothing in Nix consumes them, so no `just secrets-pin` is needed after a change:
+# commit + push in nixcfg-secrets is enough.
 
 set -euo pipefail
 
@@ -125,6 +130,8 @@ get_category_data() {
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HOSTS_DIR="$REPO_ROOT/hosts"
+SECRETS_REPO="${NIXCFG_SECRETS:-$REPO_ROOT/../nixcfg-secrets}"
+RUNBOOK_DIR="$SECRETS_REPO/runbook-secrets"
 AGE_KEY="${AGE_KEY:-$HOME/.ssh/id_rsa}"
 THEME_PALETTES="$REPO_ROOT/modules/uzumaki/theme/theme-palettes.nix"
 
@@ -136,6 +143,19 @@ check_age() {
   if ! command -v age &>/dev/null; then
     echo -e "${RED}Error: 'age' command not found${NC}"
     echo "Run via: just encrypt-runbook-secrets (uses nix-shell)"
+    exit 1
+  fi
+}
+
+# Encrypted copy of a host's runbook (OPS-846: in the private nixcfg-secrets checkout)
+age_path() {
+  printf '%s/%s.age\n' "$RUNBOOK_DIR" "$1"
+}
+
+require_secrets_repo() {
+  if [[ ! -d "$SECRETS_REPO/.git" ]]; then
+    echo -e "${RED}Error: nixcfg-secrets checkout not found at $SECRETS_REPO${NC}"
+    echo "Clone git@github.com:markus-barta/nixcfg-secrets.git there, or set NIXCFG_SECRETS."
     exit 1
   fi
 }
@@ -153,7 +173,8 @@ find_hosts() {
     [[ ! -d "$host_dir" ]] && continue
 
     local md_file="$host_dir/secrets/runbook-secrets.md"
-    local age_file="$host_dir/runbook-secrets.age"
+    local age_file
+    age_file="$(age_path "$host")"
 
     if [[ -f "$md_file" ]] || [[ -f "$age_file" ]]; then
       hosts+=("$host")
@@ -208,7 +229,8 @@ cmd_list() {
     [[ ! -d "$host_dir" ]] && continue
 
     local md_file="$host_dir/secrets/runbook-secrets.md"
-    local age_file="$host_dir/runbook-secrets.age"
+    local age_file
+    age_file="$(age_path "$host")"
 
     # Only show if at least one exists
     if [[ -f "$md_file" ]] || [[ -f "$age_file" ]]; then
@@ -280,7 +302,8 @@ cmd_list() {
 encrypt_host() {
   local host="$1"
   local md_file="$HOSTS_DIR/$host/secrets/runbook-secrets.md"
-  local age_file="$HOSTS_DIR/$host/runbook-secrets.age"
+  local age_file
+  age_file="$(age_path "$host")"
 
   if [[ ! -f "$md_file" ]]; then
     echo -e "${YELLOW}Skip: $host - no plain text file${NC}"
@@ -297,17 +320,21 @@ encrypt_host() {
 
   echo -e "${BLUE}Encrypting: $host${NC}"
 
-  # Convert SSH key to age format and encrypt
+  # Convert SSH key to age format and encrypt (into the private nixcfg-secrets checkout)
+  require_secrets_repo
+  mkdir -p "$RUNBOOK_DIR"
   age -R "$AGE_KEY.pub" -o "$age_file" "$md_file"
 
   echo -e "${GREEN}✓ Created: $age_file${NC}"
+  echo -e "${DIM}  Publish: (cd \"$SECRETS_REPO\" && git add runbook-secrets/$host.age && git commit && git push)${NC}"
 }
 
 # Decrypt a single host's secrets
 decrypt_host() {
   local host="$1"
   local md_file="$HOSTS_DIR/$host/secrets/runbook-secrets.md"
-  local age_file="$HOSTS_DIR/$host/runbook-secrets.age"
+  local age_file
+  age_file="$(age_path "$host")"
 
   if [[ ! -f "$age_file" ]]; then
     echo -e "${YELLOW}Skip: $host - no encrypted file${NC}"
@@ -421,7 +448,7 @@ cmd_help() {
   echo ""
   echo "Files:"
   echo "  hosts/<host>/secrets/runbook-secrets.md  - Plain text (gitignored)"
-  echo "  hosts/<host>/runbook-secrets.age         - Encrypted (committed)"
+  echo "  <nixcfg-secrets>/runbook-secrets/<host>.age - Encrypted (private repo, OPS-846)"
 }
 
 # Main

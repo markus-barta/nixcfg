@@ -42,7 +42,10 @@ JOEDESK_TOKENS = re.compile(r'joe|paper-desk|paperdesk|joed|trading_mode|(?<![0-
 # module (composeStack.spec is a deep-merged attrset, so any of them could add a second gateway service).
 JOEDESK_HSB0 = ('hosts/hsb0/configuration.nix', 'hosts/hsb0/docker/joe-board-pusher/', 'hosts/hsb0/docker/compose-spec.nix',
                 'hosts/hsb0/hardware-configuration.nix', 'hosts/hsb0/disk-config.zfs.nix', 'hosts/hsb0/lg-devmode-renew.nix',
-                'hosts/hsb0/lg-devmode-renew.py', 'hosts/hsb0/runbook-secrets.age')
+                'hosts/hsb0/lg-devmode-renew.py')
+# OPS-846: moved to the private nixcfg-secrets repo (operator reference, never consumed by Nix). A variant B
+# rollback must not demand it back into public nixcfg (T137 forbids tracked ciphertext there).
+OPS846_MOVED = ('hosts/hsb0/runbook-secrets.age',)
 
 
 def git_changed_paths(root, rel, rev):
@@ -103,6 +106,8 @@ def hsb0_runtime(release, hsb0_config, executor_module, tree_of, changed_paths=N
     # move on (e.g. OPS-407's fritz-guest-uplink.nix) only if neither version mentions a JOEDESK_TOKENS token.
     require(changed_paths is not None and read_blob is not None, 'variant B needs the hosts/hsb0 walker')
     for path in changed_paths('hosts/hsb0', rev):
+        if path in OPS846_MOVED:
+            continue
         require(not any(path == p or (p.endswith('/') and path.startswith(p)) for p in JOEDESK_HSB0),
                 'variant B must restore the recorded pre-cutover JoeDesk surface: ' + path)
         require(not path.endswith('.age'), 'variant B never reads ciphertext; a changed .age file must be restored: ' + path)
@@ -153,7 +158,6 @@ def variant_b_regressions():
         (changed('hosts/hsb0/disk-config.zfs.nix'), blob(''), surface),
         (changed('hosts/hsb0/lg-devmode-renew.nix'), blob(''), surface),
         (changed('hosts/hsb0/lg-devmode-renew.py'), blob(''), surface),
-        (changed('hosts/hsb0/runbook-secrets.age'), blob(''), surface),
         (changed('hosts/hsb0/archive/other.age'), blob(''), 'ciphertext'),
         (changed('hosts/hsb0/fritz-guest-uplink.nix'), blob('mounts /var/lib/joe-board-pusher'), content),
         (changed('hosts/hsb0/new-unit.nix'), blob('paper-desk executor helper'), content),
@@ -175,6 +179,8 @@ def variant_b_regressions():
     for text in ('neigh pin for 10.255.5.2', 'port 14001 and 40010 are not the gateway'):
         require(hsb0_runtime(rollback, restored, restored_module, same, changed('hosts/hsb0/fritz-guest-uplink.nix'), blob(text)) == 'variant-b',
                 'variant B must allow an unrelated hsb0 file to move on')
+    require(hsb0_runtime(rollback, restored, restored_module, same, changed('hosts/hsb0/runbook-secrets.age'), blob(None)) == 'variant-b',
+            'variant B must accept the OPS-846 move of hosts/hsb0/runbook-secrets.age')
     walked = walker_regressions(rollback, restored, restored_module)
     print('variant_b_rollback=accepted negatives=%d walker_cases=%d' % (len(negatives) + len(scoped) + 1, walked))
 
