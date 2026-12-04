@@ -219,7 +219,6 @@ in
   # private dir, then: cd ~/Code/nixcfg/secrets && agenix -e hsb1-turbogmailify-config.age < <file>
   # Rotate: Hover password → re-edit; Google tokens → re-run -auth, re-edit.
   # Plan, gates and rollback: OPS-196 notes.
-  "hsb1-turbogmailify-config.age".publicKeys = markus ++ hsb1;
 
   # OPS-175 — per-host Resend API key for the namshi/smtp relay container.
   # Content exactly one line: SMARTHOST_PASSWORD=<Resend key "fleet-relay-hsb0",

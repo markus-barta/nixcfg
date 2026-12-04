@@ -93,4 +93,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-turbogmailify-config.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
