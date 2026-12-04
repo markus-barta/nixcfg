@@ -74,7 +74,8 @@ disk_paths="$(find "$SECRETS_DIR" -name '*.age' -type f -printf '%P\n' 2>/dev/nu
   find "$SECRETS_DIR" -name '*.age' -type f | sed "s|^$SECRETS_DIR/||")"
 # OPS-846: runbook-secrets/<host>.age are the per-host operator runbooks (plain age to the
 # operator's SSH key, scripts/runbook-secrets.sh), not agenix files: never declared in the rules.
-disk_paths="$(echo "$disk_paths" | grep -v '^runbook-secrets/' | sort -u)"
+# An empty result is valid (grep -v then exits 1, which set -e/pipefail would turn into a silent exit).
+disk_paths="$(echo "$disk_paths" | { grep -v '^runbook-secrets/' || true; } | sort -u)"
 
 # Declared: anything in quoted form `"...age"` in secrets.nix.
 # Strip nix line-comments first (`# …` to end of line) so commented-out
@@ -96,7 +97,7 @@ if [[ -f "$SECRETS_DIR/secrets-pq.nix" ]]; then
   fi
   declarations_source+=$'\n'"$pq_source"
 fi
-declared="$(grep -oE '"[^"]+\.age"' <<<"$declarations_source" | tr -d '"' | sort -u)"
+declared="$({ grep -oE '"[^"]+\.age"' <<<"$declarations_source" || true; } | tr -d '"' | sort -u)"
 
 # Compute deltas
 declared_missing="$(comm -23 \
