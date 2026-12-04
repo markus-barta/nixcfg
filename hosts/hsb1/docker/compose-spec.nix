@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main ce4a6d3 (PIXD-138 #75 + #76: a room per display; the Display Admin, every display in one page by room);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-ce4a6d3@sha256:2ce174f1ae39c688d0491517b7b5e40f3c4ce33573c6a3ff26a428c8d219f312";
+  # pixdcon main eb5cadf (PIXD-140 #78: the frames' settings in the approved design: segmented choices,
+  # presets on a line, the night on a band); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-eb5cadf@sha256:c65e5868899a7654cba2320026e1e1dc53a639002a705666ef10f5d5df0aa3ec";
 in
 {
   services = {
