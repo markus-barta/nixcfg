@@ -1,5 +1,7 @@
 # T19: Agenix Secret Management - Manual Test
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 Tests that agenix is properly configured and can decrypt secrets for DHCP static leases.
 
 ## Prerequisites
@@ -53,7 +55,7 @@ test -f secrets/static-leases-hsb8.age && echo "✅ Secret file exists" || echo 
 ```bash
 ssh mba@192.168.1.100
 cd ~/nixcfg
-grep "hsb8 =" secrets/secrets.nix -A 1
+grep "hsb8 =" secrets.nix -A 1
 ```
 
 **Expected**: Should show hsb8 host SSH key
@@ -115,7 +117,7 @@ If JSON validation fails:
 
 ```bash
 cd ~/Code/nixcfg
-agenix -e secrets/static-leases-hsb8.age
+agenix -e static-leases-hsb8.age
 # Fix JSON format, save, and redeploy
 ```
 
@@ -123,8 +125,8 @@ agenix -e secrets/static-leases-hsb8.age
 
 If agenix can't decrypt:
 
-1. Verify your SSH key is in `secrets/secrets.nix` (markus key)
-2. Verify hsb8 host key is in `secrets/secrets.nix`
+1. Verify your SSH key is in `secrets.nix` (markus key)
+2. Verify hsb8 host key is in `secrets.nix`
 3. Check file ownership: `ls -la secrets/static-leases-hsb8.age`
 
 ## Test Results Log

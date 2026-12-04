@@ -1,5 +1,7 @@
 # OpenClaw Runbook - hsb0
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Host**: hsb0 (192.168.1.99)
 **Agents**: Merlin + Nimue (multi-agent gateway)
 **Port**: 18789
@@ -206,7 +208,7 @@ Secrets flow: `.age` file (git) -> agenix decrypt (`/run/agenix/`) -> Docker mou
 
 ```bash
 # 1. On your Mac (encrypt new value):
-agenix -e secrets/hsb0-openclaw-<secret-name>.age
+agenix -e hsb0-openclaw-<secret-name>.age
 
 # 2. Commit + push:
 git add secrets/hsb0-openclaw-<secret-name>.age && git commit -m "secrets: rotate <secret>" && git push

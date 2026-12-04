@@ -1,5 +1,7 @@
 # Runbook: csb1 (Monitoring & Documentation Server)
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Host**: csb1 (cs1.barta.cm / 152.53.64.166)  
 **Role**: Monitoring, Metrics & Documentation Platform  
 **Criticality**: MEDIUM - Monitoring dashboards, document management  
@@ -1155,8 +1157,8 @@ now fails the build if that wiring returns.
    dependency handoff. Each handoff mint returns its 32 raw bytes **once**. A
    lost response requires a rotation, not a retry.
 
-2. **Enrol five agenix secrets.** Add to `secrets/secrets.nix` (recipients
-   `markus ++ csb1`), then `agenix -e secrets/<name>.age` for each:
+2. **Enrol five agenix secrets.** Add to `secrets.nix` (recipients
+   `markus ++ csb1`), then `agenix -e <name>.age` for each:
 
    | Secret                                               | Content                          | Owner / mode     |
    | ---------------------------------------------------- | -------------------------------- | ---------------- |
@@ -1424,7 +1426,7 @@ Traefik uses `secrets/traefik-variables.age` (shared with csb0) for ACME DNS-01 
 1. Cloudflare Dashboard → Profile → API Tokens → Create Token
    - Permission: `Zone / DNS / Edit` scoped to `barta.cm` (no TTL, no IP filter)
 2. Save new token to 1Password; name entry with date
-3. Re-encrypt: `cd ~/Code/nixcfg && agenix -e secrets/traefik-variables.age`
+3. Re-encrypt: `cd ~/Code/nixcfg-secrets && agenix -e traefik-variables.age`
 4. Commit + push; deploy both csb0 and csb1
 5. `docker restart csb1-traefik-1` to trigger immediate cert renewal
 6. Verify: `docker logs csb1-traefik-1 --tail 50 2>&1 | grep -i acme`
@@ -1503,13 +1505,15 @@ git grep -n -E 'ENTER_EDGE_TOKEN|csb1-inspr-auth-env|inspr-edge-config|X-Inspr-E
   -- '*.nix' '*.sh' '*.py' '*.json' '*.yml' '*.yaml'
 ```
 
-1. With Markus's rotation approval recorded on OPS-365, use a clean PR branch
-   in a root-owned csb1 checkout. Run the following **on csb1**, as root from that
-   checkout, in Bash with tracing disabled. Record the printed previous Git
+1. With Markus's rotation approval recorded on OPS-365, use a clean,
+   root-owned checkout of the private repo `markus-barta/nixcfg-secrets` on csb1
+   (OPS-846: the agenix files and `secrets.nix` live at its root; clone it over
+   the host's read-only deploy key, at the revision nixcfg pins). Run the
+   following **on csb1**, as root from that checkout, in Bash with tracing disabled. Record the printed previous Git
    revision on the ticket as the rollback/old-token reference. The script
    decrypts only inside the process, generates 64 lowercase hex characters on
    the host without printing them, replaces exactly one unquoted token value,
-   encrypts for exactly `secrets/secrets.nix`'s recipients, checks the round trip,
+   encrypts for exactly `secrets.nix`'s recipients, checks the round trip,
    and atomically replaces only this ciphertext. Unexpected line shape or
    concurrent changes fail closed; other ciphertexts remain untouched.
 
@@ -1540,12 +1544,12 @@ git grep -n -E 'ENTER_EDGE_TOKEN|csb1-inspr-auth-env|inspr-edge-config|X-Inspr-E
        return updated
 
    os.umask(0o077)
-   target = pathlib.Path("secrets/csb1-inspr-auth-env.age")
+   target = pathlib.Path("csb1-inspr-auth-env.age")
    assert os.geteuid() == 0 and target.is_file() and not target.is_symlink()
    assert not run(["git", "status", "--porcelain", "--", str(target)]).strip()
    previous = run(["git", "rev-parse", "HEAD"]).decode().strip()
    recipients = json.loads(run([
-       "nix", "eval", "--offline", "--json", "--file", "secrets/secrets.nix",
+       "nix", "eval", "--offline", "--json", "--file", "secrets.nix",
        "--apply", 'secrets: secrets."csb1-inspr-auth-env.age".publicKeys',
    ]))
    assert recipients and len(recipients) == len(set(recipients))
@@ -1588,20 +1592,22 @@ git grep -n -E 'ENTER_EDGE_TOKEN|csb1-inspr-auth-env|inspr-edge-config|X-Inspr-E
    suspicious header-only ciphertext. Never globally rekey.
 
    Transfer **only ciphertext** from the root-owned csb1 checkout to a clean,
-   mba-owned PR worktree at the merged containment revision. Let
+   mba-owned nixcfg-secrets worktree (the root checkout's key is read-only). Let
    `rotation_worktree` name that existing worktree; first confirm its owner,
    branch and clean status. As root, copy only the encrypted artifact:
 
    ```bash
-   install -o mba -g users -m 0600 -- secrets/csb1-inspr-auth-env.age \
-     "$rotation_worktree/secrets/csb1-inspr-auth-env.age"
+   install -o mba -g users -m 0600 -- csb1-inspr-auth-env.age \
+     "$rotation_worktree/csb1-inspr-auth-env.age"
    ```
 
    Verify the source/destination ciphertext SHA256 digests match. As mba in
-   that worktree, rerun T47 through the same Nix shell, inspect `git diff --stat`,
-   `git diff` and `git status`, and commit **only**
-   `secrets/csb1-inspr-auth-env.age`. OPS pushes the branch and opens a PR;
-   merge requires CI and the adversarial approval gate. No plaintext, decrypted
+   that worktree, inspect `git diff --stat`, `git diff` and `git status`, commit
+   **only** `csb1-inspr-auth-env.age` and push it to nixcfg-secrets main (hosts
+   consume nothing until nixcfg pins it). Then, in a nixcfg PR branch, run
+   `just secrets-pin`, rerun T47 through the same Nix shell (it reads the newly
+   pinned input), and open the PR; merge requires CI and the adversarial
+   approval gate. No plaintext, decrypted
    file or root SSH identity is copied; the previous ciphertext remains in
    Git history. These are operator instructions, not builder authorization.
 
@@ -1629,8 +1635,9 @@ git grep -n -E 'ENTER_EDGE_TOKEN|csb1-inspr-auth-env|inspr-edge-config|X-Inspr-E
    Do not dump unit environments or logs containing runtime configuration.
 
 4. Confirm file-provider reload and the running app generation with the
-   value-free check below, as root on csb1 from the refreshed checkout. Replace
-   `<previous-revision>` with the revision recorded in step 1. No SSO cookie or
+   value-free check below, as root on csb1 from step 1's nixcfg-secrets checkout
+   (fetched to the pinned revision). Replace `<previous-revision>` with the
+   nixcfg-secrets revision recorded in step 1. No SSO cookie or
    interactive prompt is used. The script compares SHA256 digests and lengths
    for the old ciphertext's token, the new agenix value, the runtime fragment,
    Traefik's loaded middleware from the **container-loopback API via docker
@@ -1657,7 +1664,7 @@ git grep -n -E 'ENTER_EDGE_TOKEN|csb1-inspr-auth-env|inspr-edge-config|X-Inspr-E
            hashlib.sha256(left).digest(), hashlib.sha256(right).digest())
 
    try:
-       old_ciphertext = run(["git", "show", sys.argv[1] + ":secrets/csb1-inspr-auth-env.age"])
+       old_ciphertext = run(["git", "show", sys.argv[1] + ":csb1-inspr-auth-env.age"])  # nixcfg-secrets revision
        old = token(run(["age", "--decrypt", "--identity",
                         "/etc/ssh/ssh_host_ed25519_key"], old_ciphertext))
        current = token(pathlib.Path("/run/agenix/csb1-inspr-auth-env").read_bytes())
@@ -1762,7 +1769,7 @@ Install the already-downloaded encrypted enrollment file separately as
 `secrets/csb1-aithema-paimos-conversation-key.age`; its approved SHA256 is
 `cdeb17fd2d006fba14387d9e24666ba5d1a0db403dcb461b950c38742eaee0b1`.
 Its recipients are csb1 and the two current personal ed25519 keys, as declared
-in `secrets/secrets.nix`. Do not rekey other files or add the legacy RSA key.
+in `secrets.nix`. Do not rekey other files or add the legacy RSA key.
 The projected credential is a regular file at
 `/run/aithema-paimos-conversation-key`, outside agenix's rotating directory;
 changing its encrypted source restarts Aithema to refresh LoadCredential.

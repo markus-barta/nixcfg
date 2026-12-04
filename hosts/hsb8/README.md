@@ -1,5 +1,7 @@
 # hsb8 - Parents' Home Automation Server
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Mac mini 2011** (Intel i5-2415M) running NixOS for home automation at parents' home.
 
 ---
@@ -547,7 +549,7 @@ hsb8 uses **agenix** for encrypted secret management. This allows sensitive data
 
 ### Secrets Configuration
 
-**File**: `secrets/secrets.nix`
+**File**: `secrets.nix`
 
 ```nix
 hsb8 = [
@@ -593,7 +595,7 @@ The static leases are based on the Pi-hole backup from parents' network and incl
 ```bash
 # Edit the encrypted static leases file
 cd ~/Code/nixcfg
-agenix -e secrets/static-leases-hsb8.age
+agenix -e static-leases-hsb8.age
 
 # Your editor opens with decrypted JSON
 # Make changes, save, exit → automatically re-encrypted
@@ -603,11 +605,11 @@ agenix -e secrets/static-leases-hsb8.age
 
 ```bash
 # Validate JSON format locally
-agenix -d secrets/static-leases-hsb8.age | jq empty
+agenix -d static-leases-hsb8.age | jq empty
 # No output = valid JSON
 
 # Count entries
-agenix -d secrets/static-leases-hsb8.age | jq 'length'
+agenix -d static-leases-hsb8.age | jq 'length'
 ```
 
 ### Deploying Secret Changes
@@ -628,7 +630,7 @@ just switch
 
 ```text
 1. Edit (Your Mac)
-   └─> agenix -e secrets/static-leases-hsb8.age
+   └─> agenix -e static-leases-hsb8.age
        └─> Opens editor with decrypted JSON
        └─> Save → re-encrypts → commit to git
 
@@ -668,7 +670,7 @@ sudo journalctl -u agenix -n 50
 
 # Verify host key matches
 cat /etc/ssh/ssh_host_rsa_key.pub
-# Should match the key in secrets/secrets.nix
+# Should match the key in secrets.nix
 
 # Check if useSecrets is enabled
 grep "useSecrets" ~/nixcfg/hosts/hsb8/configuration.nix
@@ -678,16 +680,16 @@ grep "useSecrets" ~/nixcfg/hosts/hsb8/configuration.nix
 
 ```bash
 # Edit and fix
-agenix -e secrets/static-leases-hsb8.age
+agenix -e static-leases-hsb8.age
 
 # Validate before deploying
-agenix -d secrets/static-leases-hsb8.age | jq empty
+agenix -d static-leases-hsb8.age | jq empty
 ```
 
 **Permission denied:**
 
-1. Verify your SSH key is in `secrets/secrets.nix` (markus key)
-2. Verify hsb8 host key is in `secrets/secrets.nix`
+1. Verify your SSH key is in `secrets.nix` (markus key)
+2. Verify hsb8 host key is in `secrets.nix`
 3. Check file permissions: `ls -la secrets/static-leases-hsb8.age`
 
 ---

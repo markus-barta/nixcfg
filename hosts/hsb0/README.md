@@ -1,5 +1,7 @@
 # hsb0 - DNS/DHCP Server
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 ## Purpose
 
 Primary DNS and DHCP server running **AdGuard Home** as a native NixOS service, replacing the Pi-hole setup from miniserver24.
@@ -332,7 +334,7 @@ All 107 static DHCP leases are managed using **agenix** (encrypted secrets). The
 
 ```text
 1. Edit (Your Mac)
-   └─> agenix -e secrets/static-leases-hsb0.age
+   └─> agenix -e static-leases-hsb0.age
        └─> Opens editor with JSON
        └─> Save → re-encrypts → commit to git
 
@@ -385,7 +387,7 @@ The `.age` file contains a simple JSON array:
 
 ```bash
 # Edit the encrypted JSON file
-agenix -e secrets/static-leases-hsb0.age
+agenix -e static-leases-hsb0.age
 
 # Your editor opens with the decrypted JSON
 # Make changes, save, exit → automatically re-encrypted
@@ -395,7 +397,7 @@ agenix -e secrets/static-leases-hsb0.age
 
 ```bash
 # Before deploying, you can validate
-agenix -d secrets/static-leases-hsb0.age | jq empty
+agenix -d static-leases-hsb0.age | jq empty
 # No output = valid JSON
 ```
 
@@ -424,7 +426,7 @@ sudo jq '.leases[] | select(.static == true)' \
 
 **Implementation Date:** November 15, 2025
 
-Static leases are encrypted with **two keys** in `secrets/secrets.nix`:
+Static leases are encrypted with **two keys** in `secrets.nix`:
 
 ```nix
 "static-leases-hsb0.age".publicKeys = markus ++ hsb0;
@@ -467,17 +469,17 @@ sudo journalctl -u adguardhome -n 50
 
 # Common errors:
 # "ERROR: Static leases file not found" → agenix didn't decrypt (check age.secrets config)
-# "ERROR: Invalid JSON" → Fix with: agenix -e secrets/static-leases-hsb0.age
+# "ERROR: Invalid JSON" → Fix with: agenix -e static-leases-hsb0.age
 ```
 
 **Validate before deploying:**
 
 ```bash
 # Test JSON format locally
-agenix -d secrets/static-leases-hsb0.age | jq empty
+agenix -d static-leases-hsb0.age | jq empty
 
 # Count entries
-agenix -d secrets/static-leases-hsb0.age | jq 'length'
+agenix -d static-leases-hsb0.age | jq 'length'
 ```
 
 **Rollback if needed:**
@@ -506,11 +508,11 @@ nix-instantiate --eval --strict --json -E '
 ' | jq '.' > /tmp/static-leases.json
 
 # 3. Encrypt the JSON with agenix
-agenix -e secrets/static-leases-hsb0.age
+agenix -e static-leases-hsb0.age
 # (paste the JSON content, save, exit)
 
 # 4. Verify
-agenix -d secrets/static-leases-hsb0.age | jq empty
+agenix -d static-leases-hsb0.age | jq empty
 
 # 5. Deploy
 git add secrets/static-leases-hsb0.age
@@ -528,7 +530,7 @@ just switch
 
 - `~/.ssh/id_rsa` + `.pub`
 - RSA, created June 2019
-- ✅ Configured in `secrets/secrets.nix` for private-only access
+- ✅ Configured in `secrets.nix` for private-only access
 
 **Former employer (retired June 2026 — keys pending removal from host):**
 
@@ -723,7 +725,7 @@ systemd.timers.ups-mqtt-publish = {
 **MQTT credentials** (`secrets/mqtt-hsb0.age`):
 
 ```bash
-# Edit with: agenix -e secrets/mqtt-hsb0.age
+# Edit with: agenix -e mqtt-hsb0.age
 MQTT_HOST=hsb1.lan
 MQTT_USER=smarthome
 MQTT_PASS=<password>

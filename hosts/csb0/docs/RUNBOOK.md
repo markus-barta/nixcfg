@@ -1,5 +1,7 @@
 # Runbook: csb0 (Smart Home Hub)
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Host**: csb0 (cs0.barta.cm / 89.58.63.96)  
 **Role**: Smart Home Hub & IoT Automation Platform  
 **Criticality**: HIGH - Smart home + backup manager for BOTH csb0 and csb1  
@@ -99,12 +101,12 @@ when the unit stops. Verify private pulls in the reviewed switch window.
 
 The key was sealed on 2026-11-10. The sealing procedure uses `age -R` with the
 recipient list from an existing exact `markus ++ csb0` entry, such as
-`csb0-recovery-password.age` in `secrets/secrets.nix`:
+`csb0-recovery-password.age` in `secrets.nix`:
 
 ```bash
 # From the nixcfg root; relay_plaintext names the securely staged APNs key.
 recipients="$(mktemp)"
-nix eval --impure --json --expr '(import ./secrets/secrets.nix)."csb0-recovery-password.age".publicKeys' |
+nix eval --impure --json --expr '(import secrets.nix)."csb0-recovery-password.age".publicKeys' |
   jq -r '.[]' > "$recipients"
 age -R "$recipients" -o secrets/csb0-push-relay-apns-key.age "$relay_plaintext"
 ```
@@ -128,7 +130,7 @@ trash-list | grep -F -- "$p"
 The verification command must print nothing. Never stage the plaintext in a
 synced or backed-up folder. Then stage the ciphertext for review.
 The 2026-11-10 procedure included that proof and plaintext disposal. Keep the
-conditional rule in `secrets/secrets.nix`:
+conditional rule in `secrets.nix`:
 `agenix -e` cannot create this initially absent conditional entry, and a global
 rekey must not create a placeholder that enables the relay.
 

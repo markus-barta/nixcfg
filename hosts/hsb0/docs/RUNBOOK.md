@@ -1,5 +1,7 @@
 # Runbook: hsb0 (DNS/DHCP Server)
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Host**: hsb0 (192.168.1.99)  
 **Role**: Primary DNS and DHCP server running AdGuard Home  
 **Criticality**: HIGH - Network infrastructure depends on this
@@ -73,11 +75,17 @@ try:
     output.mkdir(mode=0o700)
     password = secrets.token_urlsafe(24).encode()
     verifiers = [bcrypt.hashpw(password, bcrypt.gensalt(rounds=12)).decode() for _ in range(2)]
+    # OPS-846: the rules live in the private nixcfg-secrets input; this host reads it with its
+    # own read-only deploy key (or a copy already in its store).
+    rules = subprocess.run(
+        ['nix', 'eval', '--raw', '--no-update-lock-file', '.#commonArgs.secretsDir'],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ).stdout.decode() + '/secrets.nix'
     names = ('adguard-admin-password.age', 'hsb0-adguard-users.age', 'hsb8-adguard-users.age')
     payloads = [password] + [json.dumps([{'name': 'admin', 'password': value}]).encode() for value in verifiers]
     for name, payload in zip(names, payloads):
         recipients = json.loads(subprocess.run(
-            ['nix', 'eval', '--json', '--file', 'secrets/secrets.nix', '--apply', 's: s.' + json.dumps(name) + '.publicKeys'],
+            ['nix', 'eval', '--json', '--file', rules, '--apply', 's: s.' + json.dumps(name) + '.publicKeys'],
             check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         ).stdout)
         if not recipients:
@@ -105,8 +113,10 @@ Do not reuse a partial set. Candidate ciphertexts may leave hsb0; credentials,
 verifiers, private keys, and runtime YAML may not.
 Copy ciphertexts off hsb0 with `scp`/`install`/`rsync`, never `cat`.
 
-OPS installs only these three ciphertexts into `secrets/` in its review branch
-and stages them before flake evaluation. Do not declare the Markus-only
+OPS installs only these three ciphertexts at the root of a nixcfg-secrets
+checkout (OPS-846: the agenix files live in the private repo
+`markus-barta/nixcfg-secrets`), commits and pushes them there, then pins that
+commit in its nixcfg review branch with `just secrets-pin`. Do not declare the Markus-only
 `adguard-admin-password.age` in any host or module. Its plaintext is recoverable
 only by Markus; each host receives only `/run/agenix/<host>-adguard-users`
 (root:root, 0400). Run T105 with the flake-pinned `NIXPKGS_LIB`, T47 and full-host
@@ -1834,16 +1844,16 @@ Use this pattern whenever a Docker container on hsb0 needs a new API key or toke
 
 | File                                   | What to add                                                    |
 | -------------------------------------- | -------------------------------------------------------------- |
-| `secrets/secrets.nix`                  | `.age` entry with `publicKeys = markus ++ hsb0`                |
+| `secrets.nix`                          | `.age` entry with `publicKeys = markus ++ hsb0`                |
 | `hosts/hsb0/configuration.nix`         | `age.secrets.hsb0-<name>` block (`mode = "444"`)               |
 | `hosts/hsb0/docker/docker-compose.yml` | Volume mount: `/run/agenix/hsb0-<name>:/run/secrets/<name>:ro` |
 | Container entrypoint                   | Read secret into var + export to `.env`                        |
 
-**1. Register in `secrets/secrets.nix`:**
+**1. Register in `secrets.nix`:**
 
 ```nix
 # <Description> — Format: Plain text token
-# Edit: agenix -e secrets/hsb0-<name>.age
+# Edit: agenix -e hsb0-<name>.age
 "hsb0-<name>.age".publicKeys = markus ++ hsb0;
 ```
 
@@ -1872,7 +1882,7 @@ MY_KEY=$(cat /run/secrets/<name>)
 **5. Encrypt (you do this on mbp0):**
 
 ```bash
-agenix -e secrets/hsb0-<name>.age
+agenix -e hsb0-<name>.age
 ```
 
 **6. Deploy:**
@@ -1973,13 +1983,13 @@ ssh mba@192.168.1.99 "sudo cat /var/lib/private/AdGuardHome/data/leases.json | j
 
 ```bash
 # Find a host by name
-agenix -d secrets/static-leases-hsb0.age | jq 'map(select(.hostname == "mbp0"))'
+agenix -d static-leases-hsb0.age | jq 'map(select(.hostname == "mbp0"))'
 
 # Find a host by IP
-agenix -d secrets/static-leases-hsb0.age | jq 'map(select(.ip == "192.168.1.197"))'
+agenix -d static-leases-hsb0.age | jq 'map(select(.ip == "192.168.1.197"))'
 
 # Count total static leases
-agenix -d secrets/static-leases-hsb0.age | jq 'length'
+agenix -d static-leases-hsb0.age | jq 'length'
 ```
 
 ### ZFS Pool Status
@@ -2234,7 +2244,7 @@ git log secrets/static-leases-hsb0.age
 git show COMMIT:secrets/static-leases-hsb0.age > secrets/static-leases-hsb0.age
 
 # Verify and redeploy
-agenix -d secrets/static-leases-hsb0.age | jq empty
+agenix -d static-leases-hsb0.age | jq empty
 flock -w 900 /run/hsb0-deploy.lock just switch
 ```
 

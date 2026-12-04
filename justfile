@@ -737,21 +737,21 @@ secrets_repo := env_var_or_default("NIXCFG_SECRETS", justfile_directory() / ".."
 # Rekey the agenix secrets using ~/.ssh/agenix (classic rules only; secrets-pq.nix is never rekeyed)
 [group('agenix')]
 rekey-fallback:
-    cd {{ secrets_repo }} && agenix -i ~/.ssh/agenix --rekey
+    cd {{ quote(secrets_repo) }} && agenix -i ~/.ssh/agenix --rekey
 
 # Rekey the agenix secrets (classic rules only; secrets-pq.nix is never rekeyed)
 [group('agenix')]
 rekey:
-    cd {{ secrets_repo }} && agenix --rekey
+    cd {{ quote(secrets_repo) }} && agenix --rekey
 
 # Pin nixcfg to the pushed HEAD of the nixcfg-secrets checkout (flake.nix rev + lock)
 [group('agenix')]
 secrets-pin:
     #!/usr/bin/env bash
     set -euo pipefail
-    rev=$(git -C {{ secrets_repo }} rev-parse HEAD)
-    git -C {{ secrets_repo }} fetch -q origin main
-    git -C {{ secrets_repo }} merge-base --is-ancestor "$rev" origin/main || { echo "push nixcfg-secrets main first ($rev is not on origin/main)" >&2; exit 1; }
+    rev=$(git -C {{ quote(secrets_repo) }} rev-parse HEAD)
+    git -C {{ quote(secrets_repo) }} fetch -q origin main
+    git -C {{ quote(secrets_repo) }} merge-base --is-ancestor "$rev" origin/main || { echo "push nixcfg-secrets main first ($rev is not on origin/main)" >&2; exit 1; }
     perl -pi -e "s|(nixcfg-secrets\?rev=)[0-9a-f]{40}|\${1}$rev|" flake.nix
     nix flake lock --update-input nixcfg-secrets
     echo "nixcfg-secrets pinned to $rev; commit flake.nix + flake.lock"
@@ -775,7 +775,7 @@ secrets-audit *args='':
 # Example: just edit-secret static-leases-hsb0.age
 [group('agenix')]
 edit-secret secret-file:
-    cd {{ secrets_repo }} && agenix -e {{ secret-file }}
+    cd {{ quote(secrets_repo) }} && agenix -e {{ secret-file }}
 
 # Edit AdGuard static DHCP leases with validation (naming, IP range, dup checks)
 # Usage: just leases-edit [hsb0|hsb8]   (default hsb0); re-encrypts only if valid

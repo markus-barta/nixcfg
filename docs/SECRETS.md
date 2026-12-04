@@ -1,5 +1,7 @@
 # 🔐 Complete Secrets Management Guide
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Last Updated**: 2026-01-07  
 **For**: All hosts (NixOS servers, macOS workstations, family computers)
 
@@ -152,9 +154,9 @@ sudo ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N "" \
      -C "root@<hostname>"
 ```
 
-Then add the resulting `.pub` to `secrets/secrets.nix` under HOST KEYS as that
+Then add the resulting `.pub` to `secrets.nix` under HOST KEYS as that
 host's entry. sshd is NOT reconfigured to use this key — it exists purely as
-agenix's identity anchor. See the "MACOS HOSTS" section in `secrets/secrets.nix`
+agenix's identity anchor. See the "MACOS HOSTS" section in `secrets.nix`
 for the canonical pattern (`mbp0` was first; subsequent macOS hosts
 follow the same shape).
 
@@ -869,7 +871,7 @@ just private-decrypt tapo-c210
 
 - PPM issue / planning record for retired macOS secrets management
 - `justfile` - All just commands
-- `secrets/secrets.nix` - Tier 1 key definitions
+- `secrets.nix` - Tier 1 key definitions
 - `secrets/NAMING-PATTERN.md` - Naming standards and migration guide
 - `scripts/runbook-secrets.sh` - Tier 2 tooling
 

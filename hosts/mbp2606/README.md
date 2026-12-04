@@ -1,5 +1,7 @@
 # mbp2606
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 Private Apple Silicon M5 Max MacBook Pro. Renamed from `mbp0` on 2026-08-07
 (NIX-216) when it was handed to Mailina; the name follows the YYMM
 commission-month scheme and is immutable thereafter.
@@ -47,7 +49,7 @@ directory MUST track the hostname. It was missed during the 2026-08-07 rename
 and sat at `mbp0` for a day — nothing matched, and the next `home-manager
 switch` dropped `GH_TOKEN.env`, `ONSHAPE.env` and `m5-personal-userkey.env` as
 orphans, which is what broke `gh auth` on the host. Renaming the directory and
-its keys in `secrets/secrets.nix` restores them; recipients are unchanged, so
+its keys in `secrets.nix` restores them; recipients are unchanged, so
 no re-encryption is involved. The `m5-*` filename and the `root@mbp0` /
 `mba@mbp0` key comments are retained by intent — a key comment is not key
 material, and rewriting it would force a pointless rekey.

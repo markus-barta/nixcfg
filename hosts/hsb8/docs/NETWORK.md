@@ -1,5 +1,7 @@
 # Network Runbook — ww87 (Parents' Home)
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Owner:** Gerhard (`gb`)
 **Primary admin host:** `hsb8` (192.168.1.100) — runs DNS + DHCP via AdGuard Home
 **Upstream gateway:** FRITZ!Box at `192.168.1.1` (WAN + Wi-Fi SSID for fritz.box guests)
@@ -105,14 +107,14 @@ This table is derived from the AdGuard lease list + LanScan comments — **IPs a
 
 **Dynamic range `192.168.1.225–254`** is handed out to phones, tablets, laptops, visitors, and any device without a static lease. Actual addresses rotate — check LanScan or hsb8 AdGuard UI for the current mapping.
 
-Full static list lives in `secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e secrets/static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
+Full static list lives in `secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
 
 > ⚠️ Known stale statics (MACs no longer match the real device — device currently gets a dynamic lease instead):
 >
 > - `.168` `imac-gb` — iMac's current MAC isn't in the agenix file
 > - `.88` `iPad-Air-GB` — same
 >
-> Fix path: `agenix -e secrets/static-leases-hsb8.age`, replace MAC with current one from LanScan, rebuild.
+> Fix path: `agenix -e static-leases-hsb8.age`, replace MAC with current one from LanScan, rebuild.
 
 ---
 

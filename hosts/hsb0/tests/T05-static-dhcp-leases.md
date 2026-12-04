@@ -1,5 +1,7 @@
 # T05: Static DHCP Leases
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Feature ID**: F05  
 **Status**: ✅ Implemented
 
@@ -99,7 +101,7 @@ Edit and fix the secret:
 
 ```bash
 cd ~/Code/nixcfg
-agenix -e secrets/static-leases-hsb0.age
+agenix -e static-leases-hsb0.age
 ```
 
 ### Leases Not Merged

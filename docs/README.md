@@ -1,5 +1,7 @@
 # NixOS Configuration Documentation
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 > **Fork Attribution**: This configuration is a fork of Patrizio's (pbek) NixOS setup. The "hokage" module is imported externally from `github:pbek/nixcfg`.
 
 This repository is a **blueprint factory** for all your computers. Instead of manually installing software, you declare what you want in configuration files, and Nix makes it happen—reproducibly, every time.
@@ -147,13 +149,13 @@ These `.age` files are decrypted by NixOS at runtime. Used for static leases, AP
 just edit-secret secrets/static-leases-hsb0.age
 
 # Create a new secret
-agenix -e secrets/new-secret.age
+agenix -e new-secret.age
 
 # Rekey all secrets (after adding new host keys)
 just rekey
 
 # View which keys can decrypt which secrets
-cat secrets/secrets.nix
+cat secrets.nix
 ```
 
 **Example: Update static DHCP leases for AdGuard**
@@ -236,7 +238,7 @@ just list-runbook-secrets
    nixosConfigurations.newhostname = mkServer ./hosts/newhostname;
    ```
 
-4. Add host key to `secrets/secrets.nix`:
+4. Add host key to `secrets.nix`:
 
    ```bash
    # Get host public key

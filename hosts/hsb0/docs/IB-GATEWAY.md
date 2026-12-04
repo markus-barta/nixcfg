@@ -1,5 +1,7 @@
 # IB Gateway on hsb0 (paper) — enabled
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Status (2026-09-09)**: Compose service `ib-gateway` is **enabled** (paper) on hsb0.
 Default `compose up` / stack reconcile starts it. Password is wired via agenix
 (`TWS_PASSWORD_FILE`). **Mac IB Gateway must stay down** while hsb0 owns the
@@ -76,7 +78,7 @@ A missing or malformed paper-account pin stops the clients without a default.
 Verify decrypt (should print only `***` length, not the secret):
 
 ```fish
-agenix -d secrets/hsb0-ib-gateway-password.age | wc -c
+agenix -d hsb0-ib-gateway-password.age | wc -c
 ```
 
 ## Desk access (Tailscale direct)

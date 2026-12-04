@@ -20,8 +20,19 @@ for rules in secrets.nix .agenix.toml; do
   git -C "$repo" ls-files --error-unmatch "$rules" >/dev/null 2>&1 && fail "$rules is tracked again (rules live in nixcfg-secrets)"
 done
 # Evaluated code must take files from the private input (secretPath / secretsDir), never
-# from a repository-local ../secrets path. Comment lines are ignored.
-local_refs=$(git -C "$repo" grep -nE '(\.\./)+secrets([/"]| \+)' -- '*.nix' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+# from a repository-local ./secrets or ../secrets path. Comment lines are ignored.
+local_pattern='(\.\.?/)+secrets([^A-Za-z0-9_-]|$)'
+# Self-check: the pattern catches the canonical regressions and nothing legitimate.
+for bad in 'secretsDir ? ../../secrets,' 'secretsDir = ../../secrets;' 'file = ./secrets/foo.age;' \
+  'file = ../../secrets + "/x.age";' '[ (../../secrets/x.age) ]' 'x = ../secrets'; do
+  grep -qE "$local_pattern" <<<"$bad" || fail "pattern misses: $bad"
+done
+# shellcheck disable=SC2016 # literal Nix interpolation in a fixture string
+for good in 'file = secretPath "x.age";' 'p = "${secretsDir}/x.age";' 'f = /run/secrets/x;' \
+  'import ../lib/secrets-dir.nix' 'path = "/run/agenix/x";'; do
+  if grep -qE "$local_pattern" <<<"$good"; then fail "pattern wrongly matches: $good"; fi
+done
+local_refs=$(git -C "$repo" grep -nE "$local_pattern" -- '*.nix' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 [ -z "$local_refs" ] || fail "repository-local secrets paths in Nix code:
 $local_refs"
 echo "T137 ok: no ciphertext, rules or local secrets paths in nixcfg"
