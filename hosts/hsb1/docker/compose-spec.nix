@@ -44,9 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 6955367 (PIXD-145 #86: Add a display under the Displays sidebar, pairing requests on top; the
-  # Devices entry retires, its address opens Displays); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-6955367@sha256:cad9f7fcd1cc4eb1329be7a01572b1c8dbd695aebdbeb0961b2b846853f3fead";
+  # pixdcon main 127632d (PIXD-151 #88: the retired Devices page's code goes, Displays says pixdcon/MQTT conditions
+  # and releases its listeners; PIXD-152 #89: a fresh Displays opening drops the last visit's idle failures);
+  # multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-127632d@sha256:77bd842b71d03c4ceb593f213609265295f3ed3ec2d34afdb1e4585b2e763f5e";
 in
 {
   services = {
