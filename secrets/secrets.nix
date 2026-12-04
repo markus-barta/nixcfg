@@ -288,7 +288,6 @@ in
   # Pharos beacon env files. Format: KEY=VALUE with PHAROS_TOKEN only.
   # Issued via pharosd /register, then consumed by pharos-beacon Docker env_file.
   "pharos-beacon-hsb0-env.age".publicKeys = markus ++ hsb0;
-  "pharos-beacon-hsb1-env.age".publicKeys = markus ++ hsb1;
   "pharos-beacon-hsb8-env.age".publicKeys = markus ++ hsb8;
   "pharos-beacon-hsb9-env.age".publicKeys = markus ++ hsb9;
   "pharos-beacon-csb0-env.age".publicKeys = markus ++ csb0;

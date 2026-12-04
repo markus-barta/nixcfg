@@ -105,4 +105,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "pharos-beacon-hsb1-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
