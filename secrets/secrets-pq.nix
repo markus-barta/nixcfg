@@ -77,4 +77,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-restic-ssh-key.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
