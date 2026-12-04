@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 2793493 (PIXD-136 #74: a label for the iPad's "fade" marks look);
+  # pixdcon main ce4a6d3 (PIXD-138 #75 + #76: a room per display; the Display Admin, every display in one page by room);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2793493@sha256:ee2c15d8a196dd0dd3e77b17e516d5789182da3e5f67d3c0418c5c39b72dd7cd";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-ce4a6d3@sha256:2ce174f1ae39c688d0491517b7b5e40f3c4ce33573c6a3ff26a428c8d219f312";
 in
 {
   services = {
