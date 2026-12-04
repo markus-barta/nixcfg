@@ -136,7 +136,6 @@ in
 
   # Time Machine Samba credentials (tm-markus/tm-mailina shares) — two lines,
   # "markus <password>" and "mailina <password>". Edit: agenix -e secrets/hsb1-tm-smb-env.age
-  "hsb1-tm-smb-env.age".publicKeys = markus ++ hsb1;
   # OPS-185: tailnet-watch Telegram target (WATCHTOWER_NOTIFICATION_URL=telegram://…, same
   # channel as csb1-watchtower-env). Edit: agenix -e secrets/hsb1-tailnet-watch-env.age
 
