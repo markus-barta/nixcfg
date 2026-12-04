@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 2ec4765 (PIXD-119 #90: the enlarged view of a built-in mode does not date the held frame; the
-  # Displays sidebar's cut content has a tooltip); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2ec4765@sha256:07ed72321e24ca981e40c320cdd3aa7f6754c26fb6291d6bba7358f85cbcecfb";
+  # pixdcon main 442949c (PIXD-153 #91: clock_with_homestats can show a call instead of the battery, setting
+  # call_topic; set for ulanzi-62 after the switch, OPS-855); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-442949c@sha256:0430341bf097e4293ecf239bd5b7700047b726320814c062eb44f1ea7eef4712";
 in
 {
   services = {
