@@ -41,4 +41,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-fritz-tripwire-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
