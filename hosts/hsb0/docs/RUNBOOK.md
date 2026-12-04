@@ -2114,7 +2114,7 @@ token, touching renewal state or calling LG. Status 0 means relay acceptance;
 status 2 means failure or no transport. Confirm receipt in Amy's inbox as well.
 
 Replace the token using `just edit-secret hsb0-lg-devmode-token.age`
-(agenix, in the nixcfg-secrets checkout; then `just secrets-pin`), preserving one line `LG_DEVMODE_TOKEN=<64 hex characters>`; apply it in
+(run from nixcfg; agenix edits it in the nixcfg-secrets checkout; then commit + push there and `just secrets-pin`), preserving one line `LG_DEVMODE_TOKEN=<64 hex characters>`; apply it in
 the normal approved hsb0 deployment. Developer Mode reinstallation changes the
 token. Never send it by message, print it, or put it in a command argument.
 

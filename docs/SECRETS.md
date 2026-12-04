@@ -466,7 +466,7 @@ just private-decrypt-all
 ### All Available Commands
 
 ```bash
-# Tier 1: NixOS system secrets (nixcfg-secrets checkout; then pin it in nixcfg)
+# Tier 1: NixOS system secrets (run from nixcfg; edits happen in the nixcfg-secrets checkout)
 just edit-secret mqtt-hsb0.age
 just rekey
 just secrets-pin
@@ -665,7 +665,7 @@ just decrypt-runbook-secrets hsb8
 ### All Secret Commands
 
 ```bash
-# Tier 1: NixOS (agenix, nixcfg-secrets checkout)
+# Tier 1: NixOS (agenix; run from nixcfg, edits happen in the nixcfg-secrets checkout)
 just edit-secret NAME.age
 just rekey
 just secrets-pin   # pin the pushed nixcfg-secrets commit in nixcfg

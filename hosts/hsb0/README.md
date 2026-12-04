@@ -731,7 +731,7 @@ systemd.timers.ups-mqtt-publish = {
 **MQTT credentials** (`nixcfg-secrets/mqtt-hsb0.age`):
 
 ```bash
-# Edit with: just edit-secret mqtt-hsb0.age (nixcfg-secrets checkout), then just secrets-pin
+# Edit with: just edit-secret mqtt-hsb0.age (from nixcfg; edits in the nixcfg-secrets checkout), then just secrets-pin
 MQTT_HOST=hsb1.lan
 MQTT_USER=smarthome
 MQTT_PASS=<password>

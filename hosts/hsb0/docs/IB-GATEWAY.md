@@ -77,7 +77,7 @@ A missing or malformed paper-account pin stops the clients without a default.
 
 Verify decrypt (should print only `***` length, not the secret):
 
-```fish
+```bash
 (cd ~/Code/nixcfg-secrets && agenix -d hsb0-ib-gateway-password.age) | wc -c
 ```
 
