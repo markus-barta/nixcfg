@@ -23,14 +23,25 @@ let
   knownHosts = pkgs.writeText "nixcfg-secrets-github-known-hosts" ''
     github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
   '';
-  gitSsh = pkgs.replaceVarsWith {
-    src = ./nixcfg-secrets-git-ssh.sh;
-    name = "nixcfg-secrets-git-ssh";
-    isExecutable = true;
-    replacements = {
-      ssh = "${pkgs.openssh}/bin/ssh";
-      inherit key knownHosts;
-    };
+  # The .sh sources keep @placeholders@ so T136 can run them with stubs; here they become
+  # writeShellScript (Nix's bash, syntax-checked at build time, no /usr/bin/env lookup).
+  render =
+    name: file: vars:
+    pkgs.writeShellScript name (
+      builtins.replaceStrings (map (n: "@${n}@") (builtins.attrNames vars)) (builtins.attrValues vars) (
+        builtins.readFile file
+      )
+    );
+  gitSsh = render "nixcfg-secrets-git-ssh" ./nixcfg-secrets-git-ssh.sh {
+    ssh = "${pkgs.openssh}/bin/ssh";
+    key = key;
+    knownHosts = "${knownHosts}";
+  };
+  setup = render "nixcfg-secrets-access-setup" ./nixcfg-secrets-access-setup.sh {
+    stateDir = stateDir;
+    owner = "mba";
+    sshKeygen = "${pkgs.openssh}/bin/ssh-keygen";
+    comment = "nixcfg-secrets read-only ${config.networking.hostName}";
   };
 in
 {
@@ -38,29 +49,13 @@ in
   programs.git.config.core.sshCommand = "${gitSsh}";
 
   # Never fails activation: a missing key only blocks reading nixcfg-secrets, and the
-  # build that needs it then fails with an SSH authentication error.
+  # build that needs it then fails with an SSH authentication error. The setup runs as
+  # its own process so its errexit is not suspended by the `||` here.
   system.activationScripts.nixcfgSecretsAccess = {
     deps = [ "users" ];
     text = ''
-      (
-        set -eu
-        install -d -m 0700 -o mba -g "$(id -gn mba)" ${stateDir}
-        if [ ! -e ${key} ]; then
-          tmp=$(mktemp -d ${stateDir}/.new.XXXXXX)
-          ${pkgs.openssh}/bin/ssh-keygen -q -t ed25519 -N "" \
-            -C "nixcfg-secrets read-only ${config.networking.hostName}" -f "$tmp/key"
-          mv -n "$tmp/key" ${key}
-          rm -f "$tmp/key.pub"
-          rmdir "$tmp"
-        fi
-        if [ ! -s ${key}.pub ]; then
-          ${pkgs.openssh}/bin/ssh-keygen -y -f ${key} > ${key}.pub.tmp
-          mv -f ${key}.pub.tmp ${key}.pub
-        fi
-        chown mba:"$(id -gn mba)" ${key} ${key}.pub
-        chmod 0400 ${key}
-        chmod 0444 ${key}.pub
-      ) || echo "WARNING: nixcfg-secrets-access: deploy key setup failed (OPS-846)" >&2
+      PATH=${lib.makeBinPath [ pkgs.coreutils ]}:$PATH ${setup} \
+        || echo "WARNING: nixcfg-secrets-access: deploy key setup failed (OPS-846)" >&2
     '';
   };
 }

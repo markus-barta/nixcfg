@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
 # T136 (OPS-846): fleet servers read the private nixcfg-secrets repository with a per-host
-# read-only deploy key, offered only for that repository.
-# 1. The git ssh wrapper routes every spelling of a nixcfg-secrets fetch to the deploy key
-#    with IdentitiesOnly, pinned known_hosts and no user ssh config; any other remote command
-#    (hausnetz, ssh -G variant probe) runs plain ssh with the caller's arguments unchanged.
-# 2. Every NixOS host imports the module: /etc/gitconfig core.sshCommand is the wrapper and
-#    the activation script generates the key as mba, 0400, without failing activation.
+# read-only deploy key, offered only for that repository on git@github.com.
+# 1. git ssh wrapper: every spelling of a nixcfg-secrets fetch from git@github.com gets the
+#    key with IdentitiesOnly, only the pinned host key and no user ssh config; any other
+#    destination or remote command (hausnetz, look-alike repo, receive-pack, ssh -G probe)
+#    runs plain ssh with the caller's arguments unchanged.
+# 2. Key setup script (run as the current user in a temp dir): fresh key 0400 + public half
+#    0444 derived from it; idempotent; a stale or orphaned .pub is re-derived; a lost private
+#    key is regenerated with a matching .pub; a failure exits non-zero without writing
+#    outside the state directory.
+# 3. Every NixOS host renders /etc/gitconfig core.sshCommand = the wrapper and runs the
+#    setup from activation after users, as a warning-only step.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf -- "$tmp"' EXIT
+fail() {
+  echo "T136: $*" >&2
+  exit 1
+}
 
 # --- 1. wrapper routing, with a stub ssh that records its argv
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/argv"\n' "$tmp" >"$tmp/ssh"
@@ -17,32 +26,21 @@ chmod +x "$tmp/ssh"
 sed -e "s|@ssh@|$tmp/ssh|g" -e 's|@key@|/var/lib/nixcfg-secrets-access/deploy_ed25519|g' \
   -e "s|@knownHosts@|$tmp/known_hosts|g" "$repo/modules/shared/nixcfg-secrets-git-ssh.sh" >"$tmp/wrap"
 chmod +x "$tmp/wrap"
-if grep -q '@[a-zA-Z]*@' "$tmp/wrap"; then
-  echo "T136: unsubstituted placeholder in the wrapper" >&2
-  exit 1
-fi
+grep -q '@[a-zA-Z]*@' "$tmp/wrap" && fail "unsubstituted placeholder in the wrapper"
 
 expect_key() {
   "$tmp/wrap" -o SendEnv=GIT_PROTOCOL git@github.com "$1"
-  for want in "-F" "/dev/null" "-i" "/var/lib/nixcfg-secrets-access/deploy_ed25519" \
-    "IdentitiesOnly=yes" "BatchMode=yes" "UserKnownHostsFile=$tmp/known_hosts" "StrictHostKeyChecking=yes"; do
-    grep -Fxq -- "$want" "$tmp/argv" || {
-      echo "T136: '$1' lacks $want" >&2
-      exit 1
-    }
+  for want in "-F" "/dev/null" "-i" "/var/lib/nixcfg-secrets-access/deploy_ed25519" "IdentitiesOnly=yes" \
+    "BatchMode=yes" "UserKnownHostsFile=$tmp/known_hosts" "GlobalKnownHostsFile=/dev/null" "StrictHostKeyChecking=yes"; do
+    grep -Fxq -- "$want" "$tmp/argv" || fail "'$1' lacks $want"
   done
-  [ "$(tail -n1 "$tmp/argv")" = "$1" ] || {
-    echo "T136: remote command not passed last for '$1'" >&2
-    exit 1
-  }
+  [ "$(tail -n1 "$tmp/argv")" = "$1" ] || fail "remote command not passed last for '$1'"
+  [ "$(tail -n2 "$tmp/argv" | head -n1)" = "git@github.com" ] || fail "destination not kept for '$1'"
 }
 expect_plain() {
   "$tmp/wrap" "$@"
   printf '%s\n' "$@" >"$tmp/want"
-  cmp -s "$tmp/argv" "$tmp/want" || {
-    echo "T136: plain ssh expected for: $*" >&2
-    exit 1
-  }
+  cmp -s "$tmp/argv" "$tmp/want" || fail "plain ssh expected for: $*"
 }
 expect_key "git-upload-pack '/markus-barta/nixcfg-secrets'"
 expect_key "git-upload-pack 'markus-barta/nixcfg-secrets'"
@@ -51,10 +49,44 @@ expect_key "git-upload-pack 'markus-barta/nixcfg-secrets.git'"
 expect_plain -o SendEnv=GIT_PROTOCOL git@github.com "git-upload-pack '/inspr-at/hausnetz'"
 expect_plain -o SendEnv=GIT_PROTOCOL git@github.com "git-upload-pack '/markus-barta/nixcfg-secrets-other'"
 expect_plain -o SendEnv=GIT_PROTOCOL git@github.com "git-receive-pack '/markus-barta/nixcfg-secrets'"
+expect_plain -o SendEnv=GIT_PROTOCOL git@example.org "git-upload-pack '/markus-barta/nixcfg-secrets'"
+expect_plain -o SendEnv=GIT_PROTOCOL -p 22 mba@github.com "git-upload-pack '/markus-barta/nixcfg-secrets'"
 expect_plain -G git@github.com
 expect_plain git@github.com
 
-# --- 2. every NixOS host wires it
+# --- 2. key setup, as the current user in a temp state dir
+state="$tmp/state"
+sed -e "s|@stateDir@|$state|g" -e "s|@owner@|$(id -un)|g" -e 's|@sshKeygen@|ssh-keygen|g' \
+  -e 's|@comment@|t136|g' "$repo/modules/shared/nixcfg-secrets-access-setup.sh" >"$tmp/setup"
+chmod +x "$tmp/setup"
+grep -q '@[a-zA-Z]*@' "$tmp/setup" && fail "unsubstituted placeholder in the setup script"
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+pair_ok() {
+  [ "$(mode "$state/deploy_ed25519")" = 400 ] || fail "$1: private key mode $(mode "$state/deploy_ed25519")"
+  [ "$(mode "$state/deploy_ed25519.pub")" = 444 ] || fail "$1: public key mode"
+  [ "$(ssh-keygen -y -f "$state/deploy_ed25519" | cut -d' ' -f1-2)" = "$(cut -d' ' -f1-2 "$state/deploy_ed25519.pub")" ] ||
+    fail "$1: public half does not match the private key"
+}
+"$tmp/setup"
+pair_ok "fresh"
+first=$(cksum <"$state/deploy_ed25519")
+"$tmp/setup"
+pair_ok "rerun"
+[ "$(cksum <"$state/deploy_ed25519")" = "$first" ] || fail "rerun replaced an existing key"
+ssh-keygen -q -t ed25519 -N "" -f "$tmp/other"
+chmod 0644 "$state/deploy_ed25519.pub" && cp "$tmp/other.pub" "$state/deploy_ed25519.pub"
+"$tmp/setup"
+pair_ok "stale .pub"
+chmod u+w "$state/deploy_ed25519" && rm -f "$state/deploy_ed25519"
+"$tmp/setup"
+pair_ok "lost private key"
+[ "$(cksum <"$state/deploy_ed25519")" != "$first" ] || fail "lost key not regenerated"
+chmod u+w "$state/deploy_ed25519" && rm -f "$state/deploy_ed25519" && chmod 0500 "$state"
+if "$tmp/setup" 2>/dev/null; then fail "setup succeeded in an unwritable state dir"; fi
+[ ! -e /key ] && [ ! -e /key.pub ] || fail "setup wrote outside the state dir"
+chmod 0700 "$state"
+
+# --- 3. every NixOS host wires it
 hosts=$(nix eval --raw "$repo#nixosConfigurations" --apply 'h: builtins.concatStringsSep " " (builtins.attrNames h)')
 for host in $hosts; do
   out=$(nix eval --json "$repo#nixosConfigurations.$host.config" --apply '
@@ -65,20 +97,17 @@ for host in $hosts; do
       deps = c.system.activationScripts.nixcfgSecretsAccess.deps or [ ];
     }')
   python3 - "$host" "$out" <<'PY'
-import json, sys
+import json, re, sys
 host, d = sys.argv[1], json.loads(sys.argv[2])
 def need(ok, msg):
     if not ok:
         sys.exit(f"T136 {host}: {msg}")
 need(d["git"], "programs.git must be enabled so /etc/gitconfig carries core.sshCommand")
-import re
 m = re.search(r'^\[core\]\n(?:\t[^\n]*\n)*?\tsshCommand = "(/nix/store/[a-z0-9]{32}-nixcfg-secrets-git-ssh)"$', d["gitconfig"], re.M)
 need(m is not None, "/etc/gitconfig [core] sshCommand is not the nixcfg-secrets wrapper")
 need("users" in d["deps"], "activation must run after users (mba owns the key)")
-a = d["act"]
-for want in ["ssh-keygen -q -t ed25519", "mv -n", "chmod 0400 /var/lib/nixcfg-secrets-access/deploy_ed25519",
-             "chown mba:", "|| echo \"WARNING: nixcfg-secrets-access"]:
-    need(want in a, f"activation lacks {want!r}")
+need(re.search(r'/nix/store/[a-z0-9]{32}-nixcfg-secrets-access-setup', d["act"]) is not None, "activation does not run the setup script")
+need('|| echo "WARNING: nixcfg-secrets-access' in d["act"], "setup failure must only warn")
 PY
 done
-echo "T136 ok: wrapper routing; $hosts wire the read-only nixcfg-secrets key"
+echo "T136 ok: wrapper routing, key setup cases; $hosts wire the read-only nixcfg-secrets key"
