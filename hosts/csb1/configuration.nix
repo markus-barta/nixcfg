@@ -367,11 +367,8 @@ in
             labels = map (
               l:
               if l == "ops269.review-credentials=@OPS846_REVIEW_CREDENTIALS_REV@" then
-                "ops269.review-credentials="
-                + builtins.hashString "sha256" (
-                  builtins.hashFile "sha256" config.age.secrets.csb1-aeon-review-app-key.file
-                  + builtins.hashFile "sha256" config.age.secrets.csb1-aeon-review-webhook-secret.file
-                )
+                import ./review-credentials-label.nix config.age.secrets.csb1-aeon-review-app-key.file
+                  config.age.secrets.csb1-aeon-review-webhook-secret.file
               else if lib.hasInfix "@OPS846_" l then
                 throw "csb1 compose label unresolved: ${l}"
               else

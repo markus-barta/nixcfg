@@ -134,7 +134,8 @@ jq -e 'length == 3 and all(.[]; startswith("ssh-ed25519 "))' \
 
 grep -Fq 'age.secrets.csb1-aithema-paimos-conversation-key =' "$host_config"
 grep -Fq 'lib.mkIf (sharedFlow.active && sharedFlow.aithema.paimosHarness.enable)' "$host_config"
-grep -Fq 'file = ../../secrets/csb1-aithema-paimos-conversation-key.age;' "$host_config"
+# shellcheck disable=SC2016 # OPS-846: literal Nix interpolation in the checked source
+grep -Fq 'file = "${secretsDir}/csb1-aithema-paimos-conversation-key.age";' "$host_config"
 grep -Fq 'path = sharedFlow.aithema.paimosHarness.credentialSource;' "$host_config"
 grep -Fq 'owner = "root";' "$host_config"
 grep -Fq 'group = "root";' "$host_config"

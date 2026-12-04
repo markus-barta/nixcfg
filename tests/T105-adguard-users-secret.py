@@ -91,7 +91,7 @@ class Contract(unittest.TestCase):
         for host in ("hsb0", "hsb8"):
             text = (ROOT / f"hosts/{host}/configuration.nix").read_text()
             self.assertTrue("../../modules/adguard-users-secret.nix" in text, f"{host}: missing secret module")
-            self.assertTrue(f"usersSecretFile = ../../secrets/{host}-adguard-users.age;" in text, f"{host}: missing secret wiring")
+            self.assertTrue(f'usersSecretFile = "${{secretsDir}}/{host}-adguard-users.age";' in text, f"{host}: missing secret wiring")
             peer = "hsb8" if host == "hsb0" else "hsb0"
             self.assertIn(f'usersSecretPeers = [ (../../secrets + "/{peer}-adguard-users.age") ];', text)
             self.assertFalse(re.search(r"\busers\s*=\s*\[[^\]]*\bpassword\s*=", text), f"{host}: inline user password")

@@ -15,7 +15,11 @@ let
     module: module == ../hosts/hsb0/lg-devmode-renew.nix
   ) host.imports;
   evaluated = lib.evalModules {
-    specialArgs = { inherit pkgs; };
+    specialArgs = {
+      inherit pkgs;
+      # OPS-846: transitional, until secrets/ leaves nixcfg (hosts get the private input).
+      secretsDir = ../secrets;
+    };
     modules = renewalImports ++ [
       {
         options = {

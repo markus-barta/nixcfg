@@ -234,7 +234,7 @@ secret_end = source.index("\n  };", secret_start)
 secret = source[secret_start:secret_end]
 for required in (
     "lib.mkIf sharedFlow.active",
-    "file = ../../secrets/csb1-aithema-workspace-config.age;",
+    "file = \"${secretsDir}/csb1-aithema-workspace-config.age\";",
     "path = sharedFlow.aithema.configFile;",
     'owner = "root";', 'group = "root";', 'mode = "0400";',
     "symlink = false;",

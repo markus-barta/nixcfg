@@ -31,42 +31,45 @@ pairs = [
     ("csb1-aeon-review-webhook-secret", "review-webhook-secret", "aeon-review-webhook-secret"),
 ]
 
-# Evaluate the real spec with only its two ciphertext paths replaced by synthetic
-# files. Never read, hash or copy the repository's encrypted credential files.
+# OPS-846: compose-spec.nix keeps a placeholder label; configuration.nix resolves it
+# with review-credentials-label.nix from both ciphertexts. Evaluate that function
+# with synthetic files only: never read, hash or copy the real encrypted credentials.
 compose_source = (repo / "hosts/csb1/docker/compose-spec.nix").read_text()
+placeholder = '"ops269.review-credentials=@OPS846_REVIEW_CREDENTIALS_REV@"'
+assert compose_source.count(placeholder) == 1, "missing or duplicate review credential label placeholder"
+host_source = (repo / "hosts/csb1/configuration.nix").read_text()
+assert host_source.count("import ./review-credentials-label.nix config.age.secrets.csb1-aeon-review-app-key.file\n"
+                         "                  config.age.secrets.csb1-aeon-review-webhook-secret.file") == 1, \
+    "configuration.nix must resolve the label from both review ciphertexts"
+label_function = repo / "hosts/csb1/review-credentials-label.nix"
 with tempfile.TemporaryDirectory(prefix="aeon-review-label-") as temporary:
     root = Path(temporary)
-    fixture_spec = root / "hosts/csb1/docker/compose-spec.nix"
-    fixture_spec.parent.mkdir(parents=True)
-    (root / "secrets").mkdir()
     fixtures = []
     for name, _, _ in pairs:
-        original = "../../../secrets/" + name + ".age"
-        assert compose_source.count(original) == 1, "missing or duplicate ciphertext hash input"
-        assert 'builtins.hashFile "sha256" ' + original in compose_source
-        compose_source = compose_source.replace(original, "../../../secrets/" + name + ".fixture")
-        fixture = root / "secrets" / (name + ".fixture")
+        fixture = root / (name + ".fixture")
         fixture.write_text("synthetic ciphertext generation one: " + name)
         fixtures.append(fixture)
-    fixture_spec.write_text(compose_source)
-    expression = '(import (builtins.toPath ' + json.dumps(str(fixture_spec)) + ')).services.aeon'
-    compose = evaluate(expression)
+    expression = ("import (builtins.toPath " + json.dumps(str(label_function)) + ") "
+                  + " ".join("(builtins.toPath " + json.dumps(str(fixture)) + ")" for fixture in fixtures))
 
-    def credential_label(spec):
-        entries = [label for label in spec["labels"] if label.startswith("ops269.review-credentials=")]
+    def credential_label(label):
         digest = hashlib.sha256("".join(
             hashlib.sha256(fixture.read_bytes()).hexdigest() for fixture in fixtures
         ).encode()).hexdigest()
-        assert entries == ["ops269.review-credentials=" + digest], "incorrect combined credential hash"
-        return entries[0]
+        assert label == "ops269.review-credentials=" + digest, "incorrect combined credential hash"
+        return label
 
-    previous = credential_label(compose)
+    previous = credential_label(evaluate(expression))
     assert credential_label(evaluate(expression)) == previous, "unchanged credentials must retain the label"
     for fixture in fixtures:
         fixture.write_text("synthetic ciphertext generation two: " + fixture.name)
         current = credential_label(evaluate(expression))
         assert current != previous, "either credential rotation must change the label"
         previous = current
+
+# The real spec no longer reads ciphertexts, so it evaluates as is.
+compose = evaluate("(import (builtins.toPath " + json.dumps(str(repo / "hosts/csb1/docker/compose-spec.nix")) + ")).services.aeon")
+assert compose["labels"].count("ops269.review-credentials=@OPS846_REVIEW_CREDENTIALS_REV@") == 1
 
 expected_env = {
     "AEON_REVIEW_APP_ID": "5223951",
@@ -94,7 +97,7 @@ for name, filename, target in pairs:
 # ciphertext paths as metadata: JSON conversion must never import their bytes.
 host = evaluate('''let
   host = import ./hosts/csb1/configuration.nix {
-    lib = {}; inputs = {};
+    lib = {}; inputs = {}; secretsDir = "/fixture/secrets";
     pkgs = { coreutils = "/fixture/coreutils"; openssl = "/fixture/openssl"; bash = "/fixture/bash"; };
     config.age.secrets = host.age.secrets;
   };
@@ -113,7 +116,7 @@ for consumer in ("compose-csb1.service", "compose-csb1-update.service"):
 for field, (name, filename, target) in zip(("app", "webhook"), pairs):
     metadata = host[field]
     assert metadata == {
-        "file": str(repo / "secrets" / (name + ".age")),
+        "file": "/fixture/secrets/" + name + ".age",  # OPS-846: inert secretsDir stub
         "path": "/run/agenix/" + name, "owner": "root", "group": "root", "mode": "0400",
     }, f"wrong agenix metadata: {name}"
     assert metadata["file"] in service["restartTriggers"], "missing ciphertext restart trigger"

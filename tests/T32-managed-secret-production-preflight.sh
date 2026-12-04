@@ -268,7 +268,8 @@ done
 
 grep -Fq 'age.secrets.csb1-janus-managed-internal-token-pharos' "${host}"
 grep -Fq 'path = "/run/agenix/csb1-janus-managed-internal-token-pharos";' "${host}"
-test "$(grep -Fc 'file = ../../secrets/csb1-janus-managed-internal-token.age;' "${host}")" -eq 2
+# shellcheck disable=SC2016 # OPS-846: literal Nix interpolation in the checked source
+test "$(grep -Fc 'file = "${secretsDir}/csb1-janus-managed-internal-token.age";' "${host}")" -eq 2
 grep -Fq 'ownerUid = 65534;' "${host}"
 grep -Fq 'beforeUnits = [ "janus-managed-canary.service" ];' "${host}"
 grep -Fq 'composeFile = janusManagedComposeFile;' "${host}"
