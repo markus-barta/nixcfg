@@ -4,8 +4,9 @@
   lib,
   config,
   inputs,
-  # OPS-846: the module system always passes the private input (commonArgs); this
-  # default only serves tests that import this file directly, until secrets/ leaves nixcfg.
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
   secretsDir ? ../../secrets,
   ...
 }:
@@ -239,9 +240,9 @@ in
   # Based on miniserver99's proven configuration
   # Web interface: http://192.168.1.100:3000
   services.adguardhome = lib.mkIf enableAdGuard {
-    usersSecretFile = "${secretsDir}/hsb8-adguard-users.age";
+    usersSecretFile = secretPath "hsb8-adguard-users.age";
     # Existence guard only; hsb8 never decrypts the peer's ciphertext.
-    usersSecretPeers = [ (../../secrets + "/hsb0-adguard-users.age") ];
+    usersSecretPeers = [ "${secretsDir}/hsb0-adguard-users.age" ]; # OPS-846: existence check in the private input
     enable = true;
     host = "0.0.0.0";
     port = 3000;
@@ -694,7 +695,7 @@ in
   # ============================================================================
 
   age.secrets.static-leases-hsb8 = lib.mkIf enableAdGuard {
-    file = "${secretsDir}/static-leases-hsb8.age";
+    file = secretPath "static-leases-hsb8.age";
     # Agenix creates /run/agenix/static-leases-hsb8 automatically
     # The 'path' attribute is optional and defaults to /run/agenix/<secret-name>
     mode = "444"; # World-readable (not sensitive data, just DHCP assignments)
@@ -738,7 +739,7 @@ in
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb8-env = {
-    file = "${secretsDir}/pharos-beacon-hsb8-env.age";
+    file = secretPath "pharos-beacon-hsb8-env.age";
     path = "/run/agenix/pharos-beacon-hsb8-env";
     owner = "mba";
     group = "users";
@@ -751,7 +752,7 @@ in
   # MOVE ONLY — password unchanged; the encrypted value is byte-identical to the
   # live /etc/shadow entry, verified before encrypting.
   age.secrets.hsb8-recovery-password = {
-    file = "${secretsDir}/hsb8-recovery-password.age";
+    file = secretPath "hsb8-recovery-password.age";
     owner = "root";
     group = "root";
     mode = "0400";
@@ -761,10 +762,10 @@ in
   # default 0400 root; the container reads via bind. csb0/hsb0 pattern; the
   # explicit mode=444 that broke hsb0 for 7 months is deliberately absent).
   age.secrets.restic-hetzner-ssh-key = {
-    file = "${secretsDir}/restic-hetzner-ssh-key.age";
+    file = secretPath "restic-hetzner-ssh-key.age";
   };
   age.secrets.restic-hetzner-env = {
-    file = "${secretsDir}/restic-hetzner-env.age";
+    file = secretPath "restic-hetzner-env.age";
   };
 
   # ============================================================================

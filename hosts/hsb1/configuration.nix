@@ -4,9 +4,9 @@
   lib,
   config,
   inputs,
-  # OPS-846: the module system always passes the private input (commonArgs); this
-  # default only serves tests that import this file directly, until secrets/ leaves nixcfg.
-  secretsDir ? ../../secrets,
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
   ...
 }:
 
@@ -864,13 +864,13 @@ in
   # recipients (secrets/secrets-pq.nix). No service reads it; it proves that
   # agenix decrypts a hybrid-only file with the runtime identity copy.
   age.secrets.hsb1-pqc-canary = {
-    file = "${secretsDir}/hsb1-pqc-canary.age";
+    file = secretPath "hsb1-pqc-canary.age";
     mode = "0400";
   };
 
   # Fritz!Box SMB credentials for Plex media mount
   age.secrets.fritzbox-smb-credentials = {
-    file = "${secretsDir}/fritzbox-smb-credentials.age";
+    file = secretPath "fritzbox-smb-credentials.age";
     mode = "400";
     owner = "root";
   };
@@ -881,7 +881,7 @@ in
   # MOVE ONLY — password unchanged; the encrypted value is byte-identical to the
   # live /etc/shadow entry, verified before encrypting.
   age.secrets.hsb1-recovery-password = {
-    file = "${secretsDir}/hsb1-recovery-password.age";
+    file = secretPath "hsb1-recovery-password.age";
     owner = "root";
     group = "root";
     mode = "0400";
@@ -890,20 +890,20 @@ in
   # Samba credentials — used by media-samba.nix now (markus's line), and by
   # tm-samba.nix (markus + mailina) once that's enabled in NIX-295 step 6/7.
   age.secrets.hsb1-tm-smb-env = {
-    file = "${secretsDir}/hsb1-tm-smb-env.age";
+    file = secretPath "hsb1-tm-smb-env.age";
     mode = "400";
     owner = "root";
   };
 
   # Restic Hetzner secrets (isolated sub2)
   age.secrets.hsb1-restic-env = {
-    file = "${secretsDir}/hsb1-restic-env.age";
+    file = secretPath "hsb1-restic-env.age";
     mode = "400";
     owner = "root";
   };
 
   age.secrets.hsb1-restic-ssh-key = {
-    file = "${secretsDir}/hsb1-restic-ssh-key.age";
+    file = secretPath "hsb1-restic-ssh-key.age";
     mode = "400";
     owner = "root";
   };
@@ -936,14 +936,14 @@ in
 
   # Secrets for docker-compose (loaded via agenix)
   age.secrets.opus-stream-hsb1 = {
-    file = "${secretsDir}/opus-stream-hsb1.age";
+    file = secretPath "opus-stream-hsb1.age";
     mode = "400";
     owner = "mba"; # Needs to be readable by docker compose
   };
 
   # PIXDCON MQTT credentials
   age.secrets.hsb1-pixdcon-env = {
-    file = "${secretsDir}/hsb1-pixdcon-env.age";
+    file = secretPath "hsb1-pixdcon-env.age";
     mode = "0400";
     owner = "mba";
   };
@@ -955,13 +955,13 @@ in
   # root and drops). NIX-356: 0400 — owner-read covers the dropped broker,
   # in-container root reads via DAC either way; no host principal needs the file.
   age.secrets.hsb1-mosquitto-conf = {
-    file = "${secretsDir}/hsb1-mosquitto-conf.age";
+    file = secretPath "hsb1-mosquitto-conf.age";
     mode = "0400";
     owner = "1883";
     group = "1883";
   };
   age.secrets.hsb1-mosquitto-passwd = {
-    file = "${secretsDir}/hsb1-mosquitto-passwd.age";
+    file = secretPath "hsb1-mosquitto-passwd.age";
     mode = "0400";
     owner = "1883";
     group = "1883";
@@ -969,14 +969,14 @@ in
 
   # OPS-175: Resend API key for the smtp relay (replaces the Hover mailbox password).
   age.secrets.hsb1-mailrelay-env = {
-    file = "${secretsDir}/hsb1-mailrelay-env.age";
+    file = secretPath "hsb1-mailrelay-env.age";
     mode = "400";
     owner = "mba";
   };
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb1-env = {
-    file = "${secretsDir}/pharos-beacon-hsb1-env.age";
+    file = secretPath "pharos-beacon-hsb1-env.age";
     path = "/run/agenix/pharos-beacon-hsb1-env";
     owner = "mba";
     group = "users";
@@ -986,25 +986,25 @@ in
   # NIX-158 phase 3 P2 — single-consumer service secrets migrated from
   # /home/mba/secrets/*.env. env_file consumers, except fritz (file-mount).
   age.secrets.hsb1-zigbee2mqtt-env = {
-    file = "${secretsDir}/hsb1-zigbee2mqtt-env.age";
+    file = secretPath "hsb1-zigbee2mqtt-env.age";
     path = "/run/agenix/hsb1-zigbee2mqtt-env";
     mode = "0400";
     owner = "mba";
   };
   age.secrets.hsb1-funkeykid-api-env = {
-    file = "${secretsDir}/hsb1-funkeykid-api-env.age";
+    file = secretPath "hsb1-funkeykid-api-env.age";
     path = "/run/agenix/hsb1-funkeykid-api-env";
     mode = "0400";
     owner = "mba";
   };
   age.secrets.hsb1-opusweb-env = {
-    file = "${secretsDir}/hsb1-opusweb-env.age";
+    file = secretPath "hsb1-opusweb-env.age";
     path = "/run/agenix/hsb1-opusweb-env";
     mode = "0400";
     owner = "mba";
   };
   age.secrets.hsb1-fritz-tripwire-env = {
-    file = "${secretsDir}/hsb1-fritz-tripwire-env.age";
+    file = secretPath "hsb1-fritz-tripwire-env.age";
     path = "/run/agenix/hsb1-fritz-tripwire-env";
     mode = "0400";
     owner = "mba";
@@ -1013,7 +1013,7 @@ in
   # tokens) for the residue mail bridge. Mounted read-only into the container;
   # turbogmailify never writes it back.
   age.secrets.hsb1-turbogmailify-config = {
-    file = "${secretsDir}/hsb1-turbogmailify-config.age";
+    file = secretPath "hsb1-turbogmailify-config.age";
     path = "/run/agenix/hsb1-turbogmailify-config";
     mode = "0400";
     owner = "mba";
@@ -1021,7 +1021,7 @@ in
 
   # NIX-158 phase 3 P3 — shared smarthome env (HA + funkeykid + nodered).
   age.secrets.hsb1-smarthome-env = {
-    file = "${secretsDir}/hsb1-smarthome-env.age";
+    file = secretPath "hsb1-smarthome-env.age";
     path = "/run/agenix/hsb1-smarthome-env";
     mode = "0400";
     owner = "mba";
@@ -1049,18 +1049,18 @@ in
     mqttEnvFile = config.age.secrets.hsb1-mqtt-client-env.path;
   };
   age.secrets.hsb1-zufahrt-gw-token-sha256 = {
-    file = "${secretsDir}/hsb1-zufahrt-gw-token-sha256.age";
+    file = secretPath "hsb1-zufahrt-gw-token-sha256.age";
     mode = "0400";
   };
 
   age.secrets.hsb1-mqtt-client-env = {
-    file = "${secretsDir}/hsb1-mqtt-client-env.age";
+    file = secretPath "hsb1-mqtt-client-env.age";
     path = "/run/agenix/hsb1-mqtt-client-env";
     mode = "0400";
     owner = "kiosk";
   };
   age.secrets.hsb1-tapo-c210-env = {
-    file = "${secretsDir}/hsb1-tapo-c210-env.age";
+    file = secretPath "hsb1-tapo-c210-env.age";
     path = "/run/agenix/hsb1-tapo-c210-env";
     mode = "0400";
     owner = "kiosk";

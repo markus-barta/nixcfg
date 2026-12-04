@@ -3,13 +3,13 @@
   config,
   lib,
   pkgs,
-  # OPS-846: the module system always passes the private input (commonArgs); this
-  # default only serves tests that import this file directly, until secrets/ leaves nixcfg.
-  secretsDir ? ../../secrets,
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
   ...
 }:
 let
-  ciphertext = "${secretsDir}/csb0-push-relay-apns-key.age";
+  ciphertext = secretPath "csb0-push-relay-apns-key.age";
   enabled = builtins.pathExists ciphertext;
   # Public Apple identifiers (verified 2026-11-10); the assertion rejects malformed values.
   appleIdentifiers = {

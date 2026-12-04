@@ -97,7 +97,7 @@ for name, filename, target in pairs:
 # ciphertext paths as metadata: JSON conversion must never import their bytes.
 host = evaluate('''let
   host = import ./hosts/csb1/configuration.nix {
-    lib = {}; inputs = {}; secretsDir = "/fixture/secrets";
+    lib = {}; inputs = {}; secretPath = rel: "/fixture/secrets/${rel}";
     pkgs = { coreutils = "/fixture/coreutils"; openssl = "/fixture/openssl"; bash = "/fixture/bash"; };
     config.age.secrets = host.age.secrets;
   };
@@ -116,7 +116,7 @@ for consumer in ("compose-csb1.service", "compose-csb1-update.service"):
 for field, (name, filename, target) in zip(("app", "webhook"), pairs):
     metadata = host[field]
     assert metadata == {
-        "file": "/fixture/secrets/" + name + ".age",  # OPS-846: inert secretsDir stub
+        "file": "/fixture/secrets/" + name + ".age",  # OPS-846: inert secretPath stub
         "path": "/run/agenix/" + name, "owner": "root", "group": "root", "mode": "0400",
     }, f"wrong agenix metadata: {name}"
     assert metadata["file"] in service["restartTriggers"], "missing ciphertext restart trigger"

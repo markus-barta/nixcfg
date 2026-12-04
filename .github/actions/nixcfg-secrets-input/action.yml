@@ -4,6 +4,12 @@ inputs:
   deploy-key:
     description: NIXCFG_SECRETS_DEPLOY_KEY, registered read-only on markus-barta/nixcfg-secrets
     required: false
+  trusted:
+    description: >-
+      "true" for runs that may receive repository secrets (same expression as the Paimos
+      step's require-keys). Untrusted runs (forks, Dependabot) fail closed: host evaluation
+      needs the private ciphertexts, and the key is never offered to untrusted code.
+    default: "false"
 runs:
   using: composite
   steps:
@@ -11,6 +17,7 @@ runs:
       shell: bash
       env:
         NIXCFG_SECRETS_DEPLOY_KEY: ${{ inputs.deploy-key }}
+        TRUSTED_RUN: ${{ inputs.trusted }}
       run: |
         set -euo pipefail
         umask 077
@@ -18,6 +25,12 @@ runs:
         # exact locked revision with a job-local key, verify its narHash, remove the key,
         # then prove that a locked flake input resolves offline from the store. Never
         # export an SSH override: hausnetz and Paimos use their own, different keys.
+        # Explicit untrusted-run policy (OPS-846): fail closed, never stub or skip, so a
+        # fork or Dependabot change can never show green without evaluating the hosts.
+        if [ "$TRUSTED_RUN" != true ]; then
+          echo "::error::Untrusted run (fork or Dependabot): host evaluation needs the private nixcfg-secrets ciphertexts, which are never offered to untrusted code. A maintainer re-runs this change from a branch in markus-barta/nixcfg." >&2
+          exit 1
+        fi
         if [ -z "$NIXCFG_SECRETS_DEPLOY_KEY" ]; then
           echo "::error::NIXCFG_SECRETS_DEPLOY_KEY is required: every host evaluation reads the private nixcfg-secrets input" >&2
           exit 1

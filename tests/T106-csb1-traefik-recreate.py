@@ -57,7 +57,7 @@ def main():
             let
               host = import ./hosts/csb1/configuration.nix {
                 # OPS-846: inert stub; no ciphertext is copied or read.
-                secretsDir = "/fixture/secrets";
+                secretPath = rel: "/fixture/secrets/${rel}";
                 config = {
                   age.secrets = {
                     csb1-inspr-auth-env = {

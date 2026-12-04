@@ -47,6 +47,7 @@ jobs:
         uses: ./.github/actions/nixcfg-secrets-input
         with:
           deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: "true"
 
       - name: Validate workflow contract
         run: tests/T14-pharos-system-update.sh

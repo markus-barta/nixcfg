@@ -23,8 +23,7 @@ need_line() {
 
 need_line '  "hsb0-speedtest-tracker-app-key.age".publicKeys = markus ++ hsb0;' "$SECRETS_NIX"
 need_line '  age.secrets.hsb0-speedtest-tracker-app-key = {' "$HSB0_CONFIG"
-# shellcheck disable=SC2016 # OPS-846: literal Nix interpolation in the checked source
-need_line '    file = "${secretsDir}/hsb0-speedtest-tracker-app-key.age";' "$HSB0_CONFIG"
+need_line '    file = secretPath "hsb0-speedtest-tracker-app-key.age";' "$HSB0_CONFIG"
 need_line '    mode = "400";' "$HSB0_CONFIG"
 need_line '        "FILE__APP_KEY=/run/secrets/speedtest-tracker-app-key"' "$HSB0_COMPOSE"
 need_line '        "/run/agenix/hsb0-speedtest-tracker-app-key:/run/secrets/speedtest-tracker-app-key:ro"' "$HSB0_COMPOSE"

@@ -28,6 +28,7 @@ jobs:
         uses: ./.github/actions/nixcfg-secrets-input
         with:
           deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: "true"
 
       - name: Select automatically updated inputs (OPS-207)
         # No hsb0 evaluation: hausnetz needs no key. Release-pinned Paimos
