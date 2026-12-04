@@ -66,14 +66,6 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # HNET pin 104: v261203143712.0.0 (sequence 175; hausnetz main 82d36bd3 = merge of release PR #592). Since 103:
-    # calm lamp preview with an owner caption under Farbspiel (HNET-763) and one hidden item. Host inputs change
-    # (cd-prepare rc 1: 14 paths incl. nix/module.nix); the capability manifest moves 1fc573f4… -> f13f991c… (operator
-    # review YES on HNET-763 at exactly that manifest). hsb0 adds lights.farbspielLabel (new option, display text only);
-    # lights.farbspiel and allowedHosts as since pin 99, hostCheck unset. Manual switch without attended ack (OPS-842);
-    # no flake or dependency change. Rollback: remove lights.farbspielLabel FIRST (pin 103's module refuses it), then
-    # the previous generation (pin 103); a re-pin below 99 must also drop lights.farbspiel and allowedHosts, below 65
-    # also homeAssistant.
     # OPS-846: agenix ciphertexts + recipient rules live in this private repo (nixcfg stays public).
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
@@ -81,8 +73,14 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=9e81ff34bf3306f0e73cdc14fb5c52629d908ff8";
       flake = false;
     };
+    # HNET pin 105: v261204102309.0.0 (sequence 176; hausnetz main 0c3f2b5a = merge of release PR #596). Since 104:
+    # field-wise probe overrides (HNET-756) and per-runner long-open QA limits (HNET-663). No nix, flake, Go module or
+    # capability change (manifest stays f13f991c…, recomputed by MAC-LEAD from git archive). No hsb0 config change
+    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD (OPS-848). Rollback: previous generation (pin 104); a re-pin below 104 must drop
+    # lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=82d36bd399afee8ce898a5605429f11a5374e564";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0c3f2b5af60e686569bfeaa166210cff84a8912f";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
