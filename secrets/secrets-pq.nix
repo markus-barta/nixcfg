@@ -69,4 +69,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-recovery-password.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }

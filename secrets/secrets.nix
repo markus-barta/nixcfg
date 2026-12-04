@@ -491,7 +491,6 @@ in
   #
   # Containment, not remediation: the superseded verifiers remain in this
   # PUBLIC repository's git history.
-  "hsb1-recovery-password.age".publicKeys = markus ++ hsb1;
   "hsb8-recovery-password.age".publicKeys = markus ++ hsb8;
   "hsb9-recovery-password.age".publicKeys = markus ++ hsb9;
 
