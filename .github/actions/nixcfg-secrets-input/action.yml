@@ -23,7 +23,14 @@ runs:
           exit 1
         fi
         ssh_dir=$(mktemp -d "$RUNNER_TEMP/nixcfg-secrets-ssh.XXXXXX")
-        cleanup() { rm -rf -- "$ssh_dir"; }
+        # Overwrite and unlink the job-local credential before any later step runs; no rm -rf.
+        cleanup() {
+          local file
+          for file in key known_hosts prefetch.log; do
+            if [ -e "$ssh_dir/$file" ]; then shred -u -- "$ssh_dir/$file"; fi
+          done
+          rmdir -- "$ssh_dir"
+        }
         trap cleanup EXIT
         printf '%s\n' "$NIXCFG_SECRETS_DEPLOY_KEY" >"$ssh_dir/key"
         unset NIXCFG_SECRETS_DEPLOY_KEY
@@ -67,7 +74,14 @@ runs:
         # A standalone fetchTree is not reused offline (Nix refetches it); a locked flake
         # input is. Prove that with a tiny flake that holds only public lock metadata.
         canary_dir=$(mktemp -d "$RUNNER_TEMP/nixcfg-secrets-canary.XXXXXX")
-        cleanup_canary() { rm -rf -- "$canary_dir"; }
+        # Public lock metadata only; unlink both files, never rm -rf.
+        cleanup_canary() {
+          local file
+          for file in flake.nix flake.lock; do
+            if [ -e "$canary_dir/$file" ]; then shred -u -- "$canary_dir/$file"; fi
+          done
+          rmdir -- "$canary_dir"
+        }
         trap cleanup_canary EXIT
         printf '%s\n' "{ inputs.source = { url = \"git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=$rev\"; flake = false; }; outputs = { self, source }: { sourcePath = source.outPath; }; }" >"$canary_dir/flake.nix"
         jq '.nodes[.root].inputs["nixcfg-secrets"] as $key | .nodes[$key] as $n

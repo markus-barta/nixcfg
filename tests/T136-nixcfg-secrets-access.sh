@@ -15,7 +15,9 @@
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
-trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf -- "$tmp"' EXIT
+# Never rm -rf (kernel rule): trash the temp dir; on a runner without trash it stays in
+# the job's temp space. || true keeps the test's own exit status.
+trap 'chmod -R u+w "$tmp" 2>/dev/null; trash "$tmp" >/dev/null 2>&1 || true' EXIT
 fail() {
   echo "T136: $*" >&2
   exit 1
