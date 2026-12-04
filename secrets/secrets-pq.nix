@@ -21,4 +21,92 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "hsb1-tailnet-watch-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-zufahrt-gw-token-sha256.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-opusweb-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-ir-bridge-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "fritzbox-smb-credentials.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-fritz-tripwire-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-funkeykid-api-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-mailrelay-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-mosquitto-conf.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-mosquitto-passwd.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-mqtt-client-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-pixdcon-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-recovery-password.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-restic-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-restic-ssh-key.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-smarthome-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-tapo-c210-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-tm-smb-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-turbogmailify-config.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "hsb1-zigbee2mqtt-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "opus-stream-hsb1.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
+  "pharos-beacon-hsb1-env.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
