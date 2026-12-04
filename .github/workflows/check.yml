@@ -167,6 +167,11 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T64-fleet-nix-maintenance.sh
 
+      # T136 evaluates every host, including hsb0: it reuses the hausnetz source T38 stored.
+      - name: Verify the read-only nixcfg-secrets access on servers (OPS-846)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T136-nixcfg-secrets-access.sh
+
       - name: Verify current-system Attic push contract (NIX-24)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T65-attic-current-system.sh
@@ -322,10 +327,6 @@ jobs:
       - name: Verify the post-quantum age identity pilot (OPS-841)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T135-pq-age-identity.sh
-
-      - name: Verify the read-only nixcfg-secrets access on servers (OPS-846)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: bash tests/T136-nixcfg-secrets-access.sh
 
       - name: Verify Farbspiel MQTT, timing and network boundary (OPS-805)
         if: steps.pin.outputs.pin_only != 'true'
