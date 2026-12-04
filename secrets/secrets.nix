@@ -125,18 +125,18 @@ in
   "hsb0-lg-devmode-token.age".publicKeys = markus ++ hsb0;
 
   # NIX-158 phase 3 P2 — hsb1 single-consumer service secrets, migrated from
-  # /home/mba/secrets/*.env plaintext. Edit: agenix -e secrets/<name>.age
+  # /home/mba/secrets/*.env plaintext. Since OPS-845 hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # NIX-158 phase 3 P3 — shared smarthome env (MQTT logins + many API keys),
-  # consumed by homeassistant + funkeykid + nodered. Edit: agenix -e secrets/hsb1-smarthome-env.age
+  # consumed by homeassistant + funkeykid + nodered. Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
   # NIX-158 phase 3 P3b — host-level /etc/secrets pair (read by BOTH the kiosk
   # mqtt-volume-control systemd unit AND containers) -> agenix owner root 0644.
   # HAUSV-916: sha256 of Howie's Zufahrt token (the token itself never leaves grok-amy-box).
 
   # Time Machine Samba credentials (tm-markus/tm-mailina shares) — two lines,
-  # "markus <password>" and "mailina <password>". Edit: agenix -e secrets/hsb1-tm-smb-env.age
+  # "markus <password>" and "mailina <password>". Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
   # OPS-185: tailnet-watch Telegram target (WATCHTOWER_NOTIFICATION_URL=telegram://…, same
-  # channel as csb1-watchtower-env). Edit: agenix -e secrets/hsb1-tailnet-watch-env.age
+  # channel as csb1-watchtower-env). Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # NIX-230/235 — hsb8 watchtower env: WATCHTOWER_HTTP_API_TOKEN (must match
   # WATCHTOWER_TOKEN in fleetcom-agent's /opt/fleetcom-agent/.env) +
@@ -157,7 +157,7 @@ in
 
   # Fritz!Box SMB share credentials for Plex on hsb1
   # Format: KEY=VALUE lines (username, password, domain)
-  # Edit: agenix -e secrets/fritzbox-smb-credentials.age
+  # Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
   # TODO: Rename to hsb1-fritzbox-smb.age
 
   # Node-RED environment variables (Telegram bot token, etc)
@@ -186,18 +186,17 @@ in
 
   # OPUS SmartHome Stream to MQTT Bridge credentials
   # Format: KEY=VALUE lines (.env format)
-  # Edit: agenix -e secrets/opus-stream-hsb1.age
+  # Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # PIXDCON MQTT credentials
   # Format: KEY=VALUE lines (MQTT_PASS)
-  # Edit: agenix -e secrets/hsb1-pixdcon-env.age
+  # Hybrid-only: rule in secrets-pq.nix (OPS-845); edit on hsb1 by re-wrapping, not agenix -e
 
   # hsb1 Mosquitto broker (server-side). conf carries the inline OPUS greennet
   # bridge connection (vendor-locked credential, LAN-only) + passwd holds broker
-  # auth hashes — both are secrets, never plaintext in git. Encrypt from the live
-  # host so no plaintext touches local disk:
-  #   ssh mba@hsb1.lan "docker exec mosquitto cat /mosquitto/config/mosquitto.conf"   | agenix -e secrets/hsb1-mosquitto-conf.age
-  #   ssh mba@hsb1.lan "docker exec mosquitto cat /mosquitto/config/mosquitto_passwd" | agenix -e secrets/hsb1-mosquitto-passwd.age
+  # auth hashes — both are secrets, never plaintext in git. Since OPS-845 both are
+  # hybrid-only: rules in secrets-pq.nix; a new value is wrapped on hsb1 to
+  # pq.hsb1 + pq.csb1 (age -R), never via agenix -e.
 
   # IR→Sony TV bridge: SONY_TV_PSK (+ optional MQTT creds) for the FLIRC receiver
   # returned to hsb1. Contents: a single line `SONY_TV_PSK=<tv pre-shared key>`.

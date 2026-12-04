@@ -8,6 +8,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SECRETS_NIX="$REPO_ROOT/secrets/secrets.nix"
+SECRETS_PQ_NIX="$REPO_ROOT/secrets/secrets-pq.nix" # OPS-845: hybrid-only rules
 CSB1_CONFIG="$REPO_ROOT/hosts/csb1/configuration.nix"
 CSB1_COMPOSE="$REPO_ROOT/hosts/csb1/docker/compose-spec.nix"
 
@@ -30,7 +31,9 @@ forbid_text() {
 }
 
 need_line '  "pharos-beacon-hsb0-env.age".publicKeys = markus ++ hsb0;' "$SECRETS_NIX"
-need_line '  "pharos-beacon-hsb1-env.age".publicKeys = markus ++ hsb1;' "$SECRETS_NIX"
+# OPS-845: hsb1's beacon token is hybrid-only (hsb1 + recovery host csb1); T47 checks its recipients.
+need_line '  "pharos-beacon-hsb1-env.age".publicKeys = [' "$SECRETS_PQ_NIX"
+need_line '    pq.hsb1' "$SECRETS_PQ_NIX"
 need_line '  "pharos-beacon-hsb8-env.age".publicKeys = markus ++ hsb8;' "$SECRETS_NIX"
 need_line '  "pharos-beacon-hsb9-env.age".publicKeys = markus ++ hsb9;' "$SECRETS_NIX"
 need_line '  "pharos-beacon-csb0-env.age".publicKeys = markus ++ csb0;' "$SECRETS_NIX"
