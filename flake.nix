@@ -225,6 +225,7 @@
         home-manager.nixosModules.home-manager
         ./modules/common.nix # Shared config for ALL servers (fish, starship, packages, etc.)
         ./modules/hostdash-manifest.nix # Declarative HostDash/Pharos manifest schema
+        ./modules/shared/nixcfg-secrets-access.nix # OPS-846: read-only key for the private nixcfg-secrets input
         { nixpkgs.hostPlatform = linuxSystem; }
         (_: {
           nixpkgs.overlays = allOverlays;
