@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main eb5cadf (PIXD-140 #78: the frames' settings in the approved design: segmented choices,
-  # presets on a line, the night on a band); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-eb5cadf@sha256:c65e5868899a7654cba2320026e1e1dc53a639002a705666ef10f5d5df0aa3ec";
+  # pixdcon main c9b6a9f (PIXD-139 #77: hide a photo from any frame, on that frame or on all, and show it again
+  # from the Display Admin's House); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-c9b6a9f@sha256:6b8283f52c7402706678395585d930a9b8e053b243a14d81637384b69aab452a";
 in
 {
   services = {
