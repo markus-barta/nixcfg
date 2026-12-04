@@ -109,6 +109,6 @@ Run: `./T16-ups-mqtt.sh`
 ## Notes
 
 - UPS configuration in `configuration.nix` under `services.apcupsd`
-- MQTT credentials encrypted with agenix (`secrets/mqtt-hsb0.age`)
+- MQTT credentials encrypted with agenix (`nixcfg-secrets/mqtt-hsb0.age`)
 - Publish script converts apcaccess output to JSON
 - Can verify MQTT on broker: `mosquitto_sub -h hsb1.lan -u smarthome -P '<pass>' -t 'home/vr/battery/ups350'`

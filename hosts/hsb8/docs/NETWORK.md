@@ -1,5 +1,7 @@
 # Network Runbook — ww87 (Parents' Home)
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Owner:** Gerhard (`gb`)
 **Primary admin host:** `hsb8` (192.168.1.100) — runs DNS + DHCP via AdGuard Home
 **Upstream gateway:** FRITZ!Box at `192.168.1.1` (WAN + Wi-Fi SSID for fritz.box guests)
@@ -11,7 +13,7 @@
 - Buffer: `192.168.1.222 – 192.168.1.224` (reserved for future statics)
 - Dynamic: `192.168.1.225 – 192.168.1.254` (30 slots, handed out by hsb8 AdGuard)
 
-> ⚠️ **MAC addresses live only in `secrets/static-leases-hsb8.age`** (agenix-encrypted). Never paste MACs into this file. Reference devices by IP + hostname + location.
+> ⚠️ **MAC addresses live only in `nixcfg-secrets/static-leases-hsb8.age`** (agenix-encrypted). Never paste MACs into this file. Reference devices by IP + hostname + location.
 
 ---
 
@@ -45,7 +47,7 @@ Internet
 - FRITZ!Box handles WAN (internet uplink) and is the default gateway.
 - hsb8 handles **DHCP** (dynamic range `.225–.254`) and **DNS** (AdGuard Home, upstream Cloudflare).
 - Orbi mesh provides Wi-Fi. If an Orbi node is offline, devices bound to it lose Wi-Fi.
-- Static IPs (`.2`–`.221`) are managed via **agenix-encrypted static leases** on hsb8 (see `secrets/static-leases-hsb8.age`).
+- Static IPs (`.2`–`.221`) are managed via **agenix-encrypted static leases** on hsb8 (see `nixcfg-secrets/static-leases-hsb8.age`).
 - **Rule:** statics and the dynamic range must not overlap. Buffer `.222–.224` is reserved for growth.
 
 ---
@@ -82,7 +84,7 @@ The device comments in LanScan / AdGuard follow a `FLOOR-ROOM name` pattern.
 
 ## Core Device Inventory (static, by IP)
 
-**Source of truth for MACs:** `secrets/static-leases-hsb8.age` (edit via `agenix -e`).
+**Source of truth for MACs:** `nixcfg-secrets/static-leases-hsb8.age` (edit with `just edit-secret static-leases-hsb8.age` (run from nixcfg; it edits in the nixcfg-secrets checkout), then `just secrets-pin`).
 This table is derived from the AdGuard lease list + LanScan comments — **IPs and labels only**.
 
 | IP            | Hostname / Label   | Location | Role                              |
@@ -105,14 +107,14 @@ This table is derived from the AdGuard lease list + LanScan comments — **IPs a
 
 **Dynamic range `192.168.1.225–254`** is handed out to phones, tablets, laptops, visitors, and any device without a static lease. Actual addresses rotate — check LanScan or hsb8 AdGuard UI for the current mapping.
 
-Full static list lives in `secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e secrets/static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
+Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
 
 > ⚠️ Known stale statics (MACs no longer match the real device — device currently gets a dynamic lease instead):
 >
 > - `.168` `imac-gb` — iMac's current MAC isn't in the agenix file
 > - `.88` `iPad-Air-GB` — same
 >
-> Fix path: `agenix -e secrets/static-leases-hsb8.age`, replace MAC with current one from LanScan, rebuild.
+> Fix path: `just edit-secret static-leases-hsb8.age` (run from nixcfg; it edits in the nixcfg-secrets checkout), replace MAC with current one from LanScan, rebuild.
 
 ---
 
@@ -230,4 +232,4 @@ Look for conflict / duplicate server warnings. The FRITZ!Box's own DHCP must sta
 - [hsb8 README](../README.md) — full host documentation
 - [ip-100.md](../ip-100.md) — hsb8 identity card (static IP, gateway, DNS)
 - [enable-ww87.md](./enable-ww87.md) — location switching guide
-- `secrets/static-leases-hsb8.age` — **agenix-encrypted** MAC → IP mapping (edit with `agenix -e`)
+- `nixcfg-secrets/static-leases-hsb8.age` — **agenix-encrypted** MAC → IP mapping (edit with `just edit-secret` from nixcfg; it edits in the nixcfg-secrets checkout)

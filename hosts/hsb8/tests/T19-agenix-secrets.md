@@ -1,12 +1,14 @@
 # T19: Agenix Secret Management - Manual Test
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 Tests that agenix is properly configured and can decrypt secrets for DHCP static leases.
 
 ## Prerequisites
 
 - SSH access to hsb8
 - Agenix CLI installed on server
-- `secrets/static-leases-hsb8.age` exists in repository
+- `static-leases-hsb8.age` exists in the private nixcfg-secrets input and is wired into the running system
 
 ## Manual Test Procedure
 
@@ -38,22 +40,26 @@ cat hosts/hsb8/configuration.nix | grep -A 5 "age.secrets"
 
 **Expected**: Configuration should reference `static-leases-hsb8.age`
 
-### Step 4: Verify Secret File Exists in Repository
+### Step 4: Verify the Secret Is Wired into the Running System
+
+OPS-846: the ciphertext lives in the private repo nixcfg-secrets, not in the nixcfg
+checkout. The running system references it by store path:
 
 ```bash
 ssh mba@192.168.1.100
-cd ~/nixcfg
-test -f secrets/static-leases-hsb8.age && echo "✅ Secret file exists" || echo "❌ Secret file missing"
+grep -q -- "-static-leases-hsb8.age" /run/current-system/activate && echo "✅ Secret wired" || echo "❌ Secret not wired"
 ```
 
-**Expected**: "✅ Secret file exists"
+**Expected**: "✅ Secret wired"
 
 ### Step 5: Check Host Key in secrets.nix
 
+The rules come from the host's locked private input (the host reads it with its own
+read-only deploy key). The login shell is fish, so run bash:
+
 ```bash
 ssh mba@192.168.1.100
-cd ~/nixcfg
-grep "hsb8 =" secrets/secrets.nix -A 1
+bash -c 'd=$(nix eval --raw --no-update-lock-file ~/Code/nixcfg#commonArgs.secretsDir) && grep "hsb8 =" "$d/secrets.nix" -A 1'
 ```
 
 **Expected**: Should show hsb8 host SSH key
@@ -114,18 +120,18 @@ If `/run/agenix/static-leases-hsb8` doesn't exist:
 If JSON validation fails:
 
 ```bash
-cd ~/Code/nixcfg
-agenix -e secrets/static-leases-hsb8.age
-# Fix JSON format, save, and redeploy
+cd ~/Code/nixcfg-secrets   # OPS-846: the leases live in the private checkout
+agenix -e static-leases-hsb8.age
+# Fix JSON format, save; commit + push there, `just secrets-pin` in nixcfg, redeploy
 ```
 
 ### Permission Denied
 
 If agenix can't decrypt:
 
-1. Verify your SSH key is in `secrets/secrets.nix` (markus key)
-2. Verify hsb8 host key is in `secrets/secrets.nix`
-3. Check file ownership: `ls -la secrets/static-leases-hsb8.age`
+1. Verify your SSH key is in `secrets.nix` (markus key)
+2. Verify hsb8 host key is in `secrets.nix`
+3. Check file ownership in the checkout: `ls -la ~/Code/nixcfg-secrets/static-leases-hsb8.age`
 
 ## Test Results Log
 
@@ -135,7 +141,7 @@ If agenix can't decrypt:
 
 ## Notes
 
-- Static leases stored encrypted in git (`secrets/static-leases-hsb8.age`)
+- Static leases stored encrypted in git (`nixcfg-secrets/static-leases-hsb8.age`)
 - Dual-key encryption: Markus' SSH key + hsb8 host key
 - Decrypted at boot by agenix to `/run/agenix/static-leases-hsb8`
 - Format: `[{"mac": "AA:BB:CC:DD:EE:FF", "ip": "192.168.1.X", "hostname": "device"}]`

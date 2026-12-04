@@ -1,5 +1,7 @@
 # NixOS Configuration Documentation
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 > **Fork Attribution**: This configuration is a fork of Patrizio's (pbek) NixOS setup. The "hokage" module is imported externally from `github:pbek/nixcfg`.
 
 This repository is a **blueprint factory** for all your computers. Instead of manually installing software, you declare what you want in configuration files, and Nix makes it happen—reproducibly, every time.
@@ -41,16 +43,16 @@ See [INFRASTRUCTURE.md](./INFRASTRUCTURE.md) for the complete host inventory, IP
 
 ### Repository Structure
 
-| Directory            | Purpose                                    |
-| -------------------- | ------------------------------------------ |
-| `flake.nix`          | Entry point, defines all hosts             |
-| `hosts/`             | Per-machine configurations                 |
-| `modules/uzumaki/`   | Personal tooling (fish, stasysmo, theme)   |
-| `modules/common.nix` | Shared config for all NixOS systems        |
-| `secrets/`           | Encrypted secrets (agenix .age files)      |
-| `infrastructure/`    | External infrastructure (Cloudflare, etc.) |
-| `pkgs/`              | Custom packages                            |
-| `docs/`              | Detailed documentation (you are here)      |
+| Directory            | Purpose                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `flake.nix`          | Entry point, defines all hosts                                                                         |
+| `hosts/`             | Per-machine configurations                                                                             |
+| `modules/uzumaki/`   | Personal tooling (fish, stasysmo, theme)                                                               |
+| `modules/common.nix` | Shared config for all NixOS systems                                                                    |
+| (`nixcfg-secrets`)   | Encrypted secrets (agenix .age files) live in the private repo `markus-barta/nixcfg-secrets` (OPS-846) |
+| `infrastructure/`    | External infrastructure (Cloudflare, etc.)                                                             |
+| `pkgs/`              | Custom packages                                                                                        |
+| `docs/`              | Detailed documentation (you are here)                                                                  |
 
 ---
 
@@ -127,10 +129,10 @@ qc1                     # SSH into hsb1 with zellij
 
 This repo has two types of secrets with different purposes:
 
-| Type                | Location                      | Git Status   | Consumed by NixOS?      |
-| ------------------- | ----------------------------- | ------------ | ----------------------- |
-| **agenix secrets**  | `secrets/*.age`               | ✅ Committed | ✅ Yes (runtime)        |
-| **runbook-secrets** | `hosts/*/runbook-secrets.age` | ✅ Committed | ❌ No (human reference) |
+| Type                | Location                              | Git Status         | Consumed by NixOS?      |
+| ------------------- | ------------------------------------- | ------------------ | ----------------------- |
+| **agenix secrets**  | `nixcfg-secrets/*.age` (private repo) | ✅ Committed there | ✅ Yes (runtime)        |
+| **runbook-secrets** | `hosts/*/runbook-secrets.age`         | ✅ Committed       | ❌ No (human reference) |
 
 > **Key distinction**: Agenix secrets are decrypted by NixOS at boot. Runbook secrets are just an encrypted backup for humans — NixOS never reads them.
 
@@ -144,23 +146,23 @@ These `.age` files are decrypted by NixOS at runtime. Used for static leases, AP
 
 ```bash
 # Edit an existing secret (auto decrypt/encrypt)
-just edit-secret secrets/static-leases-hsb0.age
+just edit-secret static-leases-hsb0.age
 
 # Create a new secret
-agenix -e secrets/new-secret.age
+(cd ~/Code/nixcfg-secrets && agenix -e new-secret.age)
 
 # Rekey all secrets (after adding new host keys)
 just rekey
 
 # View which keys can decrypt which secrets
-cat secrets/secrets.nix
+cat ~/Code/nixcfg-secrets/secrets.nix
 ```
 
 **Example: Update static DHCP leases for AdGuard**
 
 ```bash
 # 1. Edit the encrypted leases file
-just edit-secret secrets/static-leases-hsb0.age
+just edit-secret static-leases-hsb0.age
 
 # 2. Your editor opens with decrypted JSON:
 # [
@@ -171,9 +173,11 @@ just edit-secret secrets/static-leases-hsb0.age
 # 3. Save and exit → automatically re-encrypted
 
 # 4. Commit and deploy
-git add secrets/static-leases-hsb0.age
-git commit -m "Update static leases"
-ssh mba@hsb0 "cd ~/nixcfg && git pull && just switch"
+# OPS-846: commit in the nixcfg-secrets checkout, then pin that commit in nixcfg
+(cd ~/Code/nixcfg-secrets && git add static-leases-hsb0.age && git commit -m "Update static leases" && git push)
+cd ~/Code/nixcfg && just secrets-pin && git add flake.nix flake.lock
+git commit -m "Update static leases (nixcfg-secrets pin)" && git push
+ssh mba@hsb0 "cd ~/Code/nixcfg && git pull && just switch"
 ```
 
 ---
@@ -236,7 +240,7 @@ just list-runbook-secrets
    nixosConfigurations.newhostname = mkServer ./hosts/newhostname;
    ```
 
-4. Add host key to `secrets/secrets.nix`:
+4. Add host key to `secrets.nix`:
 
    ```bash
    # Get host public key

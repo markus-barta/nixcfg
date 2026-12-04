@@ -118,11 +118,13 @@ grep -Fq 'activate = janusFlowHost.active;' "$host_config"
 grep -Fq 'containerUid = 100;' "$host_config"
 grep -Fq 'containerGid = 101;' "$host_config"
 grep -Fq '  active = false;' "$stage"
+# OPS-846: the ciphertext moved to the private nixcfg-secrets input; the inactive stage
+# keeps no fingerprint, so activation fails closed until a reviewed reactivation passes one.
 nix eval --impure --json --expr "import $stage" | jq -e '
   .active == false
   and .paimosOrigin == "https://aeon.barta.cm"
   and .hostApiKeyFile == "/run/janus-flow-credential/api-key"
-  and (.credentialRevision | test("^[0-9a-f]{64}$"))
+  and .credentialRevision == null
   and .bindings == [{projectId:33,projectRef:null,label:"UXQA sandbox",principalRefs:["391779593318563851"]}]
 ' >/dev/null
 # shellcheck disable=SC2016
@@ -154,7 +156,9 @@ for fixture in off on missing rotated shared_off real_on; do
   [[ "$fixture" != missing ]] || revision=null
   [[ "$fixture" != rotated ]] || revision='"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"'
   if [[ "$fixture" == real_on ]]; then
-    # Preserve the real reviewed ciphertext fingerprint, never credential bytes.
+    # OPS-846: activate the real stage as is. It carries no ciphertext fingerprint any
+    # more (null, the ciphertext lives in the private nixcfg-secrets input), so this must
+    # be rejected exactly like the missing-revision case (fail closed).
     printf '(import %s) // { active = true; }\n' "$stage" >"$workdir/$fixture/janus-flow-host.nix"
   else
     printf '(import %s) // { active = %s; credentialRevision = %s; }\n' "$stage" "$active" "$revision" >"$workdir/$fixture/janus-flow-host.nix"
@@ -189,19 +193,20 @@ off_service=$(nix eval --impure --json --expr "(import ${off_path}).services.jan
 on_service=$(nix eval --impure --json --expr "(import ${on_path}).services.janus")
 live_service=$(nix eval --impure --json --expr "(import ${live_path}).services.janus")
 shared_off_service=$(nix eval --impure --json --expr "(import ${shared_off_path}).services.janus")
-real_on_service=$(nix eval --impure --json --expr "(import ${real_on_path}).services.janus")
+expect_rejected "(import ${real_on_path}).services.janus" \
+  'Janus Flow accepted activation of the real stage without a ciphertext revision (OPS-846)'
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "$off_service" "$on_service" "$live_service" "$rotated_service" "$shared_off_service" "$real_on_service" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$off_service" "$on_service" "$live_service" "$rotated_service" "$shared_off_service" <<'PY'
 import json
 import sys
 
-off, on, live, rotated, shared_off, real_on = map(json.loads, sys.argv[1:7])
+off, on, live, rotated, shared_off = map(json.loads, sys.argv[1:6])
 failures = []
 var = "JANUS_FLOW_CONFIG_FILE"
 
 for label, service in zip(
-    ("off", "on", "live", "rotated", "shared_off", "real_on"),
-    (off, on, live, rotated, shared_off, real_on),
+    ("off", "on", "live", "rotated", "shared_off"),
+    (off, on, live, rotated, shared_off),
 ):
     if service.get("profiles") != ["janus-retired"] or service.get("restart") != "no":
         failures.append(f"{label} Janus v1 must remain retired regardless of Flow activation")
@@ -244,8 +249,6 @@ if without_shared_origin(shared_off, "forced-off") != off:
 # NIX-584: live Janus Flow stays inactive until it reads Aeon.
 if without_shared_origin(live, "live") != off:
     failures.append("live Janus Flow must stay inactive until it reads Aeon")
-if dict(real_on, labels=on["labels"]) != on:
-    failures.append("real ciphertext revision changes more than the active revision label")
 if flow_vars(on) != ["JANUS_FLOW_CONFIG_FILE=/run/janus/flow-host/config.json"]:
     failures.append(f"active config variable is wrong: {flow_vars(on)!r}")
 if on.get("user") != "100:101":

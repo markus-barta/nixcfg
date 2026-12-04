@@ -18,7 +18,7 @@ let
     specialArgs = {
       inherit pkgs;
       # OPS-846: transitional, until secrets/ leaves nixcfg (hosts get the private input).
-      secretPath = rel: ../secrets + "/${rel}";
+      secretPath = rel: "/fixture/secrets/${rel}"; # OPS-846: inert stub
     };
     modules = renewalImports ++ [
       {

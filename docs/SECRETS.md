@@ -1,5 +1,7 @@
 # 🔐 Complete Secrets Management Guide
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Last Updated**: 2026-01-07  
 **For**: All hosts (NixOS servers, macOS workstations, family computers)
 
@@ -64,14 +66,14 @@
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │  TIER 1: System Secrets (NixOS servers)                                     │
-│  Location: secrets/                                                         │
+│  Location: private repo nixcfg-secrets (flake input, OPS-846)               │
 │  Tool: agenix (automatic decryption at boot)                                │
-│  Commands: just edit-secret secrets/foo.age, just rekey                     │
+│  Commands: just edit-secret foo.age, just rekey                     │
 │  Use for: MQTT credentials, API keys for services, system passwords         │
 │                                                                             │
 │  ⚠️ DANGER: The Rekeying Protocol                                           │
 │  Global rekeys can SILENTLY WIPE secrets if your SSH key is missing.        │
-│  1. Check file sizes: `ls -l secrets/*.age`                                 │
+│  1. Check file sizes: `ls -l ~/Code/nixcfg-secrets/*.age`                   │
 │  2. Look for "578 bytes" (corrupted/empty header only)                      │
 │  3. Verify with `git diff --stat` BEFORE committing                         │
 │                                                                             │
@@ -125,8 +127,8 @@ and placed at known paths with strict permissions.
 
 |                     |                                                                                 |
 | ------------------- | ------------------------------------------------------------------------------- |
-| Encrypted in repo   | `secrets/agents/shared/<NAME>.age` (all hosts)                                  |
-|                     | `secrets/agents/host/<hostname>/<NAME>.age` (one host)                          |
+| Encrypted in repo   | `nixcfg-secrets/agents/shared/<NAME>.age` (all hosts; private repo)             |
+|                     | `nixcfg-secrets/agents/host/<hostname>/<NAME>.age` (one host)                   |
 | Materialized to     | `/Users/mba/.inspr/secrets/agents/<NAME>.env` (canonical fleet-wide, INSPR-164) |
 | Mode                | `0400` files in `0500` dir — read-only, one-way                                 |
 | Recipients required | the user (e.g. `markus`) — HM activation runs as user                           |
@@ -152,9 +154,9 @@ sudo ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N "" \
      -C "root@<hostname>"
 ```
 
-Then add the resulting `.pub` to `secrets/secrets.nix` under HOST KEYS as that
+Then add the resulting `.pub` to `secrets.nix` under HOST KEYS as that
 host's entry. sshd is NOT reconfigured to use this key — it exists purely as
-agenix's identity anchor. See the "MACOS HOSTS" section in `secrets/secrets.nix`
+agenix's identity anchor. See the "MACOS HOSTS" section in `secrets.nix`
 for the canonical pattern (`mbp0` was first; subsequent macOS hosts
 follow the same shape).
 
@@ -457,16 +459,17 @@ just private-decrypt-all
 
 | Tier  | What            | Where                         | Tool   | Commands                            |
 | ----- | --------------- | ----------------------------- | ------ | ----------------------------------- |
-| **1** | System services | `secrets/`                    | agenix | `just edit-secret secrets/foo.age`  |
+| **1** | System services | `nixcfg-secrets/` (private)   | agenix | `just edit-secret foo.age`          |
 | **2** | Runbook docs    | `hosts/*/runbook-secrets.age` | age    | `just decrypt-runbook-secrets hsb0` |
 | **3** | Private secrets | `~/Secrets/`                  | age    | `just private-decrypt tapo-c210`    |
 
 ### All Available Commands
 
 ```bash
-# Tier 1: NixOS system secrets
-just edit-secret secrets/mqtt-hsb0.age
+# Tier 1: NixOS system secrets (run from nixcfg; edits happen in the nixcfg-secrets checkout)
+just edit-secret mqtt-hsb0.age
 just rekey
+just secrets-pin
 just keyscan
 
 # Tier 2: Runbook documentation
@@ -493,7 +496,7 @@ just --list | grep secret
 
 ```
 TIER 1: NixOS System Secrets (agenix)
-├── Location: secrets/
+├── Location: private repo nixcfg-secrets (flake input; OPS-846)
 ├── Auto-decrypt at boot
 ├── For: System services, Docker
 └── Example: MQTT credentials, DHCP leases
@@ -549,7 +552,7 @@ ffmpeg -i "rtsp://admin:${stream_token}@192.168.1.50:554/stream1" ...
 
 #### Pattern 1: MQTT Client Credentials (Standardized)
 
-**Files**: `secrets/mqtt-hsb0.age`, `secrets/mqtt-csb0.age`  
+**Files**: `nixcfg-secrets/mqtt-hsb0.age`, `nixcfg-secrets/mqtt-csb0.age`  
 **Content**: `MQTT_HOST=localhost\nMQTT_USER=smarthome\nMQTT_PASS=secret`  
 **Use**: MQTT client services (Node-RED, UPS monitoring, etc.)  
 **Format**: Environment variables for service configuration
@@ -557,7 +560,7 @@ ffmpeg -i "rtsp://admin:${stream_token}@192.168.1.50:554/stream1" ...
 ```nix
 # Example: UPS MQTT publishing service
 age.secrets.mqtt-hsb0 = {
-  file = ../../secrets/mqtt-hsb0.age;
+  file = secretPath "mqtt-hsb0.age";
   mode = "400";
   owner = "root";
 };
@@ -568,7 +571,7 @@ systemd.services.ups-mqtt.serviceConfig.EnvironmentFile =
 
 #### Pattern 2: Mosquitto Broker Configuration (Legacy but Functional)
 
-**Files**: `secrets/mosquitto-conf.age`, `secrets/mosquitto-passwd.age`  
+**Files**: `nixcfg-secrets/mosquitto-conf.age`, `nixcfg-secrets/mosquitto-passwd.age`  
 **Content**:
 
 - `mosquitto-conf.age`: Mosquitto configuration file (mosquitto.conf format)
@@ -579,14 +582,14 @@ systemd.services.ups-mqtt.serviceConfig.EnvironmentFile =
 ```nix
 # Example: Mosquitto broker configuration
 age.secrets.mosquitto-conf = {
-  file = ../../secrets/mosquitto-conf.age;
+  file = secretPath "mosquitto-conf.age";
   mode = "644";
   owner = "1883";  # mosquitto user
   group = "1883";
 };
 
 age.secrets.mosquitto-passwd = {
-  file = ../../secrets/mosquitto-passwd.age;
+  file = secretPath "mosquitto-passwd.age";
   mode = "644";
   owner = "1883";
   group = "1883";
@@ -636,7 +639,7 @@ just decrypt-runbook-secrets hsb8
 
 **What gets committed:**
 
-- ✅ `secrets/*.age` (encrypted)
+- ✅ `*.age` in the private repo nixcfg-secrets (encrypted; never in public nixcfg, T137)
 - ✅ `hosts/*/runbook-secrets.age` (encrypted)
 - ✅ `~/Secrets/encrypted/` (encrypted)
 
@@ -662,9 +665,10 @@ just decrypt-runbook-secrets hsb8
 ### All Secret Commands
 
 ```bash
-# Tier 1: NixOS (agenix)
-just edit-secret secrets/NAME.age
+# Tier 1: NixOS (agenix; run from nixcfg, edits happen in the nixcfg-secrets checkout)
+just edit-secret NAME.age
 just rekey
+just secrets-pin   # pin the pushed nixcfg-secrets commit in nixcfg
 just keyscan
 
 # Tier 2: Runbook docs
@@ -796,7 +800,7 @@ just --list | grep secret
 
 **For server system secrets:**
 
-- Tier 1: `secrets/`
+- Tier 1: private repo `markus-barta/nixcfg-secrets` (flake input `nixcfg-secrets`)
 
 **For emergency documentation:**
 
@@ -853,8 +857,8 @@ just private-list
 **All three tiers:**
 
 ```bash
-# System secrets
-just edit-secret secrets/foo.age
+# System secrets (then commit + push in nixcfg-secrets, just secrets-pin here)
+just edit-secret foo.age
 
 # Runbook docs
 just decrypt-runbook-secrets hsb0
@@ -869,8 +873,8 @@ just private-decrypt tapo-c210
 
 - PPM issue / planning record for retired macOS secrets management
 - `justfile` - All just commands
-- `secrets/secrets.nix` - Tier 1 key definitions
-- `secrets/NAMING-PATTERN.md` - Naming standards and migration guide
+- `secrets.nix` (private repo nixcfg-secrets) - Tier 1 key definitions
+- `NAMING-PATTERN.md` (private repo nixcfg-secrets) - Naming standards and migration guide
 - `scripts/runbook-secrets.sh` - Tier 2 tooling
 
 ---

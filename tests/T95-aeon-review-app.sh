@@ -121,7 +121,10 @@ for field, (name, filename, target) in zip(("app", "webhook"), pairs):
     }, f"wrong agenix metadata: {name}"
     assert metadata["file"] in service["restartTriggers"], "missing ciphertext restart trigger"
 
-source = (repo / "secrets/secrets.nix").read_text()
+# OPS-846: the rules live in the private nixcfg-secrets input.
+secrets_dir = Path(subprocess.run(["bash", str(repo / "tests/lib/secrets-dir.sh"), str(repo)],
+                                  check=True, capture_output=True, text=True).stdout.strip())
+source = (secrets_dir / "secrets.nix").read_text()
 for name, _, _ in pairs:
     assert f'"{name}.age".publicKeys = markus ++ csb1;' in source
 configuration = (repo / "hosts/csb1/configuration.nix").read_text()

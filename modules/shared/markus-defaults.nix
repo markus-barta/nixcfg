@@ -43,10 +43,13 @@
   lib,
   inputs,
   hostname ? null,
-  # OPS-846: the module system always passes the private input (commonArgs); these
-  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
-  secretPath ? (rel: ../../secrets + "/${rel}"),
-  secretsDir ? ../../secrets,
+  # OPS-846: always passed by the module system (flake commonArgs, private nixcfg-secrets
+  # input). A direct import (tests) must pass stubs; these defaults only explain that.
+  secretPath ? (
+    rel:
+    throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
+  ),
+  secretsDir ? throw "OPS-846: secretsDir comes from flake commonArgs; pass a stub when importing this file directly",
   ...
 }:
 
@@ -56,7 +59,7 @@ let
   # host directory and the .age basename). Pubkeys are PUBLIC — registered
   # on github.com on the matching account, committed here for audit.
   # To add a new host: generate a keypair, paste pubkey here, encrypt
-  # privkey to secrets/agents/host/<hostname>/<keyName>.age.
+  # privkey to agents/host/<hostname>/<keyName>.age in nixcfg-secrets.
   hostKeys = {
     "mbp0" = {
       personal = {
@@ -119,10 +122,9 @@ in
     nixcfgRepoUrl = "https://github.com/markus-barta/nixcfg.git";
   };
 
-  # Tell inspr.secrets.agents where Markus's nixcfg keeps its encrypted
-  # .age files. Path is relative to THIS module file's location:
-  #   nixcfg/modules/shared/markus-defaults.nix → ../../secrets/agents
-  #   = nixcfg/secrets/agents
+  # Tell inspr.secrets.agents where the encrypted agent .age files live: the
+  # agents/ directory of the private nixcfg-secrets input (OPS-846), copied to
+  # its own store path by secretPath.
   inspr.secrets.agents.encryptedRoot = secretPath "agents";
 
   # Eval-time validation: derive the expected secret list directly from

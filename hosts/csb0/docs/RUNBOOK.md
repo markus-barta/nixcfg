@@ -1,5 +1,7 @@
 # Runbook: csb0 (Smart Home Hub)
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Host**: csb0 (cs0.barta.cm / 89.58.63.96)  
 **Role**: Smart Home Hub & IoT Automation Platform  
 **Criticality**: HIGH - Smart home + backup manager for BOTH csb0 and csb1  
@@ -85,7 +87,7 @@ routes stay installed during relay stop/remove/recreate, including before key
 provisioning. No public `/healthz` route exists.
 
 The unit, Compose file and agenix declaration exist only after
-`secrets/csb0-push-relay-apns-key.age` is sealed for `markus ++ csb0`.
+`nixcfg-secrets/csb0-push-relay-apns-key.age` is sealed for `markus ++ csb0`.
 `hosts/csb0/push-relay.nix` must also contain verified ten-character uppercase
 alphanumeric `apnsKeyId` and `appAttestAppIdPrefix`; empty values fail the NixOS
 assertion when the ciphertext exists. The key is materialized as UID/GID 65532,
@@ -99,14 +101,15 @@ when the unit stops. Verify private pulls in the reviewed switch window.
 
 The key was sealed on 2026-11-10. The sealing procedure uses `age -R` with the
 recipient list from an existing exact `markus ++ csb0` entry, such as
-`csb0-recovery-password.age` in `secrets/secrets.nix`:
+`csb0-recovery-password.age` in `secrets.nix`:
 
 ```bash
-# From the nixcfg root; relay_plaintext names the securely staged APNs key.
+# From the nixcfg-secrets checkout root (OPS-846); relay_plaintext names the
+# securely staged APNs key. Then commit + push there and `just secrets-pin` in nixcfg.
 recipients="$(mktemp)"
-nix eval --impure --json --expr '(import ./secrets/secrets.nix)."csb0-recovery-password.age".publicKeys' |
+nix eval --impure --json --expr '(import ./secrets.nix)."csb0-recovery-password.age".publicKeys' |
   jq -r '.[]' > "$recipients"
-age -R "$recipients" -o secrets/csb0-push-relay-apns-key.age "$relay_plaintext"
+age -R "$recipients" -o csb0-push-relay-apns-key.age "$relay_plaintext"
 ```
 
 On csb0, prove host-key decryption without displaying plaintext; return only
@@ -114,7 +117,8 @@ the SHA-256 and compare it with the securely recorded original:
 
 ```bash
 set -o pipefail
-sudo age --decrypt -i /etc/ssh/ssh_host_ed25519_key secrets/csb0-push-relay-apns-key.age | sha256sum
+# from a nixcfg-secrets checkout on csb0 (read-only clone over the host's deploy key)
+sudo age --decrypt -i /etc/ssh/ssh_host_ed25519_key csb0-push-relay-apns-key.age | sha256sum
 ```
 
 After successful proof, dispose of the plaintext on the sealing machine:
@@ -128,7 +132,7 @@ trash-list | grep -F -- "$p"
 The verification command must print nothing. Never stage the plaintext in a
 synced or backed-up folder. Then stage the ciphertext for review.
 The 2026-11-10 procedure included that proof and plaintext disposal. Keep the
-conditional rule in `secrets/secrets.nix`:
+conditional rule in `secrets.nix`:
 `agenix -e` cannot create this initially absent conditional entry, and a global
 rekey must not create a placeholder that enables the relay.
 

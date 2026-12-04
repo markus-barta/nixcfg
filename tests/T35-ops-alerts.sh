@@ -10,7 +10,8 @@ csb0mod="${repo}/hosts/csb0/ops-alerts.nix"
 csb0checks="${repo}/hosts/csb0/ops-alerts-checks.py"
 csb1mod="${repo}/hosts/csb1/peer-watch.nix"
 csb1checks="${repo}/hosts/csb1/peer-watch-checks.py"
-secrets="${repo}/secrets/secrets.nix"
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+secrets="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")/secrets.nix"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_fleet_alerts_engine.py' -v

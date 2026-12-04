@@ -13,6 +13,10 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+SECRETS_DIR = Path(subprocess.run(
+    ["bash", str(ROOT / "tests/lib/secrets-dir.sh"), str(ROOT)],
+    check=True, capture_output=True, text=True).stdout.strip())
 HELPER = ROOT / "modules/adguard-users-secret.py"
 YQ = shutil.which("yq")
 FIXTURE_PROVISIONED = "--fixture-provisioned" in sys.argv
@@ -69,7 +73,7 @@ class Contract(unittest.TestCase):
             return
         missing = [f"secrets/{name}" for name in (
             "adguard-admin-password.age", "hsb0-adguard-users.age", "hsb8-adguard-users.age"
-        ) if not (ROOT / "secrets" / name).is_file()]
+        ) if not (SECRETS_DIR / name).is_file()]
         self.assertFalse(missing, "Expected RED until provisioned: " + ", ".join(missing))
 
     def test_no_bcrypt_literals_in_tracked_files(self):
@@ -113,7 +117,7 @@ class Contract(unittest.TestCase):
         self.assertNotIn("builtins.readFile cfg.usersSecretFile", module)
 
     def test_plain_recipients_and_ci(self):
-        declarations = (ROOT / "secrets/secrets.nix").read_text()
+        declarations = (SECRETS_DIR / "secrets.nix").read_text()
         for host in ("hsb0", "hsb8"):
             self.assertIn(f'"{host}-adguard-users.age".publicKeys = markus ++ {host};', declarations)
             self.assertNotIn(f'pathExists ./{host}-adguard-users.age', declarations)

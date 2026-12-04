@@ -1,5 +1,7 @@
 # IB Gateway on hsb0 (paper) — enabled
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Status (2026-09-09)**: Compose service `ib-gateway` is **enabled** (paper) on hsb0.
 Default `compose up` / stack reconcile starts it. Password is wired via agenix
 (`TWS_PASSWORD_FILE`). **Mac IB Gateway must stay down** while hsb0 owns the
@@ -56,7 +58,7 @@ Gateway capability used by separately authorized paper clients.
 
 ## Credentials (agenix)
 
-Password secret: `secrets/hsb0-ib-gateway-password.age` (decryptable by Markus +
+Password secret: `nixcfg-secrets/hsb0-ib-gateway-password.age` (decryptable by Markus +
 hsb0). Body must be the **raw paper password only** (no `KEY=`, no quotes,
 preferably no trailing newline). Login identity: see the private PPM runbook `host-hsb0`.
 Volume mount + `TWS_PASSWORD_FILE` are active.
@@ -65,7 +67,7 @@ The required root-owned (0400) agenix env file `hsb0-ib-desk-env` supplies
 `IB_DESK_ACCOUNT` to the executor, pusher and official reader, and `TWS_USERID`
 to the Gateway through Compose `env_file`. These are the only two keys; see
 the private PPM runbook `host-hsb0` for their values. OPS creates
-`secrets/hsb0-ib-desk-env.age` with the same recipients as the hsb0 env secrets
+`nixcfg-secrets/hsb0-ib-desk-env.age` with the same recipients as the hsb0 env secrets
 before evaluation/activation. A missing env file makes Compose refuse to load
 the whole `docker` project, blocking reconcile for every hsb0 service and the
 HOSTD-58 `compose restart`; running containers keep their old configuration.
@@ -75,8 +77,8 @@ A missing or malformed paper-account pin stops the clients without a default.
 
 Verify decrypt (should print only `***` length, not the secret):
 
-```fish
-agenix -d secrets/hsb0-ib-gateway-password.age | wc -c
+```bash
+(cd ~/Code/nixcfg-secrets && agenix -d hsb0-ib-gateway-password.age) | wc -c
 ```
 
 ## Desk access (Tailscale direct)

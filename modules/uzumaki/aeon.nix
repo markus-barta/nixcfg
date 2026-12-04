@@ -14,9 +14,12 @@
   config,
   lib,
   pkgs,
-  # OPS-846: the module system always passes the private input (commonArgs); these
-  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
-  secretPath ? (rel: ../../secrets + "/${rel}"),
+  # OPS-846: always passed by the module system (flake commonArgs, private nixcfg-secrets
+  # input). A direct import (tests) must pass stubs; these defaults only explain that.
+  secretPath ? (
+    rel:
+    throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
+  ),
   ...
 }:
 
@@ -65,7 +68,7 @@ in
           "pharos-reporter"
           "janus"
         ];
-        description = "Consumer key basenames; each needs secrets/aeon/<name>.age declared in secrets.nix.";
+        description = "Consumer key basenames; each needs aeon/<name>.age declared in secrets.nix (private nixcfg-secrets input).";
       };
 
       encryptedDir = lib.mkOption {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# secrets-audit.sh — Detect drift between secrets/*.age and secrets/secrets.nix
+# secrets-audit.sh — Detect drift between the nixcfg-secrets *.age files and secrets.nix
 #
 # Usage:
 #   ./scripts/secrets-audit.sh           # Print report; exit 1 on any drift
@@ -11,7 +11,7 @@
 #   declared-but-missing — declaration in secrets.nix has no file on disk
 #                          (probably planned secret not yet `agenix -e`'d, OR
 #                          stale declaration after a delete)
-#   on-disk-but-undeclared — file in secrets/ has no entry in secrets.nix
+#   on-disk-but-undeclared — .age file in nixcfg-secrets has no entry in secrets.nix
 #                            (orphan; unreachable by agenix --rekey, won't
 #                            decrypt to any host)
 #
@@ -45,25 +45,31 @@ case "${1:-}" in
   ;;
 esac
 
-# Resolve nixcfg root. Try in order:
-#   1. cwd's git toplevel (the common case: invoked from inside nixcfg)
-#   2. this script's own location's parent (lets external callers like
-#      inspr-doctor invoke the audit by absolute path from any cwd)
-REPO="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-if [[ -z "$REPO" || ! -f "$REPO/secrets/secrets.nix" ]]; then
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+# OPS-846: the agenix files and rules live in the private repo
+# markus-barta/nixcfg-secrets (files and secrets.nix at its root). Resolve, in order:
+#   1. $SECRETS_DIR when set (CI, tests, callers that already know the path)
+#   2. the current git checkout when it is a nixcfg-secrets checkout
+#      (secrets.nix at its top level)
+#   3. the input locked by the nixcfg checkout this script lives in
+#      (nix eval .#commonArgs.secretsDir; lets external callers like inspr-doctor
+#      invoke the audit by absolute path from any cwd)
+if [[ -z "${SECRETS_DIR:-}" ]]; then
+  TOP="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [[ -n "$TOP" && -f "$TOP/secrets.nix" && ! -f "$TOP/flake.nix" ]]; then
+    SECRETS_DIR="$TOP"
+  else
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    SECRETS_DIR="$(nix eval --raw --no-update-lock-file "$SCRIPT_DIR/..#commonArgs.secretsDir" 2>/dev/null || true)"
+  fi
 fi
-if [[ ! -f "$REPO/secrets/secrets.nix" ]]; then
-  echo "${RED}error:${RESET} cannot locate nixcfg repo (no secrets/secrets.nix found)" >&2
+if [[ -z "$SECRETS_DIR" || ! -f "$SECRETS_DIR/secrets.nix" ]]; then
+  echo "${RED}error:${RESET} cannot locate the nixcfg-secrets files (set SECRETS_DIR, run inside a nixcfg-secrets checkout, or from nixcfg with access to its private input)" >&2
   exit 2
 fi
-
-SECRETS_DIR="$REPO/secrets"
 SECRETS_NIX="$SECRETS_DIR/secrets.nix"
 
 # Build the two sets. Some declarations include a path prefix (for example,
-# "agents/shared/FOO.age"), so retain each file's path below secrets/.
+# "agents/shared/FOO.age"), so retain each file's path below the secrets root.
 disk_paths="$(find "$SECRETS_DIR" -name '*.age' -type f -printf '%P\n' 2>/dev/null ||
   find "$SECRETS_DIR" -name '*.age' -type f | sed "s|^$SECRETS_DIR/||")"
 disk_paths="$(echo "$disk_paths" | sort -u)"

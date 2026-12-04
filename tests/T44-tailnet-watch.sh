@@ -9,7 +9,8 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 checks="${repo}/modules/shared/fleet-alerts/tailnet-watch-checks.py"
-secrets="${repo}/secrets/secrets-pq.nix" # OPS-845: hsb1-tailnet-watch-env is hybrid-only
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+secrets="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")/secrets-pq.nix" # OPS-845: hybrid-only
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_tailnet_watch_checks.py' -v

@@ -5,10 +5,13 @@
   lib,
   config,
   inputs,
-  # OPS-846: the module system always passes the private input (commonArgs); these
-  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
-  secretPath ? (rel: ../../secrets + "/${rel}"),
-  secretsDir ? ../../secrets,
+  # OPS-846: always passed by the module system (flake commonArgs, private nixcfg-secrets
+  # input). A direct import (tests) must pass stubs; these defaults only explain that.
+  secretPath ? (
+    rel:
+    throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
+  ),
+  secretsDir ? throw "OPS-846: secretsDir comes from flake commonArgs; pass a stub when importing this file directly",
   ...
 }:
 let
@@ -738,7 +741,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # MQTT credentials for UPS status publishing
   # Format: MQTT_HOST, MQTT_USER, MQTT_PASS (sourced by bash)
-  # Edit: agenix -e secrets/mqtt-hsb0.age
+  # Edit: agenix -e mqtt-hsb0.age (in the nixcfg-secrets checkout)
   age.secrets.mqtt-hsb0 = {
     file = secretPath "mqtt-hsb0.age";
     mode = "400";
@@ -1030,7 +1033,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # Validate JSON format
     if ! ${pkgs.jq}/bin/jq empty "$static_leases_file" 2>/dev/null; then
       echo "ERROR: Invalid JSON in static leases file: $static_leases_file"
-      echo "Use 'agenix -e secrets/static-leases-hsb0.age' to fix the format."
+      echo "Use 'agenix -e static-leases-hsb0.age (in the nixcfg-secrets checkout)' to fix the format."
       exit 1
     fi
 
@@ -1248,7 +1251,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # Agenix secrets configuration
   # Static DHCP leases: encrypted JSON array in git, decrypted at activation
   # Format: [{"mac": "AA:BB:CC:DD:EE:FF", "ip": "192.168.1.100", "hostname": "device-name"}]
-  # Edit with: agenix -e secrets/static-leases-hsb0.age
+  # Edit with: agenix -e static-leases-hsb0.age (in the nixcfg-secrets checkout)
   age.secrets.static-leases-hsb0 = {
     file = secretPath "static-leases-hsb0.age";
     # Agenix creates /run/agenix/static-leases-hsb0 automatically
@@ -1428,7 +1431,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # IB Gateway (paper) — enabled on default compose (see IB-GATEWAY.md)
   # ============================================================================
   # Password via agenix (do NOT invent passwords here). Paste via:
-  #   just edit-secret secrets/hsb0-ib-gateway-password.age
+  #   just edit-secret hsb0-ib-gateway-password.age
   # Image runs as uid 1000; activationScript must chown settings dir.
   age.secrets.hsb0-ib-gateway-password = {
     file = secretPath "hsb0-ib-gateway-password.age";

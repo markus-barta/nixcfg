@@ -1,5 +1,7 @@
 # Host Directory Template
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 Reference for setting up new hosts. Based on **hsb0** (home server) and **csb0** (cloud server).
 
 > **Related**: See [AGENT-WORKFLOW.md](./AGENT-WORKFLOW.md) for how to keep config, docs, and tests in sync when making changes.
@@ -275,5 +277,5 @@ Test procedures for verifying <hostname> functionality.
 - [ ] Create `tests/README.md`
 - [ ] Create `tests/T00-nixos-base.sh`
 - [ ] Add to `flake.nix`
-- [ ] Add host key to `secrets/secrets.nix`
+- [ ] Add host key to `secrets.nix`
 - [ ] Run `just rekey` if host needs secret access

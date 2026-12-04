@@ -97,3 +97,7 @@ __pycache__/
 
 # The doctrine-private submodule is shared wiring, not local private state.
 !doctrine-private/
+
+# OPS-846: agenix ciphertexts live in the private repo markus-barta/nixcfg-secrets.
+# Never commit them here again (T137 fails on any other tracked .age file).
+/secrets/

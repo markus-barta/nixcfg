@@ -1,5 +1,7 @@
 # hsb8 - Parents' Home Automation Server
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Mac mini 2011** (Intel i5-2415M) running NixOS for home automation at parents' home.
 
 ---
@@ -542,12 +544,12 @@ hsb8 uses **agenix** for encrypted secret management. This allows sensitive data
 
 - **Tool**: [agenix](https://github.com/ryantm/agenix) - Age-encrypted secrets for NixOS
 - **Encryption**: Dual-key (Markus' SSH key + hsb8 host key)
-- **Storage**: `secrets/static-leases-hsb8.age` in git repository
+- **Storage**: `nixcfg-secrets/static-leases-hsb8.age` in git repository
 - **Runtime**: Decrypts to `/run/agenix/static-leases-hsb8` during system activation
 
 ### Secrets Configuration
 
-**File**: `secrets/secrets.nix`
+**File**: `secrets.nix`
 
 ```nix
 hsb8 = [
@@ -591,9 +593,9 @@ The static leases are based on the Pi-hole backup from parents' network and incl
 ### Editing Secrets
 
 ```bash
-# Edit the encrypted static leases file
-cd ~/Code/nixcfg
-agenix -e secrets/static-leases-hsb8.age
+# Edit the encrypted static leases file (OPS-846: in the nixcfg-secrets checkout)
+cd ~/Code/nixcfg-secrets
+agenix -e static-leases-hsb8.age
 
 # Your editor opens with decrypted JSON
 # Make changes, save, exit → automatically re-encrypted
@@ -603,19 +605,21 @@ agenix -e secrets/static-leases-hsb8.age
 
 ```bash
 # Validate JSON format locally
-agenix -d secrets/static-leases-hsb8.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb8.age) | jq empty
 # No output = valid JSON
 
 # Count entries
-agenix -d secrets/static-leases-hsb8.age | jq 'length'
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb8.age) | jq 'length'
 ```
 
 ### Deploying Secret Changes
 
 ```bash
 # After editing and saving the .age file
-git add secrets/static-leases-hsb8.age
-git commit -m "feat(hsb8): update static DHCP leases"
+# OPS-846: commit in the nixcfg-secrets checkout, then pin that commit in nixcfg
+(cd ~/Code/nixcfg-secrets && git add static-leases-hsb8.age && git commit -m "feat(hsb8): update static DHCP leases" && git push)
+cd ~/Code/nixcfg && just secrets-pin && git add flake.nix flake.lock
+git commit -m "feat(hsb8): pin updated static DHCP leases"
 git push
 
 # On hsb8: Pull and rebuild
@@ -628,7 +632,7 @@ just switch
 
 ```text
 1. Edit (Your Mac)
-   └─> agenix -e secrets/static-leases-hsb8.age
+   └─> agenix -e static-leases-hsb8.age
        └─> Opens editor with decrypted JSON
        └─> Save → re-encrypts → commit to git
 
@@ -653,7 +657,7 @@ just switch
 
 Static leases are backed up in multiple locations:
 
-1. **Git Repository** - `secrets/static-leases-hsb8.age` (encrypted, primary backup)
+1. **Git Repository** - `nixcfg-secrets/static-leases-hsb8.age` (encrypted, primary backup)
 2. **GitHub** - Pushed to remote repository
 3. **Time Machine** on your Mac (includes git repo)
 4. **ZFS snapshots** on hsb8 (decrypted file in `/run/agenix/`)
@@ -668,7 +672,7 @@ sudo journalctl -u agenix -n 50
 
 # Verify host key matches
 cat /etc/ssh/ssh_host_rsa_key.pub
-# Should match the key in secrets/secrets.nix
+# Should match the key in secrets.nix
 
 # Check if useSecrets is enabled
 grep "useSecrets" ~/nixcfg/hosts/hsb8/configuration.nix
@@ -678,17 +682,17 @@ grep "useSecrets" ~/nixcfg/hosts/hsb8/configuration.nix
 
 ```bash
 # Edit and fix
-agenix -e secrets/static-leases-hsb8.age
+(cd ~/Code/nixcfg-secrets && agenix -e static-leases-hsb8.age)
 
 # Validate before deploying
-agenix -d secrets/static-leases-hsb8.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb8.age) | jq empty
 ```
 
 **Permission denied:**
 
-1. Verify your SSH key is in `secrets/secrets.nix` (markus key)
-2. Verify hsb8 host key is in `secrets/secrets.nix`
-3. Check file permissions: `ls -la secrets/static-leases-hsb8.age`
+1. Verify your SSH key is in `secrets.nix` (markus key)
+2. Verify hsb8 host key is in `secrets.nix`
+3. Check file permissions: `ls -la ~/Code/nixcfg-secrets/static-leases-hsb8.age`
 
 ---
 
@@ -1042,7 +1046,7 @@ If you encounter issues not covered here:
 ### 2025-11-22: Agenix Secret Management Added
 
 - ✅ **Agenix Integration** (F19): Encrypted secret management for DHCP static leases
-  - Created `secrets/static-leases-hsb8.age` with 27 static DHCP leases
+  - Created `nixcfg-secrets/static-leases-hsb8.age` with 27 static DHCP leases
   - Dual-key encryption (Markus SSH key + hsb8 host key)
   - Based on Pi-hole backup data from parents' network
 - ✅ **Documentation**: Comprehensive "Secret Management with Agenix" section added

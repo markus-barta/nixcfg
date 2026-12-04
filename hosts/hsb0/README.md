@@ -1,5 +1,7 @@
 # hsb0 - DNS/DHCP Server
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 ## Purpose
 
 Primary DNS and DHCP server running **AdGuard Home** as a native NixOS service, replacing the Pi-hole setup from miniserver24.
@@ -162,7 +164,7 @@ Filesystems:
 - ✅ **Boot Media**: USB stick with NixOS minimal ISO (nixos-minimal-25.05 or later)
 - ✅ **Source Machine**: miniserver24 (192.168.1.101) or your Mac
 - ✅ **Network**: All machines on same network (192.168.1.x)
-- ✅ **Static Lease Data**: Encrypted in `secrets/static-leases-hsb0.age` (managed by agenix)
+- ✅ **Static Lease Data**: Encrypted in `nixcfg-secrets/static-leases-hsb0.age` (managed by agenix)
 
 ### Step 1: Boot from USB
 
@@ -266,7 +268,7 @@ just switch
 just switch
 
 # Edit static leases (using agenix)
-just edit-secret secrets/static-leases-hsb0.age
+just edit-secret static-leases-hsb0.age
 
 # Update flake inputs and rebuild
 just upgrade
@@ -320,7 +322,7 @@ just switch
 
 ### Overview
 
-All 107 static DHCP leases are managed using **agenix** (encrypted secrets). The encrypted file `secrets/static-leases-hsb0.age` contains a **JSON array** that is:
+All 107 static DHCP leases are managed using **agenix** (encrypted secrets). The encrypted file `nixcfg-secrets/static-leases-hsb0.age` contains a **JSON array** that is:
 
 - ✅ **Single Source of Truth**: The `.age` file in git is the canonical source
 - ✅ **Encrypted**: Uses dual-key encryption (your SSH key + hsb0 host key)
@@ -332,7 +334,7 @@ All 107 static DHCP leases are managed using **agenix** (encrypted secrets). The
 
 ```text
 1. Edit (Your Mac)
-   └─> agenix -e secrets/static-leases-hsb0.age
+   └─> agenix -e static-leases-hsb0.age
        └─> Opens editor with JSON
        └─> Save → re-encrypts → commit to git
 
@@ -385,7 +387,7 @@ The `.age` file contains a simple JSON array:
 
 ```bash
 # Edit the encrypted JSON file
-agenix -e secrets/static-leases-hsb0.age
+(cd ~/Code/nixcfg-secrets && agenix -e static-leases-hsb0.age)
 
 # Your editor opens with the decrypted JSON
 # Make changes, save, exit → automatically re-encrypted
@@ -395,14 +397,17 @@ agenix -e secrets/static-leases-hsb0.age
 
 ```bash
 # Before deploying, you can validate
-agenix -d secrets/static-leases-hsb0.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq empty
 # No output = valid JSON
 ```
 
 **Deploy changes:**
 
 ```bash
-# Rebuild system
+# OPS-846: publish in the nixcfg-secrets checkout, then pin it in nixcfg
+(cd ~/Code/nixcfg-secrets && git add static-leases-hsb0.age && git commit -m "Update static leases" && git push)
+cd ~/Code/nixcfg && just secrets-pin && git add flake.nix flake.lock && git commit -m "Pin updated static leases"
+# Rebuild system (after the pin is merged and pulled on hsb0)
 just switch
 
 # The preStart script will:
@@ -424,7 +429,7 @@ sudo jq '.leases[] | select(.static == true)' \
 
 **Implementation Date:** November 15, 2025
 
-Static leases are encrypted with **two keys** in `secrets/secrets.nix`:
+Static leases are encrypted with **two keys** in `secrets.nix`:
 
 ```nix
 "static-leases-hsb0.age".publicKeys = markus ++ hsb0;
@@ -451,7 +456,7 @@ Static leases are encrypted with **two keys** in `secrets/secrets.nix`:
 
 The static leases are backed up in multiple locations:
 
-1. **Git Repository** - `secrets/static-leases-hsb0.age` (encrypted, primary backup)
+1. **Git Repository** - `nixcfg-secrets/static-leases-hsb0.age` (encrypted, primary backup)
 2. **GitHub** - Pushed to remote repository
 3. **Time Machine** on your Mac (includes git repo)
 4. **ZFS snapshots** on hsb0 (decrypted file in `/run/agenix/`)
@@ -467,17 +472,17 @@ sudo journalctl -u adguardhome -n 50
 
 # Common errors:
 # "ERROR: Static leases file not found" → agenix didn't decrypt (check age.secrets config)
-# "ERROR: Invalid JSON" → Fix with: agenix -e secrets/static-leases-hsb0.age
+# "ERROR: Invalid JSON" → Fix with: agenix -e static-leases-hsb0.age
 ```
 
 **Validate before deploying:**
 
 ```bash
 # Test JSON format locally
-agenix -d secrets/static-leases-hsb0.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq empty
 
 # Count entries
-agenix -d secrets/static-leases-hsb0.age | jq 'length'
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq 'length'
 ```
 
 **Rollback if needed:**
@@ -486,9 +491,10 @@ agenix -d secrets/static-leases-hsb0.age | jq 'length'
 # Revert to previous configuration
 sudo nixos-rebuild switch --rollback
 
-# Or restore from git history
-git log secrets/static-leases-hsb0.age
-git show COMMIT:secrets/static-leases-hsb0.age > /tmp/restored.age
+# Or restore from git history (OPS-846: nixcfg-secrets since 2026-12-04;
+# older versions: git log -- secrets/static-leases-hsb0.age in nixcfg)
+git -C ~/Code/nixcfg-secrets log -- static-leases-hsb0.age
+git -C ~/Code/nixcfg-secrets show COMMIT:static-leases-hsb0.age > /tmp/restored.age
 ```
 
 ### Migration from Nix to JSON Format
@@ -506,15 +512,17 @@ nix-instantiate --eval --strict --json -E '
 ' | jq '.' > /tmp/static-leases.json
 
 # 3. Encrypt the JSON with agenix
-agenix -e secrets/static-leases-hsb0.age
+(cd ~/Code/nixcfg-secrets && agenix -e static-leases-hsb0.age)
 # (paste the JSON content, save, exit)
 
 # 4. Verify
-agenix -d secrets/static-leases-hsb0.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq empty
 
 # 5. Deploy
-git add secrets/static-leases-hsb0.age
-git commit -m "chore: migrate static leases to JSON format"
+# OPS-846: commit in the nixcfg-secrets checkout, then pin that commit in nixcfg
+(cd ~/Code/nixcfg-secrets && git add static-leases-hsb0.age && git commit -m "chore: migrate static leases to JSON format" && git push)
+cd ~/Code/nixcfg && just secrets-pin && git add flake.nix flake.lock
+git commit -m "chore: pin migrated static leases"
 just switch
 ```
 
@@ -528,7 +536,7 @@ just switch
 
 - `~/.ssh/id_rsa` + `.pub`
 - RSA, created June 2019
-- ✅ Configured in `secrets/secrets.nix` for private-only access
+- ✅ Configured in `secrets.nix` for private-only access
 
 **Former employer (retired June 2026 — keys pending removal from host):**
 
@@ -629,15 +637,15 @@ ssh mba@192.168.1.99 "sudo tcpdump -i enp2s0f0 -vvv -n 'udp port 67 or udp port 
 
 hsb0 monitors a USB-connected **APC Back-UPS ES 350** and publishes status to MQTT every minute for home automation integration. The UPS provides power protection for critical network infrastructure (DNS/DHCP server).
 
-| Item                 | Value                                      |
-| -------------------- | ------------------------------------------ |
-| **UPS Model**        | APC Back-UPS ES 350                        |
-| **Connection**       | USB                                        |
-| **Daemon**           | `apcupsd` (NixOS native)                   |
-| **MQTT Topic**       | `home/vr/battery/ups350`                   |
-| **MQTT Broker**      | hsb1 (192.168.1.101)                       |
-| **Publish Interval** | Every 1 minute                             |
-| **Credentials**      | Agenix-encrypted (`secrets/mqtt-hsb0.age`) |
+| Item                 | Value                                             |
+| -------------------- | ------------------------------------------------- |
+| **UPS Model**        | APC Back-UPS ES 350                               |
+| **Connection**       | USB                                               |
+| **Daemon**           | `apcupsd` (NixOS native)                          |
+| **MQTT Topic**       | `home/vr/battery/ups350`                          |
+| **MQTT Broker**      | hsb1 (192.168.1.101)                              |
+| **Publish Interval** | Every 1 minute                                    |
+| **Credentials**      | Agenix-encrypted (`nixcfg-secrets/mqtt-hsb0.age`) |
 
 ### Architecture
 
@@ -709,7 +717,7 @@ services.apcupsd = {
 
 # MQTT credentials (agenix-encrypted)
 age.secrets.mqtt-hsb0 = {
-  file = ../../secrets/mqtt-hsb0.age;
+  file = secretPath "mqtt-hsb0.age";
   mode = "400";
 };
 
@@ -720,10 +728,10 @@ systemd.timers.ups-mqtt-publish = {
 };
 ```
 
-**MQTT credentials** (`secrets/mqtt-hsb0.age`):
+**MQTT credentials** (`nixcfg-secrets/mqtt-hsb0.age`):
 
 ```bash
-# Edit with: agenix -e secrets/mqtt-hsb0.age
+# Edit with: just edit-secret mqtt-hsb0.age (from nixcfg; edits in the nixcfg-secrets checkout), then just secrets-pin
 MQTT_HOST=hsb1.lan
 MQTT_USER=smarthome
 MQTT_PASS=<password>

@@ -6,10 +6,13 @@
   lib,
   config,
   inputs,
-  # OPS-846: the module system always passes the private input (commonArgs); these
-  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
-  secretPath ? (rel: ../../secrets + "/${rel}"),
-  secretsDir ? ../../secrets,
+  # OPS-846: always passed by the module system (flake commonArgs, private nixcfg-secrets
+  # input). A direct import (tests) must pass stubs; these defaults only explain that.
+  secretPath ? (
+    rel:
+    throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
+  ),
+  secretsDir ? throw "OPS-846: secretsDir comes from flake commonArgs; pass a stub when importing this file directly",
   ...
 }:
 

@@ -1,5 +1,7 @@
 # T05: Static DHCP Leases
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 **Feature ID**: F05  
 **Status**: ✅ Implemented
 
@@ -98,8 +100,9 @@ ls -la /run/agenix/
 Edit and fix the secret:
 
 ```bash
-cd ~/Code/nixcfg
-agenix -e secrets/static-leases-hsb0.age
+cd ~/Code/nixcfg-secrets   # OPS-846: the leases live in the private checkout
+agenix -e static-leases-hsb0.age
+# then commit + push there, `just secrets-pin` in nixcfg, and redeploy
 ```
 
 ### Leases Not Merged
@@ -119,7 +122,7 @@ journalctl -u adguardhome -n 100 | grep lease
 
 ## Notes
 
-- Static leases stored encrypted in git (`secrets/static-leases-hsb0.age`)
+- Static leases stored encrypted in git (`nixcfg-secrets/static-leases-hsb0.age`)
 - Decrypted at boot by agenix to `/run/agenix/static-leases-hsb0`
 - Merged with dynamic leases via preStart script using jq
 - Format: JSON array of objects with `mac`, `ip` and `hostname` fields; never print entries.

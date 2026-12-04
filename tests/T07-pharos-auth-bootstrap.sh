@@ -7,8 +7,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SECRETS_NIX="$REPO_ROOT/secrets/secrets.nix"
-SECRETS_PQ_NIX="$REPO_ROOT/secrets/secrets-pq.nix" # OPS-845: hybrid-only rules
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+SECRETS_DIR=$(bash "$REPO_ROOT/tests/lib/secrets-dir.sh" "$REPO_ROOT")
+SECRETS_NIX="$SECRETS_DIR/secrets.nix"
+SECRETS_PQ_NIX="$SECRETS_DIR/secrets-pq.nix" # OPS-845: hybrid-only rules
 CSB1_CONFIG="$REPO_ROOT/hosts/csb1/configuration.nix"
 CSB1_COMPOSE="$REPO_ROOT/hosts/csb1/docker/compose-spec.nix"
 

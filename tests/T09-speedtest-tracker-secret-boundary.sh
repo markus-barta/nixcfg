@@ -7,8 +7,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SECRETS_NIX="$REPO_ROOT/secrets/secrets.nix"
-SECRET_FILE="$REPO_ROOT/secrets/hsb0-speedtest-tracker-app-key.age"
+# OPS-846: agenix files + rules live in the private nixcfg-secrets input.
+SECRETS_DIR=$(bash "$REPO_ROOT/tests/lib/secrets-dir.sh" "$REPO_ROOT")
+SECRETS_NIX="$SECRETS_DIR/secrets.nix"
+SECRET_FILE="$SECRETS_DIR/hsb0-speedtest-tracker-app-key.age"
 HSB0_CONFIG="$REPO_ROOT/hosts/hsb0/configuration.nix"
 HSB0_COMPOSE="$REPO_ROOT/hosts/hsb0/docker/compose-spec.nix"
 

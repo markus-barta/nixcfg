@@ -266,12 +266,14 @@ and repair failures still fail the update command.
 | `just rollback` | Revert to previous generation   |
 | `just cleanup`  | Free disk space                 |
 
-**Secrets:**
+**Secrets:** the agenix ciphertexts and recipient rules live in the private repository
+`markus-barta/nixcfg-secrets`, pinned here as the flake input `nixcfg-secrets` (modules use
+`secretPath "<name>.age"`). Servers read it with a per-host read-only deploy key; CI with its own.
 
 ```bash
-just encrypt-file hosts/HOSTNAME/secret.txt  # Encrypt
-just decrypt-file secrets/secret.age         # Decrypt
-just rekey                                   # Rekey after adding hosts
+just edit-secret NAME.age   # agenix -e in the nixcfg-secrets checkout (classic files only)
+just rekey                  # rekey classic files after adding hosts
+just secrets-pin            # pin nixcfg to the pushed nixcfg-secrets HEAD
 ```
 
 ## Documentation
@@ -293,7 +295,6 @@ nixcfg/
 │   ├── common.nix        # Shared NixOS config
 │   └── uzumaki/          # Personal tooling & theming
 ├── pkgs/                  # Custom packages
-├── secrets/               # Encrypted secrets (.age files)
 └── docs/                  # Documentation
 ```
 

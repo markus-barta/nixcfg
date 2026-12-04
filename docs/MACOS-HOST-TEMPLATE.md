@@ -1,5 +1,7 @@
 # macOS Host Directory Template
 
+> OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
+
 Reference for the file structure of a new macOS host. **Sister doc** to [NIXOS-HOST-TEMPLATE.md](./NIXOS-HOST-TEMPLATE.md) — that one covers NixOS hosts, this one covers macOS.
 
 > **Procedural setup walkthrough**: see [MACOS-SETUP.md](./MACOS-SETUP.md). This doc is the **structural reference** (what files go where, what HM modules to enable). MACOS-SETUP.md is the **runbook** (commands in order, with troubleshooting).
@@ -73,7 +75,7 @@ If the host needs to be a recipient of `.age` secrets:
    ```bash
    sudo cat /etc/ssh/ssh_host_ed25519_key.pub
    ```
-2. Add it to `secrets/secrets.nix` under the `MACOS HOSTS` section as a new var (see the `mbp0` entry as a template).
+2. Add it to `secrets.nix` under the `MACOS HOSTS` section as a new var (see the `mbp0` entry as a template).
 3. Add the host to all relevant secret recipient lists (e.g. `agents/host/<hostname>/<NAME>.age` — see mbp0/m5 entries for the host-key-as-recipient pattern).
 4. `just rekey` if existing shared secrets need to admit this new host.
 
@@ -280,10 +282,10 @@ Smoke / verification scripts.
 - [ ] **Add IP marker**: `touch hosts/<hostname>/ip-<address>.md`
 - [ ] **Create `README.md`** with Quick Reference
 - [ ] **Create `docs/RUNBOOK.md`**
-- [ ] **(If recipient) Add host pubkey** to `secrets/secrets.nix` MACOS HOSTS section + relevant recipient lists; `just rekey`
+- [ ] **(If recipient) Add host pubkey** to `secrets.nix` (in the private nixcfg-secrets checkout) MACOS HOSTS section + relevant recipient lists; `just rekey`; commit + push there, then `just secrets-pin` here
 - [ ] **(If on atelier) Generate per-host atelier userkeys** — see `modules/shared/markus-defaults.nix` `hostKeys` table for the pattern
 - [ ] **Run `inspr-doctor.sh`** — fix every red until summary line is green
-- [ ] **First commit**: `git add hosts/<hostname>/ flake.nix modules/uzumaki/theme/theme-palettes.nix [secrets/secrets.nix]`
+- [ ] **First commit**: `git add hosts/<hostname>/ flake.nix modules/uzumaki/theme/theme-palettes.nix [flake.lock, if secrets-pin ran]`
 - [ ] **Switch**: `nix run home-manager -- switch --flake ".#<user>@<hostname>"` (first time) or `just switch` (subsequent)
 
 ---
