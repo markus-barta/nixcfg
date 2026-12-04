@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main a9104a1 (PIXD-136 #72: the newest year by value when "Chosen years" is picked);
+  # pixdcon main ec8471a (PIXD-136 #73: the iPad's chip says "Waiting" while the battery holds the show);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-a9104a1@sha256:f252d552838bd70e806d0cefea9a4eea274ddb5da41857127518726dbd9b2809";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-ec8471a@sha256:b48668fb3a02e746d6491ae265929538ebd42dabea9f558251c5b6747c7897d9";
 in
 {
   services = {
