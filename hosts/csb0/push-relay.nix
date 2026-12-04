@@ -6,11 +6,14 @@
   # OPS-846: the module system always passes the private input (commonArgs); these
   # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
   secretPath ? (rel: ../../secrets + "/${rel}"),
+  secretsDir ? ../../secrets,
   ...
 }:
 let
+  # Check existence in the source first: secretPath (builtins.path) throws on a missing
+  # file, and an absent APNs ciphertext must disable the relay, not break evaluation.
+  enabled = builtins.pathExists "${secretsDir}/csb0-push-relay-apns-key.age";
   ciphertext = secretPath "csb0-push-relay-apns-key.age";
-  enabled = builtins.pathExists ciphertext;
   # Public Apple identifiers (verified 2026-11-10); the assertion rejects malformed values.
   appleIdentifiers = {
     apnsKeyId = "8666MJ2TST";
