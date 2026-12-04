@@ -60,7 +60,7 @@ in
   # INSPR — Agent-exception secrets materialization
   # ============================================================================
   # See modules/shared/agent-secrets.nix for the full architecture.
-  # Materializes encrypted secrets in secrets/agents/host/<this-host>/ to
+  # Materializes encrypted secrets in nixcfg-secrets agents/host/<this-host>/ to
   # /Users/mba/.inspr/secrets/agents/<NAME>.env at HM activation (INSPR-164 canonical).
   inspr.secrets.agents.enable = true;
 

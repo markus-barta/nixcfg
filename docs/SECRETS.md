@@ -127,8 +127,8 @@ and placed at known paths with strict permissions.
 
 |                     |                                                                                 |
 | ------------------- | ------------------------------------------------------------------------------- |
-| Encrypted in repo   | `secrets/agents/shared/<NAME>.age` (all hosts)                                  |
-|                     | `secrets/agents/host/<hostname>/<NAME>.age` (one host)                          |
+| Encrypted in repo   | `nixcfg-secrets/agents/shared/<NAME>.age` (all hosts; private repo)             |
+|                     | `nixcfg-secrets/agents/host/<hostname>/<NAME>.age` (one host)                   |
 | Materialized to     | `/Users/mba/.inspr/secrets/agents/<NAME>.env` (canonical fleet-wide, INSPR-164) |
 | Mode                | `0400` files in `0500` dir — read-only, one-way                                 |
 | Recipients required | the user (e.g. `markus`) — HM activation runs as user                           |

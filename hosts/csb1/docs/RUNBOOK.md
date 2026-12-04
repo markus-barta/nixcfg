@@ -500,7 +500,7 @@ for a rollback. `PHAROS_ALLOWED_OPERATORS` is the only way into the page.
 
 The read-only `pharos` CLI uses one operator token. csb1 holds only its SHA-256,
 `nixcfg-secrets/csb1-pharos-operator-token-hash.age`, read once at start. The token is
-`secrets/agents/host/mbp2607/PHAROS_OPERATOR.age`, which Home Manager places at
+`nixcfg-secrets/agents/host/mbp2607/PHAROS_OPERATOR.age`, which Home Manager places at
 `~/.inspr/secrets/agents/PHAROS_OPERATOR.env`. Like every agent secret it is one
 `PHAROS_OPERATOR_TOKEN=<token>` line (OPS-612), so sourcing it is safe. Use it as
 `$PHAROS_OPERATOR_TOKEN` after `( set -a; source …; set +a; … )`, or point

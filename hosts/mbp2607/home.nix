@@ -115,7 +115,7 @@ in
   inspr.hausnetzCdOrchestrator.releaseTicket = "HNET-570";
   inspr.hausnetzCdOrchestrator.alarmTicket = "OPS-705";
   # mbp2607-personal-userkey minted 2026-07-03, registered on markus-barta
-  # GitHub account; privkey in secrets/agents/host/mbp2607/.
+  # GitHub account; privkey in nixcfg-secrets agents/host/mbp2607/.
   inspr.git.atelier.personal.enable = true;
 
   # Git identity is pure config (no secret material) — safe from day 1.

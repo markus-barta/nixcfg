@@ -59,7 +59,7 @@ let
   # host directory and the .age basename). Pubkeys are PUBLIC — registered
   # on github.com on the matching account, committed here for audit.
   # To add a new host: generate a keypair, paste pubkey here, encrypt
-  # privkey to secrets/agents/host/<hostname>/<keyName>.age.
+  # privkey to agents/host/<hostname>/<keyName>.age in nixcfg-secrets.
   hostKeys = {
     "mbp0" = {
       personal = {
@@ -122,10 +122,9 @@ in
     nixcfgRepoUrl = "https://github.com/markus-barta/nixcfg.git";
   };
 
-  # Tell inspr.secrets.agents where Markus's nixcfg keeps its encrypted
-  # .age files. Path is relative to THIS module file's location:
-  #   nixcfg/modules/shared/markus-defaults.nix → ../../secrets/agents
-  #   = nixcfg/secrets/agents
+  # Tell inspr.secrets.agents where the encrypted agent .age files live: the
+  # agents/ directory of the private nixcfg-secrets input (OPS-846), copied to
+  # its own store path by secretPath.
   inspr.secrets.agents.encryptedRoot = secretPath "agents";
 
   # Eval-time validation: derive the expected secret list directly from

@@ -42,7 +42,7 @@ work runs from the `mba` account.
 - Architecture: `aarch64-darwin`
 - Theme: `lightGray` — per-HOST, so both users see the same machine colour
   (palette entry in `modules/uzumaki/theme/theme-palettes.nix`)
-- Agent secrets root: `secrets/agents/host/mbp2606`
+- Agent secrets root: `nixcfg-secrets/agents/host/mbp2606` (private repo, OPS-846)
 
 `agent-secrets` selects host secrets with `agents/host/${hostname}/`, so this
 directory MUST track the hostname. It was missed during the 2026-08-07 rename
