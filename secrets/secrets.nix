@@ -127,7 +127,6 @@ in
   # NIX-158 phase 3 P2 — hsb1 single-consumer service secrets, migrated from
   # /home/mba/secrets/*.env plaintext. Edit: agenix -e secrets/<name>.age
   "hsb1-zigbee2mqtt-env.age".publicKeys = markus ++ hsb1;
-  "hsb1-funkeykid-api-env.age".publicKeys = markus ++ hsb1;
 
   # NIX-158 phase 3 P3 — shared smarthome env (MQTT logins + many API keys),
   # consumed by homeassistant + funkeykid + nodered. Edit: agenix -e secrets/hsb1-smarthome-env.age
