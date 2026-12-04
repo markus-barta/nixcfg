@@ -14,6 +14,9 @@
 {
   config,
   pkgs,
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
   ...
 }:
 let
@@ -28,7 +31,7 @@ in
 {
   # SONY_TV_PSK + MQTT_USER/MQTT_PASS — decrypted to /run/agenix/hsb1-ir-bridge-env
   age.secrets.hsb1-ir-bridge-env = {
-    file = ../../secrets/hsb1-ir-bridge-env.age;
+    file = secretPath "hsb1-ir-bridge-env.age";
     owner = "mba";
     mode = "0400";
   };

@@ -268,7 +268,7 @@ done
 
 grep -Fq 'age.secrets.csb1-janus-managed-internal-token-pharos' "${host}"
 grep -Fq 'path = "/run/agenix/csb1-janus-managed-internal-token-pharos";' "${host}"
-test "$(grep -Fc 'file = ../../secrets/csb1-janus-managed-internal-token.age;' "${host}")" -eq 2
+test "$(grep -Fc 'file = secretPath "csb1-janus-managed-internal-token.age";' "${host}")" -eq 2
 grep -Fq 'ownerUid = 65534;' "${host}"
 grep -Fq 'beforeUnits = [ "janus-managed-canary.service" ];' "${host}"
 grep -Fq 'composeFile = janusManagedComposeFile;' "${host}"

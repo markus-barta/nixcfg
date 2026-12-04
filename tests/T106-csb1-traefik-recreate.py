@@ -56,6 +56,8 @@ def main():
           evaluate = { ciphertext, adminCiphertext, generated, legacySalt ? "" }:
             let
               host = import ./hosts/csb1/configuration.nix {
+                # OPS-846: inert stub; no ciphertext is copied or read.
+                secretPath = rel: "/fixture/secrets/${rel}";
                 config = {
                   age.secrets = {
                     csb1-inspr-auth-env = {
@@ -125,7 +127,7 @@ def main():
             "Both auth ciphertexts must trigger same-switch Compose reconciliation"
         )
         assert candidate["adminSecret"] == {
-            "file": str(ROOT / "secrets/csb1-inspr-auth-admin-env.age"),
+            "file": "/fixture/secrets/csb1-inspr-auth-admin-env.age",
             "path": "/run/agenix/csb1-inspr-auth-admin-env",
             "owner": "root", "group": "root", "mode": "0400",
         }, "Admin environment must have a dedicated root-only age declaration"

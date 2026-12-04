@@ -85,6 +85,14 @@ jobs:
           paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
+      # OPS-846: every host evaluation reads the agenix files from this private input.
+      - name: Prefetch the locked nixcfg-secrets input (OPS-846)
+        if: steps.pin.outputs.pin_only != 'true'
+        uses: ./.github/actions/nixcfg-secrets-input
+        with:
+          deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+
       - name: Verify Pharos system update proposals and private-input skips
         if: steps.pin.outputs.pin_only != 'true'
         # ubuntu-latest supplies Bash 5; Bash 3 can falsely pass these fixtures.
@@ -287,6 +295,14 @@ jobs:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
           paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+
+      # OPS-846: every host evaluation reads the agenix files from this private input.
+      - name: Prefetch the locked nixcfg-secrets input (OPS-846)
+        if: steps.pin.outputs.pin_only != 'true'
+        uses: ./.github/actions/nixcfg-secrets-input
+        with:
+          deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       - name: Verify Pharos beacon healthcheck contract
         if: steps.pin.outputs.pin_only != 'true'
@@ -531,6 +547,14 @@ jobs:
           paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
+      # OPS-846: every host evaluation reads the agenix files from this private input.
+      - name: Prefetch the locked nixcfg-secrets input (OPS-846)
+        if: steps.pin.outputs.pin_only != 'true'
+        uses: ./.github/actions/nixcfg-secrets-input
+        with:
+          deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+
       # OPS-392: use the image's Node major; Linux runs the real-flock case.
       # Full history above supplies immutable main/producer objects for parity.
       - name: Verify joe-board-pusher on Node 22 with Linux flock (OPS-392)
@@ -722,6 +746,14 @@ jobs:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
           paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+
+      # OPS-846: every host evaluation reads the agenix files from this private input.
+      - name: Prefetch the locked nixcfg-secrets input (OPS-846)
+        if: steps.pin.outputs.pin_only != 'true'
+        uses: ./.github/actions/nixcfg-secrets-input
+        with:
+          deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       - name: Verify Pharos host preferences and correlated outcomes
         if: steps.pin.outputs.pin_only != 'true'
@@ -1126,6 +1158,13 @@ jobs:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
           paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+
+      # OPS-846: every host evaluation reads the agenix files from this private input.
+      - name: Prefetch the locked nixcfg-secrets input (OPS-846)
+        uses: ./.github/actions/nixcfg-secrets-input
+        with:
+          deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       - name: Read private hsb0 input (OPS-207)
         if: matrix.host == 'hsb0'

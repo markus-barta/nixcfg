@@ -169,8 +169,13 @@ def service_source(name):
 
 edge_source = service_source("pixdcon2-edge")
 require("watchtower" not in edge_source.lower(), "edge must have no watchtower labels")
-hash_label = '("pixdcon.env-rev=" + builtins.hashFile "sha256" ../../../secrets/hsb1-pixdcon-env.age)'
-require(hash_label in edge_source, "v2 must retain the env revision label")
+# OPS-846: the spec keeps a placeholder; configuration.nix resolves it from the ciphertext
+# (private secrets input), so rotating the retained env file still recreates v2.
+require('"pixdcon.env-rev=@OPS846_PIXDCON_ENV_REV@"' in edge_source, "v2 must retain the env revision label")
+host_source = (host / "configuration.nix").read_text()
+require('"pixdcon.env-rev=@OPS846_PIXDCON_ENV_REV@" =\n'
+        '            "pixdcon.env-rev=" + builtins.hashFile "sha256" config.age.secrets.hsb1-pixdcon-env.file;'
+        in host_source, "configuration.nix must resolve the env revision label from the ciphertext")
 require("image = pixdcon2EdgeImage;" in edge_source, "service must use the single image binding")
 
 require(not contract["hasV1"], "v1 service must be absent")

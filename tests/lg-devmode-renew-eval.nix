@@ -15,7 +15,11 @@ let
     module: module == ../hosts/hsb0/lg-devmode-renew.nix
   ) host.imports;
   evaluated = lib.evalModules {
-    specialArgs = { inherit pkgs; };
+    specialArgs = {
+      inherit pkgs;
+      # OPS-846: transitional, until secrets/ leaves nixcfg (hosts get the private input).
+      secretPath = rel: ../secrets + "/${rel}";
+    };
     modules = renewalImports ++ [
       {
         options = {
@@ -79,7 +83,11 @@ in
   persistent = timer.timerConfig.Persistent;
   enabledTimer = builtins.elem "timers.target" timer.wantedBy;
   rootSecret = secret.owner == "root" && secret.group == "root" && secret.mode == "0400";
-  correctCiphertext = builtins.baseNameOf secret.file == "hsb0-lg-devmode-token.age";
+  # OPS-846: from the private input the file is a per-file store path (<hash>-<name>).
+  correctCiphertext =
+    builtins.match "([0-9a-z]{32}-)?hsb0-lg-devmode-token\\.age" (
+      builtins.baseNameOf (builtins.unsafeDiscardStringContext (toString secret.file))
+    ) != null;
   privateCredential = lib.hasInfix "TOKEN_PATH = Path(${builtins.toJSON secret.path})" rendered;
   existingEmail = constants "DESTINATIONS_FILE" "/run/agenix/hsb0-gateway-notify-config";
   noCredentialStartFailure = (service.serviceConfig.LoadCredential or [ ]) == [ ];

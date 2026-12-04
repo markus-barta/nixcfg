@@ -9,6 +9,9 @@
   config,
   pkgs,
   lib,
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
   ...
 }:
 let
@@ -28,7 +31,7 @@ let
 in
 {
   age.secrets.hsb1-tailnet-watch-env = {
-    file = ../../secrets/hsb1-tailnet-watch-env.age;
+    file = secretPath "hsb1-tailnet-watch-env.age";
     owner = "root";
     group = "root";
     mode = "0400";

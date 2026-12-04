@@ -821,6 +821,23 @@
         "type": "github"
       }
     },
+    "nixcfg-secrets": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796371898,
+        "narHash": "sha256-8Hs6VxRjqLv1xl46u2z73iJKN7iphok+ePeOHRSKzO4=",
+        "ref": "refs/heads/main",
+        "rev": "9e81ff34bf3306f0e73cdc14fb5c52629d908ff8",
+        "revCount": 1,
+        "type": "git",
+        "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
+      },
+      "original": {
+        "rev": "9e81ff34bf3306f0e73cdc14fb5c52629d908ff8",
+        "type": "git",
+        "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
+      }
+    },
     "nixhostforge": {
       "inputs": {
         "nixpkgs": [
@@ -1235,6 +1252,7 @@
         "joedesk": "joedesk",
         "ncps": "ncps",
         "nixcfg": "nixcfg",
+        "nixcfg-secrets": "nixcfg-secrets",
         "nixhostforge": [
           "nixcfg",
           "nixhostforge"

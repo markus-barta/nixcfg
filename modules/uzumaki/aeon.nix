@@ -14,6 +14,9 @@
   config,
   lib,
   pkgs,
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
   ...
 }:
 
@@ -67,7 +70,7 @@ in
 
       encryptedDir = lib.mkOption {
         type = lib.types.path;
-        default = ../../secrets/aeon;
+        default = secretPath "aeon";
         description = "Directory holding the sealed <name>.age files.";
       };
 

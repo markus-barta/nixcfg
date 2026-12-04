@@ -33,7 +33,7 @@ done
 # Per-host notification env: csb1 reuses its watchtower env, hsb1 has its own agenix secret.
 grep -Fq 'age.secrets.csb1-watchtower-env.path' "${repo}/hosts/csb1/tailnet-watch.nix"
 grep -Fq 'age.secrets.hsb1-tailnet-watch-env.path' "${repo}/hosts/hsb1/tailnet-watch.nix"
-grep -Fq '../../secrets/hsb1-tailnet-watch-env.age' "${repo}/hosts/hsb1/tailnet-watch.nix"
+grep -Fq 'secretPath "hsb1-tailnet-watch-env.age"' "${repo}/hosts/hsb1/tailnet-watch.nix"
 # OPS-845: hybrid-only (hsb1 + recovery host csb1) in secrets-pq.nix; T47 checks the recipients.
 grep -Fq '"hsb1-tailnet-watch-env.age".publicKeys = [' "${secrets}"
 

@@ -1,0 +1,114 @@
+name: Prefetch the locked private nixcfg-secrets input
+description: Job-local read-only deploy key for markus-barta/nixcfg-secrets (OPS-846)
+inputs:
+  deploy-key:
+    description: NIXCFG_SECRETS_DEPLOY_KEY, registered read-only on markus-barta/nixcfg-secrets
+    required: false
+  trusted:
+    description: >-
+      "true" for runs that may receive repository secrets (same expression as the Paimos
+      step's require-keys). Untrusted runs (forks, Dependabot) fail closed: host evaluation
+      needs the private ciphertexts, and the key is never offered to untrusted code.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Prefetch and verify the locked source
+      shell: bash
+      env:
+        NIXCFG_SECRETS_DEPLOY_KEY: ${{ inputs.deploy-key }}
+        TRUSTED_RUN: ${{ inputs.trusted }}
+      run: |
+        set -euo pipefail
+        umask 077
+        # Every host evaluation reads agenix files from this private input. Prefetch the
+        # exact locked revision with a job-local key, verify its narHash, remove the key,
+        # then prove that a locked flake input resolves offline from the store. Never
+        # export an SSH override: hausnetz and Paimos use their own, different keys.
+        # Explicit untrusted-run policy (OPS-846): fail closed, never stub or skip, so a
+        # fork or Dependabot change can never show green without evaluating the hosts.
+        if [ "$TRUSTED_RUN" != true ]; then
+          echo "::error::Untrusted run (fork or Dependabot): host evaluation needs the private nixcfg-secrets ciphertexts, which are never offered to untrusted code. A maintainer re-runs this change from a branch in markus-barta/nixcfg." >&2
+          exit 1
+        fi
+        if [ -z "$NIXCFG_SECRETS_DEPLOY_KEY" ]; then
+          echo "::error::NIXCFG_SECRETS_DEPLOY_KEY is required: every host evaluation reads the private nixcfg-secrets input" >&2
+          exit 1
+        fi
+        ssh_dir=$(mktemp -d "$RUNNER_TEMP/nixcfg-secrets-ssh.XXXXXX")
+        # Overwrite and unlink the job-local credential before any later step runs; no rm -rf.
+        cleanup() {
+          local file
+          for file in key known_hosts prefetch.log; do
+            if [ -e "$ssh_dir/$file" ]; then shred -u -- "$ssh_dir/$file"; fi
+          done
+          rmdir -- "$ssh_dir"
+        }
+        trap cleanup EXIT
+        printf '%s\n' "$NIXCFG_SECRETS_DEPLOY_KEY" >"$ssh_dir/key"
+        unset NIXCFG_SECRETS_DEPLOY_KEY
+        # Same pinned published host key as hausnetz-input; no ssh-keyscan.
+        # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+        printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >"$ssh_dir/known_hosts"
+        # Validate all lock data before constructing a URL or handing it to Git.
+        if ! locked=$(jq -er '
+          .nodes[.root].inputs["nixcfg-secrets"] as $key
+          | select(($key | type) == "string")
+          | .nodes[$key] | select(.flake == false) | .locked
+          | select(.type == "git" and .url == "ssh://git@github.com/markus-barta/nixcfg-secrets")
+          | select((.rev | type) == "string" and (.rev | length) == 40)
+          | select(.rev | test("^[0-9a-f]{40}$"))
+          | select((.narHash | type) == "string" and (.narHash | length) == 51)
+          | select(.narHash | test("^sha256-[A-Za-z0-9+/]{43}=$"))
+          | [.rev, .narHash] | @tsv
+        ' flake.lock); then
+          echo "::error::Invalid locked nixcfg-secrets input (expected a non-flake git input at ssh://git@github.com/markus-barta/nixcfg-secrets with rev + narHash)" >&2
+          exit 1
+        fi
+        IFS=$'\t' read -r rev nar_hash <<<"$locked"
+        ssh_command="ssh -F /dev/null -i '$ssh_dir/key' -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o UserKnownHostsFile='$ssh_dir/known_hosts' -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
+        if ! result=$(GIT_SSH_COMMAND="$ssh_command" nix flake prefetch --json \
+          "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=$rev" 2>"$ssh_dir/prefetch.log"); then
+          # Classify diagnostics without printing raw subprocess output.
+          reason=fetch_failed
+          if grep -q 'Permission denied' "$ssh_dir/prefetch.log"; then reason=authentication_denied; fi
+          if grep -q 'Cannot find Git revision' "$ssh_dir/prefetch.log"; then reason=locked_revision_unavailable; fi
+          if grep -qi 'timed out' "$ssh_dir/prefetch.log"; then reason=connection_timeout; fi
+          echo "::error::SSH prefetch failed for markus-barta/nixcfg-secrets ($reason); check NIXCFG_SECRETS_DEPLOY_KEY and the locked revision" >&2
+          exit 1
+        fi
+        if ! hash=$(jq -er '.hash | select(type == "string")' <<<"$result") || [ "$hash" != "$nar_hash" ]; then
+          echo "::error::Prefetched markus-barta/nixcfg-secrets hash does not match the locked narHash" >&2
+          exit 1
+        fi
+        cleanup
+        trap - EXIT
+        echo "Verified locked markus-barta/nixcfg-secrets source"
+        # A standalone fetchTree is not reused offline (Nix refetches it); a locked flake
+        # input is. Prove that with a tiny flake that holds only public lock metadata.
+        canary_dir=$(mktemp -d "$RUNNER_TEMP/nixcfg-secrets-canary.XXXXXX")
+        # Public lock metadata only; unlink both files, never rm -rf.
+        cleanup_canary() {
+          local file
+          for file in flake.nix flake.lock; do
+            if [ -e "$canary_dir/$file" ]; then shred -u -- "$canary_dir/$file"; fi
+          done
+          rmdir -- "$canary_dir"
+        }
+        trap cleanup_canary EXIT
+        printf '%s\n' "{ inputs.source = { url = \"git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=$rev\"; flake = false; }; outputs = { self, source }: { sourcePath = source.outPath; }; }" >"$canary_dir/flake.nix"
+        jq '.nodes[.root].inputs["nixcfg-secrets"] as $key | .nodes[$key] as $n
+          | { version: 7, root: "root", nodes: { root: { inputs: { source: "source" } },
+              source: { flake: false, locked: $n.locked, original: $n.original } } }' flake.lock >"$canary_dir/flake.lock"
+        if ! GIT_SSH_COMMAND=false GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.allow GIT_CONFIG_VALUE_0=never \
+          http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9 \
+          HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+          no_proxy='' NO_PROXY='' nix eval --offline --raw --no-update-lock-file \
+          --option substituters '' --option access-tokens '' --option netrc-file '' --option flake-registry '' \
+          "path:$canary_dir#sourcePath" >/dev/null 2>/dev/null; then
+          echo "::error::Offline reuse of the locked nixcfg-secrets input failed on this Nix version" >&2
+          exit 1
+        fi
+        echo "Verified offline reuse of the locked nixcfg-secrets input"
+        cleanup_canary
+        trap - EXIT

@@ -3,6 +3,9 @@
   config,
   pkgs,
   lib,
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
   ...
 }:
 let
@@ -93,7 +96,7 @@ let
 in
 {
   age.secrets.hsb0-lg-devmode-token = {
-    file = ../../secrets/hsb0-lg-devmode-token.age;
+    file = secretPath "hsb0-lg-devmode-token.age";
     owner = "root";
     group = "root";
     mode = "0400";

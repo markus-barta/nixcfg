@@ -363,13 +363,9 @@ in
       labels = [
         "com.centurylinklabs.watchtower.enable=false" # composeStack owns this service's image
         # OPS-269: remount rotated credentials without restarting AEON on unrelated switches.
-        (
-          "ops269.review-credentials="
-          + builtins.hashString "sha256" (
-            builtins.hashFile "sha256" ../../../secrets/csb1-aeon-review-app-key.age
-            + builtins.hashFile "sha256" ../../../secrets/csb1-aeon-review-webhook-secret.age
-          )
-        )
+        # OPS-846: resolved in ../configuration.nix (hash of both review ciphertexts from the
+        # private secrets input); this file stays a plain attrset that scripts evaluate as is.
+        "ops269.review-credentials=@OPS846_REVIEW_CREDENTIALS_REV@"
         "traefik.enable=true"
         "traefik.docker.network=csb1_traefik"
         "traefik.http.routers.aeon.rule=Host(`aeon.barta.cm`)"

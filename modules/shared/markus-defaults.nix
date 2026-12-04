@@ -43,6 +43,10 @@
   lib,
   inputs,
   hostname ? null,
+  # OPS-846: the module system always passes the private input (commonArgs); these
+  # defaults only serve tests that import this file directly, until secrets/ leaves nixcfg.
+  secretPath ? (rel: ../../secrets + "/${rel}"),
+  secretsDir ? ../../secrets,
   ...
 }:
 
@@ -119,7 +123,7 @@ in
   # .age files. Path is relative to THIS module file's location:
   #   nixcfg/modules/shared/markus-defaults.nix → ../../secrets/agents
   #   = nixcfg/secrets/agents
-  inspr.secrets.agents.encryptedRoot = ../../secrets/agents;
+  inspr.secrets.agents.encryptedRoot = secretPath "agents";
 
   # Eval-time validation: derive the expected secret list directly from
   # secrets.nix so the agenix recipient declarations are the single source
@@ -130,7 +134,7 @@ in
     let
       # Read the recipient map. Keys are paths like
       # "agents/shared/X.age" or "agents/host/<host>/X.age".
-      secrets = import ../../secrets/secrets.nix;
+      secrets = import "${secretsDir}/secrets.nix";
       keys = builtins.attrNames secrets;
 
       # Which keys apply to THIS host:
