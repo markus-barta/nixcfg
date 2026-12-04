@@ -74,6 +74,13 @@
     # no flake or dependency change. Rollback: remove lights.farbspielLabel FIRST (pin 103's module refuses it), then
     # the previous generation (pin 103); a re-pin below 99 must also drop lights.farbspiel and allowedHosts, below 65
     # also homeAssistant.
+    # OPS-846: agenix ciphertexts + recipient rules live in this private repo (nixcfg stays public).
+    # Consumers resolve it through lib/secrets-dir.nix (reads this input's flake.lock node), so plain
+    # files and modules need no extra arguments. Bump: commit in nixcfg-secrets, then pin + lock here.
+    nixcfg-secrets = {
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=9e81ff34bf3306f0e73cdc14fb5c52629d908ff8";
+      flake = false;
+    };
     hausnetz = {
       url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=82d36bd399afee8ce898a5605429f11a5374e564";
       inputs.nixpkgs.follows = "nixpkgs";

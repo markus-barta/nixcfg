@@ -386,7 +386,7 @@ in
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb9-env = {
-    file = ../../secrets/pharos-beacon-hsb9-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/pharos-beacon-hsb9-env.age";
     path = "/run/agenix/pharos-beacon-hsb9-env";
     owner = "mba";
     group = "users";
@@ -399,7 +399,7 @@ in
   # MOVE ONLY — password unchanged; the encrypted value is byte-identical to the
   # live /etc/shadow entry, verified before encrypting.
   age.secrets.hsb9-recovery-password = {
-    file = ../../secrets/hsb9-recovery-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb9-recovery-password.age";
     owner = "root";
     group = "root";
     mode = "0400";
@@ -409,10 +409,10 @@ in
   # default 0400 root; the container reads via bind. csb0/hsb0 pattern; the
   # explicit mode=444 that broke hsb0 for 7 months is deliberately absent).
   age.secrets.restic-hetzner-ssh-key = {
-    file = ../../secrets/restic-hetzner-ssh-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-ssh-key.age";
   };
   age.secrets.restic-hetzner-env = {
-    file = ../../secrets/restic-hetzner-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-env.age";
   };
 
   # hsb9 was installed at NixOS 25.05; common.nix's "24.11" is the fleet

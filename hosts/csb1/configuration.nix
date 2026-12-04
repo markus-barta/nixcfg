@@ -287,13 +287,15 @@ in
     # root-run reconcile and update units log in to ghcr.io first (see the
     # module option). Guarded on the ciphertext like the secret above; until
     # the operator has created it the units behave exactly as before.
-    registryLogins = lib.mkIf (builtins.pathExists ../../secrets/csb1-inspr-site-ghcr-pull.age) [
-      {
-        registry = "ghcr.io";
-        username = "markus-barta";
-        passwordFile = "/run/agenix/csb1-inspr-site-ghcr-pull";
-      }
-    ];
+    registryLogins =
+      lib.mkIf (builtins.pathExists "${import ../../lib/secrets-dir.nix}/csb1-inspr-site-ghcr-pull.age")
+        [
+          {
+            registry = "ghcr.io";
+            username = "markus-barta";
+            passwordFile = "/run/agenix/csb1-inspr-site-ghcr-pull";
+          }
+        ];
     # NIX-400: the renderer and Compose must rerun together on ciphertext or
     # renderer changes so Traefik and inspr-auth cannot retain different token
     # generations. The explicit dependency below upgrades this Wants/After to
@@ -1586,7 +1588,7 @@ in
   services.pqAgeIdentity.enable = true;
 
   age.secrets.traefik-variables = {
-    file = ../../secrets/traefik-variables.age;
+    file = "${import ../../lib/secrets-dir.nix}/traefik-variables.age";
     path = "/run/agenix/traefik-variables";
     owner = "root";
     group = "root";
@@ -1599,7 +1601,7 @@ in
   # verifier. Ordering is safe — agenixInstall precedes users in the activation
   # script (verified per host: csb0 60/411, csb1 60/951).
   age.secrets.csb1-recovery-password = {
-    file = ../../secrets/csb1-recovery-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-recovery-password.age";
     owner = "root";
     group = "root";
     mode = "0400";
@@ -1611,7 +1613,7 @@ in
   # (PAI-732); the root-run compose units are the only readers. The legacy
   # /etc/paimos-deploy.sh was removed entirely (NIX-359).
   age.secrets.csb1-ppm-env = {
-    file = ../../secrets/csb1-ppm-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-ppm-env.age";
     path = "/run/agenix/csb1-ppm-env";
     owner = "root";
     group = "root";
@@ -1620,14 +1622,14 @@ in
 
   # OPS-269: aeon-secrets copies these out of the rotating agenix symlink tree.
   age.secrets.csb1-aeon-review-app-key = {
-    file = ../../secrets/csb1-aeon-review-app-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-aeon-review-app-key.age";
     path = "/run/agenix/csb1-aeon-review-app-key";
     owner = "root";
     group = "root";
     mode = "0400";
   };
   age.secrets.csb1-aeon-review-webhook-secret = {
-    file = ../../secrets/csb1-aeon-review-webhook-secret.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-aeon-review-webhook-secret.age";
     path = "/run/agenix/csb1-aeon-review-webhook-secret";
     owner = "root";
     group = "root";
@@ -1639,7 +1641,7 @@ in
   # a rotating generation symlink, so symlink=false beneath it would be lost
   # when agenix advances its generation. No contents enter Nix evaluation.
   age.secrets.csb1-aithema-workspace-config = lib.mkIf sharedFlow.active {
-    file = ../../secrets/csb1-aithema-workspace-config.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-aithema-workspace-config.age";
     path = sharedFlow.aithema.configFile;
     owner = "root";
     group = "root";
@@ -1657,7 +1659,7 @@ in
   age.secrets.csb1-aithema-paimos-conversation-key =
     lib.mkIf (sharedFlow.active && sharedFlow.aithema.paimosHarness.enable)
       {
-        file = ../../secrets/csb1-aithema-paimos-conversation-key.age;
+        file = "${import ../../lib/secrets-dir.nix}/csb1-aithema-paimos-conversation-key.age";
         path = sharedFlow.aithema.paimosHarness.credentialSource;
         owner = "root";
         group = "root";
@@ -1677,7 +1679,7 @@ in
   # Janus Docker env (Zitadel OIDC client + cookie signing key)
   # Format: KEY=VALUE lines (OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, COOKIE_KEY)
   age.secrets.csb1-janus-env = {
-    file = ../../secrets/csb1-janus-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-janus-env.age";
     path = "/run/agenix/csb1-janus-env";
     owner = "root";
     group = "users";
@@ -1688,7 +1690,7 @@ in
   # enforce an owner-only private-file contract. The encrypted source remains
   # singular; neither container can read the other's runtime projection.
   age.secrets.csb1-janus-managed-internal-token = {
-    file = ../../secrets/csb1-janus-managed-internal-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-janus-managed-internal-token.age";
     path = "/run/agenix/csb1-janus-managed-internal-token";
     owner = "janus-managed-central";
     group = "janus-managed-central";
@@ -1696,7 +1698,7 @@ in
   };
 
   age.secrets.csb1-janus-managed-internal-token-pharos = {
-    file = ../../secrets/csb1-janus-managed-internal-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-janus-managed-internal-token.age";
     path = "/run/agenix/csb1-janus-managed-internal-token-pharos";
     owner = "pharos-container";
     group = "pharos-container";
@@ -1704,7 +1706,7 @@ in
   };
 
   age.secrets.csb1-janus-managed-pharos-signing-key = {
-    file = ../../secrets/csb1-janus-managed-pharos-signing-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-janus-managed-pharos-signing-key.age";
     path = "/run/agenix/csb1-janus-managed-pharos-signing-key";
     owner = "10001";
     group = "pharos-container";
@@ -1712,7 +1714,7 @@ in
   };
 
   age.secrets.csb1-janus-managed-host-signing-key = {
-    file = ../../secrets/csb1-janus-managed-host-signing-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-janus-managed-host-signing-key.age";
     path = "/run/agenix/csb1-janus-managed-host-signing-key";
     owner = "100";
     group = "janus-managed-central";
@@ -1720,7 +1722,7 @@ in
   };
 
   age.secrets.csb1-janus-managed-age-identity = {
-    file = ../../secrets/csb1-janus-managed-age-identity.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-janus-managed-age-identity.age";
     path = "/run/agenix/csb1-janus-managed-age-identity";
     owner = "100";
     group = "janus-managed-central";
@@ -1728,7 +1730,7 @@ in
   };
 
   age.secrets.csb1-janus-managed-host-agent-token = {
-    file = ../../secrets/csb1-janus-managed-host-agent-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-janus-managed-host-agent-token.age";
     path = "/run/agenix/csb1-janus-managed-host-agent-token";
     owner = "root";
     group = "root";
@@ -1739,7 +1741,7 @@ in
   # mounted into pharosd; the reviewed Janus importer re-encrypts only the
   # PHAROS_HCLOUD_API_TOKEN value into the production Janus store.
   age.secrets.csb1-hetzner-cloud-provider-env = {
-    file = ../../secrets/csb1-hetzner-cloud-provider-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-hetzner-cloud-provider-env.age";
     path = "/run/agenix/csb1-hetzner-cloud-provider-env";
     owner = "root";
     group = "root";
@@ -1750,7 +1752,7 @@ in
   # Numeric ownership matches the non-root pharos user in the container image.
   # PHAROS-344: pharosd runs as 10001:992 and reads this once at start.
   age.secrets.csb1-pharos-operator-token-hash = {
-    file = ../../secrets/csb1-pharos-operator-token-hash.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-pharos-operator-token-hash.age";
     path = "/run/agenix/csb1-pharos-operator-token-hash";
     owner = "root";
     group = "pharos-container";
@@ -1758,7 +1760,7 @@ in
   };
 
   age.secrets.csb1-pharos-nixcfg-dispatch-token = {
-    file = ../../secrets/csb1-pharos-nixcfg-dispatch-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-pharos-nixcfg-dispatch-token.age";
     path = "/run/agenix/csb1-pharos-nixcfg-dispatch-token";
     owner = "10001";
     group = "pharos-container";
@@ -1767,7 +1769,7 @@ in
 
   # Dedicated private key for the root-only managed provisioning executor.
   age.secrets.csb1-pharos-provisioning-executor-ssh-key = {
-    file = ../../secrets/csb1-pharos-provisioning-executor-ssh-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-pharos-provisioning-executor-ssh-key.age";
     path = "/run/agenix/csb1-pharos-provisioning-executor-ssh-key";
     owner = "root";
     group = "root";
@@ -1776,7 +1778,7 @@ in
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-csb1-env = {
-    file = ../../secrets/pharos-beacon-csb1-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/pharos-beacon-csb1-env.age";
     path = "/run/agenix/pharos-beacon-csb1-env";
     owner = "mba";
     group = "users";
@@ -1785,7 +1787,7 @@ in
 
   # NIX-353: 0400 — read client-side by the root-run compose units only.
   age.secrets.csb-hostdash-oauth2-proxy-env = {
-    file = ../../secrets/csb-hostdash-oauth2-proxy-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb-hostdash-oauth2-proxy-env.age";
     path = "/run/agenix/csb-hostdash-oauth2-proxy-env";
     owner = "root";
     group = "root";
@@ -1801,9 +1803,9 @@ in
   # as mba. Group `users` on csb1 holds only the two human logins (mba,
   # markus); the janus/pharos system users are excluded.
   age.secrets.csb1-hausv-org-env =
-    lib.mkIf (builtins.pathExists ../../secrets/csb1-hausv-org-env.age)
+    lib.mkIf (builtins.pathExists "${import ../../lib/secrets-dir.nix}/csb1-hausv-org-env.age")
       {
-        file = ../../secrets/csb1-hausv-org-env.age;
+        file = "${import ../../lib/secrets-dir.nix}/csb1-hausv-org-env.age";
         path = "/run/agenix/csb1-hausv-org-env";
         owner = "root";
         group = "users";
@@ -1818,9 +1820,9 @@ in
   # 0440 root:users so mba (the SSH deploy user) can read it; docker runs as root but
   # the deployment SSH session is mba, which sources this via password-stdin.
   age.secrets.csb1-hausv-ghcr-pull =
-    lib.mkIf (builtins.pathExists ../../secrets/csb1-hausv-ghcr-pull.age)
+    lib.mkIf (builtins.pathExists "${import ../../lib/secrets-dir.nix}/csb1-hausv-ghcr-pull.age")
       {
-        file = ../../secrets/csb1-hausv-ghcr-pull.age;
+        file = "${import ../../lib/secrets-dir.nix}/csb1-hausv-ghcr-pull.age";
         path = "/run/agenix/csb1-hausv-ghcr-pull";
         owner = "root";
         group = "users";
@@ -1834,9 +1836,9 @@ in
   # applies: 0400 root:root. Contents: raw token (single line). Guarded on the
   # ciphertext so the branch evaluates before the operator has run `agenix -e`.
   age.secrets.csb1-inspr-site-ghcr-pull =
-    lib.mkIf (builtins.pathExists ../../secrets/csb1-inspr-site-ghcr-pull.age)
+    lib.mkIf (builtins.pathExists "${import ../../lib/secrets-dir.nix}/csb1-inspr-site-ghcr-pull.age")
       {
-        file = ../../secrets/csb1-inspr-site-ghcr-pull.age;
+        file = "${import ../../lib/secrets-dir.nix}/csb1-inspr-site-ghcr-pull.age";
         path = "/run/agenix/csb1-inspr-site-ghcr-pull";
         owner = "root";
         group = "root";
@@ -1854,14 +1856,14 @@ in
   # (NIX-369). Owning the file by uid 70 removes the interaction entirely and
   # is narrower than the previous root:group form.
   age.secrets.csb1-hausv-postgres-admin-password = {
-    file = ../../secrets/csb1-hausv-postgres-admin-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-hausv-postgres-admin-password.age";
     path = "/run/agenix/csb1-hausv-postgres-admin-password";
     owner = "70";
     mode = "0400";
   };
 
   age.secrets.csb1-hausv-postgres-app-password = {
-    file = ../../secrets/csb1-hausv-postgres-app-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-hausv-postgres-app-password.age";
     path = "/run/agenix/csb1-hausv-postgres-app-password";
     owner = "70";
     mode = "0400";
@@ -1870,7 +1872,7 @@ in
   # HAUSV-559: dump role password. Same uid-70 projection as the other
   # hausv-postgres secrets — gosu discards supplementary groups (NIX-369).
   age.secrets.csb1-hausv-postgres-backup-password = {
-    file = ../../secrets/csb1-hausv-postgres-backup-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-hausv-postgres-backup-password.age";
     path = "/run/agenix/csb1-hausv-postgres-backup-password";
     owner = "70";
     mode = "0400";
@@ -1893,7 +1895,7 @@ in
   # reconcile/update units run as root. (The older 0644 entries this comment
   # once contrasted against were aligned by NIX-353.)
   age.secrets.csb1-zitadel-env = {
-    file = ../../secrets/csb1-zitadel-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-zitadel-env.age";
     path = "/run/agenix/csb1-zitadel-env";
     owner = "root";
     group = "root";
@@ -1901,7 +1903,7 @@ in
   };
 
   age.secrets.csb1-zitadel-postgres-env = {
-    file = ../../secrets/csb1-zitadel-postgres-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-zitadel-postgres-env.age";
     path = "/run/agenix/csb1-zitadel-postgres-env";
     owner = "root";
     group = "root";
@@ -1909,7 +1911,7 @@ in
   };
 
   age.secrets.csb1-inspr-auth-env = {
-    file = ../../secrets/csb1-inspr-auth-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-inspr-auth-env.age";
     path = "/run/agenix/csb1-inspr-auth-env";
     owner = "root";
     group = "root";
@@ -1917,7 +1919,7 @@ in
   };
 
   age.secrets.csb1-inspr-auth-admin-env = {
-    file = ../../secrets/csb1-inspr-auth-admin-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-inspr-auth-admin-env.age";
     path = "/run/agenix/csb1-inspr-auth-admin-env";
     owner = "root";
     group = "root";
@@ -1925,7 +1927,7 @@ in
   };
 
   age.secrets.csb1-docmost-postgres-env = {
-    file = ../../secrets/csb1-docmost-postgres-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-docmost-postgres-env.age";
     path = "/run/agenix/csb1-docmost-postgres-env";
     owner = "root";
     group = "root";
@@ -1933,7 +1935,7 @@ in
   };
 
   age.secrets.csb1-docmost-config-env = {
-    file = ../../secrets/csb1-docmost-config-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-docmost-config-env.age";
     path = "/run/agenix/csb1-docmost-config-env";
     owner = "root";
     group = "root";
@@ -1941,7 +1943,7 @@ in
   };
 
   age.secrets.csb1-paperless-postgres-env = {
-    file = ../../secrets/csb1-paperless-postgres-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-paperless-postgres-env.age";
     path = "/run/agenix/csb1-paperless-postgres-env";
     owner = "root";
     group = "root";
@@ -1949,7 +1951,7 @@ in
   };
 
   age.secrets.csb1-paperless-config-env = {
-    file = ../../secrets/csb1-paperless-config-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-paperless-config-env.age";
     path = "/run/agenix/csb1-paperless-config-env";
     owner = "root";
     group = "root";
@@ -1958,7 +1960,7 @@ in
 
   # OPS-175: Resend API key for the smtp relay (replaces the Hover mailbox password).
   age.secrets.csb1-mailrelay-env = {
-    file = ../../secrets/csb1-mailrelay-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-mailrelay-env.age";
     path = "/run/agenix/csb1-mailrelay-env";
     owner = "root";
     group = "root";
@@ -1966,7 +1968,7 @@ in
   };
 
   age.secrets.csb1-restic-cron-hetzner-env = {
-    file = ../../secrets/csb1-restic-cron-hetzner-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-restic-cron-hetzner-env.age";
     path = "/run/agenix/csb1-restic-cron-hetzner-env";
     owner = "root";
     group = "root";
@@ -1976,7 +1978,7 @@ in
   # SSH private key for restic-cron (was plaintext on disk pre-NIX-110).
   # Stricter mode (0400) since this is an SSH identity, not just env vars.
   age.secrets.csb1-restic-cron-id-rsa = {
-    file = ../../secrets/csb1-restic-cron-id-rsa.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-restic-cron-id-rsa.age";
     path = "/run/agenix/csb1-restic-cron-id-rsa";
     owner = "root";
     group = "root";
@@ -1995,7 +1997,7 @@ in
   # via the group bit. NOT 0400: that would break the root-group readers if
   # caps ever drop DAC_OVERRIDE, and the owner is not root here.
   age.secrets.csb1-watchtower-env = {
-    file = ../../secrets/csb1-watchtower-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-watchtower-env.age";
     path = "/run/agenix/csb1-watchtower-env";
     owner = "10001";
     group = "root";
@@ -2005,7 +2007,7 @@ in
   # MinIO Docker env (PPM attachment storage)
   # Format: KEY=VALUE (MINIO_ROOT_USER, MINIO_ROOT_PASSWORD)
   age.secrets.csb1-minio-env = {
-    file = ../../secrets/csb1-minio-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/csb1-minio-env.age";
     path = "/run/agenix/csb1-minio-env";
     owner = "root";
     group = "root";

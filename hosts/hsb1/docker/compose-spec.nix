@@ -106,7 +106,10 @@ in
       ];
       labels = [
         # PIXD-52: rotating the retained env file recreates v2.
-        ("pixdcon.env-rev=" + builtins.hashFile "sha256" ../../../secrets/hsb1-pixdcon-env.age)
+        (
+          "pixdcon.env-rev="
+          + builtins.hashFile "sha256" "${import ../../../lib/secrets-dir.nix}/hsb1-pixdcon-env.age"
+        )
       ];
     };
     # Reconciled from deployed host state on 2026-05-25 (was running on hsb1

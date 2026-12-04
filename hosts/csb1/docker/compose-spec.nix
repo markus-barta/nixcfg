@@ -366,8 +366,8 @@ in
         (
           "ops269.review-credentials="
           + builtins.hashString "sha256" (
-            builtins.hashFile "sha256" ../../../secrets/csb1-aeon-review-app-key.age
-            + builtins.hashFile "sha256" ../../../secrets/csb1-aeon-review-webhook-secret.age
+            builtins.hashFile "sha256" "${import ../../../lib/secrets-dir.nix}/csb1-aeon-review-app-key.age"
+            + builtins.hashFile "sha256" "${import ../../../lib/secrets-dir.nix}/csb1-aeon-review-webhook-secret.age"
           )
         )
         "traefik.enable=true"

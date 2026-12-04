@@ -280,25 +280,25 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # hausnetz unit's LoadCredential. Telegram is token then chat id, and the
   # allowlist is one MAC per line, so no MAC is ever in this public repo.
   age.secrets.hsb0-hausnetz-wifi-psk = {
-    file = ../../secrets/hsb0-hausnetz-wifi-psk.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-hausnetz-wifi-psk.age";
     mode = "400";
   };
   age.secrets.hsb0-hausnetz-mqtt-password = {
-    file = ../../secrets/hsb0-hausnetz-mqtt-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-hausnetz-mqtt-password.age";
     mode = "400";
   };
   age.secrets.hsb0-hausnetz-telegram = {
-    file = ../../secrets/hsb0-hausnetz-telegram.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-hausnetz-telegram.age";
     mode = "400";
   };
   age.secrets.hsb0-hausnetz-shelly-allow = {
-    file = ../../secrets/hsb0-hausnetz-shelly-allow.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-hausnetz-shelly-allow.age";
     mode = "400";
   };
   # OPS-703: HA token of the non-admin user "hausnetz" (OPS-673), root 0400, handed to the unit only
   # through LoadCredential (hausnetz-ha-token); never in the store.
   age.secrets.hsb0-hausnetz-ha-token = {
-    file = ../../secrets/hsb0-hausnetz-ha-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-hausnetz-ha-token.age";
     mode = "400";
   };
 
@@ -736,7 +736,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # Format: MQTT_HOST, MQTT_USER, MQTT_PASS (sourced by bash)
   # Edit: agenix -e secrets/mqtt-hsb0.age
   age.secrets.mqtt-hsb0 = {
-    file = ../../secrets/mqtt-hsb0.age;
+    file = "${import ../../lib/secrets-dir.nix}/mqtt-hsb0.age";
     mode = "400";
     owner = "root";
     group = "root";
@@ -744,7 +744,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # OPS-175: Resend API key for the smtp relay (replaces the Hover mailbox password).
   age.secrets.hsb0-mailrelay-env = {
-    file = ../../secrets/hsb0-mailrelay-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-mailrelay-env.age";
     mode = "400";
     owner = "mba";
   };
@@ -755,7 +755,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # Giving it owner = "mba" would hand the account holder its own verifier for
   # no reason.
   age.secrets.hsb0-recovery-password = {
-    file = ../../secrets/hsb0-recovery-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-recovery-password.age";
     mode = "400";
   };
 
@@ -926,7 +926,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # AdGuard Home - DNS and DHCP server with ad-blocking
   # Web interface: http://192.168.1.99:3000
   services.adguardhome = {
-    usersSecretFile = ../../secrets/hsb0-adguard-users.age;
+    usersSecretFile = "${import ../../lib/secrets-dir.nix}/hsb0-adguard-users.age";
     # Existence guard only; hsb0 never decrypts the peer's ciphertext.
     usersSecretPeers = [ (../../secrets + "/hsb8-adguard-users.age") ];
     enable = true;
@@ -1246,7 +1246,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # Format: [{"mac": "AA:BB:CC:DD:EE:FF", "ip": "192.168.1.100", "hostname": "device-name"}]
   # Edit with: agenix -e secrets/static-leases-hsb0.age
   age.secrets.static-leases-hsb0 = {
-    file = ../../secrets/static-leases-hsb0.age;
+    file = "${import ../../lib/secrets-dir.nix}/static-leases-hsb0.age";
     # Agenix creates /run/agenix/static-leases-hsb0 automatically
     # The 'path' attribute is optional and defaults to /run/agenix/<secret-name>
     mode = "444"; # World-readable (not sensitive data, just DHCP assignments)
@@ -1256,26 +1256,26 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # Uptime Kuma secrets (e.g., APPRISE_TELEGRAM_TOKEN)
   age.secrets.uptime-kuma-env = {
-    file = ../../secrets/uptime-kuma-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/uptime-kuma-env.age";
     mode = "400";
     owner = "root";
   };
 
   # NCPS signing key for binary cache proxy
   age.secrets.ncps-key = {
-    file = ../../secrets/ncps-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/ncps-key.age";
     mode = "400";
     owner = "root";
   };
 
   # Restic Hetzner secrets (shared sub1)
   age.secrets.restic-hetzner-env = {
-    file = ../../secrets/restic-hetzner-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-env.age";
     mode = "444";
   };
 
   age.secrets.restic-hetzner-ssh-key = {
-    file = ../../secrets/restic-hetzner-ssh-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/restic-hetzner-ssh-key.age";
     # No explicit mode — agenix default 0400 (csb0's proven-working state).
     # The 2026-02-13 mode="444" made OpenSSH REFUSE the key inside the restic
     # container ("bad permissions") — private keys must not be world-readable.
@@ -1283,12 +1283,12 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # Uptime Kuma API key for Merlin (read monitors, create incidents)
   age.secrets.hsb0-uptime-kuma-api-key = {
-    file = ../../secrets/hsb0-uptime-kuma-api-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-uptime-kuma-api-key.age";
     mode = "444";
   };
 
   age.secrets.hsb0-speedtest-tracker-app-key = {
-    file = ../../secrets/hsb0-speedtest-tracker-app-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-speedtest-tracker-app-key.age";
     mode = "400";
     owner = "root";
     group = "root";
@@ -1302,75 +1302,75 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # Data persisted at /var/lib/openclaw-merlin/
 
   age.secrets.hsb0-elevenlabs-api-key = {
-    file = ../../secrets/hsb0-elevenlabs-api-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-elevenlabs-api-key.age";
     mode = "444";
   };
   age.secrets.hsb0-groq-api-key = {
-    file = ../../secrets/hsb0-groq-api-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-groq-api-key.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-gateway-token = {
-    file = ../../secrets/hsb0-openclaw-gateway-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-gateway-token.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-telegram-token = {
-    file = ../../secrets/hsb0-openclaw-telegram-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-telegram-token.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-openrouter-key = {
-    file = ../../secrets/hsb0-openclaw-openrouter-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-openrouter-key.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-hass-token = {
-    file = ../../secrets/hsb0-openclaw-hass-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-hass-token.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-brave-key = {
-    file = ../../secrets/hsb0-openclaw-brave-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-brave-key.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-icloud-password = {
-    file = ../../secrets/hsb0-openclaw-icloud-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-icloud-password.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-opus-gateway = {
-    file = ../../secrets/hsb0-openclaw-opus-gateway.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-opus-gateway.age";
     mode = "444";
   };
   age.secrets.hsb0-gogcli-keyring-password = {
-    file = ../../secrets/hsb0-gogcli-keyring-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-gogcli-keyring-password.age";
     mode = "444";
   };
   age.secrets.hsb0-openclaw-github-pat = {
-    file = ../../secrets/hsb0-openclaw-github-pat.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-openclaw-github-pat.age";
     mode = "444";
   };
 
   # Merlin SSH key for accessing hsb1 (home automation host)
   age.secrets.hsb0-merlin-ssh-key = {
-    file = ../../secrets/hsb0-merlin-ssh-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-merlin-ssh-key.age";
     mode = "444"; # Readable by container (node user, uid 1000)
   };
 
   # Nimue agent secrets (second agent in openclaw-gateway)
   age.secrets.hsb0-nimue-telegram-token = {
-    file = ../../secrets/hsb0-nimue-telegram-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-nimue-telegram-token.age";
     mode = "444";
   };
   age.secrets.hsb0-nimue-github-pat = {
-    file = ../../secrets/hsb0-nimue-github-pat.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-nimue-github-pat.age";
     mode = "444";
   };
   age.secrets.hsb0-nimue-icloud-password = {
-    file = ../../secrets/hsb0-nimue-icloud-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-nimue-icloud-password.age";
     mode = "444";
   };
   age.secrets.hsb0-nimue-gogcli-keyring-password = {
-    file = ../../secrets/hsb0-nimue-gogcli-keyring-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-nimue-gogcli-keyring-password.age";
     mode = "444";
   };
   age.secrets.hsb0-nimue-gogcli-credentials = {
-    file = ../../secrets/hsb0-nimue-gogcli-credentials.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-nimue-gogcli-credentials.age";
     mode = "444";
   };
 
@@ -1427,14 +1427,14 @@ assert joeSet.pusher != null && joeSet.executor != null;
   #   just edit-secret secrets/hsb0-ib-gateway-password.age
   # Image runs as uid 1000; activationScript must chown settings dir.
   age.secrets.hsb0-ib-gateway-password = {
-    file = ../../secrets/hsb0-ib-gateway-password.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-ib-gateway-password.age";
     mode = "444";
   };
 
   # Docker reads the account pin and Gateway login identity as root. Required
   # env_file wiring makes a missing file fail compose startup (OPS-317/369).
   age.secrets.hsb0-ib-desk-env = {
-    file = ../../secrets/hsb0-ib-desk-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-ib-desk-env.age";
     path = "/run/agenix/hsb0-ib-desk-env";
     owner = "root";
     group = "root";
@@ -1443,7 +1443,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # Shared with csb0 joe-board inbox (machine-token). Raw token only.
   age.secrets.joe-board-push-token = {
-    file = ../../secrets/joe-board-push-token.age;
+    file = "${import ../../lib/secrets-dir.nix}/joe-board-push-token.age";
     path = "/run/agenix/joe-board-push-token";
     mode = "444";
   };
@@ -1470,7 +1470,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # use the managed house mail relay and Aeon inbox (NIX-584). Addresses are
   # encrypted; the inbox sender key is enrolled separately.
   age.secrets.hsb0-gateway-notify-config = {
-    file = ../../secrets/hsb0-gateway-notify-config.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-gateway-notify-config.age";
     mode = "0400";
   };
   nixcfg.ibGatewaySession = {
@@ -1869,7 +1869,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb0-env = {
-    file = ../../secrets/pharos-beacon-hsb0-env.age;
+    file = "${import ../../lib/secrets-dir.nix}/pharos-beacon-hsb0-env.age";
     path = "/run/agenix/pharos-beacon-hsb0-env";
     owner = "mba";
     group = "users";
@@ -1883,7 +1883,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # mode = "444" matches sibling container-mounted secrets so node user (uid
   # 1000) inside openclaw-gateway can read it.
   age.secrets.hsb0-ppm-api-key = {
-    file = ../../secrets/hsb0-ppm-api-key.age;
+    file = "${import ../../lib/secrets-dir.nix}/hsb0-ppm-api-key.age";
     mode = "444";
   };
 }
