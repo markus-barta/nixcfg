@@ -220,7 +220,6 @@ in
   # compose env (SMARTHOST_USER=resend, smtp.resend.com:587). Rotate: revoke in the
   # Resend dashboard, `just edit-secret secrets/hsb1-mailrelay-env.age`, switch.
   # The Hover-era `hsb1-smtp-env.age` was retired in OPS-175 Phase 3 (2026-09-02).
-  "hsb1-mailrelay-env.age".publicKeys = markus ++ hsb1;
 
   # OPS-196 — turbogmailify residue bridge for markus@barta.com (runs on hsb1).
   # Content: the full turbogmailify TOML — IMAP Address/Username/Password for
