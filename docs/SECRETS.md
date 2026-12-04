@@ -466,9 +466,10 @@ just private-decrypt-all
 ### All Available Commands
 
 ```bash
-# Tier 1: NixOS system secrets
+# Tier 1: NixOS system secrets (nixcfg-secrets checkout; then pin it in nixcfg)
 just edit-secret mqtt-hsb0.age
 just rekey
+just secrets-pin
 just keyscan
 
 # Tier 2: Runbook documentation
@@ -559,7 +560,7 @@ ffmpeg -i "rtsp://admin:${stream_token}@192.168.1.50:554/stream1" ...
 ```nix
 # Example: UPS MQTT publishing service
 age.secrets.mqtt-hsb0 = {
-  file = ../../secrets/mqtt-hsb0.age;
+  file = secretPath "mqtt-hsb0.age";
   mode = "400";
   owner = "root";
 };
@@ -581,14 +582,14 @@ systemd.services.ups-mqtt.serviceConfig.EnvironmentFile =
 ```nix
 # Example: Mosquitto broker configuration
 age.secrets.mosquitto-conf = {
-  file = ../../secrets/mosquitto-conf.age;
+  file = secretPath "mosquitto-conf.age";
   mode = "644";
   owner = "1883";  # mosquitto user
   group = "1883";
 };
 
 age.secrets.mosquitto-passwd = {
-  file = ../../secrets/mosquitto-passwd.age;
+  file = secretPath "mosquitto-passwd.age";
   mode = "644";
   owner = "1883";
   group = "1883";
@@ -664,9 +665,10 @@ just decrypt-runbook-secrets hsb8
 ### All Secret Commands
 
 ```bash
-# Tier 1: NixOS (agenix)
+# Tier 1: NixOS (agenix, nixcfg-secrets checkout)
 just edit-secret NAME.age
 just rekey
+just secrets-pin   # pin the pushed nixcfg-secrets commit in nixcfg
 just keyscan
 
 # Tier 2: Runbook docs
@@ -855,7 +857,7 @@ just private-list
 **All three tiers:**
 
 ```bash
-# System secrets
+# System secrets (then commit + push in nixcfg-secrets, just secrets-pin here)
 just edit-secret foo.age
 
 # Runbook docs

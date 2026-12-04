@@ -387,7 +387,7 @@ The `.age` file contains a simple JSON array:
 
 ```bash
 # Edit the encrypted JSON file
-agenix -e static-leases-hsb0.age
+(cd ~/Code/nixcfg-secrets && agenix -e static-leases-hsb0.age)
 
 # Your editor opens with the decrypted JSON
 # Make changes, save, exit → automatically re-encrypted
@@ -397,14 +397,17 @@ agenix -e static-leases-hsb0.age
 
 ```bash
 # Before deploying, you can validate
-agenix -d static-leases-hsb0.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq empty
 # No output = valid JSON
 ```
 
 **Deploy changes:**
 
 ```bash
-# Rebuild system
+# OPS-846: publish in the nixcfg-secrets checkout, then pin it in nixcfg
+(cd ~/Code/nixcfg-secrets && git add static-leases-hsb0.age && git commit -m "Update static leases" && git push)
+cd ~/Code/nixcfg && just secrets-pin && git add flake.nix flake.lock && git commit -m "Pin updated static leases"
+# Rebuild system (after the pin is merged and pulled on hsb0)
 just switch
 
 # The preStart script will:
@@ -476,10 +479,10 @@ sudo journalctl -u adguardhome -n 50
 
 ```bash
 # Test JSON format locally
-agenix -d static-leases-hsb0.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq empty
 
 # Count entries
-agenix -d static-leases-hsb0.age | jq 'length'
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq 'length'
 ```
 
 **Rollback if needed:**
@@ -489,7 +492,7 @@ agenix -d static-leases-hsb0.age | jq 'length'
 sudo nixos-rebuild switch --rollback
 
 # Or restore from git history (OPS-846: nixcfg-secrets since 2026-12-04;
-# older versions: git log -- nixcfg-secrets/static-leases-hsb0.age in nixcfg)
+# older versions: git log -- secrets/static-leases-hsb0.age in nixcfg)
 git -C ~/Code/nixcfg-secrets log -- static-leases-hsb0.age
 git -C ~/Code/nixcfg-secrets show COMMIT:static-leases-hsb0.age > /tmp/restored.age
 ```
@@ -509,11 +512,11 @@ nix-instantiate --eval --strict --json -E '
 ' | jq '.' > /tmp/static-leases.json
 
 # 3. Encrypt the JSON with agenix
-agenix -e static-leases-hsb0.age
+(cd ~/Code/nixcfg-secrets && agenix -e static-leases-hsb0.age)
 # (paste the JSON content, save, exit)
 
 # 4. Verify
-agenix -d static-leases-hsb0.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq empty
 
 # 5. Deploy
 # OPS-846: commit in the nixcfg-secrets checkout, then pin that commit in nixcfg
@@ -714,7 +717,7 @@ services.apcupsd = {
 
 # MQTT credentials (agenix-encrypted)
 age.secrets.mqtt-hsb0 = {
-  file = ../../secrets/mqtt-hsb0.age;
+  file = secretPath "mqtt-hsb0.age";
   mode = "400";
 };
 
@@ -728,7 +731,7 @@ systemd.timers.ups-mqtt-publish = {
 **MQTT credentials** (`nixcfg-secrets/mqtt-hsb0.age`):
 
 ```bash
-# Edit with: agenix -e mqtt-hsb0.age
+# Edit with: just edit-secret mqtt-hsb0.age (nixcfg-secrets checkout), then just secrets-pin
 MQTT_HOST=hsb1.lan
 MQTT_USER=smarthome
 MQTT_PASS=<password>

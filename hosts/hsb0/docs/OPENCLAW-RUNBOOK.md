@@ -208,14 +208,15 @@ Secrets flow: `.age` file (git) -> agenix decrypt (`/run/agenix/`) -> Docker mou
 
 ```bash
 # 1. On your Mac (encrypt new value):
-agenix -e hsb0-openclaw-<secret-name>.age
+(cd ~/Code/nixcfg-secrets && agenix -e hsb0-openclaw-<secret-name>.age)
 
-# 2. Commit + push:
-git add secrets/hsb0-openclaw-<secret-name>.age && git commit -m "secrets: rotate <secret>" && git push
+# 2. Commit + push in nixcfg-secrets, then pin it in nixcfg (OPS-846; PR + review as usual):
+(cd ~/Code/nixcfg-secrets && git add hsb0-openclaw-<secret-name>.age && git commit -m "secrets: rotate <secret>" && git push)
+cd ~/Code/nixcfg && just secrets-pin && git add flake.nix flake.lock && git commit -m "secrets: pin rotated <secret>" && git push
 
 # 3. On hsb0 (all three steps required!):
 gitpl && just switch && just oc-rebuild
-#   gitpl       = pulls the new .age file
+#   gitpl       = pulls the new nixcfg-secrets pin
 #   just switch = agenix re-decrypts to /run/agenix/ (REQUIRED — without this the old key stays!)
 #   oc-rebuild  = container picks up the new secret from /run/secrets/
 ```

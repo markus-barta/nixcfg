@@ -1849,11 +1849,11 @@ Use this pattern whenever a Docker container on hsb0 needs a new API key or toke
 | `hosts/hsb0/docker/docker-compose.yml` | Volume mount: `/run/agenix/hsb0-<name>:/run/secrets/<name>:ro` |
 | Container entrypoint                   | Read secret into var + export to `.env`                        |
 
-**1. Register in `secrets.nix`:**
+**1. Register in `secrets.nix`** (in the private nixcfg-secrets checkout, OPS-846):
 
 ```nix
 # <Description> — Format: Plain text token
-# Edit: agenix -e hsb0-<name>.age
+# Edit: just edit-secret hsb0-<name>.age
 "hsb0-<name>.age".publicKeys = markus ++ hsb0;
 ```
 
@@ -1861,7 +1861,7 @@ Use this pattern whenever a Docker container on hsb0 needs a new API key or toke
 
 ```nix
 age.secrets.hsb0-<name> = {
-  file = ../../secrets/hsb0-<name>.age;
+  file = secretPath "hsb0-<name>.age";
   mode = "444";
 };
 ```
@@ -1882,13 +1882,13 @@ MY_KEY=$(cat /run/secrets/<name>)
 **5. Encrypt (you do this on mbp0):**
 
 ```bash
-agenix -e hsb0-<name>.age
+(cd ~/Code/nixcfg-secrets && agenix -e hsb0-<name>.age)
 ```
 
 **6. Deploy:**
 
 ```bash
-# Commit + push, then on hsb0:
+# Commit + push in nixcfg-secrets, `just secrets-pin` + PR in nixcfg (OPS-846); after the merge, on hsb0:
 gitpl && flock -w 900 /run/hsb0-deploy.lock just switch && just <container>-rebuild
 # 'just switch' is required — agenix only decrypts on NixOS switch, not docker rebuild
 ```
@@ -1983,13 +1983,13 @@ ssh mba@192.168.1.99 "sudo cat /var/lib/private/AdGuardHome/data/leases.json | j
 
 ```bash
 # Find a host by name
-agenix -d static-leases-hsb0.age | jq 'map(select(.hostname == "mbp0"))'
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq 'map(select(.hostname == "mbp0"))'
 
 # Find a host by IP
-agenix -d static-leases-hsb0.age | jq 'map(select(.ip == "192.168.1.197"))'
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq 'map(select(.ip == "192.168.1.197"))'
 
 # Count total static leases
-agenix -d static-leases-hsb0.age | jq 'length'
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb0.age) | jq 'length'
 ```
 
 ### ZFS Pool Status
@@ -2238,7 +2238,7 @@ sudo flock -w 900 /run/hsb0-deploy.lock bash -c '
 
 ```bash
 # OPS-846: the leases live in the private repo nixcfg-secrets (since 2026-12-04;
-# older versions: git log -- nixcfg-secrets/static-leases-hsb0.age in nixcfg).
+# older versions: git log -- secrets/static-leases-hsb0.age in nixcfg).
 cd ~/Code/nixcfg-secrets
 # Find the commit with the desired version
 git log -- static-leases-hsb0.age

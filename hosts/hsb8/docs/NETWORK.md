@@ -84,7 +84,7 @@ The device comments in LanScan / AdGuard follow a `FLOOR-ROOM name` pattern.
 
 ## Core Device Inventory (static, by IP)
 
-**Source of truth for MACs:** `nixcfg-secrets/static-leases-hsb8.age` (edit via `agenix -e`).
+**Source of truth for MACs:** `nixcfg-secrets/static-leases-hsb8.age` (edit with `just edit-secret static-leases-hsb8.age` in the nixcfg-secrets checkout, then `just secrets-pin`).
 This table is derived from the AdGuard lease list + LanScan comments — **IPs and labels only**.
 
 | IP            | Hostname / Label   | Location | Role                              |
@@ -114,7 +114,7 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). 
 > - `.168` `imac-gb` — iMac's current MAC isn't in the agenix file
 > - `.88` `iPad-Air-GB` — same
 >
-> Fix path: `agenix -e static-leases-hsb8.age`, replace MAC with current one from LanScan, rebuild.
+> Fix path: `just edit-secret static-leases-hsb8.age` (nixcfg-secrets checkout), replace MAC with current one from LanScan, rebuild.
 
 ---
 
@@ -232,4 +232,4 @@ Look for conflict / duplicate server warnings. The FRITZ!Box's own DHCP must sta
 - [hsb8 README](../README.md) — full host documentation
 - [ip-100.md](../ip-100.md) — hsb8 identity card (static IP, gateway, DNS)
 - [enable-ww87.md](./enable-ww87.md) — location switching guide
-- `nixcfg-secrets/static-leases-hsb8.age` — **agenix-encrypted** MAC → IP mapping (edit with `agenix -e`)
+- `nixcfg-secrets/static-leases-hsb8.age` — **agenix-encrypted** MAC → IP mapping (edit with `just edit-secret`, nixcfg-secrets checkout)

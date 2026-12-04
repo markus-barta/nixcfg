@@ -605,11 +605,11 @@ agenix -e static-leases-hsb8.age
 
 ```bash
 # Validate JSON format locally
-agenix -d static-leases-hsb8.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb8.age) | jq empty
 # No output = valid JSON
 
 # Count entries
-agenix -d static-leases-hsb8.age | jq 'length'
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb8.age) | jq 'length'
 ```
 
 ### Deploying Secret Changes
@@ -682,10 +682,10 @@ grep "useSecrets" ~/nixcfg/hosts/hsb8/configuration.nix
 
 ```bash
 # Edit and fix
-agenix -e static-leases-hsb8.age
+(cd ~/Code/nixcfg-secrets && agenix -e static-leases-hsb8.age)
 
 # Validate before deploying
-agenix -d static-leases-hsb8.age | jq empty
+(cd ~/Code/nixcfg-secrets && agenix -d static-leases-hsb8.age) | jq empty
 ```
 
 **Permission denied:**

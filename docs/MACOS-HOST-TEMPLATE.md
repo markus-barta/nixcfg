@@ -282,10 +282,10 @@ Smoke / verification scripts.
 - [ ] **Add IP marker**: `touch hosts/<hostname>/ip-<address>.md`
 - [ ] **Create `README.md`** with Quick Reference
 - [ ] **Create `docs/RUNBOOK.md`**
-- [ ] **(If recipient) Add host pubkey** to `secrets.nix` MACOS HOSTS section + relevant recipient lists; `just rekey`
+- [ ] **(If recipient) Add host pubkey** to `secrets.nix` (in the private nixcfg-secrets checkout) MACOS HOSTS section + relevant recipient lists; `just rekey`; commit + push there, then `just secrets-pin` here
 - [ ] **(If on atelier) Generate per-host atelier userkeys** — see `modules/shared/markus-defaults.nix` `hostKeys` table for the pattern
 - [ ] **Run `inspr-doctor.sh`** — fix every red until summary line is green
-- [ ] **First commit**: `git add hosts/<hostname>/ flake.nix modules/uzumaki/theme/theme-palettes.nix [secrets.nix]`
+- [ ] **First commit**: `git add hosts/<hostname>/ flake.nix modules/uzumaki/theme/theme-palettes.nix [flake.lock, if secrets-pin ran]`
 - [ ] **Switch**: `nix run home-manager -- switch --flake ".#<user>@<hostname>"` (first time) or `just switch` (subsequent)
 
 ---

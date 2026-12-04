@@ -1157,8 +1157,9 @@ now fails the build if that wiring returns.
    dependency handoff. Each handoff mint returns its 32 raw bytes **once**. A
    lost response requires a rotation, not a retry.
 
-2. **Enrol five agenix secrets.** Add to `secrets.nix` (recipients
-   `markus ++ csb1`), then `agenix -e <name>.age` for each:
+2. **Enrol five agenix secrets.** In the private nixcfg-secrets checkout, add to
+   `secrets.nix` (recipients `markus ++ csb1`), then `agenix -e <name>.age` for each
+   (commit + push there, then `just secrets-pin` in nixcfg):
 
    | Secret                                               | Content                          | Owner / mode     |
    | ---------------------------------------------------- | -------------------------------- | ---------------- |

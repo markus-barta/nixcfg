@@ -100,8 +100,9 @@ ls -la /run/agenix/
 Edit and fix the secret:
 
 ```bash
-cd ~/Code/nixcfg
+cd ~/Code/nixcfg-secrets   # OPS-846: the leases live in the private checkout
 agenix -e static-leases-hsb0.age
+# then commit + push there, `just secrets-pin` in nixcfg, and redeploy
 ```
 
 ### Leases Not Merged

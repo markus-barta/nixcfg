@@ -120,9 +120,9 @@ If `/run/agenix/static-leases-hsb8` doesn't exist:
 If JSON validation fails:
 
 ```bash
-cd ~/Code/nixcfg
+cd ~/Code/nixcfg-secrets   # OPS-846: the leases live in the private checkout
 agenix -e static-leases-hsb8.age
-# Fix JSON format, save, and redeploy
+# Fix JSON format, save; commit + push there, `just secrets-pin` in nixcfg, redeploy
 ```
 
 ### Permission Denied

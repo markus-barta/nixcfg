@@ -149,13 +149,13 @@ These `.age` files are decrypted by NixOS at runtime. Used for static leases, AP
 just edit-secret static-leases-hsb0.age
 
 # Create a new secret
-agenix -e new-secret.age
+(cd ~/Code/nixcfg-secrets && agenix -e new-secret.age)
 
 # Rekey all secrets (after adding new host keys)
 just rekey
 
 # View which keys can decrypt which secrets
-cat secrets.nix
+cat ~/Code/nixcfg-secrets/secrets.nix
 ```
 
 **Example: Update static DHCP leases for AdGuard**

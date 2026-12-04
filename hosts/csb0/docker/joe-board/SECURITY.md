@@ -33,7 +33,7 @@ cd ~/Code/nixcfg
 openssl rand -hex 32 > /tmp/joe-board-push-token.txt
 EDITOR='cp /tmp/joe-board-push-token.txt' just edit-secret joe-board-push-token.age
 shred -u /tmp/joe-board-push-token.txt
-# commit, merge, then:
+# OPS-846: commit + push in nixcfg-secrets, then `just secrets-pin` + PR in nixcfg; after the merge:
 ssh -p 2222 mba@csb0 'cd ~/nixcfg && git pull && just switch'
 ssh mba@hsb0 'cd ~/nixcfg && git pull && just switch'
 ```
