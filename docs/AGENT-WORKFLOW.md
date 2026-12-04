@@ -115,7 +115,7 @@ After modifying any host configuration:
 □ RUNBOOK.md updated (if procedures changed)
 □ Tests updated or created (for new features)
 □ secrets/runbook-secrets.md updated (if new credentials)
-□ runbook-secrets.age re-encrypted (if secrets changed)
+□ runbook re-encrypted into nixcfg-secrets/runbook-secrets/<host>.age and pushed there (if secrets changed)
 □ Git commit with descriptive message
 □ Update PPM issue status / close note (if applicable)
 ```

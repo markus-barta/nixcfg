@@ -45,4 +45,36 @@ if [[ "$block_output" != *'secrets.nix uses block comments'* ]]; then
   exit 1
 fi
 
-printf 'secrets_audit_comments=passed fixtures=2 payloads_read=0\n'
+# OPS-846: the host runbooks (runbook-secrets/<host>.age, not agenix) are never undeclared drift,
+# also in a checkout that holds nothing else (empty sets must not end the audit silently).
+runbook_repo="$fixture_root/runbook-only"
+mkdir -p "$runbook_repo/runbook-secrets"
+git -C "$runbook_repo" init --quiet
+printf '{\n}\n' >"$runbook_repo/secrets.nix"
+: >"$runbook_repo/runbook-secrets/hsb0.age"
+runbook_status=0
+runbook_output=$(cd "$runbook_repo" && env -u SECRETS_DIR bash "$audit" --quiet 2>&1) || runbook_status=$?
+if [[ $runbook_status -ne 0 || -n "$runbook_output" ]]; then
+  printf 'secrets_audit_comments=failed reason=runbook_only status=%s\n' "$runbook_status" >&2
+  exit 1
+fi
+# A runbook next to declared files is not drift either.
+mkdir -p "$fixture_repo/runbook-secrets"
+: >"$fixture_repo/runbook-secrets/hsb0.age"
+write_declarations ''
+mixed_status=0
+mixed_output=$(cd "$fixture_repo" && env -u SECRETS_DIR bash "$audit" --quiet 2>&1) || mixed_status=$?
+if [[ $mixed_status -ne 0 || -n "$mixed_output" ]]; then
+  printf 'secrets_audit_comments=failed reason=runbook_reported status=%s\n' "$mixed_status" >&2
+  exit 1
+fi
+# ...while any other undeclared .age file still is.
+: >"$fixture_repo/stray.age"
+stray_status=0
+(cd "$fixture_repo" && env -u SECRETS_DIR bash "$audit" --quiet >/dev/null 2>&1) || stray_status=$?
+if [[ $stray_status -eq 0 ]]; then
+  printf 'secrets_audit_comments=failed reason=stray_not_reported\n' >&2
+  exit 1
+fi
+
+printf 'secrets_audit_comments=passed fixtures=5 payloads_read=0\n'

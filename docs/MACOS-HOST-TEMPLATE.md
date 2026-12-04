@@ -17,7 +17,7 @@ hosts/<hostname>/
 ├── home.nix                  # Per-user Home Manager config (REQUIRED)
 ├── README.md                 # Host overview + Quick Reference (REQUIRED)
 ├── ip-<address>.md           # IP marker file for quick identification
-├── runbook-secrets.age       # Encrypted secrets reference for Git
+├── (runbook: nixcfg-secrets/runbook-secrets/<host>.age, private repo, OPS-846)
 │
 ├── docs/
 │   └── RUNBOOK.md            # Operational procedures (REQUIRED)
@@ -45,16 +45,16 @@ Settings → Privacy & Security → Input Monitoring.
 
 ## File Descriptions
 
-| File                         | Purpose                                                             | Required           |
-| ---------------------------- | ------------------------------------------------------------------- | ------------------ |
-| `home.nix`                   | Home Manager module — packages, programs, theme, INSPR wiring       | ✅ Yes             |
-| `README.md`                  | Host overview, Quick Reference table                                | ✅ Yes             |
-| `docs/RUNBOOK.md`            | Operational procedures, recovery steps                              | ✅ Yes             |
-| `ip-<address>.md`            | IP marker for quick identification (Tailscale 100.64.\* and/or LAN) | ✅ Yes             |
-| `runbook-secrets.age`        | Encrypted backup of secrets reference (NOT consumed at runtime)     | ✅ Yes             |
-| `secrets/runbook-secrets.md` | Gitignored credentials reference (plain text, local-only)           | ⚠️ When applicable |
-| `scripts/host-user/`         | Per-host bash/fish helpers run interactively                        | Optional           |
-| `tests/`                     | Smoke / verification scripts                                        | Recommended        |
+| File                                        | Purpose                                                                       | Required           |
+| ------------------------------------------- | ----------------------------------------------------------------------------- | ------------------ |
+| `home.nix`                                  | Home Manager module — packages, programs, theme, INSPR wiring                 | ✅ Yes             |
+| `README.md`                                 | Host overview, Quick Reference table                                          | ✅ Yes             |
+| `docs/RUNBOOK.md`                           | Operational procedures, recovery steps                                        | ✅ Yes             |
+| `ip-<address>.md`                           | IP marker for quick identification (Tailscale 100.64.\* and/or LAN)           | ✅ Yes             |
+| `nixcfg-secrets/runbook-secrets/<host>.age` | Encrypted backup of secrets reference (NOT consumed at runtime), private repo | ✅ Yes (private)   |
+| `secrets/runbook-secrets.md`                | Gitignored credentials reference (plain text, local-only)                     | ⚠️ When applicable |
+| `scripts/host-user/`                        | Per-host bash/fish helpers run interactively                                  | Optional           |
+| `tests/`                                    | Smoke / verification scripts                                                  | Recommended        |
 
 ---
 

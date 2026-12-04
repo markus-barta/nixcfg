@@ -129,10 +129,10 @@ qc1                     # SSH into hsb1 with zellij
 
 This repo has two types of secrets with different purposes:
 
-| Type                | Location                              | Git Status         | Consumed by NixOS?      |
-| ------------------- | ------------------------------------- | ------------------ | ----------------------- |
-| **agenix secrets**  | `nixcfg-secrets/*.age` (private repo) | ✅ Committed there | ✅ Yes (runtime)        |
-| **runbook-secrets** | `hosts/*/runbook-secrets.age`         | ✅ Committed       | ❌ No (human reference) |
+| Type                | Location                                    | Git Status                  | Consumed by NixOS?      |
+| ------------------- | ------------------------------------------- | --------------------------- | ----------------------- |
+| **agenix secrets**  | `nixcfg-secrets/*.age` (private repo)       | ✅ Committed there          | ✅ Yes (runtime)        |
+| **runbook-secrets** | `nixcfg-secrets/runbook-secrets/<host>.age` | ✅ Committed (private repo) | ❌ No (human reference) |
 
 > **Key distinction**: Agenix secrets are decrypted by NixOS at boot. Runbook secrets are just an encrypted backup for humans — NixOS never reads them.
 
@@ -189,7 +189,7 @@ Complete credentials documentation encrypted for git storage. **NixOS does NOT c
 **Files:**
 
 - `hosts/<host>/secrets/runbook-secrets.md` — Plain text working copy (gitignored)
-- `hosts/<host>/runbook-secrets.age` — Encrypted for Git (committed)
+- `nixcfg-secrets/runbook-secrets/<host>.age` — Encrypted, committed in the private repo (OPS-846)
 
 **Workflow:**
 
@@ -203,9 +203,8 @@ nano hosts/hsb0/secrets/runbook-secrets.md
 # Step 3: Re-encrypt when done
 just encrypt-runbook-secrets hsb0
 
-# Step 4: Commit the encrypted file
-git add hosts/hsb0/runbook-secrets.age
-git commit -m "Update hsb0 runbook secrets"
+# Step 4: Commit the encrypted file in the private repo (OPS-846; no pin needed, Nix never reads it)
+(cd ~/Code/nixcfg-secrets && git add runbook-secrets/hsb0.age && git commit -m "Update hsb0 runbook secrets" && git push)
 ```
 
 **When to update:**
@@ -305,7 +304,7 @@ hosts/hsb1/
 ├── hardware-configuration.nix # Auto-generated hardware details
 ├── disk-config.zfs.nix       # Declarative ZFS layout
 ├── README.md                 # Host documentation
-├── runbook-secrets.age       # Encrypted credentials (committed, NOT consumed by NixOS)
+├── (runbook: nixcfg-secrets/runbook-secrets/<host>.age, private repo, NOT consumed by NixOS)
 ├── secrets/                  # Gitignored credentials
 │   └── runbook-secrets.md    # Plain text working copy
 └── tests/                    # Host-specific tests
