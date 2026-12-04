@@ -59,7 +59,7 @@ hosts=$(nix eval --raw "$repo#nixosConfigurations" --apply 'h: builtins.concatSt
 for host in $hosts; do
   out=$(nix eval --json "$repo#nixosConfigurations.$host.config" --apply '
     c: {
-      ssh = c.programs.git.config.core.sshCommand or null;
+      gitconfig = c.environment.etc.gitconfig.text or "";
       git = c.programs.git.enable;
       act = c.system.activationScripts.nixcfgSecretsAccess.text or "";
       deps = c.system.activationScripts.nixcfgSecretsAccess.deps or [ ];
@@ -71,7 +71,9 @@ def need(ok, msg):
     if not ok:
         sys.exit(f"T136 {host}: {msg}")
 need(d["git"], "programs.git must be enabled so /etc/gitconfig carries core.sshCommand")
-need(isinstance(d["ssh"], str) and d["ssh"].endswith("-nixcfg-secrets-git-ssh"), "core.sshCommand is not the wrapper")
+import re
+m = re.search(r'^\[core\]\n(?:\t[^\n]*\n)*?\tsshCommand = "(/nix/store/[a-z0-9]{32}-nixcfg-secrets-git-ssh)"$', d["gitconfig"], re.M)
+need(m is not None, "/etc/gitconfig [core] sshCommand is not the nixcfg-secrets wrapper")
 need("users" in d["deps"], "activation must run after users (mba owns the key)")
 a = d["act"]
 for want in ["ssh-keygen -q -t ed25519", "mv -n", "chmod 0400 /var/lib/nixcfg-secrets-access/deploy_ed25519",
