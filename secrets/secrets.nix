@@ -200,21 +200,24 @@ in
 
   # IR→Sony TV bridge: SONY_TV_PSK (+ optional MQTT creds) for the FLIRC receiver
   # returned to hsb1. Contents: a single line `SONY_TV_PSK=<tv pre-shared key>`.
-  # Edit: cd ~/Code/nixcfg && just edit-secret hsb1-ir-bridge-env.age
+  # Hybrid-only since OPS-845 (rule in secrets-pq.nix): wrap a new value on hsb1 to
+  # pq.hsb1 + pq.csb1 (age -R), not via just edit-secret / agenix -e.
 
   # OPS-175 — per-host Resend API key for the namshi/smtp relay container.
   # Content exactly one line: SMARTHOST_PASSWORD=<Resend key "fleet-relay-hsb1",
   # permission "Sending access", domain barta.cm>. User/host/port are non-secret
   # compose env (SMARTHOST_USER=resend, smtp.resend.com:587). Rotate: revoke in the
-  # Resend dashboard, `just edit-secret secrets/hsb1-mailrelay-env.age`, switch.
+  # Resend dashboard, wrap the new value on hsb1 to pq.hsb1 + pq.csb1 (hybrid-only
+  # since OPS-845, rule in secrets-pq.nix), switch.
   # The Hover-era `hsb1-smtp-env.age` was retired in OPS-175 Phase 3 (2026-09-02).
 
   # OPS-196 — turbogmailify residue bridge for markus@barta.com (runs on hsb1).
   # Content: the full turbogmailify TOML — IMAP Address/Username/Password for
   # mail.hover.com:993, the Google OAuth "installed" client JSON in `Secrets`,
   # and the `Tokens` JSON printed by `turbogmailify -auth`. Assemble it in a
-  # private dir, then: cd ~/Code/nixcfg/secrets && agenix -e hsb1-turbogmailify-config.age < <file>
-  # Rotate: Hover password → re-edit; Google tokens → re-run -auth, re-edit.
+  # private dir on hsb1 and wrap it there to pq.hsb1 + pq.csb1 (age -R; hybrid-only
+  # since OPS-845, rule in secrets-pq.nix).
+  # Rotate: Hover password → re-wrap; Google tokens → re-run -auth, re-wrap.
   # Plan, gates and rollback: OPS-196 notes.
 
   # OPS-175 — per-host Resend API key for the namshi/smtp relay container.
