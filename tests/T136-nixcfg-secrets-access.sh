@@ -2,7 +2,8 @@
 # T136 (OPS-846): fleet servers read the private nixcfg-secrets repository with a per-host
 # read-only deploy key, offered only for that repository on git@github.com.
 # 1. git ssh wrapper: every spelling of a nixcfg-secrets fetch from git@github.com gets the
-#    key with IdentitiesOnly, only the pinned host key and no user ssh config; any other
+#    key (IdentityFile + IdentitiesOnly), only the pinned host key and no user ssh config,
+#    and a missing key refuses instead of falling back to default identities; any other
 #    destination or remote command (hausnetz, look-alike repo, receive-pack, ssh -G probe)
 #    runs plain ssh with the caller's arguments unchanged.
 # 2. Key setup script (run as the current user in a temp dir): fresh key 0400 + public half
@@ -23,14 +24,15 @@ fail() {
 # --- 1. wrapper routing, with a stub ssh that records its argv
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s/argv"\n' "$tmp" >"$tmp/ssh"
 chmod +x "$tmp/ssh"
-sed -e "s|@ssh@|$tmp/ssh|g" -e 's|@key@|/var/lib/nixcfg-secrets-access/deploy_ed25519|g' \
+touch "$tmp/deploy_key"
+sed -e "s|@ssh@|$tmp/ssh|g" -e "s|@key@|$tmp/deploy_key|g" \
   -e "s|@knownHosts@|$tmp/known_hosts|g" "$repo/modules/shared/nixcfg-secrets-git-ssh.sh" >"$tmp/wrap"
 chmod +x "$tmp/wrap"
 grep -q '@[a-zA-Z]*@' "$tmp/wrap" && fail "unsubstituted placeholder in the wrapper"
 
 expect_key() {
   "$tmp/wrap" -o SendEnv=GIT_PROTOCOL git@github.com "$1"
-  for want in "-F" "/dev/null" "-i" "/var/lib/nixcfg-secrets-access/deploy_ed25519" "IdentitiesOnly=yes" \
+  for want in "-F" "/dev/null" "IdentityFile=$tmp/deploy_key" "IdentitiesOnly=yes" \
     "BatchMode=yes" "UserKnownHostsFile=$tmp/known_hosts" "GlobalKnownHostsFile=/dev/null" "StrictHostKeyChecking=yes"; do
     grep -Fxq -- "$want" "$tmp/argv" || fail "'$1' lacks $want"
   done
@@ -51,6 +53,14 @@ expect_plain -o SendEnv=GIT_PROTOCOL git@github.com "git-upload-pack '/markus-ba
 expect_plain -o SendEnv=GIT_PROTOCOL git@github.com "git-receive-pack '/markus-barta/nixcfg-secrets'"
 expect_plain -o SendEnv=GIT_PROTOCOL git@example.org "git-upload-pack '/markus-barta/nixcfg-secrets'"
 expect_plain -o SendEnv=GIT_PROTOCOL -p 22 mba@github.com "git-upload-pack '/markus-barta/nixcfg-secrets'"
+# A missing key must refuse, never fall back to the caller's default identities.
+mv "$tmp/deploy_key" "$tmp/deploy_key.away"
+rm -f "$tmp/argv"
+if "$tmp/wrap" -o SendEnv=GIT_PROTOCOL git@github.com "git-upload-pack '/markus-barta/nixcfg-secrets'" 2>/dev/null; then
+  fail "wrapper succeeded without a deploy key"
+fi
+[ ! -e "$tmp/argv" ] || fail "wrapper ran ssh without a deploy key"
+mv "$tmp/deploy_key.away" "$tmp/deploy_key"
 expect_plain -G git@github.com
 expect_plain git@github.com
 

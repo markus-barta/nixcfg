@@ -20,7 +20,13 @@ if [ "$dest" = "git@github.com" ]; then
     # No fallback to the caller's keys: another deploy key (hausnetz on hsb0) would
     # authenticate and then be refused, which is harder to diagnose than this. Only
     # the pinned GitHub host key is trusted for this connection.
-    exec @ssh@ -F /dev/null -i @key@ -o IdentitiesOnly=yes -o BatchMode=yes \
+    # A missing -i file makes OpenSSH fall back to default identities; refuse instead,
+    # and pass the key as IdentityFile so it is never silently dropped.
+    if [ ! -r "@key@" ]; then
+      echo "nixcfg-secrets-git-ssh: deploy key @key@ missing or unreadable (OPS-846)" >&2
+      exit 1
+    fi
+    exec @ssh@ -F /dev/null -o IdentityFile=@key@ -o IdentitiesOnly=yes -o BatchMode=yes \
       -o UserKnownHostsFile=@knownHosts@ -o GlobalKnownHostsFile=/dev/null \
       -o StrictHostKeyChecking=yes "$@"
     ;;
