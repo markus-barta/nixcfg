@@ -166,7 +166,6 @@ in
   # Format: KEY=VALUE lines (username, password, domain)
   # Edit: agenix -e secrets/fritzbox-smb-credentials.age
   # TODO: Rename to hsb1-fritzbox-smb.age
-  "fritzbox-smb-credentials.age".publicKeys = markus ++ hsb1;
 
   # Node-RED environment variables (Telegram bot token, etc)
   # Edit: agenix -e secrets/nodered-env.age

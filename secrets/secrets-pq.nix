@@ -37,4 +37,8 @@ in
     pq.hsb1
     pq.csb1
   ];
+  "fritzbox-smb-credentials.age".publicKeys = [
+    pq.hsb1
+    pq.csb1
+  ];
 }
