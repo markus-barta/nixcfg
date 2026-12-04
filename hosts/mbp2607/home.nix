@@ -34,6 +34,7 @@ in
   # ============================================================================
   imports = [
     ./pi-local.nix
+    ./omw2kg.nix # OPS-855: `omw2kg` acknowledges the Kinderzimmer-groß call button
     ./mbp2606-trash-purge.nix # OPS-489: weekly purge of mbp2606's /Users/mba/.Trash (> 3 days, Sun 04:30)
     ./night-levels.nix # OPS-595: OPS-300 policy loop as a launchd agent (KeepAlive) + stale alert
     ./hausnetz-cd.nix # OPS-705: disabled two-minute hausnetz CD orchestrator
