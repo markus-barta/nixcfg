@@ -39,16 +39,21 @@ if retired_markers:
 # OPS-860: the OpenClaw recipes (oc-*, _oc-*, merlin/nimue-pull-workspace, group openclaw) are gone.
 # A recipe header is `name [params]: [dependencies]`; `name := value` is an assignment, not a recipe.
 RECIPE = re.compile(
-    r"(?m)^(_?oc-[a-z0-9-]+|merlin-[a-z0-9-]+|nimue-[a-z0-9-]+)\b[^:\n]*:(?!=)|^\[group\('openclaw'\)\]"
+    r"(?mi)^(_?oc[-_][a-z0-9_-]*|merlin[-_][a-z0-9_-]*|nimue[-_][a-z0-9_-]*)\b[^:\n]*:(?!=)|^\[group\('openclaw'\)\]"
 )
 for fixture, expected in (
     ("oc-rebuild host='':\n", True),
     ("oc-rebuild: default\n", True),
     ("_oc-run host cmd:\n", True),
     ("merlin-pull-workspace:\n", True),
+    ("oc-rebuild_helper:\n", True),
+    ("oc_rebuild:\n", True),
+    ("Nimue-Pull:\n", True),
     ("[group('openclaw')]\n", True),
     ("other-recipe: oc-free\n", False),
     ("oc-version := '1'\n", False),
+    ("occupancy-report:\n", False),
+    ("ocr-scan:\n", False),
 ):
     if bool(RECIPE.search(fixture)) != expected:
         raise SystemExit("T60 self-check failed for fixture " + repr(fixture))
