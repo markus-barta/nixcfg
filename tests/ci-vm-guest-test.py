@@ -17,8 +17,8 @@ import sys
 
 root, work, module_file = map(Path, sys.argv[1:])
 provision = json.loads(module_file.read_text())["colima"]["provision"][0]["script"]
-control = (root / "hosts/mbp2607/files/ci-vm/control.sh").read_text()
-register = (root / "hosts/mbp2607/files/ci-vm/register.sh").read_text()
+control = (root / "modules/ci-vm/files/control.sh").read_text()
+register = (root / "modules/ci-vm/files/register.sh").read_text()
 bash = shutil.which("bash")
 fixture_count = 0
 

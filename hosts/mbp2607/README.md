@@ -341,7 +341,11 @@ switch again; app preferences remain managed in MTPLX.
 
 ## On-demand Linux CI VM (OPS-669)
 
-`ci-vm.nix` declares `services.ciVm`, enabled here for `inspr-at/hausnetz`.
+`modules/ci-vm/default.nix` declares `services.ciVm`, enabled here for
+`inspr-at/hausnetz`.
+The shared module also serves `ci@mbp2606` (OPS-871). `hostName` selects runner
+identity, host label and heavy-lock metadata; VM defaults remain 4 vCPU,
+16 GiB RAM and 150 GiB disk (`cpus`, `memoryGiB`, `diskGiB`).
 Each `repositories.<id>` has `repository`, `runnerName` and `labels` options;
 it gets Unix user `ci-<id>` and systemd unit `ci-runner-<id>.service` in the VM.
 Changing an existing enrollment's repository, name or labels requires
@@ -373,7 +377,8 @@ homes before calling Colima or creating directories. The QoS pidfile is
 `$COLIMA_HOME/_lima/colima-ci/ha.pid`.
 
 Every boot verifies the pinned Nix 2.31.2 installer archive and Actions runner
-2.338.2 archive against the SHA256 literals in `ci-vm.nix`. Nix enables flakes
+2.338.2 archive against the SHA256 literals in `modules/ci-vm/default.nix`.
+Nix enables flakes
 and `nixos-test benchmark big-parallel kvm`, with two build jobs and three
 cores per build. `/dev/kvm` is 0666, as on NixOS, so sandboxed `nixbld*`
 users can open it without supplementary groups. Nix starts garbage collection

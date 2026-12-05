@@ -14,7 +14,7 @@ secrets="$state/secrets"
 profile="$COLIMA_HOME/ci"
 helper=${CI_VM_HOST_HELPER:-$(dirname "$0")/host.py}
 heavy_helper=${CI_VM_HEAVY_LOCK_HELPER:-$(dirname "$0")/heavy-lock.py}
-heavy_lock=${CI_VM_HEAVY_LOCK:-/Users/Shared/ci-locks/mbp2607-heavy.lock.d}
+heavy_lock=${CI_VM_HEAVY_LOCK:-/Users/Shared/ci-locks/@hostName@-heavy.lock.d}
 mkdir -p "$state"
 if [ "${1:-}" != --locked ]; then
   exec python3 "$helper" lock "$state/dispatcher.lock" /bin/bash "$0" --locked "$@"
@@ -487,7 +487,7 @@ busy_runs() {
   local run repo id url workflow pr key waited limit owner reason lock_error response issue issue_file page count found retries attempt
   local mode=${1:-queued} file
   owner=$(jq -r '.owner | "\(.owner // "unknown") since \(.started_at // "unknown") (\(.job_url // "unknown"))"' <<<"$heavy_result") || return 1
-  reason="host busy: mbp2607 heavy-CI lock held by $owner"
+  reason="host busy: @hostName@ heavy-CI lock held by $owner"
   lock_error=$(jq -r '.error // empty' <<<"$heavy_result") || return 1
   if [ -n "$lock_error" ]; then reason="$reason; $lock_error"; fi
   while IFS= read -r run; do
@@ -572,7 +572,7 @@ busy_runs() {
       if [ "$found" = false ] && [ "$count" -ge 0 ] && [ "$count" -lt 100 ] && [ ! -e "$issue_file.create-uncertain" ]; then
         # Even a 201 with a lost/malformed body must not duplicate creation.
         stamp "${issue_file##*/}.create-uncertain"
-        post_outcome "https://api.github.com/repos/$repo/issues" '{"title":"CI nightly: host busy / cancellations","body":"CI runs cancelled because the shared mbp2607 heavy-CI host is busy are recorded here."}'
+        post_outcome "https://api.github.com/repos/$repo/issues" '{"title":"CI nightly: host busy / cancellations","body":"CI runs cancelled because the shared @hostName@ heavy-CI host is busy are recorded here."}'
         if [ "$post_code" = 201 ] && [ "$post_transport" = 0 ]; then
           issue=$(jq -er '.number | select(type == "number" and . > 0 and . == floor)' <<<"$post_body") || issue=''
           if [ -n "$issue" ]; then

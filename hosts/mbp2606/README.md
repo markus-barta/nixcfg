@@ -12,14 +12,14 @@ a former-work work host.
 
 ## Users
 
-Two Home Manager users share this machine. HM standalone is per-user, so each
-account has its own `$HOME`, profile and generations, and neither can clobber
-the other.
+Three Home Manager users share this machine. HM standalone gives each account
+its own `$HOME`, profile and generations, so accounts cannot clobber each other.
 
-| user      | role                    | config               | flake output                                           |
-| --------- | ----------------------- | -------------------- | ------------------------------------------------------ |
-| `mailina` | primary (Mailina Barta) | `./home-mailina.nix` | `homeConfigurations."mailina@mbp2606"`                 |
-| `mba`     | backup/admin (Markus)   | `./home.nix`         | `homeConfigurations."mba@mbp2606"` (alias `"mbp2606"`) |
+| user      | role                      | config               | flake output                                           |
+| --------- | ------------------------- | -------------------- | ------------------------------------------------------ |
+| `mailina` | primary (Mailina Barta)   | `./home-mailina.nix` | `homeConfigurations."mailina@mbp2606"`                 |
+| `mba`     | backup/admin (Markus)     | `./home.nix`         | `homeConfigurations."mba@mbp2606"` (alias `"mbp2606"`) |
+| `ci`      | CI runners (console user) | `./home-ci.nix`      | `homeConfigurations."ci@mbp2606"`                      |
 
 `home-mailina.nix` deliberately omits `modules/shared/markus-defaults.nix` and
 `ssh-fleet.nix` — Markus's identity, agent-secret roots and fleet SSH matrix
@@ -71,6 +71,25 @@ material, and rewriting it would force a pointless rekey.
   with `Bootstrap failed: 125`). Operate and pause as `ci` (log
   `/Users/ci/Library/Logs/nix-gc.log`); the rule for store-linked binaries is
   in `hosts/mbp2607/README.md`. If `ci` is ever logged out, no collection runs.
+
+## Hausnetz CI VM (OPS-871)
+
+`ci@mbp2606` enables the shared `modules/ci-vm/default.nix` module: Colima
+profile `ci`, VZ with nested virtualization, 4 vCPU / 16 GiB RAM / 150 GiB disk.
+Runner `mbp2606-hausnetz` serves `inspr-at/hausnetz` with labels
+`self-hosted, Linux, ARM64, mbp2606, hausnetz, kvm`. It starts on demand.
+
+FileVault requires a console unlock **and a graphical `ci` login after every
+reboot** so the user launchd dispatcher can load. Apply `home-ci.nix` as `ci`.
+Follow the coordinator-only enrollment and operating procedure in
+[mbp2607's CI VM notes](../mbp2607/README.md#on-demand-linux-ci-vm-ops-669),
+using `/Users/ci/.local/state/ci-vm/secrets` for the one-shot enrollment token.
+The coordinator supplies credentials through the approved path; do not copy
+another user's credential setup. The runner/Nix archives and digests are shared.
+
+On this 36 GiB host, keep the paimos pool **OFF** (`aeon-builder off`) while
+using `ci-vm`; stop `ci-vm` before enabling the pool. Both controllers remain
+installed, and the aeonBuilder runtime switch is unchanged.
 
 ## CI runner pool: main ruleset pin (OPS-264)
 

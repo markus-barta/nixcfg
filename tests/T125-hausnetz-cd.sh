@@ -39,7 +39,7 @@ if [ "$mode" = all ] || [ "$mode" = transactions ] || [ "$mode" = transactions-1
     python3 -B "$repo/tests/test_hausnetz_cd.py"
     phase_done transaction-cases
   fi
-  for source in "$repo/modules/hausnetz-cd/default.nix" "$repo/hosts/mbp2607/hausnetz-cd.nix" "$repo/hosts/csb1/hausnetz-cd-alert.nix" "$repo/hosts/mbp2607/ci-vm.nix"; do
+  for source in "$repo/modules/hausnetz-cd/default.nix" "$repo/hosts/mbp2607/hausnetz-cd.nix" "$repo/hosts/csb1/hausnetz-cd-alert.nix" "$repo/modules/ci-vm/default.nix"; do
     nix-instantiate --parse "$source" >/dev/null
   done
   nix-instantiate --eval --strict --json "$repo/tests/hausnetz-cd-eval.nix" | python3 -c '

@@ -3,6 +3,7 @@
 {
   root,
   moduleOnly ? true,
+  identityOnly ? false,
 }:
 let
   lib = (import <nixpkgs/lib>).extend (
@@ -14,7 +15,7 @@ let
     inherit text;
     outPath = "/fixture/${name}";
   };
-  pkgs = expectedHeavyPath: {
+  pkgs = expectedHome: expectedHeavyPath: {
     colima = "/fixture/colima";
     jq = "/fixture/jq";
     python3 = "/fixture/python3";
@@ -23,7 +24,7 @@ let
       assert lib.assertMsg (
         name != "ci-vm-host.py"
         || (
-          lib.hasInfix ''STATE_DIR = "/Users/markus/.local/state/ci-vm"'' text
+          lib.hasInfix ("STATE_DIR = " + builtins.toJSON "${expectedHome}/.local/state/ci-vm") text
           && lib.hasInfix ''/colima/_lima/colima-ci/ha.pid"'' text
           && lib.hasInfix ''DISPATCHER = "/nix/store/'' text
           && !lib.hasInfix "@stateDir@" text
@@ -62,32 +63,57 @@ let
         default = [ ];
       };
     };
-    config.home.homeDirectory = "/Users/markus";
+    config = {
+      home.homeDirectory = lib.mkDefault "/Users/markus";
+      services.ciVm.hostName = lib.mkDefault "mbp2607";
+    };
   };
   evaluate =
     settings:
     (lib.evalModules {
       specialArgs = {
         inherit lib;
-        pkgs = pkgs (settings.services.ciVm.heavyLockPath or "/Users/Shared/ci-locks/mbp2607-heavy.lock.d");
+        pkgs = pkgs (settings.home.homeDirectory or "/Users/markus") (
+          settings.services.ciVm.heavyLockPath
+            or "/Users/Shared/ci-locks/${settings.services.ciVm.hostName or "mbp2607"}-heavy.lock.d"
+        );
       };
       modules = [
-        (root + "/hosts/mbp2607/ci-vm.nix")
+        (root + "/modules/ci-vm/default.nix")
         fixture
         settings
       ];
     }).config;
-  module = evaluate {
-    services.ciVm = {
-      enable = true;
-      repositories.hausnetz.repository = "inspr-at/hausnetz";
-    };
+  home2607 = import (root + "/hosts/mbp2607/home.nix") {
+    config = { };
+    pkgs = { };
+    lib = { };
+    inputs = { };
   };
+  home2606 = import (root + "/hosts/mbp2606/home-ci.nix") { pkgs = { }; };
+  module = evaluate { services.ciVm = home2607.services.ciVm; };
   host =
     if moduleOnly then
       module
     else
       (builtins.getFlake (toString root)).homeConfigurations."markus@mbp2607".config;
+  second = evaluate {
+    home.homeDirectory = home2606.home.homeDirectory;
+    xdg.configHome = "${home2606.home.homeDirectory}/.config";
+    services.ciVm = home2606.services.ciVm;
+  };
+  secondColima = builtins.fromJSON second.home.file.".config/ci-vm/colima.yaml".source.text;
+  secondRepos = builtins.fromJSON second.home.file.".config/ci-vm/repositories.json".source.text;
+  sized = evaluate {
+    services.ciVm = {
+      enable = true;
+      cpus = 2;
+      memoryGiB = 8;
+      diskGiB = 80;
+      repositories.hausnetz.repository = "inspr-at/hausnetz";
+    };
+  };
+  sizedColima = builtins.fromJSON sized.home.file.".config/ci-vm/colima.yaml".source.text;
   agent = host.launchd.agents.ci-vm-dispatcher;
   launch = agent.config;
   colima = builtins.fromJSON module.home.file.".config/ci-vm/colima.yaml".source.text;
@@ -130,8 +156,8 @@ let
       repositories.hausnetz.repository = "inspr-at/hausnetz";
     };
   };
-  ciFiles = root + "/hosts/mbp2607/files/ci-vm";
-  moduleSource = builtins.readFile (root + "/hosts/mbp2607/ci-vm.nix");
+  ciFiles = root + "/modules/ci-vm/files";
+  moduleSource = builtins.readFile (root + "/modules/ci-vm/default.nix");
   sources = [
     moduleSource
     (builtins.readFile (root + "/hosts/mbp2607/README.md"))
@@ -139,7 +165,33 @@ let
   ++ map (name: builtins.readFile (ciFiles + "/${name}")) (
     builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir ciFiles))
   );
-  checks = {
+  allChecks = {
+    secondHost =
+      secondRepos == [
+        {
+          id = "hausnetz";
+          repository = "inspr-at/hausnetz";
+          runnerName = "mbp2606-hausnetz";
+          labels = [
+            "mbp2606"
+            "hausnetz"
+            "kvm"
+          ];
+        }
+      ]
+      && second.services.ciVm.heavyLockPath == "/Users/Shared/ci-locks/mbp2606-heavy.lock.d"
+      && secondColima.cpu == 4
+      && secondColima.memory == 16
+      && secondColima.disk == 150
+      && secondColima.rootDisk == 150
+      && (builtins.head secondColima.mounts).location == "/Users/ci/.local/state/ci-vm/secrets"
+      && second.launchd.agents.ci-vm-dispatcher.config.EnvironmentVariables.HOME == "/Users/ci"
+      && lib.all (a: a.assertion) second.assertions;
+    configurableSize =
+      sizedColima.cpu == 2
+      && sizedColima.memory == 8
+      && sizedColima.disk == 80
+      && sizedColima.rootDisk == 80;
     enabled = agent.enable && host.services.ciVm.enable;
     explicitColimaHome =
       lib.hasInfix "export XDG_CONFIG_HOME=/Users/markus/.config" command
@@ -256,6 +308,30 @@ let
       && !lib.hasInfix "@control@" provision
       && !lib.hasInfix "@nixVersion@" provision;
   };
+  # This subset does not materialize the rendered dispatcher source. It can
+  # still run in a sandbox without Nix daemon access; the full gate is default.
+  checks =
+    if identityOnly then
+      lib.filterAttrs (
+        name: _:
+        builtins.elem name [
+          "secondHost"
+          "configurableSize"
+          "runnerIdentity"
+          "hardCaps"
+          "linuxKvm"
+          "singleDisk"
+          "noAutoActivation"
+          "onlySecretsMount"
+          "everyBoot"
+          "nixPinned"
+          "runnerPinned"
+          "archiveHashCheck"
+          "noUnexpandedInputs"
+        ]
+      ) allChecks
+    else
+      allChecks;
 in
 assert lib.assertMsg (lib.all (x: x) (lib.attrValues checks))
   "OPS-669 eval failed: ${

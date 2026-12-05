@@ -20,6 +20,7 @@
 
 {
   imports = [
+    ../../modules/ci-vm # OPS-871: on-demand hausnetz Linux runner
     ../../modules/aeon-builder
     ../../modules/uzumaki/nix-gc.nix # NIX-603: weekly Nix GC for this Mac's shared store
   ];
@@ -35,6 +36,16 @@
     pkgs.jq
   ];
 
+  services.ciVm = {
+    enable = true;
+    hostName = "mbp2606";
+    repositories.hausnetz.repository = "inspr-at/hausnetz";
+  };
+
+  # OPS-871: on this 36 GiB host, NEVER run ci-vm and aeon-builder together.
+  # Keep the paimos pool OFF (aeon-builder off) while hausnetz uses ci-vm;
+  # stop ci-vm before turning the pool on. enable below installs the controller,
+  # not its operator-controlled runtime mode.
   services.aeonBuilder = {
     enable = true;
     events = [

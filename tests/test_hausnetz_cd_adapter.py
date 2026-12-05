@@ -1079,7 +1079,7 @@ class AdapterTests(unittest.TestCase):
         result, _ = self.run_adapter(["--preflight", self.args[1]])
         self.assertEqual(result.returncode, 0)
         self.assertTrue(Path(self.config["demand_stamp"]).exists())
-        source = (REPO / "hosts/mbp2607/files/ci-vm/dispatcher.sh").read_text()
+        source = (REPO / "modules/ci-vm/files/dispatcher.sh").read_text()
         active = source[source.index("acceptance_active() {"):source.index("worker_cap_reached() {")]
         stop = source[source.index("stop_if_idle() {"):source.index("vm_status() {")]
         script = ('state=$1\nlog() { :; }\nworker_cap_reached() { return 1; }\n'
