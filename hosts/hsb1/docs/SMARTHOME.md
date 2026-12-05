@@ -9,6 +9,24 @@
 
 ## Farbspiel (OPS-805)
 
+OPS-890 switches the packaged service and page to lightycon's pinned contract
+v2 producer, with v3 unset. The authoritative API is the pinned
+[contract v2](https://github.com/markus-barta/lightycon/blob/2e90c5ebaae65af5600e71c555c36e38de849d61/docs/contract-v2.md).
+Status carries `contract_version:2`, per-light state and the pendant aliases,
+moving/still scenes, the shared scene library and six favourites. V2 writes
+send `contract_version:2`, including Stop with `look:"default"`; the chosen
+favourite supplies the default look. New library routes use a 4096-byte limit,
+a separate operation lane and durable acknowledgments. Legacy settings/play
+inputs remain accepted; status has no v1 projection. The rollout needs two
+consecutive reader releases supporting both contracts. See the runbook for
+state migration, protected backup and rollback requirements.
+
+### Retained v1.1 fixture contract
+
+The description below records the old producer/page retained for the v1.1
+regression suite and offline hsb1 fake. After reviewed activation, the module
+uses the v2 contract above; these fixtures are not a v2 integration fake.
+
 The optional 3D pendant preview loads the locally bundled three.js 0.180.0
 module from guarded `GET /scene.js`; it needs no CDN or external assets (OPS-814).
 If the module or WebGL is unavailable, the page keeps its SVG preview and the

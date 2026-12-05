@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# OPS-805: fake MQTT/clock, HTTP guards, page checks and NixOS unit evaluation.
+# OPS-805/OPS-890: legacy fixture regressions and production v2 pin/unit checks.
+# Local Python/page/fake tests intentionally retain the v1.1 fixture files;
+# they do not prove upstream v2 behaviour. CI evaluates the production module.
 set -euo pipefail
 
 if [ "${BASH_VERSINFO[0]}" -lt 5 ]; then
@@ -15,6 +17,10 @@ full | --module-only | --local-only) ;;
   exit 2
   ;;
 esac
+if [ "$(uname -s)" = Darwin ] && [ "$mode" != "--local-only" ]; then
+  printf 'T134: NixOS evaluation is forbidden on macOS; use --local-only and CI\n' >&2
+  exit 2
+fi
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_farbspiel.py -v
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" <<'PY'
@@ -31,7 +37,7 @@ page = repo / "hosts/hsb1/farbspiel-page.html"
 if not page.exists():
     if os.environ.get("FARBSPIEL_REQUIRE_PAGE") == "1":
         raise SystemExit("T134: required page is missing")
-    print("T134: page checks skipped; separate page worker has not landed yet")
+    print("T134: legacy page fixture checks skipped; fixture is missing")
 else:
     class Page(HTMLParser):
         scripts = 0
@@ -70,7 +76,7 @@ else:
     assert len(scripts) == 1
     assert re.search(r'''\bimport\(\s*["']/scene\.js["']\s*\)''', scripts[0]), "local scene import"
     subprocess.run(["node", "--check"], input=scripts[0], text=True, check=True)
-    print("T134: page title, single inline script, node syntax and offline resources verified")
+    print("T134: legacy page fixture title, script, syntax and offline resources verified")
 
 config = (repo / "hosts/hsb1/configuration.nix").read_text()
 assert "./farbspiel.nix # OPS-805:" in config
@@ -87,18 +93,24 @@ assert shlex.split(command[1].replace("\\\n", " ")) == [
     "esbuild", "scene.js", "--bundle", "--minify", "--format=esm", "--platform=browser",
     "--target=es2020", "--legal-comments=eof", "--outfile=bundle.js", "--metafile=meta.json",
 ], "scene build flags"
-checker = re.search(r'^\s*python3 \$\{\./farbspiel-bundle-check\.py\}$', packaging, re.M)
+checker = re.search(r'^\s*python3 \$\{lightycon\}/service/farbspiel-bundle-check\.py$', packaging, re.M)
 assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
-assert 'cp ${./farbspiel-scene.js} scene.js' in packaging, "production scene source"
+assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
+assert 'rev = "2e90c5ebaae65af5600e71c555c36e38de849d61";' in packaging, "producer revision"
+assert 'hash = "sha256-x4jiIAQPnj8caf+mhx52ceseff5QGSwN59zt6BZ+Vx0=";' in packaging, "producer hash"
+assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
+assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
+assert 'cp ${lightycon}/service/farbspiel-page.html "$out"' in packaging, "production v2 page"
+assert '${./farbspiel.py}' not in packaging and 'args.farbspielPage' not in packaging
 assert 'system.build.farbspielScene = scene;' in packaging, "scene derivation exposure"
 evaluation = (repo / "tests/farbspiel-eval.nix").read_text()
 assert "specialArgs.farbspielScene" not in evaluation, "CI must use the production scene"
 assert re.search(r"if sceneOnly then\s+system.config.system.build.farbspielScene", evaluation), "scene-only build"
 workflow = (repo / ".github/workflows/check.yml").read_text()
 assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
-print("T134: pinned three hash, esbuild flags, checker and production scene CI build verified")
+print("T134: pinned v2 siblings/page/scene, three hash, bundle flags/checker and CI wiring verified")
 PY
 
 nix-instantiate --parse "${repo}/hosts/hsb1/farbspiel.nix" >/dev/null
@@ -128,7 +140,11 @@ def verify(result):
     service = result["service"]
     unit = service["serviceConfig"]
     assert result["unitName"] == "farbspiel.service"
-    assert unit["ExecStart"].endswith("-farbspiel.py") and "/bin/python3 " in unit["ExecStart"]
+    assert unit["ExecStart"].endswith("-farbspiel-producer/service/farbspiel.py") and "/bin/python3 " in unit["ExecStart"]
+    assert result["source"] == {
+        "rev": "2e90c5ebaae65af5600e71c555c36e38de849d61",
+        "outputHash": "sha256-x4jiIAQPnj8caf+mhx52ceseff5QGSwN59zt6BZ+Vx0=",
+    }
     assert unit["LoadCredential"] == ["mqtt:/run/agenix/hsb1-mqtt-client-env"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
@@ -147,6 +163,18 @@ def verify(result):
     environment = service["environment"]
     assert environment["FARBSPIEL_LISTEN_ADDRESSES"] == "127.0.0.1,192.168.1.101,100.64.0.7"
     assert environment["FARBSPIEL_PORT"] == "8766"
+    assert "FARBSPIEL_V3_ENABLED" not in environment
+    expected_environment = {
+        "PYTHONUNBUFFERED": "1",
+        "FARBSPIEL_ALLOWED_HOSTS": "127.0.0.1,192.168.1.101,100.64.0.7,localhost,hsb1,hsb1.lan",
+        "FARBSPIEL_ALLOWED_NETWORKS": "127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10",
+        "FARBSPIEL_TOPIC_UP": "z2m/ez/light/ensis-up",
+        "FARBSPIEL_TOPIC_DOWN": "z2m/ez/light/ensis-down",
+        "FARBSPIEL_MQTT_HOST": "192.168.1.101",
+        "FARBSPIEL_STATE_DIRECTORY": "/var/lib/farbspiel",
+    }
+    for key, value in expected_environment.items():
+        assert environment[key] == value, key
     import re
     for key, name in (("FARBSPIEL_PAGE_FILE", "farbspiel-page.html"),
                       ("FARBSPIEL_SCENE_FILE", "farbspiel-scene.js")):
@@ -171,6 +199,7 @@ if sys.argv[2] == "--module-only":
     print("T134: full hsb1 flake evaluation explicitly omitted (--module-only); required before release")
 else:
     projection = '''system: {
+      source = { inherit (system.config.system.build.farbspielProducer.src) rev outputHash; };
       service = { inherit (system.config.systemd.services.farbspiel)
         serviceConfig environment wants after wantedBy; };
       unit = system.config.systemd.units."farbspiel.service".text;

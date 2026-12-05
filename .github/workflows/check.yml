@@ -360,6 +360,24 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link
 
+      - name: Verify the packaged lightycon v2 producer and page (OPS-890)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: |
+          producer=$(nix-build tests/farbspiel-eval.nix --arg producerOnly true --no-out-link)
+          page=$(nix-build tests/farbspiel-eval.nix --arg pageOnly true --no-out-link)
+          PYTHONDONTWRITEBYTECODE=1 python3 - "$producer" "$page" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+          producer, page = map(Path, sys.argv[1:])
+          assert (producer / "service/library.py").is_file()
+          runtime = runpy.run_path(str(producer / "service/farbspiel.py"))
+          assert runtime["DEFAULTS"]["light"] == "pendant"
+          assert runtime["DEFAULTS"]["end"] == "default"
+          assert 'contract_version:2' in page.read_text()
+          print("OPS-890: packaged v2 sibling import and production page verified")
+          PY
+
       - name: Verify hsb1 kiosk and UPS publish survive the boot race (OPS-525)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T118-hsb1-boot-race.sh

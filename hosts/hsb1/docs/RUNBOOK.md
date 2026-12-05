@@ -20,12 +20,33 @@ ssh mba@hsb1.lan
 
 ## Farbspiel (OPS-805)
 
+OPS-890 packages producer, page, scene source and bundle checker from the public
+lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
+beside its entry point. `FARBSPIEL_V3_ENABLED` stays unset; this is contract v2.
+The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
+and credential path. It explicitly selects the existing local broker at
+`192.168.1.101:1883`; credentials are never read during packaging or evaluation.
+
+Before a rollout, require two consecutive dual-version reader releases and a
+protected pre-rollout state backup (contract v2 §§7,9). No deployment is implied
+by this pin. The unchanged `StateDirectory=farbspiel` keeps
+`/var/lib/farbspiel/settings.json`: valid v1.1 settings import in place without
+playback or a startup rewrite. Before the first format-changing save, the
+producer preserves the original bytes as create-only `settings-v1.json`.
+Rollback requires both the previous NixOS generation and compatible v1.1 state:
+stop the service, preserve newer v2 state separately, restore the protected
+backup (or the retained v1 migration backup), then activate that generation.
+The migration backup does not replace the protected pre-rollout backup.
+
 `farbspiel.service` serves the dining-room pendant colour controller on
 <http://192.168.1.101:8766/> (also loopback and `100.64.0.7`). It never starts
 play on boot, MQTT reconnect or a bridge state update. Settings and `last_end`
 persist atomically by the worker after MQTT handoffs in
 `/var/lib/farbspiel/settings.json`; damaged state uses defaults and logs a fixed
-message. A failed write keeps the live settings.
+message. Settings/play acknowledgments remain asynchronous; library, favourite
+and chosen-slot writes acknowledge only after durable persistence and discard
+their transaction on failure. The default end look uses the chosen favourite
+(initially 370 mired); foreign bare-ON correction retains 427 mired.
 
 `FARBSPIEL_SCENE_FILE` points to the immutable Nix-built three.js module, served
 at `/scene.js` with a SHA-256 ETag, same-origin resource policy and
@@ -79,11 +100,14 @@ receipts within the shared deadline.
 The host firewall remains disabled; concrete
 listeners, systemd IP filters, and HTTP peer/Host/Origin checks provide the boundary.
 
-Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5.
-Scoped/full evaluation performs no build; real loopback smoke is explicitly
-skipped where the sandbox denies bind. CI requires loopback and the separately
-owned page. Normal reviewed host activation is a separate operator action;
-this change does not replace or stop any existing private process on a host.
+Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5. Its local
+producer/page tests and `tests/fakes/hsb1_lights.py` retain v1.1 fixtures; they
+do not certify upstream v2 behaviour. Scoped/full evaluation checks the actual
+v2 unit, pin, environment, state directory and v3 absence. CI also builds the
+checked production scene, producer and page, and checks the packaged sibling
+import. Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
+smoke is explicitly skipped where the sandbox denies bind. Normal reviewed
+host activation remains a separate operator action.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.
 
 ## Aqara Nightlight (OPS-496)

@@ -1,7 +1,9 @@
-# OPS-805/OPS-814: scoped unit evaluation, or the production scene derivation only.
+# OPS-805/OPS-814/OPS-890: scoped unit/pin assertions, or production artifacts.
 {
   nixpkgs ? (builtins.getFlake (toString ../.)).inputs.nixpkgs.outPath,
   sceneOnly ? false,
+  producerOnly ? false,
+  pageOnly ? false,
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
@@ -26,19 +28,41 @@ let
         }
       )
     ];
-    # The page is owned by a separate worker; exercise unit packaging with a
-    # tiny fixture until it lands, without creating the production page file.
-    specialArgs.farbspielPage =
-      if builtins.pathExists ../hosts/hsb1/farbspiel-page.html then
-        ../hosts/hsb1/farbspiel-page.html
-      else
-        builtins.toFile "farbspiel-fixture.html" "<title>Farbspiel</title><script>void 0;</script>";
+  };
+  service = system.config.systemd.services.farbspiel;
+  source = system.config.system.build.farbspielProducer.src;
+  expectedEnvironment = {
+    PYTHONUNBUFFERED = "1";
+    FARBSPIEL_LISTEN_ADDRESSES = "127.0.0.1,192.168.1.101,100.64.0.7";
+    FARBSPIEL_PORT = "8766";
+    FARBSPIEL_ALLOWED_HOSTS = "127.0.0.1,192.168.1.101,100.64.0.7,localhost,hsb1,hsb1.lan";
+    FARBSPIEL_ALLOWED_NETWORKS = "127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10";
+    FARBSPIEL_TOPIC_UP = "z2m/ez/light/ensis-up";
+    FARBSPIEL_TOPIC_DOWN = "z2m/ez/light/ensis-down";
+    FARBSPIEL_MQTT_HOST = "192.168.1.101";
+    FARBSPIEL_STATE_DIRECTORY = "/var/lib/farbspiel";
+    FARBSPIEL_PAGE_FILE = "${system.config.system.build.farbspielPage}";
+    FARBSPIEL_SCENE_FILE = "${system.config.system.build.farbspielScene}";
   };
 in
+assert source.rev == "2e90c5ebaae65af5600e71c555c36e38de849d61";
+assert source.outputHash == "sha256-x4jiIAQPnj8caf+mhx52ceseff5QGSwN59zt6BZ+Vx0=";
+assert !(service.environment ? FARBSPIEL_V3_ENABLED);
+assert builtins.all (name: service.environment.${name} == expectedEnvironment.${name}) (
+  builtins.attrNames expectedEnvironment
+);
+assert service.serviceConfig.StateDirectory == "farbspiel";
+assert service.serviceConfig.StateDirectoryMode == "0700";
+assert service.serviceConfig.LoadCredential == [ "mqtt:/run/agenix/hsb1-mqtt-client-env" ];
 if sceneOnly then
   system.config.system.build.farbspielScene
+else if producerOnly then
+  system.config.system.build.farbspielProducer
+else if pageOnly then
+  system.config.system.build.farbspielPage
 else
   {
+    source = { inherit (source) rev outputHash; };
     service = {
       inherit (system.config.systemd.services.farbspiel)
         serviceConfig
