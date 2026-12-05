@@ -7,6 +7,11 @@
 
 set -euo pipefail
 
+command -v just >/dev/null || {
+  echo "T60 needs just in PATH (CI: nix-shell -p bash python3 just)" >&2
+  exit 2
+}
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 JUSTFILE="$REPO_ROOT/justfile"
@@ -16,8 +21,10 @@ python3 - "$JUSTFILE" "$WORKSPACE" <<'PY'
 import pathlib
 import re
 import sys
+from pathlib import Path
 
-justfile = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+justfile_path = pathlib.Path(sys.argv[1])
+justfile = justfile_path.read_text(encoding="utf-8")
 workspace = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
 
 dead_magicdns = sorted(set(re.findall(r"[A-Za-z0-9.-]+\.ts\.barta\.cm", justfile)))
@@ -36,29 +43,46 @@ if retired_markers:
         "justfile still exposes retired miniserver-bp routing: " + ", ".join(retired_markers)
     )
 
-# OPS-860: the OpenClaw recipes (oc-*, _oc-*, merlin/nimue-pull-workspace, group openclaw) are gone.
-# A recipe header is `name [params]: [dependencies]`; `name := value` is an assignment, not a recipe.
-RECIPE = re.compile(
-    r"(?mi)^(_?oc[-_][a-z0-9_-]*|merlin[-_][a-z0-9_-]*|nimue[-_][a-z0-9_-]*)\b[^:\n]*:(?!=)|^\[group\('openclaw'\)\]"
-)
-for fixture, expected in (
-    ("oc-rebuild host='':\n", True),
-    ("oc-rebuild: default\n", True),
-    ("_oc-run host cmd:\n", True),
-    ("merlin-pull-workspace:\n", True),
-    ("oc-rebuild_helper:\n", True),
-    ("oc_rebuild:\n", True),
-    ("Nimue-Pull:\n", True),
-    ("[group('openclaw')]\n", True),
-    ("other-recipe: oc-free\n", False),
-    ("oc-version := '1'\n", False),
-    ("occupancy-report:\n", False),
-    ("ocr-scan:\n", False),
-):
-    if bool(RECIPE.search(fixture)) != expected:
-        raise SystemExit("T60 self-check failed for fixture " + repr(fixture))
-if RECIPE.search(justfile) or "openclaw" in justfile.lower():
-    raise SystemExit("justfile still carries retired OpenClaw recipes (OPS-860)")
+# OPS-860: the OpenClaw recipes (oc-*, _oc-*, merlin/nimue-*, group openclaw) are gone.
+# The recipe list comes from `just --dump` itself, so every header form just accepts (quiet @,
+# dependencies, parameters, private _, any identifier) is covered without a hand-written parser.
+import json
+import subprocess
+import tempfile
+
+RETIRED = re.compile(r"(?i)^_?(oc|merlin|nimue)[-_]")
+
+
+def openclaw_recipes(path):
+    out = subprocess.run(
+        ["just", "--justfile", str(path), "--dump", "--dump-format", "json"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    recipes = json.loads(out)["recipes"]
+    return sorted(
+        name for name, recipe in recipes.items()
+        if RETIRED.match(name) or "openclaw" in json.dumps(recipe).lower()
+    )
+
+
+with tempfile.TemporaryDirectory() as scratch:
+    for body, expected in (
+        ("@oc-rebuild:\n    echo retired\n", True),
+        ("oc-rebuild_helper: dep\n    echo x\ndep:\n    echo y\n", True),
+        ("oc_rebuild host='':\n    echo x\n", True),
+        ("[group('openclaw')]\nquiet:\n    echo x\n", True),
+        ("Nimue-Pull:\n    echo x\n", True),
+        ("ocr-scan:\n    echo x\noccupancy-report:\n    echo y\n", False),
+        ("other-recipe:\n    echo oc-free\n", False),
+    ):
+        fixture = Path(scratch) / "justfile"
+        fixture.write_text(body, encoding="utf-8")
+        if bool(openclaw_recipes(fixture)) != expected:
+            raise SystemExit("T60 self-check failed for fixture " + repr(body))
+
+found = openclaw_recipes(justfile_path)
+if found or "openclaw" in justfile.lower():
+    raise SystemExit("justfile still carries retired OpenClaw recipes (OPS-860): " + ", ".join(found))
 
 for marker in ("percy-workspace", "oc-workspace-"):
     if marker in workspace:
