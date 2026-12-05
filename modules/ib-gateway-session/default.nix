@@ -15,7 +15,7 @@ let
   cfg = config.nixcfg.ibGatewaySession;
   stack = config.nixcfg.composeStack;
   fleetEngine = ../shared/fleet-alerts/engine.py;
-  blocker = "alert adapter disabled: nixcfg.ibGatewaySession.alert.enable is false. hsb0 has no declared WATCHTOWER_NOTIFICATION_URL secret. To activate Amy paging, add an agenix env decryptable by hsb0 with WATCHTOWER_NOTIFICATION_URL (same fleet-alerts shape as csb1-watchtower-env / hsb1-tailnet-watch-env), then set alert.enable=true, alert.transport=shoutrrr, alert.notificationEnvFile to that path. openclaw-gateway is parked so agent-bus is not a live receiver. Do not invent an endpoint.";
+  blocker = "alert adapter disabled: nixcfg.ibGatewaySession.alert.enable is false. hsb0 has no declared WATCHTOWER_NOTIFICATION_URL secret. To activate Amy paging, add an agenix env decryptable by hsb0 with WATCHTOWER_NOTIFICATION_URL (same fleet-alerts shape as csb1-watchtower-env / hsb1-tailnet-watch-env), then set alert.enable=true, alert.transport=shoutrrr, alert.notificationEnvFile to that path. openclaw-gateway is retired (OPS-860) so agent-bus is not a live receiver. Do not invent an endpoint.";
   supervisor = pkgs.runCommand "ib-gateway-session-supervisor" { } ''
     mkdir -p "$out"
     cp ${./supervisor.py} "$out/supervisor.py"
@@ -46,7 +46,7 @@ in
         default = "none";
         description = ''
           Declared mechanic only. `none` is the default: hsb0 has no
-          WATCHTOWER_NOTIFICATION_URL secret, and OpenClaw is parked. Do not
+          WATCHTOWER_NOTIFICATION_URL secret, and OpenClaw is retired (OPS-860). Do not
           invent a Telegram URL. The shoutrrr path uses the existing
           fleet-alerts engine once notificationEnvFile is set.
         '';

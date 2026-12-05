@@ -185,7 +185,7 @@ class Config:
         "paging, add an agenix env decryptable by hsb0 with WATCHTOWER_NOTIFICATION_URL "
         "(same fleet-alerts shape as csb1-watchtower-env / hsb1-tailnet-watch-env), then "
         "set alert.enable=true, alert.transport=shoutrrr, alert.notificationEnvFile to that path. "
-        "openclaw-gateway is parked so agent-bus is not a live receiver. Do not invent an endpoint."
+        "openclaw-gateway is retired (OPS-860) so agent-bus is not a live receiver. Do not invent an endpoint."
     )
 
     def __post_init__(self) -> None:
@@ -1587,8 +1587,8 @@ def construct_declared_sender(cfg: Config) -> tuple[engine.Sender | None, str | 
         return None, cfg.alert_blocker
     if cfg.alert_transport == "agent-bus":
         return None, (
-            "alert transport agent-bus blocked: openclaw-gateway is parked behind "
-            "compose profile openclaw so sessions_send is not live"
+            "alert transport agent-bus blocked: openclaw-gateway is retired (OPS-860), "
+            "so sessions_send is not live"
         )
     if cfg.alert_transport != "shoutrrr":
         return None, f"alert transport {cfg.alert_transport} is not a supported declared mechanic"
@@ -1616,7 +1616,7 @@ def resolve_alert_blocker(cfg: Config, extra: dict[str, object] | None = None) -
     if extra.get("openclaw_running") is False and cfg.alert_transport == "agent-bus":
         return (
             "alert transport agent-bus blocked: openclaw-gateway is not running "
-            "(compose profile openclaw parks it on hsb0)"
+            "(retired on hsb0, OPS-860)"
         )
     if extra.get("token_file_present") is False and cfg.alert_transport == "agent-bus":
         return "alert transport agent-bus blocked: token file missing"
