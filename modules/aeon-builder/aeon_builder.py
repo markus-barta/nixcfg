@@ -1988,11 +1988,13 @@ def cmd_ci_vm_ready(cfg, args):
             break
         for vm in vms:
             if vm["name"].startswith("aeon-") and vm["status"] != "Stopped":
-                if vm["status"] == "Running":
-                    fix = "run `aeon-builder off` and wait for shutdown"
+                if vm["name"] == "aeon-base":
+                    fix = ("if colima-ci is running, run `ci-vm disable` and wait for shutdown first; "
+                           "then run `aeon-builder rebuild-base`")
+                elif vm["name"].startswith("aeon-job-") or vm["name"] == "aeon-probe":
+                    fix = "run `aeon-builder off` and wait for success"
                 else:
-                    fix = ("run `aeon-builder rebuild-base` for aeon-base, or delete the affected "
-                           "instance from the default Lima home after confirming it is unused")
+                    fix = "inspect the instance by hand in the default Lima home"
                 raise BuilderError(f"aeon VM {vm['name']} is not stopped ({vm['status']}); {fix}; refusing ci-vm startup")
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as err:
         raise BuilderError("pool state or VM inventory unreadable; refusing ci-vm startup") from err

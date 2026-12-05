@@ -95,6 +95,8 @@ from urllib.parse import parse_qs, urlparse
 args = sys.argv[1:]
 assert args[0] == "-q", "curl must ignore implicit user config"
 assert "--config" in args and args[args.index("--config") + 1] == "-"
+if os.environ.get("CI_TEST_FRESH_SCAN") == "1":
+    assert args[args.index("--max-time") + 1] == "20", "readiness consumed the API scan budget"
 assert not any("fixture-agent-value" in a for a in args), "token in argv"
 assert "GH_TOKEN" not in os.environ, "token in curl environment"
 assert sys.stdin.read() == 'header = "Authorization: Bearer fixture-agent-value"\n', "token not transported on stdin"
@@ -379,6 +381,7 @@ PY_HEAVY_FIXTURE
   export CI_TEST_WORKER_NUL=0
   unset CI_VM_MODE CI_VM_AEON_BUILDER
   unset CI_TEST_WORKER_OUTPUT CI_TEST_DRAIN_OUTPUT CI_TEST_ENROLLED_OUTPUT
+  unset CI_TEST_FRESH_SCAN
   render_host_helper "$dispatcher"
 }
 run_tick() {
@@ -1578,6 +1581,37 @@ with (state / "dispatcher.lock").open("a") as held:
 SWITCH_CONTENTION
 echo 'ok off-switch contention: disable persists even while a dispatcher boot/poll holds its lock'
 
+# Match the literal backticks emitted by aeon-builder.
+# shellcheck disable=SC2016
+assert_aeon_recovery_hint() {
+  local expected_hint forbidden_hint
+  case "$1" in
+  aeon-base)
+    expected_hint='run `aeon-builder rebuild-base`'
+    forbidden_hint='run `aeon-builder off`'
+    ;;
+  aeon-job-* | aeon-probe)
+    expected_hint='run `aeon-builder off`'
+    forbidden_hint='run `aeon-builder rebuild-base`'
+    ;;
+  *)
+    expected_hint='inspect the instance by hand'
+    forbidden_hint='run `aeon-builder'
+    ;;
+  esac
+  grep -Fq "$expected_hint" "$case_dir/out" || fail "$1 lacks name-specific recovery guidance"
+  ! grep -Fq "$forbidden_hint" "$case_dir/out" || fail "$1 got misleading recovery guidance"
+}
+
+new_case
+printf "run \`aeon-builder rebuild-base\`\n" >"$case_dir/out"
+assert_aeon_recovery_hint aeon-base
+printf "run \`aeon-builder off\`\n" >>"$case_dir/out"
+if (assert_aeon_recovery_hint aeon-base) >"$case_dir/assertion-out" 2>&1; then
+  fail 'negative recovery assertion missed the literal backticked off command'
+fi
+echo 'ok recovery assertion rejects a misleading backticked off hint for the base'
+
 for dispatch_mode in on-demand always-on; do
   for pool_mode in paused on draining stopping; do
     new_case
@@ -1615,18 +1649,21 @@ AEON_STUB
     run_tick
     [[ "$(calls 'colima stop')" == 1 ]] || fail 'interlock did not stop already-running idle ci'
     printf '{"mode":"off"}\n' >"$HOME/.local/state/aeon-builder/state.json"
-    for aeon_vm in aeon-base aeon-job-1 aeon-probe; do
+    for aeon_vm in aeon-base aeon-job-1 aeon-probe aeon-other; do
       printf '{"name":"%s","status":"Running"}\n' "$aeon_vm" >"$CI_VM_STATE_DIR/aeon-vms"
       run_tick
       [[ "$(calls 'colima start')" == 0 ]] || fail 'residual aeon VM bypassed readiness'
       grep -q 'not stopped' "$case_dir/out" || fail 'missing residual aeon VM diagnostic'
+      assert_aeon_recovery_hint "$aeon_vm"
     done
     : >"$CI_VM_STATE_DIR/aeon-vms"
     if [[ "$pool_mode" == paused ]]; then
-      printf '{"name":"aeon-job-1","status":"Broken"}\n' >"$CI_VM_STATE_DIR/aeon-vms"
-      run_tick
-      grep -q 'rebuild-base.*delete' "$case_dir/out" || fail 'Broken instance lacks repair guidance'
-      ! grep -q 'run aeon-builder off' "$case_dir/out" || fail 'Broken instance got misleading off hint'
+      for aeon_vm in aeon-base aeon-job-1 aeon-probe aeon-other; do
+        printf '{"name":"%s","status":"Broken"}\n' "$aeon_vm" >"$CI_VM_STATE_DIR/aeon-vms"
+        run_tick
+        [[ "$(calls 'colima start')" == 0 ]] || fail 'Broken aeon VM bypassed readiness'
+        assert_aeon_recovery_hint "$aeon_vm"
+      done
       : >"$CI_VM_STATE_DIR/aeon-vms"
       if [[ "$dispatch_mode" == always-on ]]; then
         echo running >"$case_dir/vm"
@@ -1641,13 +1678,39 @@ AEON_STUB
         [[ "$(calls 'colima stop')" == "$((stops_before + 1))" ]] || fail 'persistent inventory failure did not fail closed'
         grep -q 'cannot list aeon VMs after retry' "$case_dir/out" || fail 'persistent inventory failure lacks diagnostic'
         python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).unlink()' "$CI_VM_STATE_DIR/aeon-list-fail"
+      else
+        # Advance Bash's clock inside readiness, simulating a slow inventory
+        # retry without sleeping for the entire 45-second API scan budget.
+        slow_dispatcher="$case_dir/slow-dispatcher.sh"
+        python3 - "$dispatcher" "$slow_dispatcher" <<'AEON_SLOW_READINESS'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+marker = 'runtime_allowed() {\n'
+assert source.count(marker) == 1
+Path(sys.argv[2]).write_text(source.replace(marker, marker + '  SECONDS=$((SECONDS + 46))\n'))
+AEON_SLOW_READINESS
+        inventory_before=$(calls 'aeon inventory')
+        touch "$CI_VM_STATE_DIR/aeon-list-fail-once"
+        export CI_TEST_FRESH_SCAN=1
+        run_tick "$slow_dispatcher"
+        unset CI_TEST_FRESH_SCAN
+        # Two admission reads (one retry), then a fresh check before boot.
+        [[ "$(calls 'aeon inventory')" == "$((inventory_before + 3))" ]] || fail 'slow inventory retry or pre-boot check count changed'
+        [[ "$(calls 'GET')" -gt 0 ]] || fail 'slow readiness prevented the demand scan'
+        started || fail 'slow readiness exhausted the demand scan budget'
+        echo 'ok slow readiness retry: demand scan still gets its full API budget and starts queued work'
       fi
     fi
+    # Slow readiness may already have booted ci. Require a new start from a
+    # stopped VM so that the release check cannot pass on that earlier boot.
+    echo stopped >"$case_dir/vm"
+    starts_before=$(calls 'colima start')
     run_tick
-    started || fail 'fully off pool did not release interlock'
+    [[ "$(calls 'colima start')" == "$((starts_before + 1))" && "$(<"$case_dir/vm")" == running ]] || fail 'fully off pool did not release interlock'
   done
 done
-echo 'ok two-way dispatcher interlock: actual readiness blocks non-off pools and Broken instances; inventory retries once, retaining idle always-on ci on a transient failure and failing closed on persistent failure'
+echo 'ok two-way dispatcher interlock: name-specific hints for Running/Broken instances; inventory retries once, retaining idle always-on ci on a transient failure and failing closed on persistent failure'
 
 for scenario in shared mixed-pinned-shared shared-job-page; do
   new_case

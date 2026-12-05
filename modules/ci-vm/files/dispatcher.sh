@@ -67,7 +67,6 @@ guest_status() {
   fi
   printf 'unknown\n'
 }
-scan_started=$SECONDS
 failure_delay=60
 qos_failed=false
 active=false
@@ -831,6 +830,9 @@ repositories=$(jq -c '.[]' "$CI_VM_REPOSITORIES")
   log 'no repositories configured'
   exit 1
 }
+# Readiness may retry a slow local inventory read. Give the demand scan its
+# own API budget, just as enrollment checks and busy-run requests have theirs.
+scan_started=$SECONDS
 while IFS= read -r repo; do
   if demand_for_repo "$repo"; then
     active=true
