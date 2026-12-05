@@ -1876,6 +1876,7 @@ def prepare_base(cfg, lima, force=False):
     log(f"building base VM {cfg['baseId'][:12]}")
     lima.delete(BASE_VM)
     lima.run("create", "--tty=false", "--name", BASE_VM, "--set", base_expression(cfg), cfg["baseTemplate"])
+    preparation_failed = True
     try:
         lima.run("start", "--tty=false", BASE_VM)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1887,10 +1888,20 @@ def prepare_base(cfg, lima, force=False):
                 lima.run("copy", src, f"{BASE_VM}:{dst}")
         lima.run("shell", "--workdir", "/", BASE_VM, "--", "sudo", "bash", "/tmp/provision-base.sh",
                  cfg["runner"]["version"], cfg["runner"]["sha256"], *cfg["prePullImages"], timeout=1800)
+        preparation_failed = False
     finally:
         # Also stop after a partially successful start or failed provisioning.
-        # ci-vm-ready refuses any residue if this cleanup itself fails.
-        lima.run("stop", BASE_VM)
+        # Preserve the preparation error even if the base never started.
+        try:
+            stopped = lima.run("stop", BASE_VM, check=False)
+        except (BuilderError, OSError, subprocess.TimeoutExpired) as err:
+            log(f"base VM cleanup failed: {err}")
+            if not preparation_failed:
+                raise BuilderError("base VM cleanup failed; refusing to seal") from err
+        else:
+            log(f"base VM cleanup stop exited {stopped.returncode}")
+            if stopped.returncode and not preparation_failed:
+                raise BuilderError("base VM cleanup failed; refusing to seal")
     marker.write_text(cfg["baseId"] + "\n")
     log("base VM sealed")
     return True
@@ -1958,19 +1969,31 @@ def cmd_ci_vm_ready(cfg, args):
             raise BuilderError("pool is not fully off; wait for `aeon-builder off` to finish")
         # ci-vm exports its own Colima LIMA_HOME. Inspect ci's aeon inventory
         # in the default Lima home, including bases/probes left after failures.
-        inventory = subprocess.run([cfg["limactl"], "list", "--json"],
-                                   env=dict(os.environ, LIMA_HOME=str(HOME / ".lima")),
-                                   capture_output=True, text=True, timeout=20)
-        if inventory.returncode:
-            raise BuilderError("cannot list aeon VMs; refusing ci-vm startup")
-        for line in inventory.stdout.splitlines():
-            if not line.strip():
-                continue
-            vm = json.loads(line)
-            if not isinstance(vm, dict) or not isinstance(vm.get("name"), str) or not isinstance(vm.get("status"), str):
-                raise ValueError("invalid Lima inventory record")
+        for attempt in range(2):
+            try:
+                inventory = subprocess.run([cfg["limactl"], "list", "--json"],
+                                           env=dict(os.environ, LIMA_HOME=str(HOME / ".lima")),
+                                           capture_output=True, text=True, timeout=20)
+                if inventory.returncode:
+                    raise ValueError("limactl list failed")
+                vms = [json.loads(line) for line in inventory.stdout.splitlines() if line.strip()]
+                if any(not isinstance(vm, dict) or not isinstance(vm.get("name"), str)
+                       or not isinstance(vm.get("status"), str) for vm in vms):
+                    raise ValueError("invalid Lima inventory record")
+            except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as err:
+                if attempt == 0:
+                    print("aeon-builder: VM inventory unreadable; retrying once", file=sys.stderr)
+                    continue
+                raise BuilderError("cannot list aeon VMs after retry; refusing ci-vm startup") from err
+            break
+        for vm in vms:
             if vm["name"].startswith("aeon-") and vm["status"] != "Stopped":
-                raise BuilderError(f"aeon VM {vm['name']} is not stopped; refusing ci-vm startup")
+                if vm["status"] == "Running":
+                    fix = "run `aeon-builder off` and wait for shutdown"
+                else:
+                    fix = ("run `aeon-builder rebuild-base` for aeon-base, or delete the affected "
+                           "instance from the default Lima home after confirming it is unused")
+                raise BuilderError(f"aeon VM {vm['name']} is not stopped ({vm['status']}); {fix}; refusing ci-vm startup")
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as err:
         raise BuilderError("pool state or VM inventory unreadable; refusing ci-vm startup") from err
 

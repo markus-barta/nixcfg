@@ -111,6 +111,12 @@ The coordinator mints the short-lived registration token elsewhere and supplies
 only that one-shot token through the approved path. Do not copy the mbp2607
 agent-token sourcing snippet or another user's credential setup to `ci`.
 The runner/Nix archives and digests are shared.
+The first enrollment is the first real test that
+`ACTIONS_RUNNER_INPUT_ONCE=true` reaches `config.sh` through the unit environment;
+the offline fixtures do not establish that deployed enrollment behavior.
+Each successful one-job session also incurs `RestartSec=60`: up to about
+60 seconds between sequential jobs, shortened by dispatcher activation ticks.
+The delay limits restart churn on enrollment or listener failures.
 
 On this 36 GiB host, the two VM roles are mutually exclusive. Both CLIs share
 the dispatcher lock across the start checks and startup: `ci-vm` requires
@@ -121,6 +127,11 @@ no controller is still blocked**; run `aeon-builder off` and wait for success.
 hostagent, running VM or uncertain VM state, even with `--force` on `on`.
 Failed base preparation attempts stop the base before releasing the lock;
 the readiness check blocks ci-vm if cleanup leaves it running.
+The default Lima inventory read retries once before blocking ci-vm, avoiding
+a drain on a single transient read failure. A non-running instance that is
+not Stopped (for example Broken) needs `aeon-builder rebuild-base` for the base
+or deletion of the affected unused instance in the default Lima home;
+`aeon-builder off` alone does not repair it.
 
 To switch to paimos, run `ci-vm disable` as `ci`. This creates
 `~/.local/state/ci-vm/disabled`, drains the listeners and stops the VM when its
@@ -129,7 +140,12 @@ the dispatcher retries the drain every 60 seconds. Always-on drain has no
 60-minute on-demand worker cap: it waits for the current job, including jobs
 older than an hour. Each listener serves one job and keeps renewing its lease
 while it finishes; a local drain gate blocks restarts and idle listeners stop
-under the cgroup freeze, so draining runners cannot take new jobs.
+under the cgroup freeze, so draining runners cannot run a second job.
+GitHub can still hand an exiting listener a job that it skips; a systemd
+restart normally gets it redelivered, but disable-drain blocks the restart.
+Even a shared-selector job may then wait until `ci-vm enable`. Pin jobs to
+the intended available host while switching roles; shared labels do not
+guarantee immediate failover from the draining runner.
 Unknown guest state also retains the VM during
 disable; `ci-vm stop --force` remains the explicit emergency stop.
 Exit 75 means dispatcher contention: disable saved the flag and drain is
@@ -160,8 +176,9 @@ its LaunchDaemon is `at.inspr.aeon-builder-pf.plist.disabled`, and `/etc/pf.conf
 has no aeon entry; the file's existence alone does not mean rules are loaded.
 
 An already-running always-on VM is retained through the first two consecutive
-health failures (including guest SSH failures); the third tick may stop an
-unverifiable/unhealthy VM for recovery. Locally confirmed workers still retain
+health failures (including guest SSH and QoS failures). Recovery begins on the
+third consecutive failure and may stop an unverifiable or unhealthy VM.
+Locally confirmed workers still retain
 the VM unless QoS enforcement failed. A successful ensure resets both the
 failure streak and startup backoff, so a later boot failure starts at the
 initial delay. This recovery policy never calls GitHub. It is separate from

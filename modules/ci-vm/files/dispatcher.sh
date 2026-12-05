@@ -729,7 +729,7 @@ runtime_allowed() {
   # Read aeon-builder's own state, controller lock and default Lima inventory.
   # Both on and rebuild-base hold our dispatcher lock across admission/start.
   if [ -n "${CI_VM_AEON_BUILDER:-}" ] && ! "$CI_VM_AEON_BUILDER" ci-vm-ready; then
-    log 'blocked by aeon-builder; run aeon-builder off and wait for it to finish'
+    log 'blocked by aeon-builder; resolve the readiness error above and retry'
     return 1
   fi
 }

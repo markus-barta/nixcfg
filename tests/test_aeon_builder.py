@@ -4135,7 +4135,7 @@ class CiVmInterlockTests(unittest.TestCase):
                 patch.dict(os.environ, {"LIMA_HOME": "/fixture/colima/_lima"}), \
                 patch.object(ab.subprocess, "run") as probe:
             for name in ("aeon-base", "aeon-job-1", "aeon-probe", "aeon-other"):
-                for status in ("Running", "Starting", "Unknown"):
+                for status in ("Running", "Starting", "Unknown", "Broken"):
                     probe.return_value = types.SimpleNamespace(returncode=0, stdout=json.dumps({"name": name, "status": status}))
                     with self.subTest(name=name, status=status), self.assertRaisesRegex(ab.BuilderError, "not stopped"):
                         ab.cmd_ci_vm_ready(self.cfg, Mock())
@@ -4156,6 +4156,32 @@ class CiVmInterlockTests(unittest.TestCase):
                 probe.side_effect = error
                 with self.assertRaises(ab.BuilderError):
                     ab.cmd_ci_vm_ready(self.cfg, Mock())
+
+    def test_inventory_read_retries_once_and_still_fails_closed(self):
+        good = types.SimpleNamespace(returncode=0, stdout='{"name":"aeon-base","status":"Stopped"}')
+        failures = (types.SimpleNamespace(returncode=1, stdout=""),
+                    types.SimpleNamespace(returncode=0, stdout="{"),
+                    OSError("unavailable"), subprocess.TimeoutExpired("limactl", 20))
+        with patch.object(ab, "State", return_value=self.state), \
+                patch.object(ab, "controller_pid", return_value=None), patch.object(sys, "stderr", io.StringIO()) as logged:
+            for failure in failures:
+                with self.subTest(failure=failure), patch.object(ab.subprocess, "run", side_effect=[failure, good]) as probe:
+                    ab.cmd_ci_vm_ready(self.cfg, Mock())
+                    self.assertEqual(probe.call_count, 2)
+                with self.subTest(persistent=failure), patch.object(ab.subprocess, "run", side_effect=[failure, failure]) as probe:
+                    with self.assertRaisesRegex(ab.BuilderError, "cannot list aeon VMs after retry"):
+                        ab.cmd_ci_vm_ready(self.cfg, Mock())
+                    self.assertEqual(probe.call_count, 2)
+            self.assertEqual(logged.getvalue().count("retrying once"), 8)
+
+    def test_broken_inventory_names_repair_instead_of_off(self):
+        with patch.object(ab, "State", return_value=self.state), \
+                patch.object(ab, "controller_pid", return_value=None), patch.object(ab.subprocess, "run") as probe:
+            for name in ("aeon-base", "aeon-job-1", "aeon-probe"):
+                probe.return_value = types.SimpleNamespace(returncode=0, stdout=json.dumps({"name": name, "status": "Broken"}))
+                with self.subTest(name=name), self.assertRaisesRegex(ab.BuilderError, "rebuild-base.*delete") as raised:
+                    ab.cmd_ci_vm_ready(self.cfg, Mock())
+                self.assertNotIn("aeon-builder off", str(raised.exception))
 
     def test_rebuild_base_uses_dispatcher_interlock_through_preparation(self):
         lockfile = Path(self.ci["stateDir"]) / "dispatcher.lock"
@@ -4186,7 +4212,7 @@ class CiVmInterlockTests(unittest.TestCase):
                "provisionScript": "provision.sh", "hookScript": "hook.sh",
                "startRunnerScript": "start.sh", "cacheLockScript": "cache.sh",
                "runner": {"version": "fixture", "sha256": "fixture"}, "prePullImages": []}
-        for fail_at in ("start", "copy", "shell", "stop"):
+        for fail_at in ("start", "copy", "shell"):
             lima = Mock()
             def fail(*args, **kwargs):
                 # The shared lock must cover cleanup as well as startup.
@@ -4195,6 +4221,7 @@ class CiVmInterlockTests(unittest.TestCase):
                         ab.fcntl.flock(held, ab.fcntl.LOCK_EX | ab.fcntl.LOCK_NB)
                 if args[0] == fail_at:
                     raise ab.BuilderError("fixture failure")
+                return types.SimpleNamespace(returncode=0)
             lima.run.side_effect = fail
             with self.subTest(fail_at=fail_at), patch.object(ab, "HOME", self.root), \
                     patch.object(ab, "log"), \
@@ -4206,7 +4233,43 @@ class CiVmInterlockTests(unittest.TestCase):
                 with self.assertRaisesRegex(ab.BuilderError, "fixture failure"):
                     ab.cmd_on(cfg, Mock(force=False, resume=False))
             self.assertEqual(lima.run.call_args.args, ("stop", ab.BASE_VM))
+            self.assertEqual(lima.run.call_args.kwargs, {"check": False})
             self.assertFalse((self.root / ".lima" / ab.BASE_VM / "aeon-base-id").exists())
+
+    def test_base_cleanup_preserves_original_error_and_never_seals_on_stop_failure(self):
+        cfg = {**self.cfg, "baseId": "fixture", "baseTemplate": "base.yaml",
+               "provisionScript": "provision.sh", "hookScript": "hook.sh",
+               "startRunnerScript": "start.sh", "cacheLockScript": "cache.sh",
+               "runner": {"version": "fixture", "sha256": "fixture"}, "prePullImages": []}
+        marker = self.root / ".lima" / ab.BASE_VM / "aeon-base-id"
+        marker.parent.mkdir(parents=True)
+        for fail_at in ("start", "shell", None):
+            for cleanup in (types.SimpleNamespace(returncode=1), OSError("stop unavailable"),
+                            subprocess.TimeoutExpired("stop", 900), ab.BuilderError("stop failed")):
+                original = ab.BuilderError(f"original {fail_at} failure")
+                lima = Mock()
+                def run(*args, **kwargs):
+                    if args[0] == "stop":
+                        self.assertEqual(kwargs, {"check": False})
+                        if isinstance(cleanup, Exception):
+                            raise cleanup
+                        return cleanup
+                    if args[0] == fail_at:
+                        raise original
+                    return types.SimpleNamespace(returncode=0)
+                lima.run.side_effect = run
+                with self.subTest(fail_at=fail_at, cleanup=cleanup), patch.object(ab, "HOME", self.root), \
+                        patch.object(ab, "controller_pid", return_value=None), patch.object(ab, "log") as logged, \
+                        patch.object(ab, "base_expression", return_value=""), \
+                        patch.object(ab, "allowlist_document", return_value={}):
+                    with self.assertRaises(ab.BuilderError) as raised:
+                        ab.prepare_base(cfg, lima, force=True)
+                    if fail_at:
+                        self.assertIs(raised.exception, original)
+                    else:
+                        self.assertIn("refusing to seal", str(raised.exception))
+                    self.assertIn("cleanup", logged.call_args.args[0])
+                self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

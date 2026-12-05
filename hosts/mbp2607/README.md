@@ -458,7 +458,9 @@ for one hour. Enrollment state is fetched once after activation; token retiremen
 and runner inventory checks run only at startup or when no active work is
 verified. On an already-running VM, a transient activation failure retains
 API-confirmed or local work and retries next tick; idle failures use the drain
-path. A failed QoS check still stops immediately.
+path. In on-demand mode a failed QoS check still stops immediately. An
+already-running always-on VM is retained through the first two consecutive
+health failures, including QoS failures; recovery can stop it from the third.
 Known demand in another repo can still be served when an API
 fails. Backward clocks and missing/corrupt timestamps begin a new grace period.
 Colima status/start/SSH/stop and QoS checks all have process-group deadlines.
@@ -472,10 +474,19 @@ among guest responses, only a verified `no-worker` record can clear the local-wo
 state still follows the bounded shutdown policy and never claims verified idle.
 Runner 2.338.2 sessions use `ACTIONS_RUNNER_INPUT_ONCE=true` through the shipped
 `bin/runsvc.sh`: each listener exits after one job, retaining its registration.
-Systemd restarts clean exits while enabled. Drain first creates the local
+Systemd restarts clean exits while enabled. `RestartSec=60` also applies after
+each successful job, leaving up to about 60 seconds between sequential jobs;
+dispatcher activation on a tick can shorten the wait. The delay is retained
+to limit restart churn on enrollment or listener failures with `Restart=always`.
+Drain first creates the local
 `/run/ci-vm-draining` gate, blocking new service sessions, then freezes runner
 cgroups and stops each idle listener. Busy sessions thaw and keep renewing
-their job leases until completion; they cannot accept a second job. Successful
+their job leases until completion; they cannot run a second job. GitHub can
+still hand an exiting one-job listener another job: the runner skips it and
+a systemd restart normally gets it redelivered. During disable-drain, the gate
+blocks that restart, so even a shared-selector job may wait until `ci-vm enable`.
+Pin jobs to the intended available host when switching VM roles; a shared
+selector does not guarantee immediate failover from a draining runner. Successful
 runner activation clears the gate; provision-only inspection preserves it.
 After deploying this change, stop and restart an existing CI VM while idle
 so all sessions start with the one-job setting. Do not pause a busy listener
@@ -637,6 +648,15 @@ flag blocks both automatic and explicit starts before any API polling.
 automatic dispatch, set `services.ciVm.enable =
 false` through the reviewed Home Manager path and stop `ci` when its jobs
 finish. Keep the VM disk/enrollment for rollback. No other profile is managed.
+
+Exit 75 also reports dispatcher-lock contention (for example during another
+boot or poll); retry the command after it finishes. A contended disable saves
+the flag with drain pending; a contended enable leaves the flag set and must
+be retried. The hausnetz-cd acceptance adapter maps any exit 75 from
+`start --provision-only` to `heavy_lock_busy`, including dispatcher contention.
+That adapter has been disabled since OPS-705. The shared exit code cannot
+identify which lock was busy without a richer dispatcher result, so this
+mapping remains unchanged.
 
 ### Shared heavy-CI lock (OPS-707)
 

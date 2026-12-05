@@ -1589,6 +1589,12 @@ for dispatch_mode in on-demand always-on; do
     cat >"$case_dir/bin/aeon-limactl" <<'AEON_LIMA_STUB'
 #!/usr/bin/env bash
 [[ "$LIMA_HOME" == "$HOME/.lima" && "$*" == 'list --json' ]] || exit 88
+printf 'aeon inventory\n' >>"$CI_TEST_CALLS"
+if [[ -f "$CI_VM_STATE_DIR/aeon-list-fail-once" ]]; then
+  python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).unlink()' "$CI_VM_STATE_DIR/aeon-list-fail-once"
+  exit 1
+fi
+if [[ -f "$CI_VM_STATE_DIR/aeon-list-fail" ]]; then exit 1; fi
 if [[ -f "$CI_VM_STATE_DIR/aeon-vms" ]]; then cat "$CI_VM_STATE_DIR/aeon-vms"; fi
 AEON_LIMA_STUB
     chmod +x "$case_dir/bin/aeon-limactl"
@@ -1616,11 +1622,32 @@ AEON_STUB
       grep -q 'not stopped' "$case_dir/out" || fail 'missing residual aeon VM diagnostic'
     done
     : >"$CI_VM_STATE_DIR/aeon-vms"
+    if [[ "$pool_mode" == paused ]]; then
+      printf '{"name":"aeon-job-1","status":"Broken"}\n' >"$CI_VM_STATE_DIR/aeon-vms"
+      run_tick
+      grep -q 'rebuild-base.*delete' "$case_dir/out" || fail 'Broken instance lacks repair guidance'
+      ! grep -q 'run aeon-builder off' "$case_dir/out" || fail 'Broken instance got misleading off hint'
+      : >"$CI_VM_STATE_DIR/aeon-vms"
+      if [[ "$dispatch_mode" == always-on ]]; then
+        echo running >"$case_dir/vm"
+        stops_before=$(calls 'colima stop')
+        inventory_before=$(calls 'aeon inventory')
+        touch "$CI_VM_STATE_DIR/aeon-list-fail-once"
+        run_tick
+        [[ "$(calls 'aeon inventory')" == "$((inventory_before + 2))" ]] || fail 'inventory read did not retry exactly once'
+        [[ "$(calls 'colima stop')" == "$stops_before" ]] || fail 'transient inventory failure drained always-on ci'
+        touch "$CI_VM_STATE_DIR/aeon-list-fail"
+        run_tick
+        [[ "$(calls 'colima stop')" == "$((stops_before + 1))" ]] || fail 'persistent inventory failure did not fail closed'
+        grep -q 'cannot list aeon VMs after retry' "$case_dir/out" || fail 'persistent inventory failure lacks diagnostic'
+        python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).unlink()' "$CI_VM_STATE_DIR/aeon-list-fail"
+      fi
+    fi
     run_tick
     started || fail 'fully off pool did not release interlock'
   done
 done
-echo 'ok two-way dispatcher interlock: actual aeon readiness blocks paused/on/draining/stopping without a controller; off releases it'
+echo 'ok two-way dispatcher interlock: actual readiness blocks non-off pools and Broken instances; inventory retries once, retaining idle always-on ci on a transient failure and failing closed on persistent failure'
 
 for scenario in shared mixed-pinned-shared shared-job-page; do
   new_case
