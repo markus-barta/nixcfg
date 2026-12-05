@@ -1067,8 +1067,10 @@ module.exports = function nightlightPage() {
       previewPaused ? "Vorschau fortsetzen" : "Vorschau anhalten",
     );
     $("preview-pause").textContent = previewPaused ? "▶" : "Ⅱ";
-    $("desk-applied").textContent = applied?.overridden || state().overlay?.overlay?.active
+    $("desk-applied").textContent = state().overlay?.overlay?.active
       ? "Basisvorschau · Rufsignal hat Vorrang"
+      : applied?.overridden
+      ? "Basisvorschau · nicht bestätigt"
       : applied
       ? `Zuletzt gesendet: ${ruleName(applied.key)} · ${percent(applied.bri)} · ${stamp(applied.at)} · ${applied.confirmed ? "bestätigt" : "nicht bestätigt"}`
       : "Zuletzt gesendet: noch kein Befehl · nicht bestätigt";

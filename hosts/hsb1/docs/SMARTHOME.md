@@ -999,19 +999,7 @@ bash -c 'source /run/agenix/hsb1-mqtt-client-env && echo $MQTT_HOST'
 
 ---
 
-## 📚 Related Documentation
-
-- [Zigbee2MQTT Docs](https://www.zigbee2mqtt.io/)
-- [Home Assistant HomeKit](https://www.home-assistant.io/integrations/homekit/)
-- [Node-RED Docs](https://nodered.org/docs/)
-
----
-
-**Maintainer**: Markus Barta  
-**Server**: hsb1 (192.168.1.101)  
-**133+ Zigbee Devices** | **11 Docker Containers** | **HomeKit Bridge** | **Babycam Kiosk**
-
-### Round overlay API and offline fake (OPS-858)
+## Round overlay API and offline fake (OPS-858)
 
 `GET /overlay?hub=round` returns JSON priority/base/output/loop status without
 device I/O. POST and DELETE are query-only, with exactly one
@@ -1048,19 +1036,27 @@ overlay`; held-back primary has `reply:null,versuche:0`. If a real primary ACK
 preceded a held-back echo, its reply/attempt count is preserved. Streamed
 acceptance emits only actual progress and one final frame. The page displays
 base controls, saved priority/restoration messages and a basis preview for
-suppressed Desk frames. Raw readback remains approximate. See the
+suppressed Desk frames. Once the polled overlay becomes inactive, a stale
+suppressed frame reads “Basisvorschau · nicht bestätigt” until the engine
+updates it; the priority label does not linger. Raw readback remains
+approximate. See the
 [recovery and rollback runbook](RUNBOOK.md#leased-round-call-overlay-ops-858).
 
-The CI `LightsFake` now replaces `_raw_transport`, below the real `call`
-guard. Production and fake invoke the same before-dispatch admission callback
-immediately before actual/simulated send. The harness explicitly starts and
+The CI `LightsFake` uses `_raw_transport` below the real `call` guard
+for round RGB. A thin call wrapper retains the baseline logical-call fake
+for all other hub/command paths, including their one-record semantics and
+simulated delays without production retry sleeps. The guarded round adapter
+invokes the same before-dispatch admission callback as production immediately
+before simulated send. The harness explicitly starts and
 closes/joins `start_overlay(bootstrap=...)` while `serve()` stays blocked and
 its Desk engine stays stopped. Its declared initial round light seeds RAM via
 an internal Python argument; this injection has no HTTP/environment switch.
-Startup and idle `/overlay` reads produce no fake device-call records. Existing
-scenario queues, progress/errors, request/device records, credential-environment
-refusal and datagram/non-loopback/DNS audit guards remain active. New safe
-recorded query fields are only the value-free lease/CAS protocol fields.
+Startup and idle `/overlay` reads produce no fake device-call records.
+Later control `state.lights.round` updates also update the base used for
+restoration; they send no RGB command themselves. Existing scenario queues, progress/errors, request/device records, credential-environment
+refusal and datagram/non-loopback/DNS audit guards remain active. Lease/CAS
+query values are recorded only for the nightlight `/overlay` route. They remain redacted on Farbspiel and other routes; JSON-body
+redaction retains its existing field set.
 
 Run T117 `--local-only` with Bash 5 for Python guard/lease/fencing/recovery and
 threaded smoke tests, CJS UI tests and Nix parse checks, with no NixOS build.
@@ -1068,3 +1064,17 @@ The separate `test_hsb1_lights_fake.py` gate remains required, including its
 `HSB1_LIGHTS_REQUIRE_LOOPBACK=1` authorized CI run. Full scoped/flake evaluation,
 concrete cross-family review, the independently owned bridge tests and physical
 commissioning remain later gates; no deployment follows from offline success.
+
+---
+
+## 📚 Related Documentation
+
+- [Zigbee2MQTT Docs](https://www.zigbee2mqtt.io/)
+- [Home Assistant HomeKit](https://www.home-assistant.io/integrations/homekit/)
+- [Node-RED Docs](https://nodered.org/docs/)
+
+---
+
+**Maintainer**: Markus Barta\
+**Server**: hsb1 (192.168.1.101)\
+**133+ Zigbee Devices** | **11 Docker Containers** | **HomeKit Bridge** | **Babycam Kiosk**

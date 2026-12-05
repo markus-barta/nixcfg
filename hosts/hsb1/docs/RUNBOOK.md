@@ -1829,14 +1829,7 @@ user were removed; the data under `/var/lib/openclaw-*` is archived and deleted 
 
 The `merlin` user (SSH from the gateway, wheel + docker) no longer exists on this host.
 
-## Related Documentation
-
-- [SMARTHOME.md](./SMARTHOME.md#🏆-naming--ux-best-practices) - UX and Naming Best Practices (HomeKit/Z2M)
-- [hsb1 README](../README.md) - Full server documentation
-- [hsb0 Runbook](../../hsb0/docs/RUNBOOK.md) - DNS/DHCP server (dependency)
-- [SECRETS.md](../secrets/SECRETS.md) - All service credentials (gitignored)
-
-### Leased round call overlay (OPS-858)
+## Leased round call overlay (OPS-858)
 
 Normal RGB writers stay synchronous. While a call lease is active, round
 `/set`, `/apply`, Desk ticks, previews and mode finishes record the latest base
@@ -1854,9 +1847,16 @@ using that `boot_id` and `if_revision`. The normal call appearance is
 renewed every five seconds by the separately managed bridge. Each ON clamps
 to the hub limit and 25 by day or 5 during the existing Vienna 20:00–07:30
 quiet hours, including DST. Monotonic time controls the lease; equality is
-expired. Identical renewals do not restart the phase. Late/stalled work skips
-missed edges. Each overlay frame is one attempt, with no echo; failures retry
-after 1/2/4/5 seconds from completion. The next frame is always reselected.
+expired. Identical renewals do not restart the phase. Frames use an absolute
+half-period grid from lease start (500 ms for the 1000 ms call pattern);
+ON/OFF follows the grid index. The loop waits until the next due instant,
+checking at most every 100 ms. Late work skips any slot less than 500 ms
+after the preceding RGB dispatch, so skipped slots may repeat a phase.
+Each overlay frame is one attempt, with no echo; failures retry
+after 1/2/4/5 seconds from completion. Reply loss, checksum faults and
+exhausted recoverable hub errors wrapped in python-miio DeviceException
+follow this transport backoff, including during startup cleanup. The next
+frame is always reselected; transport failures never kill the loop.
 
 On clear/expiry the service restores the latest base, including OFF, without
 waiting for a Desk tick or an external client. Restoration starts no earlier
@@ -1904,7 +1904,12 @@ atomic rename/fsync is re-read: an exact committed candidate is retained but
 reported `ok:false,accepted:true`; an unchanged old record retains the old
 base and reports `accepted:false`. A deferred action error remains HTTP 200;
 a grant fault is 503. Repair/archive damaged evidence under the authorized
-operator procedure and restart before accepting new grants. Never alter the
+operator procedure. A successful checkpoint write restores storage readiness;
+cleanup retries the inert write even while storage is faulted. After the
+fault fences the lease, ordinary writers continue using validated RAM and
+can reach the hub after the unchanged spacing floor, even if checkpoint
+storage is still unavailable. Grants remain refused until storage recovers.
+Never alter the
 shared message-ID high-water file as part of overlay recovery.
 
 `/overlay` exposes boot/revision, active lease, base, last attempted output
@@ -1915,7 +1920,9 @@ a bounded 3-second discovery/send plus message-ID reservation/fsync overhead.
 Heartbeat updates bracket loop work and pre-send admission. Normal busy
 handlers do not own that heartbeat. Shutdown disarms and joins the supervisor
 before joining the loop; it sends no shutdown colour. Pending startup recovery
-covers process termination. Exit action and clocks are injectable in tests.
+covers process termination. The supervisor rechecks stopping after liveness
+evaluation so an orderly loop exit cannot trigger failure. Exit action and
+clocks are injectable in tests.
 
 Fail-fast restarts affect the whole service, including plug and kg. A
 repeatable programming error can restart all three hubs every five seconds
@@ -1950,3 +1957,12 @@ That legacy call includes its echo. Observe restoration and retry on reported
 failure. Without a validated snapshot or available hub recovery is unverified;
 never invent an OFF/default. Keep bridge removal gated on verified recovery.
 This package neither modifies nor deploys the separate bridge.
+
+---
+
+## Related Documentation
+
+- [SMARTHOME.md](./SMARTHOME.md#🏆-naming--ux-best-practices) - UX and Naming Best Practices (HomeKit/Z2M)
+- [hsb1 README](../README.md) - Full server documentation
+- [hsb0 Runbook](../../hsb0/docs/RUNBOOK.md) - DNS/DHCP server (dependency)
+- [SECRETS.md](../secrets/SECRETS.md) - All service credentials (gitignored)

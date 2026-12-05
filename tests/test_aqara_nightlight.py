@@ -46,14 +46,23 @@ class PageParser(HTMLParser):
             self.ids[attributes["id"]] = (tag, attributes)
 
 
-class FakeDeviceError(Exception):
+try:
+    # Pure exception definitions only; importing the protocol is never needed.
+    from miio.exceptions import DeviceException
+except ImportError:
+    class DeviceException(Exception):
+        """Stdlib-only fallback; also run these tests with upstream definitions."""
+
+
+class FakeDeviceError(DeviceException):
     pass
 
 
 def load(page=True, *, state_directory=None, page_file=None):
-    # Import no actual miio code and open no UDP sockets in this suite.
+    # Stub the device protocol; never open UDP sockets in this suite.
     miio = types.ModuleType("miio")
     miio.DeviceError = FakeDeviceError
+    miio.DeviceException = DeviceException
     protocol = types.ModuleType("miio.miioprotocol")
     protocol.MiIOProtocol = Mock()
     spec = importlib.util.spec_from_file_location("aqara_nightlight", SCRIPT)
@@ -2371,6 +2380,7 @@ class RoundOverlayTest(unittest.TestCase):
         self.clock = OverlayClock()
         self.sent, self.hook, self.failure, self.dropped = [], None, None, False
         self.light = dict(rgb='ABCDEF', bri=40)
+        self.raw_transport = self.module._raw_transport
         self.module._raw_transport = self.transport
         self.controller = self.module.RoundOverlay(clock=self.clock)
         self.module._overlay = self.controller
@@ -2507,11 +2517,13 @@ class RoundOverlayTest(unittest.TestCase):
         self.controller.step()
         self.assertEqual(len(self.colors()), 1)
         self.at(.5)
-        self.assertEqual(self.colors()[-1], (.5, 'B00000', 25))
-        self.clear(); self.at(1)
-        self.grant(lease_id='third'); self.at(1.1)
+        self.assertEqual(len(self.colors()), 1)  # .6 is the next new-lease slot.
+        self.at(.6)
+        self.assertEqual(self.colors()[-1], (.6, 'B00000', 0))
+        self.clear(); self.at(1.1)
+        self.grant(lease_id='third'); self.at(1.2)
         self.assertEqual(self.colors()[-1][1], 'ABCDEF')
-        self.at(1.5)
+        self.at(1.6)
         self.assertEqual(self.colors()[-1][1], 'B00000')
 
     def test_restore_failure_pair_backoff_from_completion(self):
@@ -2537,8 +2549,15 @@ class RoundOverlayTest(unittest.TestCase):
 
     def test_grant_during_discovery_and_expiry_before_send(self):
         self.hook = lambda: self.grant()
-        result = self.module.set_light('round', '112233', 20)
+        progress = Mock()
+        self.module._request_progress.callback = progress
+        try:
+            result = self.module.set_light('round', '112233', 20)
+        finally:
+            del self.module._request_progress.callback
+        progress.assert_not_called()
         self.assertTrue(result['deferred'])
+        self.assertEqual((result['versuche'], result['reply']), (0, None))
         self.assertEqual(self.sent, [])
         self.controller.step()
         self.clear(); self.at(.5); self.at(.8)
@@ -2608,7 +2627,8 @@ class RoundOverlayTest(unittest.TestCase):
         self.assertNotIn('private', json.dumps(self.module.error_response(caught.exception)))
         self.at(.5); self.at(.8)
         self.assertEqual(self.light['rgb'], '123456')
-        self.assertTrue(self.controller.restore_pending)
+        self.assertFalse(self.controller.restore_pending)
+        self.assertTrue(self.controller.storage_ok)
 
     def test_old_record_retained_on_replace_failure_and_corruption_preserved(self):
         self.grant()
@@ -2923,7 +2943,216 @@ class RoundOverlayTest(unittest.TestCase):
         self.assertEqual(self.grant()[0], 503)
         self.at(3.5); self.at(3.8)
         self.assertEqual(self.light['rgb'], 'ABCDEF')
-        self.assertTrue(self.controller.restore_pending)
+        self.assertFalse(self.controller.restore_pending)
+        self.assertTrue(self.controller.storage_ok)
+
+    def test_run_uses_absolute_grid_with_20_to_450ms_send_latency(self):
+        for latency in (.02, .05, .2, .45):
+            with self.subTest(latency=latency), tempfile.TemporaryDirectory() as directory:
+                n = load(state_directory=directory)
+                clock = OverlayClock()
+                frames = []
+                def transport(hub, command, params, message_id, before_send):
+                    before_send()
+                    frames.append((clock.mono, params[0] >> 24))
+                    clock.advance(latency)
+                    return ['ok']
+                c = n.RoundOverlay(clock=clock, transport=transport)
+                n._overlay = c
+                c.initialize(bootstrap=dict(rgb='ABCDEF', bri=40))
+                c.mutate(dict(boot_id=c.boot_id, if_revision='0', lease_id='grid',
+                              rgb='B00000', bri=25, period_ms=1000, ttl_s=60))
+                class Wake:
+                    def clear(self): pass
+                    def set(self): pass
+                    def wait(self, delay):
+                        self_outer.assertLessEqual(delay, .1)
+                        self_outer.assertGreater(delay, 0)
+                        clock.advance(delay)
+                        if clock.mono >= 30:
+                            c.stopping.set()
+                self_outer = self
+                c.wake = Wake()
+                with patch.object(n, 'quiet_hours', return_value=False):
+                    c.run()
+                self.assertEqual(frames, [(i / 2, 25 if i % 2 == 0 else 0) for i in range(60)])
+
+    def test_late_frame_skips_grid_slot_and_never_compresses_spacing(self):
+        self.grant()
+        self.at(.02)
+        self.at(.5)
+        self.assertEqual(len(self.colors()), 1)
+        self.at(1)
+        self.at(1.5)
+        self.assertEqual(self.colors(), [(.02, 'B00000', 25), (1., 'B00000', 25), (1.5, 'B00000', 0)])
+        self.assertTrue(all(b[0] - a[0] >= .5 for a, b in zip(self.colors(), self.colors()[1:])))
+
+    def test_real_device_exception_backoff_overlay_and_cleanup(self):
+        self.module._raw_transport = self.raw_transport
+        for message in ('No response from the device', 'Unable to recover failed command',
+                        'Checksum error', 'sendto failed'):
+            with self.subTest(message=message):
+                self.assertEqual(self.grant()[0], 200)
+                self.clock.advance(self.controller.overlay_due() - self.clock.mono)
+                protocol = Mock()
+                def lost_reply(*args, **kwargs):
+                    self.clock.advance(.02)
+                    raise DeviceException(message)
+                protocol.send.side_effect = lost_reply
+                with patch.object(self.module, '_connect', return_value=protocol):
+                    self.module._dev['round'] = protocol
+                    self.controller.step()
+                    self.assertTrue(self.controller.live())
+                    self.assertEqual(self.controller.last_error, 'hub_unavailable')
+                    self.assertAlmostEqual(self.controller.retry_due, self.clock.mono + 1)
+                    self.assertNotIn('round', self.module._dev)
+                    self.clear()
+                    self.clock.advance(.5)
+                    self.controller.step()  # cleanup primary also loses a reply
+                    self.assertTrue(self.controller.restore_pending)
+                    self.assertAlmostEqual(self.controller.retry_due, self.clock.mono + 1)
+                    self.assertTrue(self.controller.live())
+                    protocol.send.side_effect = None
+                    protocol.send.return_value = ['ok']
+                    self.clock.advance(1)
+                    self.controller.step()
+                    self.clock.advance(.3)
+                    self.controller.step()
+                    self.assertFalse(self.controller.restore_pending)
+
+    def test_real_device_exception_startup_restores_red_without_process_exit(self):
+        self.grant(); self.at(0)
+        self.assertEqual(self.light['rgb'], 'B00000')
+        restarted = self.module.RoundOverlay(clock=self.clock, exit_action=Mock())
+        self.module._overlay = restarted
+        with patch.object(self.module, '_engine_settings', side_effect=ValueError()):
+            restarted.initialize()
+        self.assertIsNone(restarted.lease)
+        self.assertTrue(restarted.startup_pending)
+        self.module._raw_transport = self.raw_transport
+        protocol = Mock()
+        def send(command, params, **kwargs):
+            if protocol.send.call_count == 1:
+                raise DeviceException('No response from the device')
+            self.light.update(rgb=f'{params[0] & 0xFFFFFF:06X}', bri=params[0] >> 24)
+            return ['ok']
+        protocol.send.side_effect = send
+        with patch.object(self.module, '_connect', return_value=protocol):
+            self.clock.advance(.5); restarted.step()
+            self.assertTrue(restarted.live())
+            self.assertEqual(restarted.retry_due, 1.5)
+            self.clock.advance(1); restarted.step()
+            self.clock.advance(.3); restarted.step()
+        self.assertEqual(self.light, dict(rgb='ABCDEF', bri=40))
+        self.assertFalse(restarted.restore_pending)
+        self.assertFalse(restarted.startup_pending)
+        restarted.exit_action.assert_not_called()
+
+    def test_device_exception_expiry_bypasses_blink_backoff_and_retries_red_cleanup(self):
+        self.module._raw_transport = self.raw_transport
+        self.grant(ttl_s=5)
+        protocol = Mock()
+        failed_restore = False
+        def send(command, params, **kwargs):
+            nonlocal failed_restore
+            rgb, bri = f'{params[0] & 0xFFFFFF:06X}', params[0] >> 24
+            if rgb != 'B00000' and not failed_restore:
+                failed_restore = True
+                raise DeviceException('No response from the device')
+            self.light.update(rgb=rgb, bri=bri)
+            if rgb == 'B00000':
+                raise DeviceException('No response from the device')
+            return ['ok']
+        protocol.send.side_effect = send
+        with patch.object(self.module, '_connect', return_value=protocol):
+            self.at(0); self.at(1); self.at(3)
+            self.assertEqual(self.controller.retry_due, 7)
+            self.assertEqual(self.light['rgb'], 'B00000')
+            self.at(5)  # expiry does not wait for the blink retry at 7
+            self.assertFalse(self.controller.lease)
+            self.assertEqual(self.controller.retry_due, 6)
+            self.assertTrue(self.controller.live())
+            self.at(6); self.at(6.3)
+        self.assertEqual(self.light, dict(rgb='ABCDEF', bri=40))
+        self.assertFalse(self.controller.restore_pending)
+
+    def test_transient_storage_failure_recovers_and_ordinary_writers_progress(self):
+        self.grant(); self.at(0)
+        with patch.object(self.module, '_atomic_json', side_effect=OSError()):
+            with self.assertRaises(self.module.BaseStateError):
+                self.module.set_light('round', '112233', 20)
+        self.assertFalse(self.controller.storage_ok)
+        self.assertEqual(self.grant()[0], 503)
+        self.at(.5)
+        result = self.module.set_light('round', '334455', 30)
+        self.assertTrue(result['ok'])
+        self.assertTrue(self.controller.storage_ok)
+        self.assertEqual(self.controller.base['rgb'], '334455')
+        self.controller.step(); self.clock.advance(.3); self.controller.step()
+        self.assertFalse(self.controller.restore_pending)
+        count = len(self.colors())
+        self.clock.advance(60); self.controller.step()
+        self.assertEqual(len(self.colors()), count)
+        self.assertEqual(self.grant()[0], 200)
+
+    def test_persistent_checkpoint_fault_does_not_refuse_ordinary_rgb(self):
+        self.grant(); self.at(0)
+        atomic = self.module._atomic_json
+        def fail_checkpoint(path, value):
+            if path == self.controller.checkpoint:
+                raise OSError()
+            return atomic(path, value)
+        with patch.object(self.module, '_atomic_json', side_effect=fail_checkpoint):
+            with self.assertRaises(self.module.BaseStateError):
+                self.module.set_light('round', '112233', 20)
+            self.at(.5)
+            self.assertTrue(self.module.set_light('round', '334455', 30)['ok'])
+            with self.module.rgb_context(source='signal'):
+                self.module.call('round', 'set_rgb', [(20 << 24) | 0x00FF00], attempts=1)
+            self.assertEqual(self.light['rgb'], '00FF00')
+            self.assertEqual(self.grant()[0], 503)
+        self.controller.step(); self.clock.advance(.3); self.controller.step()
+        self.assertTrue(self.controller.storage_ok)
+        self.assertFalse(self.controller.restore_pending)
+
+    def test_identical_ordinary_write_recovers_storage_without_new_generation(self):
+        self.grant()
+        with patch.object(self.module, '_atomic_json', side_effect=OSError()):
+            with self.assertRaises(self.module.BaseStateError):
+                self.module.set_light('round', '112233', 20)
+        generation = self.controller.base['generation']
+        self.module.set_light('round', 'ABCDEF', 40)
+        self.assertEqual(self.controller.base['generation'], generation + 1)  # bootstrap -> external
+        self.controller.storage_ok = False
+        self.controller.last_error = 'base_state'
+        generation = self.controller.base['generation']
+        self.assertTrue(self.module.set_light('round', 'ABCDEF', 40)['ok'])
+        self.assertEqual(self.controller.base['generation'], generation)
+        self.assertTrue(self.controller.storage_ok)
+        self.assertIsNone(self.controller.last_error)
+
+    def test_supervisor_does_not_exit_when_stop_wins_liveness_race(self):
+        def exit_thread():
+            self.controller.stopping.set()
+            return False
+        self.controller.thread = Mock()
+        self.controller.thread.is_alive.side_effect = exit_thread
+        with patch.object(self.controller, 'exit_action') as exit_action:
+            self.assertTrue(self.controller.supervise_once())
+            exit_action.assert_not_called()
+
+    def test_clean_start_readback_above_cap_is_clamped(self):
+        self.light = dict(rgb='123456', bri=80)
+        c = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = c
+        c.initialize()
+        self.assertEqual((c.base['rgb'], c.base['bri']), ('123456', 50))
+        self.assertEqual(self.colors(), [])
+
+    def test_normal_base_clears_restore_fallback(self):
+        self.controller.restore_fallback = True
+        self.module.set_light('round', '112233', 20)
+        self.assertFalse(self.controller.snapshot()['restore_fallback'])
 
     def test_busy_normal_handler_does_not_stale_loop_heartbeat(self):
         self.grant()
@@ -2983,9 +3212,9 @@ class OverlayThreadTest(unittest.TestCase):
             self.concurrent -= 1
         return ['ok']
 
-    def grant(self):
+    def grant(self, period_ms=1000):
         c = self.lifecycle
-        return c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision), lease_id='smoke', rgb='B00000', bri=25, period_ms=1000, ttl_s=15))
+        return c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision), lease_id='smoke', rgb='B00000', bri=25, period_ms=period_ms, ttl_s=15))
 
     def wait_count(self, count):
         with self.changed:
@@ -2993,7 +3222,9 @@ class OverlayThreadTest(unittest.TestCase):
 
     def test_production_thread_order_spacing_pair_and_bounded_join(self):
         started = time.monotonic()
-        self.assertEqual(self.grant()[0], 200)
+        # A 600 ms half-period leaves scheduling slack above the strict 500 ms
+        # floor. Exact 500 ms slots, including skips, are fake-clock tested.
+        self.assertEqual(self.grant(period_ms=1200)[0], 200)
         self.wait_count(2)
         c = self.lifecycle
         self.assertEqual(c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision)), clear=True)[0], 200)
@@ -3043,7 +3274,7 @@ class OverlayThreadTest(unittest.TestCase):
 
     def test_unexpected_loop_failure_exits_and_next_start_has_no_lease(self):
         self.grant(); self.wait_count(1)
-        with patch.object(self.module, '_raw_transport', side_effect=RuntimeError('private')), patch('sys.stderr', new_callable=io.StringIO) as log:
+        with patch.object(self.lifecycle, 'ack', side_effect=RuntimeError('private')), patch('sys.stderr', new_callable=io.StringIO) as log:
             self.lifecycle.wake.set()
             self.assertTrue(self.exited.wait(2))
         self.assertEqual(self.failures, [1])

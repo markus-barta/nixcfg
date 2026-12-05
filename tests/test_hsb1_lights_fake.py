@@ -528,6 +528,61 @@ class Outcomes(Requests):
 
 
 class MemoryHandlerTests(Outcomes, unittest.TestCase):
+    def test_non_round_failure_records_and_timing_match_logical_call_baseline(self):
+        for hub in ('plug', 'kg'):
+            for outcome in ('timeout', 'slow_ndjson', 'stream_cut'):
+                with self.subTest(hub=hub, outcome=outcome):
+                    self.control('nachtlicht', clear_calls=True, clear_queue=True,
+                                 queue=[dict(outcome=outcome, seconds=.05)])
+                    # Exactly four modeled delays; no production retry sleeps.
+                    with mock.patch.object(self.fake.stop, 'wait', return_value=False) as wait, \
+                         mock.patch.object(self.fake.n.time, 'sleep', side_effect=AssertionError('unexpected retry backoff')):
+                        if outcome == 'timeout':
+                            status, result = self.json_request('nachtlicht',
+                                f'/set?hub={hub}&rgb=112233&bri=10', 'POST', headers=[('X-Nightlight', '1')])
+                            self.assertEqual((status, result['code'], result['attempts']), (200, 'hub_unavailable', 4))
+                        else:
+                            status, _, body = self.send('nachtlicht', f'/get?hub={hub}',
+                                                       headers=[('Accept', 'application/x-ndjson')])
+                            self.assertEqual(status, 200)
+                            self.assertEqual(body.count(b'"progress"'), 4)
+                    self.assertEqual(wait.call_args_list, [unittest.mock.call(.05)] * 4)
+                    records = list(self.fake.device_calls)
+                    self.assertEqual(len(records), 1)
+                    self.assertEqual((records[0]['hub'], records[0]['command']),
+                                     (hub, 'set_rgb' if outcome == 'timeout' else 'get_prop'))
+
+    def test_overlay_query_fields_stay_redacted_on_farbspiel(self):
+        self.send('farbspiel', '/api/status?lease_id=private-label&ttl_s=15')
+        self.assertIn('lease_id=%3Credacted%3E', self.fake.calls[-1]['path'])
+        self.assertIn('ttl_s=%3Credacted%3E', self.fake.calls[-1]['path'])
+        self.send('nachtlicht', '/overlay?hub=round&lease_id=public-label')
+        self.assertIn('lease_id=public-label', self.fake.calls[-1]['path'])
+        self.send('nachtlicht', '/get?hub=plug&lease_id=private-label')
+        self.assertIn('lease_id=%3Credacted%3E', self.fake.calls[-1]['path'])
+
+    def test_control_lit_black_remains_valid_and_seeds_nonblack_restore_base(self):
+        self.control('nachtlicht', state={'lights': {'round': {'rgb': '000000', 'bri': 80}}}, clear_calls=True)
+        self.assertEqual(list(self.fake.device_calls), [])
+        self.assertEqual(self.fake.overlay.base['bri'], 50)
+        self.assertNotEqual(self.fake.overlay.base['rgb'], '000000')
+
+    def test_control_round_state_updates_overlay_restore_base_without_a_send(self):
+        from urllib.parse import urlencode
+        self.control('nachtlicht', state={'lights': {'round': {'rgb': '334455', 'bri': 30}}}, clear_calls=True)
+        self.assertEqual(list(self.fake.device_calls), [])
+        status, initial = self.json_request('nachtlicht', '/overlay?hub=round')
+        self.assertEqual((initial['base']['rgb'], initial['base']['bri']), ('334455', 30))
+        query = urlencode(dict(hub='round', boot_id=initial['boot_id'], if_revision=initial['revision'],
+                               lease_id='control-base', pattern='blink', rgb='B00000', bri=25, period_ms=1000, ttl_s=15))
+        self.assertEqual(self.json_request('nachtlicht', '/overlay?' + query, 'POST', headers=[('X-Nightlight', '1')])[0], 200)
+        wait_for_worker(self, self.fake, lambda: self.fake.lights['round']['rgb'] == 'B00000', 'no overlay frame')
+        state = self.json_request('nachtlicht', '/overlay?hub=round')[1]
+        query = urlencode(dict(hub='round', boot_id=state['boot_id'], if_revision=state['revision']))
+        self.assertEqual(self.json_request('nachtlicht', '/overlay?' + query, 'DELETE', headers=[('X-Nightlight', '1')])[0], 200)
+        wait_for_worker(self, self.fake, lambda: self.fake.lights['round']['rgb'] == '334455', 'control base not restored')
+        self.assertEqual(self.fake.lights['round']['bri'], 30)
+
     def test_overlay_uses_real_guard_restores_pair_and_joins_lifecycle(self):
         from urllib.parse import urlencode
         status, initial = self.json_request("nachtlicht", "/overlay?hub=round")
@@ -543,7 +598,7 @@ class MemoryHandlerTests(Outcomes, unittest.TestCase):
         status, result = self.json_request("nachtlicht", "/set?hub=round&rgb=112233&bri=40", "POST", headers=[("X-Nightlight", "1")])
         self.assertTrue(result["deferred"])
         self.assertEqual(result["versuche"], 0)
-        # No fake dispatcher owns arbitration: production call remains intact.
+        # Guarded round RGB still delegates to production call and admission.
         self.assertEqual(self.fake.n.call.__name__, "call")
         state = self.json_request("nachtlicht", "/overlay?hub=round")[1]
         query = urlencode(dict(hub="round", boot_id=state["boot_id"], if_revision=state["revision"]))

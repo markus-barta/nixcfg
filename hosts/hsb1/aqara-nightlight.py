@@ -246,6 +246,7 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
         if controller and not plan:
             identity = controller.record(params[0], context)
         started = 0
+        admitting = False
 
         def guard():
             if controller:
@@ -256,21 +257,25 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
                     raise DispatchCancelled(DeferredRGB(held, started))
 
         def before_send():
+            nonlocal started, admitting
+            admitting = True
             if controller:
                 if plan:
                     controller.beat()
                 held = controller.admit(plan, identity, params[0], dispatch=True)
                 if held:
                     raise DispatchCancelled(DeferredRGB(held, started))
+            started += 1
+            admitting = False
+            progress = getattr(_request_progress, "callback", None)
+            if progress and attempts == ATTEMPTS:
+                progress(attempt)
 
         for attempt in range(1, attempts + 1):
             try:
                 guard()
             except DispatchCancelled as error:
                 return error.result
-            progress = getattr(_request_progress, "callback", None)
-            if progress and attempts == ATTEMPTS:
-                progress(attempt)
             # Local persistence failures are service faults, never a hub timeout.
             # Reserve before the network attempt; unused IDs are safe gaps.
             try:
@@ -280,12 +285,8 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
             try:
                 if controller and plan:
                     controller.beat()
-                started += 1
                 transport = controller.transport if controller and controller.transport else _raw_transport
                 reply = transport(name, cmd, params, message_id, before_send)
-                if controller:
-                    controller.ack(plan, identity, params[0], True)
-                return reply, attempt
             except DispatchCancelled as error:
                 return error.result
             except DeviceError:
@@ -294,15 +295,20 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
                     controller.ack(plan, identity, params[0], False)
                 raise
             except Exception as error:
+                if admitting:
+                    raise  # Controller faults are not transport failures.
                 if controller:
                     controller.ack(plan, identity, params[0], False)
-                if controller and plan and not isinstance(error, OSError):
-                    # Preserve normal callers' legacy transport handling. The
-                    # supervised loop must fail fast on programming failures.
-                    raise
+                # python-miio wraps reply loss, checksum errors and exhausted
+                # recoverable hub errors in DeviceException (not OSError).
+                # Fail-fast belongs to controller bookkeeping, not device I/O.
                 _dev.pop(name, None)
                 if attempt < attempts:
                     time.sleep(0.15 * attempt)
+            else:
+                if controller:
+                    controller.ack(plan, identity, params[0], True)
+                return reply, attempt
     # Never include library exception strings: they can carry packet/token data.
     raise HubUnavailableError(attempts)
 
@@ -620,6 +626,9 @@ class RoundOverlay:
             self.last_error = "base_state"
             self.remove()
             raise BaseStateError(accepted) from None
+        self.storage_ok = True
+        if self.last_error == "base_state":
+            self.last_error = None
 
     def increment(self):
         if self.revision == UINT53:
@@ -658,7 +667,13 @@ class RoundOverlay:
             fields = dict(rgb=rgb, bri=bri, resume_rgb=resume, source=source)
             old = self.base
             if old and all(old[key] == fields[key] for key in fields):
+                if not self.storage_ok:
+                    try:
+                        self.persist(self.candidate(old, self.fallback, bool(self.lease or self.restore_pending)))
+                    except BaseStateError:
+                        pass
                 self.transient_until = context.get("until") if source == "signal_test" else None
+                self.restore_fallback = False
                 return old["generation"]
             generation = old["generation"] + 1 if old else 1
             base = dict(generation=generation, **fields)
@@ -671,17 +686,22 @@ class RoundOverlay:
             if fallback is None:
                 fallback = dict(rgb="8FA3B0", bri=5, resume_rgb="8FA3B0", source="bootstrap")
             # Also checkpoint ordinary *sent* writes while recovery is pending.
-            if self.lease or self.restore_pending:
-                if not self.storage_ok:
-                    raise BaseStateError()
+            if self.lease or self.restore_pending or not self.storage_ok:
+                degraded = not self.storage_ok
                 try:
-                    self.persist(self.candidate(base, fallback, True))
+                    self.persist(self.candidate(base, fallback, bool(self.lease or self.restore_pending)))
                 except BaseStateError as error:
                     if error.accepted:
                         self.base, self.fallback = base, dict(fallback)
+                        self.restore_fallback = False
                         self.transient_until = context.get("until")
-                    raise
+                    if not degraded:
+                        raise
+                    # Once fenced, storage faults refuse grants only. Ordinary
+                    # writers can still update validated RAM and reach the hub;
+                    # the pending marker and safe error remain until repaired.
             self.base, self.fallback = base, dict(fallback)
+            self.restore_fallback = False
             self.transient_until = context.get("until") if source == "signal_test" else None
             self.wake.set()
             return generation
@@ -693,6 +713,14 @@ class RoundOverlay:
 
     def phase(self, now):
         return int((now - self.lease["origin"]) / (self.lease["period_ms"] / 2000)) % 2
+
+    def overlay_due(self):
+        half = self.lease["period_ms"] / 2000
+        origin = self.lease["origin"]
+        earliest = max(origin, self.last_rgb + .5, self.retry_due)
+        # Preserve the lease grid and the actual-dispatch floor together. A
+        # late packet skips the next slot when it would be less than 500 ms away.
+        return origin + math.ceil((earliest - origin) / half) * half
 
     def effective(self):
         return min(self.lease["bri"], max_brightness("round"), 5 if quiet_hours(self.clock.time()) else 25)
@@ -707,7 +735,8 @@ class RoundOverlay:
                 if plan["source"] == "overlay":
                     if (not self.lease or not self.live() or plan["phase"] != self.phase(now)
                             or value != (((0 if plan["phase"] else self.effective()) << 24) | int(self.lease["rgb"], 16))
-                            or now < self.last_rgb + .5):
+                            or plan["slot"] != int((now - self.lease["origin"]) / (self.lease["period_ms"] / 2000))
+                            or now < self.overlay_due()):
                         return "stale"
                 elif (self.lease or not self.restore_pending or not self.base
                       or plan["generation"] != self.base["generation"]
@@ -824,6 +853,7 @@ class RoundOverlay:
                     if not self.valid_base(seed):
                         raise ValueError()
                     fallback = {k: v for k, v in seed.items() if k != "generation"}
+                    self.restore_fallback = False
             except Exception:
                 # Validated checkpoint immediately wins over a stalled producer.
                 seed = dict(seed) if self.valid_base(seed) else dict(saved["base"])
@@ -850,6 +880,9 @@ class RoundOverlay:
                 seed = dict(rgb=f"{response[0] & 0xFFFFFF:06X}", bri=response[0] >> 24)
             else:
                 seed = dict(rgb=bootstrap["rgb"], bri=bootstrap["bri"])
+            if not _valid_light(seed):
+                raise ValueError()
+            seed["bri"] = light_brightness("round", seed["bri"])["bri"]
             seed.update(generation=0, source="bootstrap", resume_rgb=resume if seed["rgb"] == "000000" else seed["rgb"])
             if not self.valid_base(seed) or seed["rgb"] == "B00000":
                 raise ValueError()
@@ -884,7 +917,7 @@ class RoundOverlay:
                 phase = self.phase(now)
                 bri = 0 if phase else self.effective()
                 frame = (self.visual, int((now - self.lease["origin"]) / (self.lease["period_ms"] / 2000)), bri)
-                if now < self.retry_due or now < self.last_rgb + .5 or frame == self.frame:
+                if now < self.overlay_due() or frame == self.frame:
                     return
                 rgb, generation, source = self.lease["rgb"], self.visual, "overlay"
             elif self.restore_pending and self.base:
@@ -899,7 +932,8 @@ class RoundOverlay:
                 phase, frame = None, None
             else:
                 return
-            plan = dict(boot=self.boot_id, visual=self.visual, source=source, generation=generation, phase=phase)
+            plan = dict(boot=self.boot_id, visual=self.visual, source=source, generation=generation,
+                        phase=phase, slot=frame[1] if frame else None)
         self.beat()
         if not _locks["round"].acquire(timeout=.1):
             self.beat()
@@ -946,10 +980,6 @@ class RoundOverlay:
                 if self.echo is None:
                     self.echo = (generation, self.clock.monotonic() + .3)
                 else:
-                    if not self.storage_ok:
-                        self.echo = None
-                        self.retry_due = self.clock.monotonic() + 5
-                        return
                     try:
                         self.persist(self.candidate(self.base, self.fallback, False))
                     except BaseStateError:
@@ -958,6 +988,19 @@ class RoundOverlay:
                         return
                     self.restore_pending = self.startup_pending = False
                     self.echo = None
+
+    def wait_delay(self):
+        with self.lock:
+            now = self.clock.monotonic()
+            if self.lease:
+                due = min(self.lease["expires"], self.overlay_due())
+            elif self.restore_pending and self.base:
+                due = max(self.restore_due, self.last_overlay + .5, self.retry_due,
+                          self.echo[1] if self.echo else 0)
+            else:
+                return .1
+            # Busy locks and stale plans retry on the ordinary bounded poll.
+            return min(.1, due - now) if due > now else .1
 
     def run(self):
         while not self.stopping.is_set():
@@ -971,11 +1014,12 @@ class RoundOverlay:
                     self.remove()
                 return
             self.beat()
-            self.wake.wait(.1)
+            self.wake.wait(self.wait_delay())
 
     def supervise_once(self):
         # Deliberately no state/hub lock: even a wedged lock must fail fast.
-        if not self.stopping.is_set() and (not self.thread.is_alive() or self.clock.monotonic() - self.heartbeat > 10):
+        failed = not self.thread.is_alive() or self.clock.monotonic() - self.heartbeat > 10
+        if failed and not self.stopping.is_set():
             self.healthy = False
             self.exit_action(1)
             return False

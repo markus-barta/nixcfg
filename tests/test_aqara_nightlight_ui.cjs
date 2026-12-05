@@ -3144,3 +3144,23 @@ test('active overlay displays base controls and labels overridden Desk preview',
   assert.equal(overlay.options.method, 'GET');
   assert.equal(overlay.params.get('hub'), 'round');
 });
+
+
+test('Desk priority label clears on overlay poll before the next engine update', async () => {
+  let active = true;
+  const a = await setup({}, false, {
+    '/overlay': () => Promise.resolve(response({ ok: true, overlay: { active },
+      base: { rgb: '112233', bri: 12 }, restore_pending: false })),
+    '/signal': () => Promise.resolve(response({ ok: true, key: 'unknown',
+      rule: configDefaults.round.rules.unknown, settings: configDefaults.round, feed: null,
+      applied: { key: 'unknown', rgb: '112233', bri: 12, at: 1, confirmed: false, overridden: true } })),
+  });
+  await a.buttons('[data-hub]')[1].fire('click');
+  await flush();
+  assert.match(a.el('desk-applied').textContent, /Rufsignal hat Vorrang/);
+  active = false;
+  await a.eval('loadOverlay().then(() => render())');
+  assert.equal(a.eval('signal.applied.overridden'), true);
+  assert.equal(a.el('desk-applied').textContent, 'Basisvorschau · nicht bestätigt');
+  assert.doesNotMatch(a.el('desk-applied').textContent, /Rufsignal|Zuletzt gesendet/);
+});

@@ -7,6 +7,7 @@ control protocol and the explicit production-Host to loopback-port mapping.
 
 import argparse
 import copy
+import functools
 import importlib.util
 import ipaddress
 import json
@@ -22,7 +23,7 @@ import threading
 import time
 import types
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -41,8 +42,8 @@ SAFE_HEADERS = frozenset(("host", "origin", "sec-fetch-site", "content-type",
                           "x-nightlight", "x-nightlight-mode", "if-none-match"))
 SAFE_FIELDS = frozenset(("hub", "rgb", "bri", "id", "name", "preset", "reset", "new",
                          "delete", "vol", "ms", "rule", "rgb2", "mode", "takt", "look",
-                         "program", "round", "brightness", "offset", "duration", "end",
-                         "boot_id", "if_revision", "lease_id", "pattern", "period_ms", "ttl_s"))
+                         "program", "round", "brightness", "offset", "duration", "end"))
+OVERLAY_FIELDS = frozenset(("boot_id", "if_revision", "lease_id", "pattern", "period_ms", "ttl_s"))
 _network_guard_installed = False
 
 
@@ -132,12 +133,13 @@ def load_services(directory):
     return modules
 
 
-def safe_path(path):
+def safe_path(path, service=None):
     try:
         url = urlsplit(path)
     except ValueError:
         return "<unparsed>"
-    return url.path + ("?" + urlencode([(key, value if key in SAFE_FIELDS else "<redacted>")
+    fields = SAFE_FIELDS | OVERLAY_FIELDS if service == "nachtlicht" and url.path == "/overlay" else SAFE_FIELDS
+    return url.path + ("?" + urlencode([(key, value if key in fields else "<redacted>")
                                        for key, value in parse_qsl(url.query, keep_blank_values=True)])
                        if url.query else "")
 
@@ -166,7 +168,7 @@ class Recording:
         if not super().parse_request():
             return False
         record = {"service": self.server.service, "method": self.command,
-                  "path": safe_path(self.path),
+                  "path": safe_path(self.path, self.server.service),
                   "headers": [(key.lower(), value) for key, value in self.headers.items()
                               if key.lower() in SAFE_HEADERS], "body": ""}
         with self.server.suite.lock:
@@ -319,6 +321,17 @@ class LightsFake:
             self.controller.connection(True)
             self.lights = {hub: {"rgb": "5C0701", "bri": 44, "illumination": 0} for hub in self.n.HUBS}
             self.n._raw_transport = self.device_transport
+            real_call = self.n.call
+
+            @functools.wraps(real_call)
+            def call(hub, command, params=None, attempts=self.n.ATTEMPTS):
+                if hub == "round" and command == "set_rgb":
+                    return real_call(hub, command, params, attempts)
+                # Preserve the shared fake's logical-call records, progress and
+                # simulated timing for paths with no RGB arbitration.
+                return self.device_call(hub, command, params, attempts)
+
+            self.n.call = call
             page_command = self.n.page_command
 
             @contextmanager
@@ -402,6 +415,37 @@ class LightsFake:
             if handler.outcome["outcome"] == "slow_reply":
                 self.stop.wait(handler.outcome["seconds"])
         return handler.outcome
+
+    def device_call(self, hub, command, params=None, attempts=None):
+        if hub not in self.lights:
+            raise ValueError("unknown fake hub")
+        scenario = self.activate("nachtlicht")
+        progress = getattr(self.n._request_progress, "callback", None)
+        count = 1
+        if scenario["outcome"] in {"timeout", "slow_ndjson", "stream_cut"}:
+            count = min(self.n.ATTEMPTS, attempts if attempts is not None else self.n.ATTEMPTS)
+        for attempt in range(1, count + 1):
+            if progress and attempts != 1:
+                progress(attempt)
+            if scenario["outcome"] in {"timeout", "slow_ndjson", "stream_cut"}:
+                self.stop.wait(scenario["seconds"])
+        with self.lock:
+            self.device_calls.append({"service": "nachtlicht", "hub": hub, "command": command, "params": params})
+            if scenario["outcome"] == "timeout":
+                raise self.n.HubUnavailableError(count)
+            if scenario["outcome"] == "device_error":
+                raise self.n.DeviceError("synthetic device error")
+            light = self.lights[hub]
+            if command == "get_prop":
+                reply = [(light["bri"] << 24) | int(light["rgb"], 16), light["illumination"]]
+            elif command == "set_rgb":
+                light.update(rgb=f"{params[0] & 0xFFFFFF:06X}", bri=params[0] >> 24)
+                reply = ["ok"]
+            elif command in {"play_music_new", "set_sound_playing"}:
+                reply = ["ok"]
+            else:
+                raise ValueError("unsupported fake device command")
+        return reply, count
 
     def device_transport(self, hub, command, params, message_id, before_send):
         if hub not in self.lights:
@@ -555,7 +599,8 @@ class LightsFake:
                         if (not self.n._valid_light(place) or place.keys() != {"id", "name", "rgb", "bri"}
                                 or place["id"] not in self.n.PRESET_IDS or not self.n._valid_name(place["name"])):
                             raise ValueError()
-        with self.actions, self.lock:
+        round_update = service == "nachtlicht" and "round" in lights
+        with self.actions, (self.n._locks["round"] if round_update else nullcontext()), self.lock:
             if refused and service not in self.servers:
                 raise ValueError()
             if (0 if value.get("clear_queue") else len(self.queues[service])) + len(prepared) > 100:
@@ -583,6 +628,13 @@ class LightsFake:
             else:
                 for hub, light in lights.items():
                     self.lights[hub].update(light)
+                if round_update:
+                    light = lights["round"]
+                    bri = self.n.light_brightness("round", light["bri"])["bri"]
+                    rgb = light["rgb"]
+                    if rgb == "000000" and bri > 0:
+                        rgb = self.overlay.base["resume_rgb"]
+                    self.overlay.record((bri << 24) | int(rgb, 16), {})
                 if "presets" in state:
                     with self.n._preset_transaction():
                         self.n._atomic_json(self.n.PRESET_FILE, state["presets"])
