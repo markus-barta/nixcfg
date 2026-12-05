@@ -17,19 +17,41 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-source = Path(__file__).resolve().parents[1] / "hosts/mbp2607/files/ci-vm/host.py"
+source = Path(__file__).resolve().parents[1] / "modules/ci-vm/files/host.py"
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("ci_vm_host", source)
 host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
 
 
-heavy_spec = importlib.util.spec_from_file_location("heavy_lock", source.with_name("heavy-lock.py"))
+# Exercise the rendered production helper, as the module does for each host.
+heavy_temp = tempfile.TemporaryDirectory()
+heavy_source = Path(heavy_temp.name) / "heavy-lock.py"
+heavy_source.write_text(source.with_name("heavy-lock.py").read_text()
+                        .replace("@hostName@", "mbp2607")
+                        .replace("@heavyLockPath@", "/Users/Shared/ci-locks/mbp2607-heavy.lock.d"))
+heavy_spec = importlib.util.spec_from_file_location("heavy_lock", heavy_source)
 heavy = importlib.util.module_from_spec(heavy_spec)
 heavy_spec.loader.exec_module(heavy)
 
 
 class HeavyLockTest(unittest.TestCase):
+    def test_each_host_renders_its_own_lock_identity(self):
+        template = source.with_name("heavy-lock.py").read_text()
+        for hostname in ("mbp2607", "mbp2606"):
+            with self.subTest(host=hostname), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "ci-locks" / f"{hostname}-heavy.lock.d"
+                namespace = {"__name__": "heavy_host_fixture"}
+                text = template.replace("@hostName@", hostname).replace("@heavyLockPath@", str(path))
+                exec(compile(text, "heavy-host-fixture.py", "exec"), namespace)
+                result = namespace["operate"]("acquire", path, os.getpid(), self.now,
+                                              "https://github.com/inspr-at/hausnetz/actions")
+                self.assertFalse(result["busy"])
+                record = json.loads((path / "owner.json").read_text())
+                self.assertEqual(record["schema"], f"{hostname}-heavy-lock.v1")
+                self.assertEqual(record["host"], hostname)
+                self.assertEqual(namespace["LOCK_PATH"], str(path))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -93,7 +115,7 @@ class HeavyLockTest(unittest.TestCase):
                 self.assertFalse(self.acquire()["busy"])
 
     def test_production_cli_uses_constant_path_and_rejects_path_argument(self):
-        script = source.with_name("heavy-lock.py")
+        script = heavy_source
         output = io.StringIO()
         with patch.dict(os.environ, {"CI_VM_HEAVY_LOCK": str(self.path)}), \
                 patch.object(sys, "argv", [str(script), "acquire", str(os.getpid()), str(self.now),
@@ -178,7 +200,7 @@ class HeavyLockTest(unittest.TestCase):
                                      "https://github.com/fixture/repo/actions", os.getpid())["busy"])
 
     def test_must_fail_unreadable_and_missing_record_mutants(self):
-        original = source.with_name("heavy-lock.py").read_text()
+        original = heavy_source.read_text()
         for old, new, contract in [
             ('    except FileNotFoundError:\n        # A disappearing directory',
              '    except OSError:\n        # A disappearing directory',
@@ -278,7 +300,7 @@ class HeavyLockTest(unittest.TestCase):
             self.assertEqual(self.acquire()["transitions"], ["acquired"])
 
     def test_must_fail_parsing_and_live_hostagent_mutants(self):
-        original = source.with_name("heavy-lock.py").read_text()
+        original = heavy_source.read_text()
         for old, new, contract in [
             ('value = datetime.datetime.fromisoformat(owner["started_at"].replace("Z", "+00:00"))',
              'value = datetime.datetime.strptime(owner["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)',
@@ -305,7 +327,7 @@ class HeavyLockTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_must_fail_stale_or_and_foreign_release_mutants(self):
-        original = source.with_name("heavy-lock.py").read_text()
+        original = heavy_source.read_text()
         for old, new, contract in [
             ('dead(owner) and now - started > 10800',
              'dead(owner) or now - started > 10800', "test_stale_requires_both_dead_and_old"),
@@ -512,6 +534,22 @@ class StandardPolicyTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "cannot uniquely associate"):
                     host.qos()
                 self.assertEqual(self.clears, [])
+
+
+class DispatcherLockTest(unittest.TestCase):
+    def test_contention_returns_retryable_status_and_action_diagnostic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dispatcher.lock"
+            with path.open("a") as held:
+                host.fcntl.flock(held, host.fcntl.LOCK_EX | host.fcntl.LOCK_NB)
+                for action, message in (("tick", "retry this invocation"),
+                                        ("enable", "enable not applied; retry ci-vm enable"),
+                                        ("disable", "disabled flag saved; drain pending")):
+                    error = io.StringIO()
+                    with self.subTest(action=action), redirect_stderr(error), patch.object(host.subprocess, "call") as call:
+                        self.assertEqual(host.lock(path, ["dispatcher", action]), 75)
+                        self.assertIn(message, error.getvalue())
+                        call.assert_not_called()
 
 
 if __name__ == "__main__":

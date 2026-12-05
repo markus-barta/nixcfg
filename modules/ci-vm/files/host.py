@@ -40,7 +40,7 @@ COMMANDS = {
 LOCK_COMMANDS = {
     ("/bin/bash", DISPATCHER, "--locked", *arguments):
         ("/bin/bash", DISPATCHER, "--locked", *arguments)
-    for arguments in ((), ("tick",), ("prepare",), ("start",),
+    for arguments in ((), ("tick",), ("prepare",), ("disable",), ("enable",), ("start",),
                       ("start", "--provision-only"), ("stop",), ("stop", "--force"))
 }
 
@@ -78,9 +78,14 @@ def lock(path, command):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print("ci-vm: another dispatcher invocation holds the lock")
+        action = command[-1]
+        detail = {
+            "enable": "enable not applied; retry ci-vm enable",
+            "disable": "disabled flag saved; drain pending, retry ci-vm disable",
+        }.get(action, "retry this invocation")
+        print(f"ci-vm: another dispatcher invocation holds the lock; {detail}", file=sys.stderr)
         os.close(fd)
-        return 0
+        return 75
     try:
         return subprocess.call(command, close_fds=True)
     finally:

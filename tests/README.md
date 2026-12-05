@@ -203,7 +203,7 @@ racing a second liveness probe against asynchronous process termination.
 bash tests/T126-ci-vm-cgroup-delegation.sh
 ```
 
-Offline text check of `hosts/mbp2607/files/ci-vm/provision.sh`: the guest's
+Offline text check of `modules/ci-vm/files/provision.sh`: the guest's
 nix-daemon drop-in resets the stock `Delegate=yes` and delegates only cpu, io,
 memory and pids (no cpuset in `/system.slice`, which hausnetz's nightly host
 sampler refuses), and Nix is not configured to use cgroups. The Delegate lines
@@ -575,3 +575,79 @@ The Linux collector test checks atomic generations and one child per tick;
 the Darwin test compiles the native sampler and checks real output on macOS.
 The check workflow runs both the Linux suite and a native macOS job. Local
 sandbox API denials are explicit skips, never reported as runtime proof.
+
+### Shared CI VM and mbp2607 identity (OPS-871)
+
+`tests/mbp2607-ci-vm-eval.nix` covers both `markus@mbp2607` and `ci@mbp2606`
+identities, modes, default VM caps, custom sizing (minimum 16 GiB), labels,
+per-user paths and automatic aeon-builder CLI wiring. Run:
+
+```bash
+nix-instantiate --readonly-mode --eval --strict --json --arg root "$PWD" tests/mbp2607-ci-vm-eval.nix
+bash tests/ci-vm-dispatcher-test.sh # Bash >= 4
+python3 -B tests/ci-vm-host-test.py
+bash tests/T126-ci-vm-cgroup-delegation.sh
+```
+
+The full module gate runs read-only without Nix daemon access. For only the
+identity/provisioning subset:
+
+```bash
+nix-instantiate --eval --strict --json --arg root "$PWD" \
+  --arg identityOnly true tests/mbp2607-ci-vm-eval.nix
+```
+
+Run all runtime/guest fixtures while explicitly skipping the full module
+gate and its mutation tests with `CI_VM_TEST_IDENTITY_ONLY=1 bash
+tests/ci-vm-dispatcher-test.sh`. Use Bash 5 and GNU coreutils on macOS, as in the
+`nix-shell` invocation in the host README. The runtime fixtures cover both modes,
+the persistent disabled flag and drain, real aeon-builder mode checks, and
+shared-only/mixed/paginated queued-job labels. `python3 -B
+tests/test_aeon_builder.py` also tests reverse admission with a live colima-ci
+PID, unknown Colima status, `--force`, and contention on the dispatcher lock.
+
+Compare actual CLI derivation outPath/drvPath, both helper paths, dispatcher
+source path, colima.yaml and repositories JSON outPaths, plus launchd and
+activation settings, against the task's main baseline with identical nixpkgs:
+
+```bash
+ci_baseline=$(mktemp -d /tmp/ops871-main.XXXXXXXX)
+git archive b7dc9ac9 hosts/mbp2607/ci-vm.nix hosts/mbp2607/files/ci-vm |
+  tar -x -C "$ci_baseline"
+nix-instantiate --readonly-mode --eval --strict --json --arg root "$PWD" \
+  --arg baselineRoot "$ci_baseline" tests/ci-vm-compat-eval.nix
+trash "$ci_baseline"
+```
+
+The default comparison asserts strict equality and prints both snapshots.
+OPS-871 round 2 changes the shared dispatcher and host-helper bytes for the
+runtime switch and host-pinned cancellation, so strict identity is expected to
+fail. To check the unchanged configuration with those reviewed runtime changes,
+add `--arg allowRuntimeChanges true`: it requires `configurationEqual = true`
+and still reports `equal = false`. Only CLI package identity, dispatcher and
+host-helper references, and the launchd executable path may differ; Colima,
+provisioning, repositories, heavy-lock helper/path, all other wrapper bytes,
+activation and remaining launchd settings must compare equal.
+OPS-871 round 4 also changes guest drain control and runs listener sessions
+once, with clean-exit restarts gated by `/run/ci-vm-draining`. Add
+`--arg allowDrainChanges true` alongside `allowRuntimeChanges`: only that
+helper's exact bytes and the three unit directives (once environment, restart
+policy and drain condition) are normalized back to the baseline for comparison,
+plus the resulting Colima config reference.
+All other Colima/provisioning bytes still have to match; actual config and CLI
+identities remain in both snapshots. Without this explicit flag, the old
+configuration comparison must reject the drain change.
+It uses real nixpkgs derivations without building them, with a minimal Home
+Manager option harness fixed to `/Users/markus` (the actual `markus@mbp2607`
+config; this host has no `mba@mbp2607` output). The dispatcher is rendered with
+`writeText "dispatcher.sh"`, preserving the basename expected by consumers
+while allowing read-only evaluation without materializing its source.
+Its dependent store paths change alongside the approved runtime changes.
+The shell suite also forces `--readonly-mode` for the full module gate and its
+mutation tests.
+For complete Home Manager evaluation, including new untracked module files
+before the coordinator stages them, use a `path:` input explicitly:
+
+```bash
+nix eval --offline --impure --json --expr 'let f = builtins.getFlake ("path:" + toString ./.); in builtins.mapAttrs (_: h: { package = h.config.services.ciVm.package.outPath; launchd = h.config.launchd.agents.ci-vm-dispatcher; colima = h.config.home.file.".config/ci-vm/colima.yaml".source.outPath; repositories = h.config.home.file.".config/ci-vm/repositories.json".source.outPath; }) { inherit (f.homeConfigurations) "markus@mbp2607" "ci@mbp2606"; }'
+```

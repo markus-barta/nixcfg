@@ -17,8 +17,9 @@ import sys
 
 root, work, module_file = map(Path, sys.argv[1:])
 provision = json.loads(module_file.read_text())["colima"]["provision"][0]["script"]
-control = (root / "hosts/mbp2607/files/ci-vm/control.sh").read_text()
-register = (root / "hosts/mbp2607/files/ci-vm/register.sh").read_text()
+control = (root / "modules/ci-vm/files/control.sh").read_text()
+unit_template = re.search(r'cat >"/etc/systemd/system/ci-runner-\$id.service" <<UNIT\n(.*?)\nUNIT', provision, re.S)[1]
+register = (root / "modules/ci-vm/files/register.sh").read_text()
 bash = shutil.which("bash")
 fixture_count = 0
 
@@ -43,6 +44,7 @@ def fixture():
     write(base / "proc/sys/kernel/apparmor_restrict_unprivileged_userns", "0\n")
     (base / "var/lib/ci-runners/hausnetz").mkdir(parents=True)
     (base / "run").mkdir()
+    write(base / "runner-unit", unit_template)
     stub = f"#!{sys.executable}\n" + r'''
 import os, pathlib, subprocess, sys
 base = pathlib.Path(os.environ["GUEST_FIXTURE"])
@@ -63,7 +65,15 @@ if command == "systemctl":
     if args[0] == "freeze":
         (base / "frozen").write_text("yes")
         if os.environ.get("RACE_WORKER") == "1": (base / "worker").touch()
-    if args[0] == "thaw": (base / "frozen").write_text("")
+    if args[0] == "thaw":
+        (base / "frozen").write_text("")
+        if os.environ.get("WORKER_RC") == "0" or (base / "worker").exists():
+            (base / "worker-progress").touch()
+            (base / "lease-renewal-progress").touch()
+            unit = (base / "runner-unit").read_text()
+            once = "Environment=ACTIONS_RUNNER_INPUT_ONCE=true\n" in unit
+            blocked = "ConditionPathExists=!/run/ci-vm-draining\n" in unit and (base / "run/ci-vm-draining").exists()
+            if not once or not blocked: (base / "new-job").touch()
     if args[0] == "stop":
         if os.environ.get("RUNNER_ACTIVE", "1") == "1":
             assert (base / "frozen").read_text() == "yes", "listeners were not frozen before stop"
@@ -97,11 +107,14 @@ elif command == "useradd":
 elif command == "id":
     if args == ['vm-resolver']:
         sys.exit(0 if (base / 'resolver-user').exists() else 1)
-    assert args == ["-u", "ci-hausnetz"]
-    print("1234")
+    assert args in [["-u", "ci-hausnetz"], ["-u", "ci-extra"]]
+    print("1234" if args[1] == "ci-hausnetz" else "1235")
 elif command == "pgrep":
-    assert args[:2] == ["-u", "1234"] and "Runner[.]Worker" in args[-1]
+    assert args[0] == "-u" and args[1] in {"1234", "1235"} and "Runner[.]Worker" in args[-1]
+    if args[1] == "1235" and os.environ.get("EXTRA_IDLE") == "1": sys.exit(1)
     sys.exit(0 if (base / "worker").exists() else int(os.environ.get("WORKER_RC", "1")))
+elif command == "pkill":
+    raise AssertionError("drain must preserve the listener's job lease-renewal loop")
 elif command == "journalctl":
     raise AssertionError("readiness must use service state and host inventory, not immediate journal timing")
 elif command == "stat":
@@ -144,13 +157,13 @@ elif command == "sysctl":
 elif command not in {"modprobe", "groupadd", "chgrp"}:
     raise AssertionError(command)
 '''
-    for name in ["systemctl", "id", "pgrep", "journalctl", "stat", "runuser", "tar", "modprobe", "groupadd", "chgrp", "dpkg", "apt-get", "getent", "sysctl", "dns-python", "useradd"]:
+    for name in ["systemctl", "id", "pgrep", "pkill", "journalctl", "stat", "runuser", "tar", "modprobe", "groupadd", "chgrp", "dpkg", "apt-get", "getent", "sysctl", "dns-python", "useradd"]:
         write(bindir / name, stub, 0o755)
     return base
 
 
 def adapt(source, base):
-    for prefix in ["/etc/ci-vm", "/etc/resolv.conf", "/etc/systemd/system", "/etc/sysctl.d", "/var/lib/ci-runners", "/var/lib/ci-vm", "/proc/", "/run/ci-vm-host-qos-ready", "/etc/udev", "/dev/kvm", "/nix/", "/usr/sbin/dnsmasq"]:
+    for prefix in ["/etc/ci-vm", "/etc/resolv.conf", "/etc/systemd/system", "/etc/sysctl.d", "/var/lib/ci-runners", "/var/lib/ci-vm", "/proc/", "/run/ci-vm", "/etc/udev", "/dev/kvm", "/nix/", "/usr/sbin/dnsmasq"]:
         source = source.replace(prefix, str(base) + prefix)
     return source.replace("/usr/sbin/runuser", str(base / "bin/runuser")).replace('/usr/bin/python3', str(base / 'bin/dns-python')).replace('mv -fT ', 'mv -f ')
 
@@ -161,7 +174,9 @@ def run(source, base, *args, **settings):
     environ = dict(os.environ, PATH=str(base / "bin") + os.pathsep + os.environ["PATH"],
                    GUEST_FIXTURE=str(base), FIXTURE_BASH=bash)
     environ.update(settings)
-    return subprocess.run([bash, str(script), *args], env=environ, text=True, capture_output=True, timeout=10)
+    # Each mocked CLI starts Python; allow for a loaded workstation. Production
+    # transport/process-group deadlines have separate dispatcher contracts.
+    return subprocess.run([bash, str(script), *args], env=environ, text=True, capture_output=True, timeout=30)
 
 
 # A condition-skipped systemctl start returns success: readiness must still fail.
@@ -336,7 +351,26 @@ for settings, expected in [({}, "drained"), ({"WORKER_RC": "0"}, "worker-busy"),
     assert calls.index("systemctl freeze") < calls.index("pgrep"), "final worker check raced the listener"
     assert ("systemctl stop" in calls) == (expected == "drained"), "drain stopped a busy/unknown runner"
     assert (base / "frozen").read_text() == "", "drain left a listener frozen"
-print("ok guest drain: freeze before worker check; busy, newly assigned and unknown work is retained/thawed")
+    assert (base / "run/ci-vm-draining").exists(), "drain did not close the restart gate"
+    if expected == "worker-busy":
+        assert (base / "worker-progress").exists() and (base / "lease-renewal-progress").exists() and not (base / "new-job").exists(), "drain must retain the job and lease renewal without taking new work"
+        result = run(control, base, "ready", "--provision-only")
+        assert result.returncode == 0 and (base / "run/ci-vm-draining").exists(), result.stderr
+        result = run(control, base, "ready")
+        assert result.returncode == 0 and not (base / "run/ci-vm-draining").exists(), result.stderr
+for old in ('Environment=ACTIONS_RUNNER_INPUT_ONCE=true\n', 'ConditionPathExists=!/run/ci-vm-draining\n'):
+    base = fixture()
+    write(base / "runner-unit", unit_template.replace(old, ''))
+    result = run(control, base, "drain", WORKER_RC="0")
+    assert result.stdout == "CI_VM_STATUS=worker-busy\n" and (base / "new-job").exists(), "drain gate/one-job mutant survived"
+base = fixture()
+write(base / "etc/ci-vm-repositories.json", '[{"id":"hausnetz"},{"id":"extra"}]')
+result = run(control, base, "drain", WORKER_RC="0", EXTRA_IDLE="1")
+assert result.stdout == "CI_VM_STATUS=worker-busy\n", result.stderr
+calls = (base / "calls").read_text()
+assert 'systemctl stop ci-runner-extra.service' in calls and 'systemctl stop ci-runner-hausnetz.service' not in calls
+assert not (base / "new-job").exists()
+print("ok guest drain: one-job sessions keep worker/lease renewal live, block restarts and stop idle peers under freeze; provision-only retains gate, ready reopens; missing once/gate mutants rejected")
 
 for worker_rc, expected in [("0", "worker-busy"), ("1", "no-worker"), ("2", "unknown"), ("255", "unknown")]:
     base = fixture()
@@ -363,24 +397,25 @@ assert "systemctl restart" not in (base / "calls").read_text(), "control protect
 assert run("set -euo pipefail\n# Protect the control path" + protection, base, CONTROL_MAINPID="0").returncode != 0
 print("ok guest OOM: persistent sshd/guest-agent protection applied to running main processes without restart; missing PID refuses readiness")
 
-unit_template = re.search(r'cat >"/etc/systemd/system/ci-runner-\$id.service" <<UNIT\n(.*?)\nUNIT', provision, re.S)[1]
-
-
 def start_path_contract(template):
     base = fixture()
     directory = base / "var/lib/ci-runners/hausnetz"
-    write(directory / "bin/runsvc.sh", f"#!/bin/sh\nprintf reached >'{base}/reached'\n", 0o755)
+    write(directory / "bin/runsvc.sh", f'#!/bin/sh\nprintf "%s" "$ACTIONS_RUNNER_INPUT_ONCE" >"{base}/reached"\n', 0o755)
     unit = template.replace("$dir", str(directory)).replace("$user", "ci-hausnetz").replace("$id", "hausnetz")
     executable = re.search(r'^ExecStart=(.*)$', unit, re.M)[1]
     try:
-        result = subprocess.run([executable], cwd=directory, capture_output=True, timeout=5)
+        environ = dict(os.environ)
+        for key, value in re.findall(r'^Environment=(\w+)=(.*)$', unit, re.M): environ[key] = value
+        result = subprocess.run([executable], cwd=directory, env=environ, capture_output=True, timeout=5)
     except FileNotFoundError:
         return False
-    return result.returncode == 0 and (base / "reached").exists()
+    return result.returncode == 0 and (base / "reached").read_text() == "true" and 'Restart=always\n' in unit
 
 
 assert start_path_contract(unit_template), "unit does not execute the shipped bin/runsvc.sh path"
 assert not start_path_contract(unit_template.replace("ExecStart=$dir/bin/runsvc.sh", "ExecStart=$dir/runsvc.sh")), "start-path mutant survived"
+assert not start_path_contract(unit_template.replace("Environment=ACTIONS_RUNNER_INPUT_ONCE=true", "Environment=ACTIONS_RUNNER_INPUT_ONCE=false")), "multi-job session mutant survived"
+assert not start_path_contract(unit_template.replace("Restart=always", "Restart=on-failure")), "missing clean-exit restart mutant survived"
 print("ok guest start: rendered ExecStart executes; root-runsvc path mutant killed")
 
 kvm = provision.split("modprobe kvm\n", 1)[1].split("\ncat >/etc/ci-vm-repositories.json", 1)[0]

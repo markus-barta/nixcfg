@@ -6,9 +6,12 @@ if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
   exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
-dispatcher="$root/hosts/mbp2607/files/ci-vm/dispatcher.sh"
+dispatcher_template="$root/modules/ci-vm/files/dispatcher.sh"
 mkdir -p "$root/tests/.tmp"
 work=$(mktemp -d "$root/tests/.tmp/ci-vm-dispatcher.XXXXXXXX")
+dispatcher="$work/dispatcher.sh"
+# Render the same host substitutions as services.ciVm (without starting a VM).
+sed 's/@hostName@/mbp2607/g' "$dispatcher_template" >"$dispatcher"
 # CI runners without trash are disposable. Never rm -rf.
 trap 'trash "$work" >/dev/null 2>&1 || true' EXIT
 fail() {
@@ -16,23 +19,28 @@ fail() {
   exit 1
 }
 
-nix-instantiate --eval --strict --json --arg root "$root" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/module.json"
+eval_args=()
+if [[ "${CI_VM_TEST_IDENTITY_ONLY:-0}" == 1 ]]; then eval_args=(--arg identityOnly true); fi
+nix-instantiate --readonly-mode --eval --strict --json --arg root "$root" "${eval_args[@]}" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/module.json"
 jq -e '.checks | all' "$work/module.json" >/dev/null || fail 'module evaluation'
 jq .colima "$work/module.json" >"$work/declared.yaml"
 jq .repos "$work/module.json" >"$work/repos.json"
 echo "ok module: $(jq '.checks | length' "$work/module.json") evaluated contracts"
 # Mutate only disposable copies: the eval contracts must reject each regression.
-mutant_root="$work/eval-mutant"
-mkdir -p "$mutant_root/hosts/mbp2607/files"
-cp -R "$root/hosts/mbp2607/files/ci-vm" "$mutant_root/hosts/mbp2607/files/"
-cp "$root/hosts/mbp2607/README.md" "$mutant_root/hosts/mbp2607/README.md"
-for mutation in cpu background low-io low-background-io starter; do
-  python3 - "$root/hosts/mbp2607/ci-vm.nix" "$mutant_root/hosts/mbp2607/ci-vm.nix" "$mutation" <<'PY'
+if [[ "${CI_VM_TEST_IDENTITY_ONLY:-0}" != 1 ]]; then
+  mutant_root="$work/eval-mutant"
+  mkdir -p "$mutant_root/modules/ci-vm" "$mutant_root/hosts/mbp2607" "$mutant_root/hosts/mbp2606"
+  cp -R "$root/modules/ci-vm/files" "$mutant_root/modules/ci-vm/"
+  cp "$root/hosts/mbp2607/README.md" "$mutant_root/hosts/mbp2607/README.md"
+  cp "$root/hosts/mbp2607/home.nix" "$mutant_root/hosts/mbp2607/home.nix"
+  cp "$root/hosts/mbp2606/home-ci.nix" "$mutant_root/hosts/mbp2606/home-ci.nix"
+  for mutation in cpu background low-io low-background-io starter; do
+    python3 - "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix" "$mutation" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 old, new = {
-    'cpu': ('cpu = 4;', 'cpu = 6;'),
+    'cpu': ('cpu = cfg.cpus;', 'cpu = 6;'),
     'background': ('ProcessType = "Standard";', 'ProcessType = "Background";'),
     'low-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityIO = true;'),
     'low-background-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityBackgroundIO = true;'),
@@ -41,36 +49,39 @@ old, new = {
 assert source.count(old) == 1
 Path(sys.argv[2]).write_text(source.replace(old, new))
 PY
-  if nix-instantiate --eval --strict --json --arg root "$mutant_root" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/$mutation.json" 2>"$work/$mutation.err"; then
-    fail "$mutation eval mutant survived"
-  fi
-  case "$mutation" in
-  cpu) contract=hardCaps ;;
-  starter) contract=noBackgroundStarter ;;
-  *) contract=standardPolicy ;;
-  esac
-  grep -q "OPS-669 eval failed: $contract" "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
-done
-echo 'ok eval must-fail: cpu=6, ProcessType=Background, LowPriorityIO, LowPriorityBackgroundIO and taskpolicy starter wrapper are rejected by their contracts'
-cp "$root/hosts/mbp2607/ci-vm.nix" "$mutant_root/hosts/mbp2607/ci-vm.nix"
-for mutation in wrong-heavy-path heavy-cli-env; do
-  python3 - "$root/hosts/mbp2607/files/ci-vm/heavy-lock.py" "$mutant_root/hosts/mbp2607/files/ci-vm/heavy-lock.py" "$mutation" <<'PY_HEAVY_EVAL'
+    if nix-instantiate --readonly-mode --eval --strict --json --arg root "$mutant_root" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/$mutation.json" 2>"$work/$mutation.err"; then
+      fail "$mutation eval mutant survived"
+    fi
+    case "$mutation" in
+    cpu) contract=hardCaps ;;
+    starter) contract=noBackgroundStarter ;;
+    *) contract=standardPolicy ;;
+    esac
+    grep -q "OPS-669 eval failed:.*$contract" "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
+  done
+  echo 'ok eval must-fail: cpu=6, ProcessType=Background, LowPriorityIO, LowPriorityBackgroundIO and taskpolicy starter wrapper are rejected by their contracts'
+  cp "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix"
+  for mutation in wrong-heavy-path heavy-cli-env; do
+    python3 - "$root/modules/ci-vm/files/heavy-lock.py" "$mutant_root/modules/ci-vm/files/heavy-lock.py" "$mutation" <<'PY_HEAVY_EVAL'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 old, new = {
-    "wrong-heavy-path": ('LOCK_PATH = "/Users/Shared/ci-locks/mbp2607-heavy.lock.d"', 'LOCK_PATH = "/fixture/wrong-heavy.lock.d"'),
+    "wrong-heavy-path": ('LOCK_PATH = "@heavyLockPath@"', 'LOCK_PATH = "/fixture/wrong-heavy.lock.d"'),
     "heavy-cli-env": ('        action, pid, now, *extra = sys.argv[1:]', '        os.environ.get("CI_VM_HEAVY_LOCK")\n        action, pid, now, *extra = sys.argv[1:]'),
 }[sys.argv[3]]
 assert source.count(old) == 1
 Path(sys.argv[2]).write_text(source.replace(old, new))
 PY_HEAVY_EVAL
-  if nix-instantiate --eval --strict --json --arg root "$mutant_root" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/$mutation.json" 2>"$work/$mutation.err"; then
-    fail "$mutation eval mutant survived"
-  fi
-  grep -q 'Heavy helper must bake a constant absolute path and reject CLI path overrides' "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
-done
-echo 'ok eval heavy must-fail: wrong baked path and production CLI environment access rejected'
+    if nix-instantiate --readonly-mode --eval --strict --json --arg root "$mutant_root" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/$mutation.json" 2>"$work/$mutation.err"; then
+      fail "$mutation eval mutant survived"
+    fi
+    grep -q 'Heavy helper must bake a constant absolute path and reject CLI path overrides' "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
+  done
+  echo 'ok eval heavy must-fail: wrong baked path and production CLI environment access rejected'
+else
+  echo 'SKIP full module evaluation and its mutants: identity-only mode'
+fi
 python3 "$root/tests/ci-vm-host-test.py"
 python3 "$root/tests/ci-vm-guest-test.py" "$root" "$work" "$work/module.json"
 mkdir -p "$work/bin"
@@ -168,12 +179,17 @@ else:
     if scenario == "wrong-arch": labels[2] = "X64"
     if scenario == "wrong-host": labels[3] = "agm2"
     if scenario == "no-labels": labels = []
+    if scenario == "shared": labels.remove("mbp2607")
     status = "in_progress" if scenario in {"progress", "foreign-progress"} else "completed" if scenario == "completed" else "queued"
     jobs = [{"status": status, "labels": labels, "runner_name": "another-runner" if scenario == "foreign-progress" else "mbp2607-" + repo}]
-    total = 1
+    if scenario == "mixed-pinned-shared": jobs.append({"status":"queued", "labels":["self-hosted", "linux", "arm64", repo, "kvm"]})
+    total = len(jobs)
     if scenario == "run-pages" and not parsed.path.endswith("/101/jobs"): jobs, total = [], 0
     if scenario == "job-pages":
         jobs = [{"status": "completed", "labels": labels}] * 100 if page == 1 else jobs
+        total = 101
+    if scenario == "shared-job-page":
+        jobs = [{"status":"queued", "labels":["self-hosted", "linux", "arm64", repo, "kvm"]}] * 100 if page == 1 else jobs
         total = 101
     print(json.dumps({"jobs": jobs, "total_count": total}))
 STUB
@@ -309,7 +325,7 @@ STUB
 chmod +x "$work/bin/"*
 
 render_host_helper() {
-  python3 - "$root/hosts/mbp2607/files/ci-vm/host.py" "$CI_VM_HOST_HELPER" "$CI_VM_STATE_DIR" "$LIMA_HOME/colima-ci/ha.pid" "$1" "$work/bin/qos" <<'PY'
+  python3 - "$root/modules/ci-vm/files/host.py" "$CI_VM_HOST_HELPER" "$CI_VM_STATE_DIR" "$LIMA_HOME/colima-ci/ha.pid" "$1" "$work/bin/qos" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -346,10 +362,10 @@ new_case() {
   export CI_VM_HEAVY_LOCK_HELPER="$case_dir/heavy-lock.py" CI_TEST_HA_PID=$$
   # The fixture invokes the test-only function with its disposable path.
   # Production's CLI has no path argument or environment override.
-  python3 - "$root/hosts/mbp2607/files/ci-vm/heavy-lock.py" "$CI_VM_HEAVY_LOCK_HELPER" <<'PY_HEAVY_FIXTURE'
+  python3 - "$root/modules/ci-vm/files/heavy-lock.py" "$CI_VM_HEAVY_LOCK_HELPER" <<'PY_HEAVY_FIXTURE'
 from pathlib import Path
 import sys
-source = Path(sys.argv[1]).read_text().replace('if __name__ == "__main__":', 'if False:')
+source = Path(sys.argv[1]).read_text().replace('@hostName@', 'mbp2607').replace('@heavyLockPath@', '/Users/Shared/ci-locks/mbp2607-heavy.lock.d').replace('if __name__ == "__main__":', 'if False:')
 source += '\nif __name__ == "__main__":\n    action, pid, now, *extra = sys.argv[1:]\n    print(json.dumps(operate(action, Path(os.environ["CI_VM_HEAVY_LOCK"]), int(pid), int(now), extra[0] if extra else "", int(extra[1]) if len(extra) > 1 else 0)))\n'
 Path(sys.argv[2]).write_text(source)
 PY_HEAVY_FIXTURE
@@ -361,6 +377,7 @@ PY_HEAVY_FIXTURE
   export CI_TEST_SSH_FAIL_ONCE=0 CI_TEST_ENROLL_ON_READY=0 CI_TEST_ENROLLED_FAIL=0
   export CI_TEST_STATUS_EXIT=0 CI_TEST_STOP_STAYS_RUNNING=0
   export CI_TEST_WORKER_NUL=0
+  unset CI_VM_MODE CI_VM_AEON_BUILDER
   unset CI_TEST_WORKER_OUTPUT CI_TEST_DRAIN_OUTPUT CI_TEST_ENROLLED_OUTPUT
   render_host_helper "$dispatcher"
 }
@@ -891,12 +908,13 @@ python3 - "$dispatcher" <<'PY'
 import fcntl, os, subprocess, sys
 with open(os.environ['CI_VM_STATE_DIR'] + '/dispatcher.lock', 'w') as f:
     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    subprocess.run(['/bin/bash', sys.argv[1], 'tick'], check=True, stdout=subprocess.DEVNULL)
+    result = subprocess.run(['/bin/bash', sys.argv[1], 'tick'], capture_output=True)
+    assert result.returncode == 75 and b'holds the lock' in result.stderr
 PY
 [[ ! -s "$case_dir/calls" ]] || fail 'concurrent tick ignored lock'
 run_tick
 started || fail 'lock remained stale after owner exited'
-echo 'ok locking: concurrent invocation is skipped; lock releases without stale PID files'
+echo 'ok locking: concurrent invocation returns 75; lock releases without stale PID files'
 
 new_case
 export CI_TEST_SCENARIO=queued
@@ -1394,7 +1412,7 @@ for name, old, new in [
     ("retain-start", '  if [ "$running" = true ]; then heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"; fi', '  if [ "$running" = true ]; then heavy_retain; fi'),
     ("retain-tick", '\nif [ "$running" = true ]; then heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"; fi', '\nif [ "$running" = true ]; then heavy_retain; fi'),
     ("handoff-ignore", 'hostagent=$(bounded 20 hostagent) || return 1', 'hostagent=$(bounded 20 hostagent) || return 0')]:
-    assert source.count(old) == 1, (name, source.count(old))
+    assert source.count(old) == (2 if name == "retain-start" else 1), (name, source.count(old))
     Path(sys.argv[3], name + '-mutant.sh').write_text(source.replace(old, new))
 helper = Path(sys.argv[2]).read_text()
 for name, old, new in [
@@ -1500,4 +1518,230 @@ result = subprocess.run([sys.executable, '-c', exercise], capture_output=True, t
 assert result.returncode == 124 and time.monotonic() - start < 7, 'CLI timeout did not terminate its process group'
 PY
 echo 'ok timeout: host CLI process groups have a real deadline'
+# OPS-871: always-on must not even try a host GitHub API call. A missing token
+# and failing curl scenario make accidental demand/enrollment/cancel calls fail.
+new_case
+export CI_VM_MODE=always-on CI_TEST_SCENARIO=failure CI_TEST_ENROLLED=hausnetz
+export CI_VM_AGENT_TOKEN_FILE="$case_dir/no-agent-token"
+run_tick
+started || fail 'always-on did not start without demand or a token'
+printf '{"id":99}\n' >"$CI_VM_STATE_DIR/heavy-wait-old.pending.json"
+export CI_TEST_NOW=82000
+run_tick
+[[ "$(calls 'GET\|POST')" == 0 && "$(calls 'colima stop')" == 0 ]] || fail 'always-on called GitHub or stopped for idle time'
+! grep -q 'no-agent-token' "$case_dir/out" || fail 'always-on tried to read a host agent token'
+echo 'ok always-on: starts without a host token, stays up beyond idle/API caps, never polls or retries cancellations'
+
+# The switch applies to automatic and explicit starts in both modes. Disable
+# freezes/drains just like idle stop and persists while active work finishes.
+for dispatch_mode in on-demand always-on; do
+  new_case
+  export CI_VM_MODE=$dispatch_mode CI_TEST_SCENARIO=queued
+  touch "$CI_VM_STATE_DIR/disabled"
+  run_tick
+  unchanged && [[ "$(calls 'GET\|POST')" == 0 ]] || fail 'disabled tick started or polled GitHub'
+  if /bin/bash "$dispatcher" start >"$case_dir/out" 2>&1; then fail 'disabled explicit start succeeded'; fi
+  unchanged || fail 'disabled explicit start booted ci'
+  /bin/bash "$dispatcher" enable >"$case_dir/out" 2>&1
+  [[ ! -e "$CI_VM_STATE_DIR/disabled" ]] || fail 'enable did not clear the flag'
+  run_tick
+  started || fail 'enabled dispatcher did not start'
+  export CI_TEST_WORKER=0
+  if /bin/bash "$dispatcher" disable >"$case_dir/out" 2>&1; then fail 'disable ignored active work'; else rc=$?; fi
+  [[ "$rc" == 3 && -f "$CI_VM_STATE_DIR/disabled" && "$(calls 'colima stop')" == 0 ]] || fail 'disable failed to retain busy VM with persistent flag'
+  run_tick
+  [[ "$(calls 'colima stop')" == 0 ]] || fail 'disabled tick killed active work'
+  export CI_TEST_WORKER=1
+  run_tick
+  [[ "$(calls 'colima stop')" == 1 && "$(<"$case_dir/vm")" == stopped ]] || fail 'disabled idle VM was not stopped'
+  run_tick
+  [[ "$(calls 'colima start')" == 1 ]] || fail 'disabled VM restarted'
+done
+echo 'ok runtime off switch: both modes refuse explicit/automatic starts, retain active workers and stop after drain'
+
+new_case
+python3 - "$CI_VM_STATE_DIR" "$dispatcher" <<'SWITCH_CONTENTION'
+import fcntl
+from pathlib import Path
+import subprocess, sys
+state = Path(sys.argv[1])
+with (state / "dispatcher.lock").open("a") as held:
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    (state / "disabled").touch()
+    result = subprocess.run(["/bin/bash", sys.argv[2], "enable"], capture_output=True, timeout=5)
+    assert result.returncode == 75 and b"enable not applied; retry ci-vm enable" in result.stderr
+    assert (state / "disabled").is_file(), "contended enable changed the flag"
+    (state / "disabled").unlink()
+    result = subprocess.run(["/bin/bash", sys.argv[2], "disable"], capture_output=True, timeout=5)
+    assert result.returncode == 75 and b"disabled flag saved; drain pending" in result.stderr
+    assert (state / "disabled").is_file(), "busy dispatcher lost the durable off request"
+SWITCH_CONTENTION
+echo 'ok off-switch contention: disable persists even while a dispatcher boot/poll holds its lock'
+
+for dispatch_mode in on-demand always-on; do
+  for pool_mode in paused on draining stopping; do
+    new_case
+    export CI_VM_MODE=$dispatch_mode CI_TEST_SCENARIO=queued
+    # Execute the real aeon-builder local readiness CLI, with no controller.
+    mkdir -p "$HOME/.local/state/aeon-builder" "$case_dir/bin"
+    printf '{"mode":"%s"}\n' "$pool_mode" >"$HOME/.local/state/aeon-builder/state.json"
+    printf '{"limactl":"%s/bin/aeon-limactl"}\n' "$case_dir" >"$case_dir/aeon-config.json"
+    cat >"$case_dir/bin/aeon-limactl" <<'AEON_LIMA_STUB'
+#!/usr/bin/env bash
+[[ "$LIMA_HOME" == "$HOME/.lima" && "$*" == 'list --json' ]] || exit 88
+printf 'aeon inventory\n' >>"$CI_TEST_CALLS"
+if [[ -f "$CI_VM_STATE_DIR/aeon-list-fail-once" ]]; then
+  python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).unlink()' "$CI_VM_STATE_DIR/aeon-list-fail-once"
+  exit 1
+fi
+if [[ -f "$CI_VM_STATE_DIR/aeon-list-fail" ]]; then exit 1; fi
+if [[ -f "$CI_VM_STATE_DIR/aeon-vms" ]]; then cat "$CI_VM_STATE_DIR/aeon-vms"; fi
+AEON_LIMA_STUB
+    chmod +x "$case_dir/bin/aeon-limactl"
+    export CI_TEST_AEON_SOURCE="$root/modules/aeon-builder/aeon_builder.py"
+    export CI_TEST_AEON_CONFIG="$case_dir/aeon-config.json"
+    cat >"$case_dir/bin/aeon-builder" <<'AEON_STUB'
+#!/usr/bin/env bash
+exec python3 "$CI_TEST_AEON_SOURCE" --config "$CI_TEST_AEON_CONFIG" "$@"
+AEON_STUB
+    chmod +x "$case_dir/bin/aeon-builder"
+    export CI_VM_AEON_BUILDER="$case_dir/bin/aeon-builder"
+    run_tick
+    unchanged && [[ "$(calls 'GET\|POST')" == 0 ]] || fail 'non-off pool allowed demand scan or boot'
+    if /bin/bash "$dispatcher" start --provision-only >"$case_dir/out" 2>&1; then fail 'interlock bypassed by explicit provision-only start'; fi
+    grep -q 'blocked by aeon-builder' "$case_dir/out" || fail 'missing actionable interlock diagnostic'
+    # A running VM drains when the interlock closes too.
+    echo running >"$case_dir/vm"
+    run_tick
+    [[ "$(calls 'colima stop')" == 1 ]] || fail 'interlock did not stop already-running idle ci'
+    printf '{"mode":"off"}\n' >"$HOME/.local/state/aeon-builder/state.json"
+    for aeon_vm in aeon-base aeon-job-1 aeon-probe; do
+      printf '{"name":"%s","status":"Running"}\n' "$aeon_vm" >"$CI_VM_STATE_DIR/aeon-vms"
+      run_tick
+      [[ "$(calls 'colima start')" == 0 ]] || fail 'residual aeon VM bypassed readiness'
+      grep -q 'not stopped' "$case_dir/out" || fail 'missing residual aeon VM diagnostic'
+    done
+    : >"$CI_VM_STATE_DIR/aeon-vms"
+    if [[ "$pool_mode" == paused ]]; then
+      printf '{"name":"aeon-job-1","status":"Broken"}\n' >"$CI_VM_STATE_DIR/aeon-vms"
+      run_tick
+      grep -q 'rebuild-base.*delete' "$case_dir/out" || fail 'Broken instance lacks repair guidance'
+      ! grep -q 'run aeon-builder off' "$case_dir/out" || fail 'Broken instance got misleading off hint'
+      : >"$CI_VM_STATE_DIR/aeon-vms"
+      if [[ "$dispatch_mode" == always-on ]]; then
+        echo running >"$case_dir/vm"
+        stops_before=$(calls 'colima stop')
+        inventory_before=$(calls 'aeon inventory')
+        touch "$CI_VM_STATE_DIR/aeon-list-fail-once"
+        run_tick
+        [[ "$(calls 'aeon inventory')" == "$((inventory_before + 2))" ]] || fail 'inventory read did not retry exactly once'
+        [[ "$(calls 'colima stop')" == "$stops_before" ]] || fail 'transient inventory failure drained always-on ci'
+        touch "$CI_VM_STATE_DIR/aeon-list-fail"
+        run_tick
+        [[ "$(calls 'colima stop')" == "$((stops_before + 1))" ]] || fail 'persistent inventory failure did not fail closed'
+        grep -q 'cannot list aeon VMs after retry' "$case_dir/out" || fail 'persistent inventory failure lacks diagnostic'
+        python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).unlink()' "$CI_VM_STATE_DIR/aeon-list-fail"
+      fi
+    fi
+    run_tick
+    started || fail 'fully off pool did not release interlock'
+  done
+done
+echo 'ok two-way dispatcher interlock: actual readiness blocks non-off pools and Broken instances; inventory retries once, retaining idle always-on ci on a transient failure and failing closed on persistent failure'
+
+for scenario in shared mixed-pinned-shared shared-job-page; do
+  new_case
+  heavy_owner papp-night "$$"
+  export CI_TEST_SCENARIO=$scenario
+  run_tick
+  cp "$case_dir/out" "$case_dir/first-shared-out"
+  grep -q 'shared-selector run remains queued run=11 https://github.com/inspr-at/hausnetz/actions/runs/11' "$case_dir/out" || fail 'shared wait lacks run identity and URL'
+  export CI_TEST_NOW=4600
+  run_tick
+  [[ "$(calls 'POST .*cancel')" == 0 && "$(calls 'POST .*comments')" == 0 ]] || fail 'shared or mixed queued labels triggered whole-run cancellation'
+  ! grep -q 'shared-selector run remains queued' "$case_dir/out" || fail 'shared wait repeated for the same run'
+  export CI_TEST_RUN_ID=12
+  run_tick
+  grep -q 'shared-selector run remains queued run=12 .*actions/runs/12' "$case_dir/out" || fail 'new shared run not logged'
+done
+echo 'ok shared selectors: shared-only, mixed pinned/shared and cross-page mixed runs only log while host-pinned timeout tests still cancel'
+
+new_case
+export CI_VM_MODE=always-on CI_TEST_ENROLLED=hausnetz
+run_tick
+export CI_TEST_NOW=10000 CI_TEST_WORKER=0
+printf '1000\n' >"$CI_VM_STATE_DIR/worker-without-api-demand-since"
+if /bin/bash "$dispatcher" disable >"$case_dir/out" 2>&1; then fail 'disable ignored old active worker'; else rc=$?; fi
+[[ "$rc" == 3 && "$(calls 'colima stop')" == 0 ]] || fail 'always-on drain applied the on-demand 60-minute cap'
+run_tick
+[[ "$(calls 'colima stop')" == 0 ]] || fail 'disabled tick killed old active worker'
+export CI_TEST_WORKER=255 CI_TEST_DRAIN=255
+run_tick
+[[ "$(calls 'colima stop')" == 0 ]] || fail 'disabled always-on tick stopped on unknown drain'
+export CI_TEST_WORKER=1 CI_TEST_DRAIN=0
+run_tick
+[[ "$(calls 'colima stop')" == 1 && "$(calls 'GET\|POST')" == 0 ]] || fail 'always-on drain did not wait for verified completion without API'
+echo 'ok always-on old worker: disable and disabled ticks retain work beyond 60 minutes and SSH outage; stop only after verified drain'
+
+new_case
+export CI_VM_MODE=always-on CI_TEST_ENROLLED=hausnetz CI_TEST_START_FAIL=1
+if run_tick; then fail 'failed always-on boot succeeded'; fi
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '1 1060' ]] || fail 'first always-on failure did not back off'
+export CI_TEST_NOW=1060 CI_TEST_START_FAIL=0
+run_tick
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '0 0' ]] || fail 'always-on success did not reset backoff'
+printf '5 0\n' >"$CI_VM_STATE_DIR/backoff"
+run_tick
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '0 0' ]] || fail 'running always-on success did not reset backoff'
+/bin/bash "$dispatcher" stop --force >"$case_dir/out" 2>&1
+export CI_TEST_NOW=1120 CI_TEST_START_FAIL=1
+if run_tick; then fail 'second failed boot succeeded'; fi
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '1 1180' ]] || fail 'post-success failure inherited old backoff'
+echo 'ok always-on backoff: stopped and running ensure success reset history; next failure starts at attempt one'
+
+new_case
+export CI_VM_MODE=always-on CI_TEST_ENROLLED=hausnetz
+run_tick
+export CI_TEST_READY_FAIL=255 CI_TEST_WORKER=255 CI_TEST_DRAIN=255
+for tick in 1060 1120; do
+  export CI_TEST_NOW=$tick
+  if run_tick; then fail 'failed readiness returned success'; fi
+  [[ "$(calls 'colima stop')" == 0 ]] || fail 'always-on stopped before three failed ticks'
+done
+export CI_TEST_READY_FAIL=0 CI_TEST_WORKER=1 CI_TEST_DRAIN=0
+run_tick
+[[ "$(<"$CI_VM_STATE_DIR/always-on-health-failures")" == 0 ]] || fail 'healthy tick did not reset consecutive failures'
+export CI_TEST_READY_FAIL=255 CI_TEST_WORKER=255 CI_TEST_DRAIN=255
+for tick in 1180 1240 1300; do
+  export CI_TEST_NOW=$tick
+  if run_tick; then fail 'failed readiness returned success'; fi
+  if [[ "$tick" != 1300 ]]; then [[ "$(calls 'colima stop')" == 0 ]] || fail 'nonconsecutive failures caused early stop'; fi
+done
+[[ "$(calls 'colima stop')" == 1 && "$(calls 'GET\|POST')" == 0 ]] || fail 'three always-on failures did not trigger bounded local recovery'
+echo 'ok always-on health: two guest-SSH outages retain ci, success resets streak, three consecutive failures recover without API'
+
+for holder in dead-own live-own unknown-own foreign; do
+  new_case
+  case "$holder" in
+  dead-own) heavy_owner hausnetz-ci-vm 99999999 ;;
+  live-own)
+    heavy_owner hausnetz-ci-vm "$$"
+    export CI_TEST_HA_LIVE=1
+    ;;
+  unknown-own)
+    heavy_owner hausnetz-ci-vm 99999999
+    export CI_TEST_HA_UNKNOWN=1
+    ;;
+  foreign) heavy_owner papp-night "$$" ;;
+  esac
+  touch "$CI_VM_STATE_DIR/disabled"
+  run_tick
+  if [[ "$holder" == dead-own ]]; then
+    [[ ! -d "$CI_VM_HEAVY_LOCK" ]] || fail 'disabled stopped dispatcher retained crashed own lock'
+  else
+    [[ -d "$CI_VM_HEAVY_LOCK" ]] || fail 'disabled dispatcher released live/unknown/foreign lock'
+  fi
+  unchanged && [[ "$(calls 'GET\|POST')" == 0 ]] || fail 'disabled residue cleanup booted or polled'
+done
+echo 'ok disabled residue: stopped VM releases dead own heavy lock while live/unknown/foreign locks remain'
 echo 'ci-vm dispatcher test: PASS'

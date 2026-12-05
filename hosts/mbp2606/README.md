@@ -12,14 +12,14 @@ a former-work work host.
 
 ## Users
 
-Two Home Manager users share this machine. HM standalone is per-user, so each
-account has its own `$HOME`, profile and generations, and neither can clobber
-the other.
+Three Home Manager users share this machine. HM standalone gives each account
+its own `$HOME`, profile and generations, so accounts cannot clobber each other.
 
-| user      | role                    | config               | flake output                                           |
-| --------- | ----------------------- | -------------------- | ------------------------------------------------------ |
-| `mailina` | primary (Mailina Barta) | `./home-mailina.nix` | `homeConfigurations."mailina@mbp2606"`                 |
-| `mba`     | backup/admin (Markus)   | `./home.nix`         | `homeConfigurations."mba@mbp2606"` (alias `"mbp2606"`) |
+| user      | role                      | config               | flake output                                           |
+| --------- | ------------------------- | -------------------- | ------------------------------------------------------ |
+| `mailina` | primary (Mailina Barta)   | `./home-mailina.nix` | `homeConfigurations."mailina@mbp2606"`                 |
+| `mba`     | backup/admin (Markus)     | `./home.nix`         | `homeConfigurations."mba@mbp2606"` (alias `"mbp2606"`) |
+| `ci`      | CI runners (console user) | `./home-ci.nix`      | `homeConfigurations."ci@mbp2606"`                      |
 
 `home-mailina.nix` deliberately omits `modules/shared/markus-defaults.nix` and
 `ssh-fleet.nix` — Markus's identity, agent-secret roots and fleet SSH matrix
@@ -72,6 +72,125 @@ material, and rewriting it would force a pointless rekey.
   `/Users/ci/Library/Logs/nix-gc.log`); the rule for store-linked binaries is
   in `hosts/mbp2607/README.md`. If `ci` is ever logged out, no collection runs.
 
+## Hausnetz CI VM (OPS-871)
+
+`ci@mbp2606` enables the shared `modules/ci-vm/default.nix` module: Colima
+profile `ci`, VZ with nested virtualization, 4 vCPU / 16 GiB RAM / 150 GiB disk.
+Runner `mbp2606-hausnetz` serves `inspr-at/hausnetz` with labels
+`self-hosted, Linux, ARM64, mbp2606, hausnetz, kvm`.
+`services.ciVm.mode = "always-on"` starts it at graphical login and keeps the
+runner listening, with a 60-second retry/health tick. There is no host demand
+polling, GitHub API access, busy cancellation or idle shutdown in this mode.
+The `ci` account needs **no GH_TOKEN or agent secrets**; none are to be created.
+After one-shot enrollment the runner uses its own guest-side registration.
+Workflows can use the shared selector
+`[self-hosted, linux, arm64, hausnetz, kvm]` or pin `mbp2606` explicitly.
+
+Before the first Home Manager switch, set the persistent disabled flag as `ci`
+(`mkdir -p ~/.local/state/ci-vm` then `touch ~/.local/state/ci-vm/disabled`).
+If `ci-vm` is already installed, run `ci-vm disable` and wait for shutdown;
+exit 3 means the worker is still draining. Check the old pf anchor **before
+that switch or the first `aeon-builder off`**:
+
+```bash
+sudo pfctl -a com.apple/aeon-builder -sr
+```
+
+Keep ci-vm disabled throughout. Loaded rules must be cleared after the pool
+finishes shutdown, as described below, and the empty-anchor check must pass
+before `ci-vm enable`.
+
+FileVault requires a console unlock **and a graphical `ci` login after every
+reboot** so the user launchd dispatcher can load. With the disabled flag in
+place and the pf check complete, apply `home-ci.nix` as `ci`.
+`ci` owns the console session (verified 2026-12-05). Follow the coordinator-only
+enrollment and operating procedure in
+[mbp2607's CI VM notes](../mbp2607/README.md#on-demand-linux-ci-vm-ops-669),
+using `/Users/ci/.local/state/ci-vm/secrets` for the one-shot enrollment token.
+The coordinator mints the short-lived registration token elsewhere and supplies
+only that one-shot token through the approved path. Do not copy the mbp2607
+agent-token sourcing snippet or another user's credential setup to `ci`.
+The runner/Nix archives and digests are shared.
+The first enrollment is the first real test that
+`ACTIONS_RUNNER_INPUT_ONCE=true` reaches `config.sh` through the unit environment;
+the offline fixtures do not establish that deployed enrollment behavior.
+Each successful one-job session also incurs `RestartSec=60`: up to about
+60 seconds between sequential jobs, shortened by dispatcher activation ticks.
+The delay limits restart churn on enrollment or listener failures.
+
+On this 36 GiB host, the two VM roles are mutually exclusive. Both CLIs share
+the dispatcher lock across the start checks and startup: `ci-vm` requires
+aeon-builder mode **off**, no occupied slots, no controller and no running
+`aeon-*` VM in ci's default `~/.lima` home (including bases and probes). **Paused with
+no controller is still blocked**; run `aeon-builder off` and wait for success.
+`aeon-builder on` and `rebuild-base` refuse a live same-user colima-ci
+hostagent, running VM or uncertain VM state, even with `--force` on `on`.
+Failed base preparation attempts stop the base before releasing the lock;
+the readiness check blocks ci-vm if cleanup leaves it running.
+The default Lima inventory read retries once before blocking ci-vm, avoiding
+a drain on a single transient read failure. A non-running instance that is
+not Stopped (for example Broken) needs `aeon-builder rebuild-base` for the base
+or deletion of the affected unused instance in the default Lima home;
+`aeon-builder off` alone does not repair it.
+
+To switch to paimos, run `ci-vm disable` as `ci`. This creates
+`~/.local/state/ci-vm/disabled`, drains the listeners and stops the VM when its
+worker finishes. Exit 3 means a worker is still active; the flag stays set and
+the dispatcher retries the drain every 60 seconds. Always-on drain has no
+60-minute on-demand worker cap: it waits for the current job, including jobs
+older than an hour. Each listener serves one job and keeps renewing its lease
+while it finishes; a local drain gate blocks restarts and idle listeners stop
+under the cgroup freeze, so draining runners cannot run a second job.
+GitHub can still hand an exiting listener a job that it skips; a systemd
+restart normally gets it redelivered, but disable-drain blocks the restart.
+Even a shared-selector job may then wait until `ci-vm enable`. Pin jobs to
+the intended available host while switching roles; shared labels do not
+guarantee immediate failover from the draining runner.
+Unknown guest state also retains the VM during
+disable; `ci-vm stop --force` remains the explicit emergency stop.
+Exit 75 means dispatcher contention: disable saved the flag and drain is
+pending; retry to confirm shutdown. Enable on contention does not clear the
+flag and reports that it must be retried. Once stopped, run
+`aeon-builder on` (or its existing `--resume` flow after investigating a pause).
+To return to hausnetz, keep ci-vm disabled, run `aeon-builder off`, wait for
+success, verify the pf anchor is empty as below, then run `ci-vm enable`.
+Enable removes only the flag; the next tick starts the VM if
+the interlocks and heavy lock allow it. `ci-vm start` also respects the flag
+and pool state. `ci-vm stop` alone is temporary in always-on mode.
+The flag can also be set with `mkdir -p ~/.local/state/ci-vm` then
+`touch ~/.local/state/ci-vm/disabled`; use `ci-vm enable` to clear it.
+
+Before enabling hausnetz, repeat the old aeon-builder pf anchor check:
+
+```bash
+sudo pfctl -a com.apple/aeon-builder -sr
+```
+
+It must have no loaded rules while ci-vm runs. The pool's loopback TCP block
+permits only ports 41019–41023 and would block Colima SSH to its dynamic port.
+If rules are loaded, first finish `aeon-builder off`, keep ci-vm disabled, then
+clear **only this anchor** with `sudo pfctl -a com.apple/aeon-builder -F rules`
+and repeat the check before `ci-vm enable`. Do not disable pf globally.
+Measured 2026-12-05: `/etc/pf.anchors/at.inspr.aeon-builder` exists (2026-09-30),
+its LaunchDaemon is `at.inspr.aeon-builder-pf.plist.disabled`, and `/etc/pf.conf`
+has no aeon entry; the file's existence alone does not mean rules are loaded.
+
+An already-running always-on VM is retained through the first two consecutive
+health failures (including guest SSH and QoS failures). Recovery begins on the
+third consecutive failure and may stop an unverifiable or unhealthy VM.
+Locally confirmed workers still retain
+the VM unless QoS enforcement failed. A successful ensure resets both the
+failure streak and startup backoff, so a later boot failure starts at the
+initial delay. This recovery policy never calls GitHub. It is separate from
+disabled drain, which waits for verified completion without a time ceiling.
+
+The 150 GiB VM disk is additional host storage; host nix-gc's **100 GiB free**
+threshold does not reclaim the guest's store/workspaces. The guest has its own
+5 GiB Nix free-space reserve. Measured host free space was **534 GiB** on
+2026-12-05; even allocating a full new 150 GiB disk leaves about 384 GiB at
+that snapshot. Monitor host free space as other data grows; host GC cannot
+shrink the VM disk. Keep its enrollment/disk when disabling for rollback.
+
 ## CI runner pool: main ruleset pin (OPS-264)
 
 The pool serves `push`, `workflow_dispatch`, same-repository `pull_request`,
@@ -120,7 +239,7 @@ It runs as `ci` whenever the builder module is enabled, regardless of pool mode;
 an off pool with no occupied slots reports `0/4 <unix-epoch>`, using the same
 state snapshot and slot count as `aeon-builder status`. No GitHub credentials,
 API calls or Lima inspection are needed by the refresh command.
-That per-user agent only runs inside ci's launchd GUI domain, and on mbp2606 another account normally holds the console. So since OPS-409 (Markus, Decision Desk e79ff740, 2026-10-21) a system LaunchDaemon `at.inspr.aeon-builder-busy` runs the same `busy-file` refresh every 60 seconds and at load **as ci** (UserName ci, HOME /Users/ci, ci's profile binary). It writes only the busy file and ci's own state dir. Install it once on mbp2606 with `sudo /Users/ci/.nix-profile/bin/aeon-builder busy-install`, the same pattern as `pf-install`; repeat that only if the plist itself changes. Remove it with `sudo launchctl bootout system /Library/LaunchDaemons/at.inspr.aeon-builder-busy.plist` and delete the plist. Logs: `~ci/.local/state/aeon-builder/busy-file.daemon.{out,err}`. Set `busyFileRefresh = false` to disable that agent. Its logs live alongside the
+That per-user agent only runs inside ci's launchd GUI domain. Historically another account held the console, so since OPS-409 (Markus, Decision Desk e79ff740, 2026-10-21) a system LaunchDaemon `at.inspr.aeon-builder-busy` runs the same `busy-file` refresh every 60 seconds and at load **as ci** (UserName ci, HOME /Users/ci, ci's profile binary). Since 2026-12-05, ci owns the console; the system daemon still refreshes independently of GUI login. It writes only the busy file and ci's own state dir. Install it once on mbp2606 with `sudo /Users/ci/.nix-profile/bin/aeon-builder busy-install`, the same pattern as `pf-install`; repeat that only if the plist itself changes. Remove it with `sudo launchctl bootout system /Library/LaunchDaemons/at.inspr.aeon-builder-busy.plist` and trash the plist. Logs: `~ci/.local/state/aeon-builder/busy-file.daemon.{out,err}`. Set `busyFileRefresh = false` to disable the per-user agent. Its logs live alongside the
 controller logs in `~/.local/state/aeon-builder`. The last write error is saved
 in `busy-file.lasterror`; repeated failures log only when the error changes,
 including across refresh processes, and a successful write clears the error.

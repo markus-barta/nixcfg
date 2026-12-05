@@ -3,6 +3,7 @@
 set -euo pipefail
 repositories=/etc/ci-vm-repositories.json
 runners=/var/lib/ci-runners
+draining=/run/ci-vm-draining
 status() { printf 'CI_VM_STATUS=%s\n' "$1"; }
 
 worker_active() {
@@ -82,6 +83,7 @@ for attempt in range(3):
 DNS_READY
   if [ "${2:-}" = --provision-only ]; then exit 0; fi
   # The host has verified standard policy; provision-only never opens this gate.
+  if [ -e "$draining" ]; then unlink "$draining"; fi
   touch /run/ci-vm-host-qos-ready
   while IFS= read -r id; do
     unit="ci-runner-$id.service"
@@ -95,6 +97,9 @@ DNS_READY
   done < <(jq -r '.[].id' "$repositories")
   ;;
 drain)
+  # Listener sessions run once, preserving their lease-renewal loop until the
+  # job completes. Prevent systemd from starting the next session after exit.
+  touch "$draining"
   ids=$(jq -er '.[].id' "$repositories") || {
     status unknown
     exit 0
@@ -113,6 +118,27 @@ drain)
       exit 0
     }
   fi
+  # Stop each idle listener while frozen, even if a different repo is busy.
+  # Busy one-job sessions can safely thaw: they renew/complete only that job.
+  for unit in "${units[@]}"; do
+    id=${unit#ci-runner-}
+    id=${id%.service}
+    uid=$(id -u "ci-$id") || {
+      status unknown
+      exit 0
+    }
+    if pgrep -u "$uid" -f '(^|/)Runner[.]Worker([[:space:]]|$)' >/dev/null; then
+      continue
+    else rc=$?; fi
+    [ "$rc" -eq 1 ] || {
+      status unknown
+      exit 0
+    }
+    systemctl stop "$unit" || {
+      status unknown
+      exit 0
+    }
+  done
   if worker_active; then
     status worker-busy
     exit 0

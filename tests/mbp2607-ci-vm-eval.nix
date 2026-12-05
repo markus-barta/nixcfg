@@ -1,8 +1,9 @@
-# Offline: nix-instantiate --eval --strict --json --arg root "$PWD" \
+# Offline: nix-instantiate --readonly-mode --eval --strict --json --arg root "$PWD" \
 #   tests/mbp2607-ci-vm-eval.nix
 {
   root,
   moduleOnly ? true,
+  identityOnly ? false,
 }:
 let
   lib = (import <nixpkgs/lib>).extend (
@@ -14,7 +15,7 @@ let
     inherit text;
     outPath = "/fixture/${name}";
   };
-  pkgs = expectedHeavyPath: {
+  pkgs = expectedHome: expectedHeavyPath: {
     colima = "/fixture/colima";
     jq = "/fixture/jq";
     python3 = "/fixture/python3";
@@ -23,9 +24,9 @@ let
       assert lib.assertMsg (
         name != "ci-vm-host.py"
         || (
-          lib.hasInfix ''STATE_DIR = "/Users/markus/.local/state/ci-vm"'' text
+          lib.hasInfix ("STATE_DIR = " + builtins.toJSON "${expectedHome}/.local/state/ci-vm") text
           && lib.hasInfix ''/colima/_lima/colima-ci/ha.pid"'' text
-          && lib.hasInfix ''DISPATCHER = "/nix/store/'' text
+          && lib.hasInfix ''DISPATCHER = "/fixture/dispatcher.sh"'' text
           && !lib.hasInfix "@stateDir@" text
           && !lib.hasInfix "@pidfile@" text
           && !lib.hasInfix "@dispatcher@" text
@@ -61,33 +62,77 @@ let
         type = lib.types.listOf lib.types.attrs;
         default = [ ];
       };
+      services.aeonBuilder.enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+      };
+      services.aeonBuilder.package = lib.mkOption {
+        type = lib.types.package;
+        default = {
+          type = "derivation";
+          outPath = "/fixture/aeon-builder";
+        };
+      };
     };
-    config.home.homeDirectory = "/Users/markus";
+    config = {
+      home.homeDirectory = lib.mkDefault "/Users/markus";
+      services.ciVm.hostName = lib.mkDefault "mbp2607";
+    };
   };
   evaluate =
     settings:
     (lib.evalModules {
       specialArgs = {
         inherit lib;
-        pkgs = pkgs (settings.services.ciVm.heavyLockPath or "/Users/Shared/ci-locks/mbp2607-heavy.lock.d");
+        pkgs = pkgs (settings.home.homeDirectory or "/Users/markus") (
+          settings.services.ciVm.heavyLockPath
+            or "/Users/Shared/ci-locks/${settings.services.ciVm.hostName or "mbp2607"}-heavy.lock.d"
+        );
       };
       modules = [
-        (root + "/hosts/mbp2607/ci-vm.nix")
+        (root + "/modules/ci-vm/default.nix")
         fixture
         settings
       ];
     }).config;
-  module = evaluate {
-    services.ciVm = {
-      enable = true;
-      repositories.hausnetz.repository = "inspr-at/hausnetz";
-    };
+  home2607 = import (root + "/hosts/mbp2607/home.nix") {
+    config = { };
+    pkgs = { };
+    lib = { };
+    inputs = { };
   };
+  home2606 = import (root + "/hosts/mbp2606/home-ci.nix") { pkgs = { }; };
+  module = evaluate { services.ciVm = home2607.services.ciVm; };
   host =
     if moduleOnly then
       module
     else
       (builtins.getFlake (toString root)).homeConfigurations."markus@mbp2607".config;
+  second = evaluate {
+    home.homeDirectory = home2606.home.homeDirectory;
+    xdg.configHome = "${home2606.home.homeDirectory}/.config";
+    services.ciVm = home2606.services.ciVm;
+    services.aeonBuilder.enable = true;
+  };
+  secondColima = builtins.fromJSON second.home.file.".config/ci-vm/colima.yaml".source.text;
+  secondRepos = builtins.fromJSON second.home.file.".config/ci-vm/repositories.json".source.text;
+  sized = evaluate {
+    services.ciVm = {
+      enable = true;
+      cpus = 2;
+      memoryGiB = 24;
+      diskGiB = 80;
+      repositories.hausnetz.repository = "inspr-at/hausnetz";
+    };
+  };
+  sizedColima = builtins.fromJSON sized.home.file.".config/ci-vm/colima.yaml".source.text;
+  undersized = evaluate {
+    services.ciVm = {
+      enable = true;
+      memoryGiB = 15;
+      repositories.hausnetz.repository = "inspr-at/hausnetz";
+    };
+  };
   agent = host.launchd.agents.ci-vm-dispatcher;
   launch = agent.config;
   colima = builtins.fromJSON module.home.file.".config/ci-vm/colima.yaml".source.text;
@@ -130,8 +175,8 @@ let
       repositories.hausnetz.repository = "inspr-at/hausnetz";
     };
   };
-  ciFiles = root + "/hosts/mbp2607/files/ci-vm";
-  moduleSource = builtins.readFile (root + "/hosts/mbp2607/ci-vm.nix");
+  ciFiles = root + "/modules/ci-vm/files";
+  moduleSource = builtins.readFile (root + "/modules/ci-vm/default.nix");
   sources = [
     moduleSource
     (builtins.readFile (root + "/hosts/mbp2607/README.md"))
@@ -139,7 +184,42 @@ let
   ++ map (name: builtins.readFile (ciFiles + "/${name}")) (
     builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir ciFiles))
   );
-  checks = {
+  allChecks = {
+    secondRuntime =
+      lib.hasInfix "export CI_VM_MODE=always-on" (builtins.head second.home.packages).text
+      && lib.hasInfix "export CI_VM_AEON_BUILDER=/fixture/aeon-builder/bin/aeon-builder" (builtins.head second.home.packages)
+      .text
+      && !lib.hasInfix "export CI_VM_MODE=" command
+      && !lib.hasInfix "export CI_VM_AEON_BUILDER=" command;
+    secondHost =
+      secondRepos == [
+        {
+          id = "hausnetz";
+          repository = "inspr-at/hausnetz";
+          runnerName = "mbp2606-hausnetz";
+          labels = [
+            "mbp2606"
+            "hausnetz"
+            "kvm"
+          ];
+        }
+      ]
+      && second.services.ciVm.heavyLockPath == "/Users/Shared/ci-locks/mbp2606-heavy.lock.d"
+      && secondColima.cpu == 4
+      && secondColima.memory == 16
+      && secondColima.disk == 150
+      && secondColima.rootDisk == 150
+      && second.services.ciVm.mode == "always-on"
+      && module.services.ciVm.mode == "on-demand"
+      && (builtins.head secondColima.mounts).location == "/Users/ci/.local/state/ci-vm/secrets"
+      && second.launchd.agents.ci-vm-dispatcher.config.EnvironmentVariables.HOME == "/Users/ci"
+      && lib.all (a: a.assertion) second.assertions;
+    configurableSize =
+      sizedColima.cpu == 2
+      && sizedColima.memory == 24
+      && sizedColima.disk == 80
+      && sizedColima.rootDisk == 80;
+    undersizedRejected = !lib.all (a: a.assertion) undersized.assertions;
     enabled = agent.enable && host.services.ciVm.enable;
     explicitColimaHome =
       lib.hasInfix "export XDG_CONFIG_HOME=/Users/markus/.config" command
@@ -256,6 +336,31 @@ let
       && !lib.hasInfix "@control@" provision
       && !lib.hasInfix "@nixVersion@" provision;
   };
+  # Optional identity/provisioning subset; the full gate also supports read-only
+  # evaluation without Nix daemon access and remains the default.
+  checks =
+    if identityOnly then
+      lib.filterAttrs (
+        name: _:
+        builtins.elem name [
+          "secondHost"
+          "configurableSize"
+          "undersizedRejected"
+          "runnerIdentity"
+          "hardCaps"
+          "linuxKvm"
+          "singleDisk"
+          "noAutoActivation"
+          "onlySecretsMount"
+          "everyBoot"
+          "nixPinned"
+          "runnerPinned"
+          "archiveHashCheck"
+          "noUnexpandedInputs"
+        ]
+      ) allChecks
+    else
+      allChecks;
 in
 assert lib.assertMsg (lib.all (x: x) (lib.attrValues checks))
   "OPS-669 eval failed: ${

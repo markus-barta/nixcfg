@@ -341,7 +341,15 @@ switch again; app preferences remain managed in MTPLX.
 
 ## On-demand Linux CI VM (OPS-669)
 
-`ci-vm.nix` declares `services.ciVm`, enabled here for `inspr-at/hausnetz`.
+`modules/ci-vm/default.nix` declares `services.ciVm`, enabled here for
+`inspr-at/hausnetz`.
+The shared module also serves `ci@mbp2606` (OPS-871). `hostName` selects runner
+identity, host label and heavy-lock metadata; VM defaults remain 4 vCPU,
+16 GiB RAM and 150 GiB disk (`cpus`, `memoryGiB`, `diskGiB`).
+Memory must be at least 16 GiB: the fixed guest caps are 9G for Nix and 6G for
+runners. This host retains the default `mode = "on-demand"`; mbp2606 uses
+`"always-on"` without a host GitHub token. The aeon-builder interlock is wired
+only where that module is enabled, so it does not apply on mbp2607.
 Each `repositories.<id>` has `repository`, `runnerName` and `labels` options;
 it gets Unix user `ci-<id>` and systemd unit `ci-runner-<id>.service` in the VM.
 Changing an existing enrollment's repository, name or labels requires
@@ -351,6 +359,17 @@ The hausnetz identity is `mbp2607-hausnetz`. Its workflow selector is:
 ```yaml
 runs-on: [self-hosted, Linux, ARM64, mbp2607, hausnetz, kvm]
 ```
+
+To let either mbp2606 or mbp2607 serve the job, omit the host label:
+
+```yaml
+runs-on: [self-hosted, linux, arm64, hausnetz, kvm]
+```
+
+Keep jobs host-pinned unless mbp2606 is online. This host remains on-demand:
+shared demand still makes mbp2607 acquire its heavy lock (blocking PAPP), boot
+the 16 GiB VM and idle for about 20 minutes if mbp2606 takes the job first.
+The shared selector does not defer mbp2607's boot to the always-on runner.
 
 The hausnetz owner must also change explicitly selected `checks.x86_64-linux.*`
 to `checks.aarch64-linux.*`. That repository's workflows are maintained there.
@@ -373,7 +392,8 @@ homes before calling Colima or creating directories. The QoS pidfile is
 `$COLIMA_HOME/_lima/colima-ci/ha.pid`.
 
 Every boot verifies the pinned Nix 2.31.2 installer archive and Actions runner
-2.338.2 archive against the SHA256 literals in `ci-vm.nix`. Nix enables flakes
+2.338.2 archive against the SHA256 literals in `modules/ci-vm/default.nix`.
+Nix enables flakes
 and `nixos-test benchmark big-parallel kvm`, with two build jobs and three
 cores per build. `/dev/kvm` is 0666, as on NixOS, so sandboxed `nixbld*`
 users can open it without supplementary groups. Nix starts garbage collection
@@ -438,7 +458,9 @@ for one hour. Enrollment state is fetched once after activation; token retiremen
 and runner inventory checks run only at startup or when no active work is
 verified. On an already-running VM, a transient activation failure retains
 API-confirmed or local work and retries next tick; idle failures use the drain
-path. A failed QoS check still stops immediately.
+path. In on-demand mode a failed QoS check still stops immediately. An
+already-running always-on VM is retained through the first two consecutive
+health failures, including QoS failures; recovery can stop it from the third.
 Known demand in another repo can still be served when an API
 fails. Backward clocks and missing/corrupt timestamps begin a new grace period.
 Colima status/start/SSH/stop and QoS checks all have process-group deadlines.
@@ -450,6 +472,25 @@ record, the expected status for the operation, and configured, unique enrollment
 IDs. SSH failure, missing/extra output and malformed records mean unknown;
 among guest responses, only a verified `no-worker` record can clear the local-worker cap. Unknown drain
 state still follows the bounded shutdown policy and never claims verified idle.
+Runner 2.338.2 sessions use `ACTIONS_RUNNER_INPUT_ONCE=true` through the shipped
+`bin/runsvc.sh`: each listener exits after one job, retaining its registration.
+Systemd restarts clean exits while enabled. `RestartSec=60` also applies after
+each successful job, leaving up to about 60 seconds between sequential jobs;
+dispatcher activation on a tick can shorten the wait. The delay is retained
+to limit restart churn on enrollment or listener failures with `Restart=always`.
+Drain first creates the local
+`/run/ci-vm-draining` gate, blocking new service sessions, then freezes runner
+cgroups and stops each idle listener. Busy sessions thaw and keep renewing
+their job leases until completion; they cannot run a second job. GitHub can
+still hand an exiting one-job listener another job: the runner skips it and
+a systemd restart normally gets it redelivered. During disable-drain, the gate
+blocks that restart, so even a shared-selector job may wait until `ci-vm enable`.
+Pin jobs to the intended available host when switching VM roles; a shared
+selector does not guarantee immediate failover from a draining runner. Successful
+runner activation clears the gate; provision-only inspection preserves it.
+After deploying this change, stop and restart an existing CI VM while idle
+so all sessions start with the one-job setting. Do not pause a busy listener
+with SIGSTOP: the listener owns the active job's lease renewal.
 The host helper selects named operations from fixed command arrays scoped to
 `ci`. The module pins its lock, hostagent PID and dispatcher script paths in
 the immutable helper, including the configured XDG home.
@@ -600,9 +641,22 @@ skips drain for an explicit forced shutdown, including a stuck worker after the
 cap. `ci-vm start --provision-only` boots and checks
 provisioning/QoS/firewall without opening the runner activation gate, for
 pre-enrollment inspection. `ci-vm prepare` only refreshes a stopped profile's
-config. To disable automatic dispatch, set `services.ciVm.enable =
+config. `ci-vm disable` sets `~/.local/state/ci-vm/disabled` and drains/stops
+the VM, retaining active workers with exit 3 and retrying on each tick. The
+flag blocks both automatic and explicit starts before any API polling.
+`ci-vm enable` clears it; the next tick resumes normal dispatch. To uninstall
+automatic dispatch, set `services.ciVm.enable =
 false` through the reviewed Home Manager path and stop `ci` when its jobs
 finish. Keep the VM disk/enrollment for rollback. No other profile is managed.
+
+Exit 75 also reports dispatcher-lock contention (for example during another
+boot or poll); retry the command after it finishes. A contended disable saves
+the flag with drain pending; a contended enable leaves the flag set and must
+be retried. The hausnetz-cd acceptance adapter maps any exit 75 from
+`start --provision-only` to `heavy_lock_busy`, including dispatcher contention.
+That adapter has been disabled since OPS-705. The shared exit code cannot
+identify which lock was busy without a richer dispatcher result, so this
+mapping remains unchanged.
 
 ### Shared heavy-CI lock (OPS-707)
 
@@ -623,7 +677,10 @@ still requires verified stopped status and no live hostagent.
 Busy runs persist their first-seen time per run ID and attempt across the
 60-second ticks. Waits reset when a run leaves the queue, acquires the lock or
 is cancelled; a rerun gets its full wait. Run state older than seven days is
-pruned. The
+pruned. Cancellation applies only when **every queued job in the run requires
+this host's own label** (`mbp2607`, case-insensitive), across all job pages.
+Shared-selector and mixed shared/pinned runs only log and stay queued for the
+other runner; mbp2607's heavy lock must not cancel their whole workflow. The
 `.github/workflows/nightly.yml` wait is 45 minutes; `.github/workflows/nix.yml`
 and all other workflows wait 10 minutes. At the limit, the dispatcher cancels
 the run and comments with its URL and the holder/reason on the PR, or, for runs

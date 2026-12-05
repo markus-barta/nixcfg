@@ -1876,23 +1876,134 @@ def prepare_base(cfg, lima, force=False):
     log(f"building base VM {cfg['baseId'][:12]}")
     lima.delete(BASE_VM)
     lima.run("create", "--tty=false", "--name", BASE_VM, "--set", base_expression(cfg), cfg["baseTemplate"])
-    lima.run("start", "--tty=false", BASE_VM)
-    with tempfile.TemporaryDirectory() as tmp:
-        allow = Path(tmp) / "allowlist.json"
-        allow.write_text(json.dumps(allowlist_document(cfg), indent=2))
-        for src, dst in ((cfg["provisionScript"], "/tmp/provision-base.sh"), (cfg["hookScript"], "/tmp/job-started.sh"),
-                         (cfg["startRunnerScript"], "/tmp/start-runner"), (cfg["cacheLockScript"], "/tmp/cache-lock"),
-                         (str(allow), "/tmp/allowlist.json")):
-            lima.run("copy", src, f"{BASE_VM}:{dst}")
-    lima.run("shell", "--workdir", "/", BASE_VM, "--", "sudo", "bash", "/tmp/provision-base.sh",
-             cfg["runner"]["version"], cfg["runner"]["sha256"], *cfg["prePullImages"], timeout=1800)
-    lima.run("stop", BASE_VM)
+    preparation_failed = True
+    try:
+        lima.run("start", "--tty=false", BASE_VM)
+        with tempfile.TemporaryDirectory() as tmp:
+            allow = Path(tmp) / "allowlist.json"
+            allow.write_text(json.dumps(allowlist_document(cfg), indent=2))
+            for src, dst in ((cfg["provisionScript"], "/tmp/provision-base.sh"), (cfg["hookScript"], "/tmp/job-started.sh"),
+                             (cfg["startRunnerScript"], "/tmp/start-runner"), (cfg["cacheLockScript"], "/tmp/cache-lock"),
+                             (str(allow), "/tmp/allowlist.json")):
+                lima.run("copy", src, f"{BASE_VM}:{dst}")
+        lima.run("shell", "--workdir", "/", BASE_VM, "--", "sudo", "bash", "/tmp/provision-base.sh",
+                 cfg["runner"]["version"], cfg["runner"]["sha256"], *cfg["prePullImages"], timeout=1800)
+        preparation_failed = False
+    finally:
+        # Also stop after a partially successful start or failed provisioning.
+        # Preserve the preparation error even if the base never started.
+        try:
+            stopped = lima.run("stop", BASE_VM, check=False)
+        except (BuilderError, OSError, subprocess.TimeoutExpired) as err:
+            log(f"base VM cleanup failed: {err}")
+            if not preparation_failed:
+                raise BuilderError("base VM cleanup failed; refusing to seal") from err
+        else:
+            log(f"base VM cleanup stop exited {stopped.returncode}")
+            if stopped.returncode and not preparation_failed:
+                raise BuilderError("base VM cleanup failed; refusing to seal")
     marker.write_text(cfg["baseId"] + "\n")
     log("base VM sealed")
     return True
 
 
+@contextlib.contextmanager
+def ci_vm_interlock(cfg):
+    """Share ci-vm's start lock until mode=on and controller startup finish.
+
+    close_fds on subprocesses keeps this lock out of detached VM processes.
+    --force remains only the lab-user override; it never bypasses this guard.
+    """
+    ci = cfg.get("ciVm")
+    if not ci:
+        yield
+        return
+    root = Path(ci["stateDir"])
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(root / "dispatcher.lock", "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as err:
+            raise BuilderError("ci-vm dispatcher is busy; `ci-vm disable`, wait for shutdown, then retry") from err
+        try:
+            pidfile = Path(ci["colimaHome"]) / "_lima/colima-ci/ha.pid"
+            try:
+                pid = int(pidfile.read_text().strip())
+            except FileNotFoundError:
+                pid = None
+            if pid is not None:
+                if pid <= 0:
+                    raise ValueError("invalid hostagent PID")
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise BuilderError("colima-ci hostagent is alive; `ci-vm disable` and wait for shutdown first")
+            scope = dict(os.environ, COLIMA_HOME=ci["colimaHome"], LIMA_HOME=str(pidfile.parent.parent))
+            status = subprocess.run([ci["colima"], "status", "ci", "--json"],
+                                    env=scope, capture_output=True, text=True, timeout=20)
+            if status.returncode == 0:
+                raise BuilderError("colima-ci VM is running; `ci-vm disable` and wait for shutdown first")
+            if "not running" not in status.stdout + status.stderr:
+                raise BuilderError("cannot determine colima-ci state; refusing to enable the pool")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as err:
+            raise BuilderError("cannot verify colima-ci is stopped; refusing to enable the pool") from err
+        yield
+
+
+def cmd_ci_vm_ready(cfg, args):
+    """Local-only readiness, using the same mode/slot state as status.
+
+    A paused pool without a controller is deliberately NOT off. Corrupt state
+    must not turn into State.load's normal CLI fallback to an empty off pool.
+    """
+    state = State()
+    try:
+        if state.file.exists():
+            raw = json.loads(state.file.read_text())
+            if not isinstance(raw, dict) or raw.get("mode") != "off":
+                raise BuilderError("pool mode is not off (including paused); run `aeon-builder off`")
+        data = state.load()
+        if data["mode"] != "off" or not isinstance(data["slots"], dict) or data["slots"] or controller_pid():
+            raise BuilderError("pool is not fully off; wait for `aeon-builder off` to finish")
+        # ci-vm exports its own Colima LIMA_HOME. Inspect ci's aeon inventory
+        # in the default Lima home, including bases/probes left after failures.
+        for attempt in range(2):
+            try:
+                inventory = subprocess.run([cfg["limactl"], "list", "--json"],
+                                           env=dict(os.environ, LIMA_HOME=str(HOME / ".lima")),
+                                           capture_output=True, text=True, timeout=20)
+                if inventory.returncode:
+                    raise ValueError("limactl list failed")
+                vms = [json.loads(line) for line in inventory.stdout.splitlines() if line.strip()]
+                if any(not isinstance(vm, dict) or not isinstance(vm.get("name"), str)
+                       or not isinstance(vm.get("status"), str) for vm in vms):
+                    raise ValueError("invalid Lima inventory record")
+            except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as err:
+                if attempt == 0:
+                    print("aeon-builder: VM inventory unreadable; retrying once", file=sys.stderr)
+                    continue
+                raise BuilderError("cannot list aeon VMs after retry; refusing ci-vm startup") from err
+            break
+        for vm in vms:
+            if vm["name"].startswith("aeon-") and vm["status"] != "Stopped":
+                if vm["status"] == "Running":
+                    fix = "run `aeon-builder off` and wait for shutdown"
+                else:
+                    fix = ("run `aeon-builder rebuild-base` for aeon-base, or delete the affected "
+                           "instance from the default Lima home after confirming it is unused")
+                raise BuilderError(f"aeon VM {vm['name']} is not stopped ({vm['status']}); {fix}; refusing ci-vm startup")
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as err:
+        raise BuilderError("pool state or VM inventory unreadable; refusing ci-vm startup") from err
+
+
 def cmd_on(cfg, args):
+    with ci_vm_interlock(cfg):
+        return start_pool(cfg, args)
+
+
+def start_pool(cfg, args):
     busy = lab_vms(cfg)
     if busy and not args.force:
         raise BuilderError(f"a lab VM of {', '.join(busy)} is running; stop it first (memory)")
@@ -2142,15 +2253,17 @@ def main(argv=None):
     bi.add_argument("--user", default="ci")
     sub.add_parser("controller", help=argparse.SUPPRESS)
     sub.add_parser("busy-file")
+    sub.add_parser("ci-vm-ready", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     try:
         if args.command == "rebuild-base":
-            prepare_base(cfg, Lima(cfg), force=True)
+            with ci_vm_interlock(cfg):
+                prepare_base(cfg, Lima(cfg), force=True)
         else:
             code = {"on": cmd_on, "off": cmd_off, "status": cmd_status, "pf-rules": cmd_pf_rules,
                     "pf-install": cmd_pf_install, "busy-install": cmd_busy_install, "controller": cmd_controller,
-                    "busy-file": cmd_busy_file}[args.command](cfg, args)
+                    "busy-file": cmd_busy_file, "ci-vm-ready": cmd_ci_vm_ready}[args.command](cfg, args)
             return code or 0
     except BuilderError as err:
         print(f"aeon-builder: {err}", file=sys.stderr)

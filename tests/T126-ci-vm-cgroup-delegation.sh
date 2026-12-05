@@ -5,7 +5,7 @@
 # Offline text check of the provisioning script, plus must-fail mutants.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-python3 -B - "$repo/hosts/mbp2607/files/ci-vm/provision.sh" <<'PY'
+python3 -B - "$repo/modules/ci-vm/files/provision.sh" <<'PY'
 import re, sys
 
 def heredoc(text, tag):
