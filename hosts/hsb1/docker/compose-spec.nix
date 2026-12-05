@@ -44,11 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main c99418b (PIXD-95 #101: a blob-only display stays listed and held across a reconnect;
-  # PIXD-112 #102: settings preview markers follow the preview pixdcon holds; PIXD-90 #105: a released old
-  # loop no longer cancels a rebuilt loop's first acquire; PIXD-131 #104, PIXD-93 #103: tool and test only);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-c99418b@sha256:3f16c3372d38fd88fedc2c9fd3a1db13f0502e00b4930fed1d6362da73431f42";
+  # pixdcon main e4cf7d2 (PIXD-90 #106: counted scene holds, a superseded render loop ends for its rebuild,
+  # stop budgets; PIXD-108 #107: a held blob-only display cannot be added to config.json with its
+  # unconfirmed address); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-e4cf7d2@sha256:561e4b167197784c0bfbb334a01057447c985ff9ef6b66f5fd31ca3168d59706";
 in
 {
   services = {
