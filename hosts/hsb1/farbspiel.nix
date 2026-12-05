@@ -2,10 +2,34 @@
 # OPS-890: pin producer + page + checked scene together; contract v2, v3 OFF.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
-# Rollback: stop the service, preserve the newer v2 settings.json separately,
-# restore compatible v1.1 state, then activate the previous NixOS generation.
 # The first format-changing save keeps settings-v1.json in the same state
 # directory (create-only); it supplements, never replaces, the protected backup.
+# Before switching, follow hosts/hsb1/docs/RUNBOOK.md's Farbspiel backup commands:
+# stop, then keep a dated 0600 settings-pre-v2-<UTC>-<random>.json beside
+# settings.json in DynamicUser's real /var/lib/private/farbspiel directory.
+# Record that backup path and the pre-rollout system path. Rollback commands
+# below run only on hsb1, for an immediate rollback without intervening switches.
+# Use the recorded protected backup as restore if settings-v1.json is unusable.
+# sudo bash -euo pipefail <<'SH'
+# umask 077
+# state=/var/lib/private/farbspiel
+# systemctl stop farbspiel.service
+# saved=$(mktemp "$state/settings-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+# cp --preserve=mode,ownership -- "$state/settings.json" "$saved"
+# chmod 0600 "$saved"
+# printf 'Preserved current state: %s\n' "$saved"
+# restore="$state/settings-v1.json"
+# test -f "$restore"
+# install -m 0600 -o "$(stat -c %u "$saved")" -g "$(stat -c %g "$saved")" -- "$restore" "$state/settings.json"
+# nixos-rebuild switch --rollback
+# systemctl start farbspiel.service
+# systemctl is-active --quiet farbspiel.service
+# systemctl status farbspiel.service --no-pager
+# curl --fail --max-time 10 http://127.0.0.1:8766/api/status
+# SH
+# Without restoring after a v2 save, v1.1 falls back to defaults; its next save
+# overwrites the v2 file, losing the library and favourites. No v2 save yet:
+# settings.json is still v1.1; omit restore/test/install, no restore is needed.
 { config, pkgs, ... }:
 let
   lightycon = pkgs.fetchFromGitHub {

@@ -33,10 +33,67 @@ by this pin. The unchanged `StateDirectory=farbspiel` keeps
 `/var/lib/farbspiel/settings.json`: valid v1.1 settings import in place without
 playback or a startup rewrite. Before the first format-changing save, the
 producer preserves the original bytes as create-only `settings-v1.json`.
-Rollback requires both the previous NixOS generation and compatible v1.1 state:
-stop the service, preserve newer v2 state separately, restore the protected
-backup (or the retained v1 migration backup), then activate that generation.
 The migration backup does not replace the protected pre-rollout backup.
+
+Run the following on **hsb1**, before the separately authorized rollout switch.
+Stop the service for a consistent copy. DynamicUser's real state directory is
+`/var/lib/private/farbspiel`; the protected backup is a dated
+`settings-pre-v2-<UTC>-<random>.json` beside `settings.json`, with mode 0600.
+Record the printed backup path and current system path in the switch record.
+The service remains stopped until the switch; if the rollout is abandoned,
+restart it with `sudo systemctl start farbspiel.service`.
+
+```bash
+sudo bash -euo pipefail <<'SH'
+umask 077
+state=/var/lib/private/farbspiel
+systemctl stop farbspiel.service
+backup=$(mktemp "$state/settings-pre-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+cp --preserve=mode,ownership -- "$state/settings.json" "$backup"
+chmod 0600 "$backup"
+stat -c '%a %U:%G %n' "$backup"
+readlink -f /run/current-system
+SH
+```
+
+Rollback requires both the previous NixOS generation and compatible v1.1 state.
+After any v2 save, v1.1 rejects the v2 settings and falls back to defaults;
+its next save overwrites the v2 file, losing the library and favourites.
+If no v2 save has happened yet, `settings.json` is still v1.1: no restore is
+needed, so omit the `restore=`, `test -f` and `install` lines below.
+
+For an immediate rollback on **hsb1**, with no intervening generation switch,
+run these commands in order: stop, preserve current state as a separate 0600
+copy, restore v1.1 state preserving the current owner, switch to the previous
+generation, then start and check. Confirm the previous generation is the
+recorded pre-rollout system before running this block.
+If `settings-v1.json` is missing or unusable,
+replace the `restore=` value with the exact protected pre-rollout backup path
+recorded above. Retain both backups and the preserved v2 copy.
+
+```bash
+sudo bash -euo pipefail <<'SH'
+umask 077
+state=/var/lib/private/farbspiel
+systemctl stop farbspiel.service
+saved=$(mktemp "$state/settings-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+cp --preserve=mode,ownership -- "$state/settings.json" "$saved"
+chmod 0600 "$saved"
+printf 'Preserved current state: %s\n' "$saved"
+restore="$state/settings-v1.json"
+test -f "$restore"
+install -m 0600 -o "$(stat -c %u "$saved")" -g "$(stat -c %g "$saved")" -- "$restore" "$state/settings.json"
+nixos-rebuild switch --rollback
+systemctl start farbspiel.service
+systemctl is-active --quiet farbspiel.service
+systemctl status farbspiel.service --no-pager
+curl --fail --max-time 10 http://127.0.0.1:8766/api/status
+SH
+```
+
+`sudo` covers the entire fail-fast shell; a failed copy or restore stops before
+the generation switch. The explicit `start` also covers a unit that stayed stopped
+during activation. Check the status response as well as the unit's active state.
 
 `farbspiel.service` serves the dining-room pendant colour controller on
 <http://192.168.1.101:8766/> (also loopback and `100.64.0.7`). It never starts
