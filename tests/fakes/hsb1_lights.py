@@ -7,6 +7,7 @@ control protocol and the explicit production-Host to loopback-port mapping.
 
 import argparse
 import copy
+import functools
 import importlib.util
 import ipaddress
 import json
@@ -22,7 +23,7 @@ import threading
 import time
 import types
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -42,6 +43,7 @@ SAFE_HEADERS = frozenset(("host", "origin", "sec-fetch-site", "content-type",
 SAFE_FIELDS = frozenset(("hub", "rgb", "bri", "id", "name", "preset", "reset", "new",
                          "delete", "vol", "ms", "rule", "rgb2", "mode", "takt", "look",
                          "program", "round", "brightness", "offset", "duration", "end"))
+OVERLAY_FIELDS = frozenset(("boot_id", "if_revision", "lease_id", "pattern", "period_ms", "ttl_s"))
 _network_guard_installed = False
 
 
@@ -131,12 +133,13 @@ def load_services(directory):
     return modules
 
 
-def safe_path(path):
+def safe_path(path, service=None):
     try:
         url = urlsplit(path)
     except ValueError:
         return "<unparsed>"
-    return url.path + ("?" + urlencode([(key, value if key in SAFE_FIELDS else "<redacted>")
+    fields = SAFE_FIELDS | OVERLAY_FIELDS if service == "nachtlicht" and url.path == "/overlay" else SAFE_FIELDS
+    return url.path + ("?" + urlencode([(key, value if key in fields else "<redacted>")
                                        for key, value in parse_qsl(url.query, keep_blank_values=True)])
                        if url.query else "")
 
@@ -165,7 +168,7 @@ class Recording:
         if not super().parse_request():
             return False
         record = {"service": self.server.service, "method": self.command,
-                  "path": safe_path(self.path),
+                  "path": safe_path(self.path, self.server.service),
                   "headers": [(key.lower(), value) for key, value in self.headers.items()
                               if key.lower() in SAFE_HEADERS], "body": ""}
         with self.server.suite.lock:
@@ -317,7 +320,18 @@ class LightsFake:
             self.controller = self.f.Controller(MemoryMQTT(self.device_calls, self.lock), farbspiel_root, clock=self.clock)
             self.controller.connection(True)
             self.lights = {hub: {"rgb": "5C0701", "bri": 44, "illumination": 0} for hub in self.n.HUBS}
-            self.n.call = self.device_call
+            self.n._raw_transport = self.device_transport
+            real_call = self.n.call
+
+            @functools.wraps(real_call)
+            def call(hub, command, params=None, attempts=self.n.ATTEMPTS):
+                if hub == "round" and command == "set_rgb":
+                    return real_call(hub, command, params, attempts)
+                # Preserve the shared fake's logical-call records, progress and
+                # simulated timing for paths with no RGB arbitration.
+                return self.device_call(hub, command, params, attempts)
+
+            self.n.call = call
             page_command = self.n.page_command
 
             @contextmanager
@@ -339,6 +353,7 @@ class LightsFake:
 
             class Nachtlicht(Recording, self.n.H):
                 def _progress(handler, attempt):
+                    self.activate("nachtlicht")
                     super()._progress(attempt)
                     if (handler.outcome and handler.outcome["outcome"] == "stream_cut"
                             and handler.outcome.get("after_progress") == attempt):
@@ -373,9 +388,17 @@ class LightsFake:
 
             self.controller.tick = observed_tick
             self.controller.start_worker()
+            self.overlay = self.n.start_overlay(bootstrap=self.lights["round"], exit_action=self.overlay_exit)
         except BaseException:
+            if hasattr(self, "overlay"):
+                self.overlay.close()
             self.temporary.cleanup()
             raise
+
+    def overlay_exit(self, status):
+        self.failure = "nightlight overlay supervisor failed"
+        self.stop.set()
+        self.exits.put("failure")
 
     def activate(self, service, *, stale_eligible=False):
         handler = getattr(self.local, "handler", None)
@@ -423,6 +446,42 @@ class LightsFake:
             else:
                 raise ValueError("unsupported fake device command")
         return reply, count
+
+    def device_transport(self, hub, command, params, message_id, before_send):
+        if hub not in self.lights:
+            raise ValueError("unknown fake hub")
+        scenario = self.activate("nachtlicht")
+        handler = getattr(self.local, "handler", None)
+        attempt = getattr(handler, "device_attempt", 0) + 1
+        if handler is not None:
+            handler.device_attempt = attempt
+        if scenario["outcome"] in {"timeout", "slow_ndjson", "stream_cut"}:
+            self.stop.wait(scenario["seconds"])
+        if scenario["outcome"] == "stream_cut" and "after_progress" in scenario:
+            # Like the logical-call fake, this scenario cuts during progress,
+            # before any simulated device send or record is committed.
+            raise TimeoutError()
+        before_send()  # Shared production admission, immediately before simulation.
+        with self.lock:
+            self.device_calls.append({"service": "nachtlicht", "hub": hub, "command": command, "params": params})
+            if scenario["outcome"] == "timeout":
+                raise TimeoutError()
+            if scenario["outcome"] in {"slow_ndjson", "stream_cut"} and attempt < self.n.ATTEMPTS:
+                raise TimeoutError()
+            if scenario["outcome"] == "device_error":
+                raise self.n.DeviceError("synthetic device error")
+            light = self.lights[hub]
+            if command == "get_prop":
+                reply = [(light["bri"] << 24) | int(light["rgb"], 16), light["illumination"]]
+            elif command == "set_rgb":
+                light.update(rgb=f"{params[0] & 0xFFFFFF:06X}", bri=params[0] >> 24)
+                reply = ["ok"]
+            elif command in {"play_music_new", "set_sound_playing"}:
+                reply = ["ok"]
+            else:
+                raise ValueError("unsupported fake device command")
+            self.changed.notify_all()
+        return reply
 
     def _listen(self, service):
         server = LoopbackServer((self.bind, self.ports[service]), self.handlers[service])
@@ -544,7 +603,8 @@ class LightsFake:
                         if (not self.n._valid_light(place) or place.keys() != {"id", "name", "rgb", "bri"}
                                 or place["id"] not in self.n.PRESET_IDS or not self.n._valid_name(place["name"])):
                             raise ValueError()
-        with self.actions, self.lock:
+        round_update = service == "nachtlicht" and "round" in lights
+        with self.actions, (self.n._locks["round"] if round_update else nullcontext()), self.lock:
             if refused and service not in self.servers:
                 raise ValueError()
             if (0 if value.get("clear_queue") else len(self.queues[service])) + len(prepared) > 100:
@@ -572,6 +632,13 @@ class LightsFake:
             else:
                 for hub, light in lights.items():
                     self.lights[hub].update(light)
+                if round_update:
+                    light = lights["round"]
+                    bri = self.n.light_brightness("round", light["bri"])["bri"]
+                    rgb = light["rgb"]
+                    if rgb == "000000" and bri > 0:
+                        rgb = self.overlay.base["resume_rgb"]
+                    self.overlay.record((bri << 24) | int(rgb, 16), {})
                 if "presets" in state:
                     with self.n._preset_transaction():
                         self.n._atomic_json(self.n.PRESET_FILE, state["presets"])
@@ -593,6 +660,7 @@ class LightsFake:
     def close(self):
         self.stop.set()
         self.exits.put("stop")
+        self.overlay.close()
         with self.lock:
             servers = list(self.servers.values())
             self.servers.clear()
