@@ -17,16 +17,165 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack
+from copy import deepcopy
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 DEFAULTS = dict(program="rainbow", round=48, brightness=80, offset=0, duration=120, end="warm")
+
+
+def hs(hue, sat=100):
+    return dict(hue=hue, sat=sat)
+
+
+# Ordered public catalogue; dates are resolved per request in Europe/Vienna.
 PROGRAMS = [
-    dict(id="rainbow", kind="ring", hues=[0, 360], saturation=100),
-    dict(id="sunset", kind="swing", hues=[330, 405], saturation=100),
-    dict(id="sea", kind="swing", hues=[160, 265], saturation=100),
-    dict(id="party", kind="steps", hues=[0, 35, 120, 190, 280, 320], saturation=100),
+    dict(id="krampus", names=dict(en="Krampus", de="Krampus"), group="season", kind="steps", colours=[hs(0), hs(18), hs(345), hs(355)], tempo=16, bri=70, season=None),
+    dict(id="nikolaus", names=dict(en="Nikolaus", de="Nikolaus"), group="season", kind="steps", colours=[hs(0, 95), hs(42, 80), {"ct": 370}], tempo=60, bri=80, season=None),
+    dict(id="advent", names=dict(en="Advent", de="Advent"), group="season", kind="swing", colours=[hs(26, 85), hs(38, 80)], tempo=120, bri=60, season=None),
+    dict(id="christmas", names=dict(en="Christmas", de="Weihnachten"), group="season", kind="steps", colours=[hs(0, 95), hs(130, 90), hs(44, 80)], tempo=90, bri=75, season=None),
+    dict(id="silent-night", names=dict(en="Silent night", de="Stille Nacht"), group="season", kind="still", colours=[{"ct": 455}, hs(40, 70)], tempo=None, bri=45, season=None),
+    dict(id="new-year", names=dict(en="New Year's Eve", de="Silvester"), group="season", kind="steps", colours=[hs(45, 90), {"ct": 153}, hs(310), hs(230)], tempo=12, bri=100, season=None),
+    dict(id="winter", names=dict(en="Winter", de="Winter"), group="season", kind="swing", colours=[hs(185, 35), hs(215, 45)], tempo=150, bri=70, season=None),
+    dict(id="carnival", names=dict(en="Carnival", de="Fasching"), group="season", kind="steps", colours=[hs(h) for h in (0, 30, 55, 120, 175, 210, 270, 320)], tempo=10, bri=100, season=None),
+    dict(id="valentine", names=dict(en="Valentine's", de="Valentinstag"), group="season", kind="swing", colours=[hs(330, 85), hs(360, 90)], tempo=90, bri=60, season=None),
+    dict(id="easter", names=dict(en="Easter", de="Ostern"), group="season", kind="steps", colours=[hs(55, 45), hs(150, 40), hs(280, 35), hs(330, 40)], tempo=90, bri=80, season=None),
+    dict(id="halloween", names=dict(en="Halloween", de="Halloween"), group="season", kind="steps", colours=[hs(25), hs(95, 90), hs(275)], tempo=30, bri=70, season=None),
+    dict(id="austria", names=dict(en="Austria", de="Nationalfeiertag"), group="season", kind="steps", colours=[hs(0), {"ct": 200}, hs(0)], tempo=60, bri=80, season=None),
+    dict(id="birthday", names=dict(en="Birthday", de="Geburtstag"), group="season", kind="steps", colours=[hs(330, 80), hs(50, 90), hs(175, 80), hs(270, 80)], tempo=24, bri=90, season=None),
+    dict(id="relax", names=dict(en="Relax", de="Entspannen"), group="mood", kind="still", colours=[{"ct": 370}, {"ct": 370}], tempo=None, bri=60, season=None),
+    dict(id="read", names=dict(en="Read", de="Lesen"), group="mood", kind="still", colours=[{"ct": 250}, {"ct": 250}], tempo=None, bri=85, season=None),
+    dict(id="concentrate", names=dict(en="Concentrate", de="Konzentrieren"), group="mood", kind="still", colours=[{"ct": 200}, {"ct": 200}], tempo=None, bri=100, season=None),
+    dict(id="energize", names=dict(en="Energize", de="Energie"), group="mood", kind="still", colours=[{"ct": 153}, {"ct": 153}], tempo=None, bri=100, season=None),
+    dict(id="nightlight", names=dict(en="Nightlight", de="Nachtlicht"), group="mood", kind="still", colours=[{"ct": 500}, hs(30, 90)], tempo=None, bri=10, season=None),
+    dict(id="dinner", names=dict(en="Dinner", de="Abendessen"), group="mood", kind="still", colours=[{"ct": 415}, hs(32, 60)], tempo=None, bri=70, season=None),
+    dict(id="cosy", names=dict(en="Cosy", de="Gemütlich"), group="mood", kind="swing", colours=[hs(22, 75), hs(38, 70)], tempo=180, bri=50, season=None),
+    dict(id="romance", names=dict(en="Romance", de="Romantik"), group="mood", kind="still", colours=[hs(340, 70), hs(285, 90)], tempo=None, bri=40, season=None),
+    dict(id="movie", names=dict(en="Movie night", de="Kinoabend"), group="mood", kind="still", colours=[{"ct": 500}, hs(230, 90)], tempo=None, bri=20, season=None),
+    dict(id="northern-lights", names=dict(en="Northern lights", de="Nordlicht"), group="nature", kind="swing", colours=[hs(130, 90), hs(175, 80), hs(290, 80)], tempo=120, bri=70, season=None),
+    dict(id="forest", names=dict(en="Forest", de="Wald"), group="nature", kind="swing", colours=[hs(85, 70), hs(150, 75)], tempo=120, bri=70, season=None),
+    dict(id="dawn", names=dict(en="Dawn", de="Morgenrot"), group="nature", kind="swing", colours=[hs(10, 60), hs(50, 55)], tempo=150, bri=60, season=None),
+    dict(id="fireplace", names=dict(en="Fireplace", de="Kaminfeuer"), group="nature", kind="steps", colours=[hs(18), hs(28), hs(12), hs(35, 95)], tempo=8, bri=60, season=None),
+    dict(id="sea", names=dict(en="Sea", de="Meer"), group="nature", kind="swing", colours=[hs(160), hs(265)], tempo=48, bri=80, season=None),
+    dict(id="sunset", names=dict(en="Sunset", de="Sonnenuntergang"), group="nature", kind="swing", colours=[hs(330), hs(405)], tempo=48, bri=80, season=None),
+    dict(id="rainbow", names=dict(en="Rainbow", de="Regenbogen"), group="colour", kind="ring", colours=[hs(0), hs(360)], tempo=48, bri=80, season=None),
+    dict(id="party", names=dict(en="Party", de="Party"), group="colour", kind="steps", colours=[hs(h) for h in (0, 35, 120, 190, 280, 320)], tempo=60, bri=100, season=None),
+    dict(id="disco", names=dict(en="Disco", de="Disco"), group="colour", kind="steps", colours=[hs(h) for h in (0, 120, 240, 60, 180, 300)], tempo=9, bri=100, season=None),
 ]
+PROGRAM_BY_ID = {program["id"]: program for program in PROGRAMS}
+SEASONS = {
+    "krampus": ((12, 5), (12, 5)), "nikolaus": ((12, 6), (12, 6)),
+    "advent": ((12, 1), (12, 23)), "christmas": ((12, 24), (12, 26)),
+    "silent-night": ((12, 24), (12, 26)), "new-year": ((12, 31), (1, 1)),
+    "winter": ((12, 1), (2, 28)), "valentine": ((2, 14), (2, 14)),
+    "halloween": ((10, 31), (10, 31)), "austria": ((10, 26), (10, 26)),
+}
+
+
+def easter(year):
+    """Gregorian Easter Sunday (Meeus/Jones/Butcher)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    value = h + l - 7 * m + 114
+    return date(year, value // 31, value % 31 + 1)
+
+
+def season_occurrence(program, today):
+    if program not in SEASONS and program not in ("easter", "carnival"):
+        return None
+    for year in range(today.year - 1, today.year + 2):
+        if program == "easter":
+            start, end = easter(year) - timedelta(days=2), easter(year) + timedelta(days=1)
+        elif program == "carnival":
+            ash = easter(year) - timedelta(days=46)
+            start, end = ash - timedelta(days=7), ash - timedelta(days=1)
+        else:
+            first, last = SEASONS[program]
+            start = date(year, *first)
+            end = date(year + (last < first), *last)
+        if today <= end:
+            return {"from": start.isoformat(), "to": end.isoformat()}
+
+
+def catalogue(timestamp):
+    today = datetime.fromtimestamp(timestamp, ZoneInfo("Europe/Vienna")).date()
+    return [dict(deepcopy(program), season=season_occurrence(program["id"], today))
+            for program in PROGRAMS]
+
+
+def valid_colour(value):
+    if not isinstance(value, dict):
+        return False
+    if value.keys() == {"ct"}:
+        return type(value["ct"]) is int and 153 <= value["ct"] <= 500
+    return (value.keys() == {"hue", "sat"}
+            and all(type(value[k]) in (int, float) and 0 <= value[k] <= limit
+                    and math.isfinite(value[k]) for k, limit in (("hue", 720), ("sat", 100))))
+
+
+def valid_programs(programs):
+    if not isinstance(programs, list) or not 1 <= len(programs) <= 64:
+        return False
+    ids, previous = set(), -1
+    for program in programs:
+        if not isinstance(program, dict) or program.keys() != {"id", "names", "group", "kind", "colours", "tempo", "bri", "season"}:
+            return False
+        pid, names, group, kind = (program[k] for k in ("id", "names", "group", "kind"))
+        if not isinstance(pid, str) or not re.fullmatch(r"[a-z0-9-]{1,24}", pid) or pid in ids:
+            return False
+        ids.add(pid)
+        if not isinstance(names, dict) or names.keys() != {"en", "de"}:
+            return False
+        if any(not isinstance(name, str) or not 1 <= len(name) <= 32
+               or re.search(r"[\x00-\x1f\x7f]", name) for name in names.values()):
+            return False
+        if group not in ("season", "mood", "nature", "colour") or kind not in ("ring", "swing", "steps", "still"):
+            return False
+        order = ("season", "mood", "nature", "colour").index(group)
+        if order < previous:
+            return False
+        previous = order
+        colours = program["colours"]
+        if not isinstance(colours, list) or not all(valid_colour(c) for c in colours):
+            return False
+        if not (len(colours) == 2 if kind in ("ring", "still") else 2 <= len(colours) <= 8):
+            return False
+        if kind == "ring" and any("hue" not in c for c in colours):
+            return False
+        if kind == "swing" and any(c.keys() != colours[0].keys() for c in colours):
+            return False
+        if kind == "still":
+            if program["tempo"] is not None:
+                return False
+        elif type(program["tempo"]) is not int or not 8 <= program["tempo"] <= 300:
+            return False
+        if type(program["bri"]) is not int or not 5 <= program["bri"] <= 100:
+            return False
+        season = program["season"]
+        if pid == "birthday" and season is not None:
+            return False
+        if season is not None:
+            if not isinstance(season, dict) or season.keys() != {"from", "to"}:
+                return False
+            try:
+                if any(not isinstance(v, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v) for v in season.values()):
+                    return False
+                start, end = (date.fromisoformat(season[k]) for k in ("from", "to"))
+                if not 0 <= (end - start).days <= 92:
+                    return False
+            except ValueError:
+                return False
+    return True
+
+
 TOPICS = {lamp: "z2m/ez/light/ensis-" + lamp for lamp in ("up", "down")}
 COLOUR_KEYS = frozenset(("color", "color_temp", "color_xy", "hue", "saturation", "effect",
                          "scene_recall", "color_temp_step", "color_temp_move", "hue_step", "hue_move"))
@@ -61,41 +210,63 @@ def valid_settings(value):
             if key == "duration" and item not in (0, 15, 30, 60, 120, 180):
                 return False
         elif type(item) is not str or item not in (
-                ("rainbow", "sunset", "sea", "party") if key == "program" else LOOKS):
+                PROGRAM_BY_ID if key == "program" else LOOKS):
             return False
     return True
 
 
 def interval(settings):
-    seconds = settings["round"] / (6 if settings["program"] == "party" else 24)
-    return max(1.0, seconds) if settings["program"] == "party" else min(4.0, max(1.0, seconds))
+    program = PROGRAM_BY_ID[settings["program"]]
+    if program["kind"] == "still":
+        return None
+    if program["kind"] == "steps":
+        return max(1.0, settings["round"] / len(program["colours"]))
+    return min(4.0, max(1.0, settings["round"] / 24))
+
+
+def normal_colour(value):
+    if "ct" in value:
+        return dict(ct=round(value["ct"]))
+    return hs(round(value["hue"] % 360, 1) % 360, value["sat"])
 
 
 def colour(program, phase):
+    """Interpolate unwrapped stops; only normalize the final lamp colour."""
+    scene = PROGRAM_BY_ID[program]
+    stops, kind = scene["colours"], scene["kind"]
     u = phase % 1
-    if program == "rainbow":
-        return 360 * u
-    if program == "party":
-        return PROGRAMS[3]["hues"][math.floor(round(u * 6, 10)) % 6]
-    low, high = (330, 405) if program == "sunset" else (160, 265)
-    return (low + (high - low) * (1 - abs(2 * u - 1))) % 360
+    if kind == "steps":
+        return normal_colour(stops[math.floor(round(u * len(stops), 10)) % len(stops)])
+    if kind == "still":
+        return normal_colour(stops[0])
+    position = u if kind == "ring" else (1 - abs(2 * u - 1)) * (len(stops) - 1)
+    index = min(len(stops) - 2, math.floor(position))
+    start, end = stops[index:index + 2]
+    part = position - index
+    return normal_colour({key: value if value == end[key] else value + (end[key] - value) * part
+                          for key, value in start.items()})
 
 
 def step_payloads(settings, phase):
+    scene = PROGRAM_BY_ID[settings["program"]]
+    kind, stops = scene["kind"], scene["colours"]
     delay = interval(settings)
-    party = settings["program"] == "party"
-    target = phase + delay / settings["round"]
-    slot = math.floor(round((phase % 1) * 6, 10)) % 6
-    def hue(lamp):
-        if party:
-            shift = {0: 0, 90: 1, 180: 3}[settings["offset"]] if lamp == "down" else 0
-            return PROGRAMS[3]["hues"][(slot + shift) % 6]
-        return round(colour(settings["program"], target + (
-            settings["offset"] / 360 if lamp == "down" else 0)), 1)
-    return {lamp: dict(state="ON", brightness=max(1, round(settings["brightness"] * 254 / 100)),
-                       color=dict(hue=hue(lamp), saturation=100),
-                       transition=0.3 if party else delay)
-            for lamp in TOPICS}
+    target = phase + (delay / settings["round"] if delay is not None else 0)
+    slot = math.floor(round((phase % 1) * len(stops), 10)) % len(stops)
+    payloads = {}
+    for lamp in TOPICS:
+        offset = settings["offset"] / 360 if lamp == "down" else 0
+        if kind == "still":
+            value = normal_colour(stops[0 if lamp == "up" else 1])
+        elif kind == "steps":
+            value = normal_colour(stops[(slot + math.floor(offset * len(stops))) % len(stops)])
+        else:
+            value = colour(scene["id"], target + offset)
+        colour_payload = (dict(color_temp=value["ct"]) if "ct" in value else
+                          dict(color=dict(hue=value["hue"], saturation=value["sat"])))
+        payloads[lamp] = dict(state="ON", brightness=max(1, round(settings["brightness"] * 254 / 100)),
+                              **colour_payload, transition=0.3 if kind in ("steps", "still") else delay)
+    return payloads
 
 
 def credential_value(value):
@@ -214,6 +385,7 @@ class Controller:
         self.generation = 0
         self.pending = self.foreign = None
         self.receipts = []  # At most one pair in flight; no disconnected backlog.
+        self.still_step = None  # Confirmed lamps and bounded receipts for one still step.
         self.lamps = dict.fromkeys(TOPICS, "unknown")
         self.thread = None
         self.dirty = False
@@ -287,6 +459,7 @@ class Controller:
     def _end(self, reason, look, now):
         self.running = False
         self.sent = None
+        self.still_step = None
         self.started_at = self.started_mono = self.end_mono = None
         self.last_end = dict(at=self.clock.time(), reason=reason, look=look)
         self.generation += 1
@@ -306,14 +479,15 @@ class Controller:
                 self.pending["expires"] = deadline + 600
 
     def _status(self):
+        timestamp = self.clock.time()
         return dict(running=self.running, started_at=self.started_at,
                     ends_at=(self.started_at + self.settings["duration"] * 60
                              if self.running and self.settings["duration"] else None),
-                    server_time=self.clock.time(), last_end=self.last_end,
+                    server_time=timestamp, last_end=self.last_end,
                     settings=self.settings.copy(), now=dict(phase=self.phase, interval=interval(self.settings),
-                                                           sent=self.sent.copy() if self.sent is not None else None),
+                                                           sent=deepcopy(self.sent)),
                     lamps=self.lamps.copy(), mqtt="connected" if self.connected else "disconnected",
-                    programs=PROGRAMS)
+                    programs=catalogue(timestamp))
 
     def status(self):
         with self.lock:
@@ -336,11 +510,14 @@ class Controller:
         previous[kind] = number
 
     def _request_step(self, now):
+        self.still_step = None
         self.next_step = now
-        if self.settings["program"] == "party":
+        program = PROGRAM_BY_ID[self.settings["program"]]
+        if program["kind"] == "steps":
+            count = len(program["colours"])
             earliest = max(now, self.last_step + 1)
-            position = round(self.phase * 6, 10)
-            slot = self.settings["round"] / 6
+            position = round(self.phase * count, 10)
+            slot = self.settings["round"] / count
             boundary = now + (math.ceil(position) - position) * slot
             if boundary + 1e-9 < earliest:
                 boundary += slot
@@ -354,6 +531,7 @@ class Controller:
                 raise ValueError()
             now = self.clock.monotonic()
             self._advance(now)
+            changed = any(self.settings[key] != value for key, value in changes.items())
             self.settings.update(changes)
             if self.running:
                 self.end_mono = (self.started_mono + self.settings["duration"] * 60
@@ -361,7 +539,8 @@ class Controller:
                 if "duration" in changes and self.end_mono is not None:
                     self.end_mono = max(now, self.end_mono)
                 self._timer(now)
-            self._request_step(now)
+            if changed or PROGRAM_BY_ID[self.settings["program"]]["kind"] != "still":
+                self._request_step(now)
             self.dirty = True
             result = self._status()
         self.wake.set()
@@ -414,6 +593,7 @@ class Controller:
             if not connected:
                 self.lamps = dict.fromkeys(TOPICS, "unknown")
                 self.receipts = []
+                self.still_step = None
                 self.busy = False
                 self.foreign = None
                 if self.pending is not None:
@@ -490,6 +670,27 @@ class Controller:
         finally:
             self._save()
 
+    def _check_still_receipts(self):
+        with self.lock:
+            step = self.still_step
+            receipts = list(step["receipts"].items()) if step is not None else []
+        confirmed, failed = {}, []
+        for lamp, (receipt, colour) in receipts:
+            try:
+                if receipt.is_published():
+                    confirmed[lamp] = colour
+            except Exception:
+                failed.append(lamp)
+                log("farbspiel: MQTT publish failed")
+        with self.lock:
+            if step is not None and step is self.still_step:
+                step["sent"].update(confirmed)
+                for lamp in (*confirmed, *failed):
+                    step["receipts"].pop(lamp, None)
+                if step["sent"].keys() == TOPICS.keys():
+                    self.sent = dict(step["sent"], **step["settings"])
+                    self.next_step = math.inf
+
     def _tick(self):
         # Paho calls and receipt inspection are outside the controller lock.
         try:
@@ -500,6 +701,7 @@ class Controller:
             log("farbspiel: MQTT publish failed")
         if not self.busy:
             self.receipts = []
+        self._check_still_receipts()
         with self.lock:
             now = self.clock.monotonic()
             self._advance(now)
@@ -509,6 +711,7 @@ class Controller:
             payloads = {}
             pending = None
             step = False
+            still_step = None
             if self.pending is not None and now >= max(self.pending["due"], self.last_look + 1):
                 pending = self.pending
                 if now <= pending["expires"]:
@@ -529,12 +732,26 @@ class Controller:
                 payloads = step_payloads(step_settings, self.phase)
                 step = True
                 delay = interval(self.settings)
-                if self.settings["program"] == "party":
+                program = PROGRAM_BY_ID[self.settings["program"]]
+                if program["kind"] == "still":
+                    if self.still_step is None:
+                        self.still_step = dict(settings=step_settings, payloads=payloads,
+                                               sent={}, receipts={}, attempts=0)
+                    still_step = self.still_step
+                    step_settings = still_step["settings"]
+                    payloads = {lamp: payload for lamp, payload in still_step["payloads"].items()
+                                if lamp not in still_step["sent"]}
+                    # Replace only unconfirmed receipts at a bounded retry deadline.
+                    still_step["receipts"] = {}
+                    delay = (2, 5, 10, 30)[min(still_step["attempts"], 3)]
+                    still_step["attempts"] += 1
+                elif program["kind"] == "steps":
                     # Snap only numerical noise at a boundary, so an exact
                     # slot neither repeats nor gets postponed by the floor.
-                    position = round(self.phase * 6, 10)
-                    delay = (math.floor(position) + 1 - position) * self.settings["round"] / 6
-                self.next_step = now + delay
+                    count = len(program["colours"])
+                    position = round(self.phase * count, 10)
+                    delay = (math.floor(position) + 1 - position) * self.settings["round"] / count
+                self.next_step = now + delay if delay is not None else math.inf
             generation = self.generation
         if payloads:
             self.receipts = []
@@ -559,20 +776,25 @@ class Controller:
                         if receipt.rc == 0:
                             with self.lock:
                                 if generation == self.generation and self.connected:
-                                    self.receipts.append(receipt)
+                                    if still_step is None:
+                                        self.receipts.append(receipt)
                                     if step:
-                                        sent[lamp] = payload["color"]["hue"]
+                                        sent[lamp] = (dict(ct=payload["color_temp"]) if "color_temp" in payload else
+                                                      hs(payload["color"]["hue"], payload["color"]["saturation"]))
+                                        if still_step is not None and still_step is self.still_step:
+                                            still_step["receipts"][lamp] = (receipt, sent[lamp])
                         else:
                             failed = True
                     except Exception:
                         failed = True
                         log("farbspiel: MQTT publish failed")
-                    if failed:
+                    if failed and still_step is None:
                         break
-            if step:
+            if step and still_step is None:
                 with self.lock:
                     if generation == self.generation and sent.keys() == TOPICS.keys():
                         self.sent = dict(sent, **step_settings)
+            self._check_still_receipts()
             if pending is not None:
                 with self.lock:
                     if generation == self.generation and self.pending is pending:
@@ -594,11 +816,13 @@ class Controller:
                 if self.busy:
                     due.append(now + 0.05)
                 else:
+                    if self.still_step is not None and self.still_step["receipts"]:
+                        due.append(now + 0.05)
                     if self.pending is not None:
                         due.append(max(self.pending["due"], self.last_look + 1))
                     if self.foreign is not None:
                         due.append(self.foreign["due"])
-                    if self.running:
+                    if self.running and math.isfinite(self.next_step):
                         due.append(max(self.next_step, self.last_step + 1))
             return max(0, min(due) - now) if due else None
 
