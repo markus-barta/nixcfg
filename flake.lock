@@ -454,16 +454,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1796399427,
-        "narHash": "sha256-Z+H6Rdh7RAmBA8pUSMfHGGsbrubPolr4ZMkIRRP1iCw=",
+        "lastModified": 1796465500,
+        "narHash": "sha256-5nP2DPOV6dNSn+YfXYlqrLeTkpYaLKlUuLKSvLSPSZk=",
         "ref": "refs/heads/main",
-        "rev": "16308333cff9547d2dd5ec00fc88fb9582d371a0",
-        "revCount": 2452,
+        "rev": "0afabee5d70abb6b9f1dc0b512190807f8fca384",
+        "revCount": 2479,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "16308333cff9547d2dd5ec00fc88fb9582d371a0",
+        "rev": "0afabee5d70abb6b9f1dc0b512190807f8fca384",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
@@ -1014,6 +1014,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-tailscale": {
+      "locked": {
+        "lastModified": 1796256316,
+        "narHash": "sha256-zDW+86+E15XvWuG0MfADdKX4qxOT1DdqsSv8UPw7tgY=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "39ed3f560f09ea292ebab16e447c5d3b4ff3b8f5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "39ed3f560f09ea292ebab16e447c5d3b4ff3b8f5",
+        "type": "github"
+      }
+    },
     "nixpkgs-zerobyte": {
       "flake": false,
       "locked": {
@@ -1261,6 +1277,7 @@
         "nixos-hardware": "nixos-hardware_2",
         "nixpkgs": "nixpkgs_7",
         "nixpkgs-kernel": "nixpkgs-kernel",
+        "nixpkgs-tailscale": "nixpkgs-tailscale",
         "opus-stream": "opus-stream",
         "paimos": "paimos",
         "pia": "pia_2"

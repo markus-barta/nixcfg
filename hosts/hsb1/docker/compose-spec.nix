@@ -44,9 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 2ec4765 (PIXD-119 #90: the enlarged view of a built-in mode does not date the held frame; the
-  # Displays sidebar's cut content has a tooltip); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2ec4765@sha256:07ed72321e24ca981e40c320cdd3aa7f6754c26fb6291d6bba7358f85cbcecfb";
+  # pixdcon main 6825b3e (PIXD-154 #95: each photo-frame command logs queued, done with its time, expired or
+  # dropped; setting keys, never values); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-6825b3e@sha256:a18fc49e12657a3cf2383b14ac3c2d8ed5c5497b4a3af07ae115e52553097b18";
 in
 {
   services = {

@@ -66,6 +66,10 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # OPS-859: tailscale >= 1.106 (post-quantum WireGuard handshakes) needs Go >= 1.27.4, which the
+    # main pin lacks. modules/shared/tailscale-pq.nix takes ONLY `tailscale` from this nixpkgs master
+    # commit (1.106.3 + Go 1.27.4, cached) and bumps it to 1.106.4. Drop once the main pin has >= 1.106.4.
+    nixpkgs-tailscale.url = "github:NixOS/nixpkgs/39ed3f560f09ea292ebab16e447c5d3b4ff3b8f5";
     # OPS-846: agenix ciphertexts + recipient rules live in this private repo (nixcfg stays public).
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
@@ -73,15 +77,16 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=32d7947159cd069961caf8858c46aef6496a88b7";
       flake = false;
     };
-    # HNET pin 106: v261204152657.0.0 (sequence 177; hausnetz main 16308333 = merge of release PR #598). Since 105:
-    # discovery address-change rule and kept values (HNET-731: read and kept only; nothing writes them before HNET-741,
-    # so a rollback meets no new stored data). No nix, flake, Go module or capability change (manifest stays f13f991c…).
-    # No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce
-    # since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-851). Rollback: previous generation (pin 105); a re-pin
-    # below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65 also
-    # homeAssistant.
+    # HNET pin 107: v261205094526.0.0 (sequence 178; hausnetz main 0afabee5 = merge of release PR #602). Since 106:
+    # scenes from Farbspiel's catalogue on the Control page (HNET-777, contract v1.1) and the Control group QA (HNET-755,
+    # HNET-766). Not host-inert: internal/hostcaps/capabilities.json changes only the note of the existing Farbspiel
+    # client (answer limit 16 -> 128 KiB; same host, same transport), so the capability manifest changes; reviewed by
+    # MAC-LEAD. No nix, flake or Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
+    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-869).
+    # Rollback: previous generation (pin 106); a re-pin below 104 must drop lights.farbspielLabel first, below 99 also
+    # lights.farbspiel and allowedHosts, below 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=16308333cff9547d2dd5ec00fc88fb9582d371a0";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0afabee5d70abb6b9f1dc0b512190807f8fca384";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
@@ -225,6 +230,7 @@
         ./modules/common.nix # Shared config for ALL servers (fish, starship, packages, etc.)
         ./modules/hostdash-manifest.nix # Declarative HostDash/Pharos manifest schema
         ./modules/shared/nixcfg-secrets-access.nix # OPS-846: read-only key for the private nixcfg-secrets input
+        ./modules/shared/tailscale-pq.nix # OPS-859: tailscale 1.106.4, post-quantum WireGuard handshakes
         { nixpkgs.hostPlatform = linuxSystem; }
         (_: {
           nixpkgs.overlays = allOverlays;
