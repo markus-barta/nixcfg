@@ -32,28 +32,64 @@ share the controller lock; validation or disconnected errors reached there
 also consume the counter. The service keeps 32 clients in least-recently-used
 order; absent headers preserve the unordered API, and malformed or duplicate
 headers return 400.
-Status `now.sent` is null until the first step after each Start and whenever
-idle; otherwise it contains `{"up": hue, "down": hue, "program": p,
-"round": s, "brightness": percent, "offset": degrees}` from the last step
-whose two MQTT handoffs succeeded in the same generation. Hues are in degrees
-rounded to one decimal; the four settings are captured under the payload
-computation lock, with their original types (round, brightness and offset are
-integers). Settings changes, including changes before or between handoffs, do
-not alter that step's snapshot. Failed or superseded handoffs do not replace
-the previous snapshot. Status responses return copies. Stop, foreign commands,
-timer expiry and shutdown clear it; Start clears it until its first step.
+Contract v1.1 exposes `status.programs`, a catalogue of 31 scenes ordered by
+group: `season` (13), `mood` (9), `nature` (6), `colour` (3). Each entry has
+exactly `id`, `names`, `group`, `kind`, `colours`, `tempo`, `bri`, `season`.
+`id` is a unique 1–24-character lowercase ASCII letter/digit/hyphen identifier.
+`names` has exactly `en` and `de`, each a 1–32-character string without control
+characters; it replaces the old `name`. The German page uses `names.de`.
+Colours have exactly `{"hue": degrees, "sat": percent}` (hue 0–720, sat 0–100)
+or `{"ct": mired}` (integer 153–500). `tempo` is an integer 8–300 seconds for
+moving scenes, null for still scenes; `bri` is an integer 5–100 percent.
+`season` is null or `{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}` with inclusive
+Europe/Vienna dates at most 92 days apart: the occurrence containing today,
+otherwise the next one, including spans across New Year. Easter covers Good
+Friday through Easter Monday; Carnival covers the seven days before Ash
+Wednesday. Birthday has no season. The page groups scenes and puts those
+currently in season first within their group.
 
-Programs are rainbow (ring), sunset/sea (triangle swing), and party (six steps),
-with below-light offsets 0/90/180 degrees. Phase uses monotonic time and keeps
-its position when round duration changes; smooth messages target the end of
-the fade, with hues rounded to one decimal. Party changes both lamps together
-on the six slot boundaries; offsets 0/90/180 select shifts of 0/1/3 slots.
-Settings request an immediate step subject to the one-second floor. In party,
-that extra step is sent only if it leaves at least one full second before the
-next boundary; otherwise the boundary carries the settings without delay.
-Steps are at least one second apart, with two QoS 0, non-retained messages per
-step. Looks may follow a step immediately, but successive looks are at least
-one second apart, with the latest request winning.
+Selecting a scene sends one settings request containing its `program` id,
+`brightness = bri`, and `round = tempo` when tempo is non-null. With null
+tempo, round stays unchanged. Offset, duration and end stay as they are; the
+user can adjust settings afterwards. Still scenes visibly disable the tempo
+slider and offset choices using native disabled controls and explanatory text.
+The service settings API remains unchanged and accepts round and offset for
+still scenes, where they are ignored.
+
+Status `now` has `phase`, `interval` (positive seconds, null for still) and
+`sent`. `now.sent` is null until the first completed step after Start and while
+idle; otherwise it contains `{"up": colour, "down": colour, "program": p,
+"round": s, "brightness": percent, "offset": degrees}`. Each lamp's colour is
+the object actually sent: `{"hue": degrees, "sat": percent}` with hue normalized
+to 0 ≤ hue < 360 and rounded to one decimal (including 0.0 at the wrap), or
+`{"ct": mired}` with integer ct. The four settings are captured with the
+payloads, preserving integer round, brightness and offset. Moving snapshots
+require both MQTT handoffs in the same generation; still snapshots require
+both publish receipts to confirm. These QoS 0 receipts confirm publishing,
+not physical lamp readback. Settings changes do not rewrite an older snapshot;
+failed or superseded steps do not replace it. Responses return copies. Stop,
+foreign commands, timer expiry and shutdown clear it; Start clears it until
+its first completed step.
+
+Playback is driven by each scene's kind and colour stops. `ring` has two hue
+stops and circles the hue range; `swing` ping-pongs through 2–8 stops, all hue
+or all ct; `steps` walks 2–8 stops, allowing mixed forms; `still` sends exactly
+two fixed colours, upper then lower. Rainbow remains a ring, sunset and sea
+remain swings, and party remains six steps. Phase uses monotonic time and
+keeps its position when round duration changes. Ring and swing apply a lower
+lamp phase offset of offset/360 and target the end of the fade, with interval
+round/24 clamped to 1–4 seconds. Steps shift the lower lamp by
+floor(offset/360 × stop count), so party offsets 0/90/180 still shift 0/1/3
+slots; their interval is max(1, round/stop count), with a 0.3-second transition
+and boundary snapping. Settings request a step subject to the one-second
+floor; an extra steps-kind send must leave a full second before the next slot.
+Still scenes send once per lamp, then remain quiet until settings change,
+reconnect or the end. Failed or unconfirmed still sends retry only the missing
+lamps after 2, 5, 10, then every 30 seconds while running and connected; late
+receipts cancel unnecessary retries. Stop, foreign commands, timer expiry and
+shutdown cancel those retries. Sends use QoS 0 without retain. Looks may follow
+a step immediately; successive looks remain at least one second apart, with
+the latest request winning.
 MQTT v5 `noLocal` prevents self-triggered stops; retained set
 messages are ignored, and retained availability updates only the status lamps.
 Foreign commands end play and preserve their colour/OFF intent. Settings and
@@ -996,6 +1032,81 @@ bash -c 'source /run/agenix/hsb1-mqtt-client-env && echo $MQTT_HOST'
 2. Edit HA `configuration.yaml` for HomeKit exposure
 3. Restart appropriate container
 4. Verify in logs
+
+---
+
+## Round overlay API and offline fake (OPS-858)
+
+`GET /overlay?hub=round` returns JSON priority/base/output/loop status without
+device I/O. POST and DELETE are query-only, with exactly one
+`X-Nightlight: 1`, empty body, no Transfer-Encoding and either absent
+Content-Length or one literal `0`. Existing peer/Host/Origin/fetch-site guards
+apply. Only this route supports GET/POST/DELETE; HEAD/PUT/PATCH return 405
+with `Allow: GET, POST, DELETE` (HEAD has no body). `HEAD /` stays 501 and
+OPTIONS stays 403. NDJSON Accept never changes the overlay JSON response.
+
+POST requires exactly `hub=round`, `boot_id` (32 lowercase hex),
+`if_revision` (canonical uint53 decimal), `lease_id` (1–64 letters, digits,
+`.`/`_`/`:`/`-`), `pattern=blink`, nonblack six-hex `rgb`, integer `bri=1..100`,
+`period_ms=1000..5000` in 100 ms increments and `ttl_s=5..60`. DELETE requires
+only hub/boot/revision. Duplicate, unknown, blank, malformed or noncanonical
+parameters and target length over 2048 are refused with 400 `invalid_overlay`.
+Both mutations increment revision, even a clear when already inactive.
+Expiry increments it once; restart changes boot. Old CAS values return 409
+`overlay_conflict` plus current full status; clients GET/reconcile after
+ambiguous delivery rather than blindly retrying. No request replay cache exists.
+
+Successful status always includes `ok,hub,boot_id,revision,overlay,base,output,
+restore_pending,restore_fallback,loop,last_error`. Inactive overlay is exactly
+`{active:false}`. Active status adds owner `call`, lease ID, blink pattern,
+RGB, requested/effective brightness, period, remaining milliseconds and phase.
+Output identifies the last actual base/visual generation, RGB, brightness and
+ACK confirmation, which never transfers to a newer base. Unavailable controller,
+startup cleanup or dead loop refuses grants with 503 `overlay_unhealthy`;
+invalid/checkpoint storage uses 503 `base_state`. Logical CAS clear remains
+available during faults. No reply claims physical arrival.
+
+During priority, ordinary set/apply returns HTTP 200 `ok:true` plus
+`accepted:true,confirmed:false,deferred:true,defer_reason,base_generation,base,
+overlay`; held-back primary has `reply:null,versuche:0`. If a real primary ACK
+preceded a held-back echo, its reply/attempt count is preserved. Streamed
+acceptance announces each attempt before discovery and ends with one final
+frame; an immediately held attempt emits no progress. A grant arriving during
+discovery can follow an announced attempt but still yield `versuche:0`, since
+that counter includes only actual sends. Offline hubs retain all four progress
+frames. A progress callback error aborts the request without a device retry.
+The page displays
+base controls, saved priority/restoration messages and a basis preview for
+suppressed Desk frames. Once the polled overlay becomes inactive, a stale
+suppressed frame reads “Basisvorschau · nicht bestätigt” until the engine
+updates it; the priority label does not linger. Raw readback remains
+approximate. See the
+[recovery and rollback runbook](RUNBOOK.md#leased-round-call-overlay-ops-858).
+
+The CI `LightsFake` uses `_raw_transport` below the real `call` guard
+for round RGB. A thin call wrapper retains the baseline logical-call fake
+for all other hub/command paths, including their one-record semantics and
+simulated delays without production retry sleeps. The guarded round adapter
+invokes the same before-dispatch admission callback as production immediately
+before simulated send. The harness explicitly starts and
+closes/joins `start_overlay(bootstrap=...)` while `serve()` stays blocked and
+its Desk engine stays stopped. Its declared initial round light seeds RAM via
+an internal Python argument; this injection has no HTTP/environment switch.
+Startup and idle `/overlay` reads produce no fake device-call records.
+Later control `state.lights.round` updates also update the base used for
+restoration; they send no RGB command themselves. Existing scenario queues, progress/errors, request/device records, credential-environment
+refusal and datagram/non-loopback/DNS audit guards remain active. Lease/CAS
+query values are recorded only for the nightlight `/overlay` route. They remain redacted on Farbspiel and other routes; JSON-body
+redaction retains its existing field set.
+An NDJSON `stream_cut` with `after_progress` cuts before any fake device record
+or light mutation, including on guarded round RGB.
+
+Run T117 `--local-only` with Bash 5 for Python guard/lease/fencing/recovery and
+threaded smoke tests, CJS UI tests and Nix parse checks, with no NixOS build.
+The separate `test_hsb1_lights_fake.py` gate remains required, including its
+`HSB1_LIGHTS_REQUIRE_LOOPBACK=1` authorized CI run. Full scoped/flake evaluation,
+concrete cross-family review, the independently owned bridge tests and physical
+commissioning remain later gates; no deployment follows from offline success.
 
 ---
 
