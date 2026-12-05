@@ -267,15 +267,17 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
                     raise DispatchCancelled(DeferredRGB(held, started))
             started += 1
             admitting = False
-            progress = getattr(_request_progress, "callback", None)
-            if progress and attempts == ATTEMPTS:
-                progress(attempt)
 
         for attempt in range(1, attempts + 1):
             try:
                 guard()
             except DispatchCancelled as error:
                 return error.result
+            # Attempt progress includes discovery failures. Socket/callback
+            # errors must abort the request, never enter hub retry handling.
+            progress = getattr(_request_progress, "callback", None)
+            if progress and attempts == ATTEMPTS:
+                progress(attempt)
             # Local persistence failures are service faults, never a hub timeout.
             # Reserve before the network attempt; unused IDs are safe gaps.
             try:
@@ -308,7 +310,9 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
             else:
                 if controller:
                     controller.ack(plan, identity, params[0], True)
-                return reply, attempt
+                # RGB versuche counts admitted sends; other commands retain
+                # their existing discovery-inclusive attempt count.
+                return reply, started if name == "round" and cmd == "set_rgb" else attempt
     # Never include library exception strings: they can carry packet/token data.
     raise HubUnavailableError(attempts)
 
@@ -671,7 +675,8 @@ class RoundOverlay:
                     try:
                         self.persist(self.candidate(old, self.fallback, bool(self.lease or self.restore_pending)))
                     except BaseStateError:
-                        pass
+                        if self.admit(None, None, value, dispatch=False):
+                            raise
                 self.transient_until = context.get("until") if source == "signal_test" else None
                 self.restore_fallback = False
                 return old["generation"]
@@ -695,7 +700,7 @@ class RoundOverlay:
                         self.base, self.fallback = base, dict(fallback)
                         self.restore_fallback = False
                         self.transient_until = context.get("until")
-                    if not degraded:
+                    if not degraded or self.admit(None, None, value, dispatch=False):
                         raise
                     # Once fenced, storage faults refuse grants only. Ordinary
                     # writers can still update validated RAM and reach the hub;
@@ -717,10 +722,12 @@ class RoundOverlay:
     def overlay_due(self):
         half = self.lease["period_ms"] / 2000
         origin = self.lease["origin"]
-        earliest = max(origin, self.last_rgb + .5, self.retry_due)
-        # Preserve the lease grid and the actual-dispatch floor together. A
-        # late packet skips the next slot when it would be less than 500 ms away.
-        return origin + math.ceil((earliest - origin) / half) * half
+        # A late dispatch may still fit in the following slot after its spacing
+        # floor. Rounding the floor up to a grid edge would skip every other
+        # phase at the production 500 ms half-period under real wake latency.
+        next_slot = (max(0, math.floor((self.last_rgb - origin) / half) + 1)
+                     if math.isfinite(self.last_rgb) else 0)
+        return max(origin + next_slot * half, self.last_rgb + .5, self.retry_due)
 
     def effective(self):
         return min(self.lease["bri"], max_brightness("round"), 5 if quiet_hours(self.clock.time()) else 25)
@@ -984,7 +991,7 @@ class RoundOverlay:
                         self.persist(self.candidate(self.base, self.fallback, False))
                     except BaseStateError:
                         self.echo = None
-                        self.retry_due = self.clock.monotonic() + 5
+                        self.retry_due = self.clock.monotonic() + 60
                         return
                     self.restore_pending = self.startup_pending = False
                     self.echo = None

@@ -1034,7 +1034,12 @@ During priority, ordinary set/apply returns HTTP 200 `ok:true` plus
 `accepted:true,confirmed:false,deferred:true,defer_reason,base_generation,base,
 overlay`; held-back primary has `reply:null,versuche:0`. If a real primary ACK
 preceded a held-back echo, its reply/attempt count is preserved. Streamed
-acceptance emits only actual progress and one final frame. The page displays
+acceptance announces each attempt before discovery and ends with one final
+frame; an immediately held attempt emits no progress. A grant arriving during
+discovery can follow an announced attempt but still yield `versuche:0`, since
+that counter includes only actual sends. Offline hubs retain all four progress
+frames. A progress callback error aborts the request without a device retry.
+The page displays
 base controls, saved priority/restoration messages and a basis preview for
 suppressed Desk frames. Once the polled overlay becomes inactive, a stale
 suppressed frame reads “Basisvorschau · nicht bestätigt” until the engine
@@ -1057,6 +1062,8 @@ restoration; they send no RGB command themselves. Existing scenario queues, prog
 refusal and datagram/non-loopback/DNS audit guards remain active. Lease/CAS
 query values are recorded only for the nightlight `/overlay` route. They remain redacted on Farbspiel and other routes; JSON-body
 redaction retains its existing field set.
+An NDJSON `stream_cut` with `after_progress` cuts before any fake device record
+or light mutation, including on guarded round RGB.
 
 Run T117 `--local-only` with Bash 5 for Python guard/lease/fencing/recovery and
 threaded smoke tests, CJS UI tests and Nix parse checks, with no NixOS build.
@@ -1075,6 +1082,6 @@ commissioning remain later gates; no deployment follows from offline success.
 
 ---
 
-**Maintainer**: Markus Barta\
-**Server**: hsb1 (192.168.1.101)\
+**Maintainer**: Markus Barta  
+**Server**: hsb1 (192.168.1.101)  
 **133+ Zigbee Devices** | **11 Docker Containers** | **HomeKit Bridge** | **Babycam Kiosk**

@@ -457,6 +457,10 @@ class LightsFake:
             handler.device_attempt = attempt
         if scenario["outcome"] in {"timeout", "slow_ndjson", "stream_cut"}:
             self.stop.wait(scenario["seconds"])
+        if scenario["outcome"] == "stream_cut" and "after_progress" in scenario:
+            # Like the logical-call fake, this scenario cuts during progress,
+            # before any simulated device send or record is committed.
+            raise TimeoutError()
         before_send()  # Shared production admission, immediately before simulation.
         with self.lock:
             self.device_calls.append({"service": "nachtlicht", "hub": hub, "command": command, "params": params})

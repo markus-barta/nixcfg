@@ -1850,8 +1850,10 @@ quiet hours, including DST. Monotonic time controls the lease; equality is
 expired. Identical renewals do not restart the phase. Frames use an absolute
 half-period grid from lease start (500 ms for the 1000 ms call pattern);
 ON/OFF follows the grid index. The loop waits until the next due instant,
-checking at most every 100 ms. Late work skips any slot less than 500 ms
-after the preceding RGB dispatch, so skipped slots may repeat a phase.
+checking at most every 100 ms. A late frame goes out at the later of its
+slot start and 500 ms after the preceding RGB dispatch, while that instant
+still fits inside its slot. Only fully missed slots are skipped; phase always
+follows the current grid index, with no compressed catch-up frames.
 Each overlay frame is one attempt, with no echo; failures retry
 after 1/2/4/5 seconds from completion. Reply loss, checksum faults and
 exhausted recoverable hub errors wrapped in python-miio DeviceException
@@ -1868,6 +1870,9 @@ completion. Ordinary primary/echo pairs do not complete this bookkeeping;
 a duplicate cleanup pair is intentional. The base retains its own brightness,
 without the overlay cap. Desk steady refreshes at 0/30/60 seconds continue.
 Neither ACK proves physical illumination; commissioning must observe the lamp.
+If the pair succeeds but its checkpoint still cannot be marked inert, cleanup
+keeps pending and waits 60 seconds before another pair, avoiding continuous
+five-second repaints during a persistent checkpoint fault.
 
 The loop retries a busy hub after at most 100 ms and uses a nonblocking
 colour-file flock. Normal reads/sounds keep their 3.2-second page-lock wait
@@ -1909,6 +1914,9 @@ cleanup retries the inert write even while storage is faulted. After the
 fault fences the lease, ordinary writers continue using validated RAM and
 can reach the hub after the unchanged spacing floor, even if checkpoint
 storage is still unavailable. Grants remain refused until storage recovers.
+Inside the restore spacing floor, a deferred write still requires its exact
+checkpoint: failure returns `ok:false,code:"base_state"` and reports
+`accepted:false` unless a validating reread confirms that candidate on disk.
 Never alter the
 shared message-ID high-water file as part of overlay recovery.
 

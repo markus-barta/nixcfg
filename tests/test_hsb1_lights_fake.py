@@ -528,6 +528,23 @@ class Outcomes(Requests):
 
 
 class MemoryHandlerTests(Outcomes, unittest.TestCase):
+    def test_round_stream_cut_aborts_without_device_records_or_light_change(self):
+        for hub in ('round', 'plug'):
+            for count in (1, 2, 3, 4):
+                with self.subTest(hub=hub, count=count):
+                    before = dict(self.fake.lights[hub])
+                    self.control('nachtlicht', clear_calls=True, clear_queue=True,
+                                 queue=[dict(outcome='stream_cut', seconds=.01, after_progress=count)])
+                    status, _, body = self.send('nachtlicht', f'/set?hub={hub}&rgb=112233&bri=10', 'POST',
+                        headers=[('X-Nightlight', '1'), ('Accept', 'application/x-ndjson')])
+                    self.assertEqual(status, 200)
+                    lines = body.splitlines()
+                    self.assertEqual([json.loads(line)['progress'] for line in lines[:-1]], list(range(1, count + 1)))
+                    self.assertEqual(lines[-1], b'{"progress":')
+                    self.assertEqual(list(self.fake.device_calls), [])
+                    self.assertEqual(self.fake.lights[hub], before)
+                    self.assertFalse(self.fake.queues['nachtlicht'])
+
     def test_non_round_failure_records_and_timing_match_logical_call_baseline(self):
         for hub in ('plug', 'kg'):
             for outcome in ('timeout', 'slow_ndjson', 'stream_cut'):
@@ -598,8 +615,15 @@ class MemoryHandlerTests(Outcomes, unittest.TestCase):
         status, result = self.json_request("nachtlicht", "/set?hub=round&rgb=112233&bri=40", "POST", headers=[("X-Nightlight", "1")])
         self.assertTrue(result["deferred"])
         self.assertEqual(result["versuche"], 0)
-        # Guarded round RGB still delegates to production call and admission.
-        self.assertEqual(self.fake.n.call.__name__, "call")
+        # Inspect actual admission: wraps() can preserve a name even if a
+        # replacement call implementation bypasses the production guard.
+        with mock.patch.object(self.fake.overlay, 'admit', wraps=self.fake.overlay.admit) as admit, \
+             mock.patch.object(self.fake.n, '_raw_transport', side_effect=AssertionError('held RGB escaped')):
+            held = self.fake.n.call('round', 'set_rgb', [(40 << 24) | 0x112233])
+        self.assertIsInstance(held, self.fake.n.DeferredRGB)
+        self.assertEqual(held.attempts, 0)
+        admit.assert_called_once()
+        self.assertFalse(admit.call_args.kwargs['dispatch'])
         state = self.json_request("nachtlicht", "/overlay?hub=round")[1]
         query = urlencode(dict(hub="round", boot_id=state["boot_id"], if_revision=state["revision"]))
         self.assertEqual(self.json_request("nachtlicht", "/overlay?" + query, "DELETE", headers=[("X-Nightlight", "1")])[0], 200)

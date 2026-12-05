@@ -2059,6 +2059,38 @@ class StreamingProgressTest(unittest.TestCase):
         patch.object(self.module.time,'sleep').start()
         self.addCleanup(patch.stopall)
 
+    def test_offline_discovery_still_streams_all_attempts(self):
+        for hub in ('plug', 'round', 'kg'):
+            with self.subTest(hub=hub), patch.object(self.module, '_connect', side_effect=TimeoutError()) as connect:
+                _, body = self.parsed_request(
+                    f'GET /get?hub={hub} HTTP/1.1\r\nHost: hsb1:8765\r\nAccept: application/x-ndjson\r\n\r\n'.encode())
+            frames = [json.loads(line) for line in body.splitlines()]
+            self.assertEqual(frames[:-1], [dict(progress=i, attempts=4) for i in range(1, 5)])
+            self.assertEqual(frames[-1]['code'], 'hub_unavailable')
+            self.assertEqual(connect.call_count, 4)
+            self.assertIsNone(self.module._request_progress.callback)
+
+    def test_progress_callback_error_aborts_before_transport_or_id_reservation(self):
+        callback = Mock(side_effect=BrokenPipeError())
+        self.module._request_progress.callback = callback
+        try:
+            with patch.object(self.module, '_raw_transport') as transport:
+                with self.assertRaises(BrokenPipeError):
+                    self.module.call('round', 'set_rgb', [(10 << 24) | 0x112233])
+                transport.assert_not_called()
+        finally:
+            del self.module._request_progress.callback
+        callback.assert_called_once_with(1)
+        self.ids.assert_not_called()
+
+    def test_discovery_failure_does_not_count_as_an_rgb_send(self):
+        protocol = Mock()
+        protocol.send.return_value = ['ok']
+        with patch.object(self.module, '_connect', side_effect=[TimeoutError(), protocol]):
+            reply, attempts = self.module.call('round', 'set_rgb', [(10 << 24) | 0x112233])
+        self.assertEqual((reply, attempts), (['ok'], 1))
+        protocol.send.assert_called_once()
+
     def test_retry_frames_and_final_reply_share_one_guarded_response(self):
         lost,good=Mock(),Mock()
         lost.send.side_effect=TimeoutError()
@@ -2517,13 +2549,15 @@ class RoundOverlayTest(unittest.TestCase):
         self.controller.step()
         self.assertEqual(len(self.colors()), 1)
         self.at(.5)
-        self.assertEqual(len(self.colors()), 1)  # .6 is the next new-lease slot.
+        self.assertEqual(self.colors()[-1], (.5, 'B00000', 25))  # Still inside new slot 0.
         self.at(.6)
-        self.assertEqual(self.colors()[-1], (.6, 'B00000', 0))
-        self.clear(); self.at(1.1)
-        self.grant(lease_id='third'); self.at(1.2)
+        self.assertEqual(len(self.colors()), 2)  # Spacing floor is 1.0, inside slot 1.
+        self.at(1)
+        self.assertEqual(self.colors()[-1], (1., 'B00000', 0))
+        self.clear(); self.at(1.5)
+        self.grant(lease_id='third'); self.at(1.6)
         self.assertEqual(self.colors()[-1][1], 'ABCDEF')
-        self.at(1.6)
+        self.at(2)
         self.assertEqual(self.colors()[-1][1], 'B00000')
 
     def test_restore_failure_pair_backoff_from_completion(self):
@@ -2555,7 +2589,9 @@ class RoundOverlayTest(unittest.TestCase):
             result = self.module.set_light('round', '112233', 20)
         finally:
             del self.module._request_progress.callback
-        progress.assert_not_called()
+        # Discovery started before the grant, so attempt 1 was announced even
+        # though admission then held it back with zero actual sends.
+        progress.assert_called_once_with(1)
         self.assertTrue(result['deferred'])
         self.assertEqual((result['versuche'], result['reply']), (0, None))
         self.assertEqual(self.sent, [])
@@ -2946,9 +2982,10 @@ class RoundOverlayTest(unittest.TestCase):
         self.assertFalse(self.controller.restore_pending)
         self.assertTrue(self.controller.storage_ok)
 
-    def test_run_uses_absolute_grid_with_20_to_450ms_send_latency(self):
-        for latency in (.02, .05, .2, .45):
-            with self.subTest(latency=latency), tempfile.TemporaryDirectory() as directory:
+    def test_run_uses_grid_with_send_and_nonzero_wake_latency(self):
+        for latency, wake_latency in ((.02, 0), (.05, 0), (.2, 0), (.45, 0),
+                                      (.02, .00005), (.02, .02), (.02, .45)):
+            with self.subTest(latency=latency, wake_latency=wake_latency), tempfile.TemporaryDirectory() as directory:
                 n = load(state_directory=directory)
                 clock = OverlayClock()
                 frames = []
@@ -2968,24 +3005,45 @@ class RoundOverlayTest(unittest.TestCase):
                     def wait(self, delay):
                         self_outer.assertLessEqual(delay, .1)
                         self_outer.assertGreater(delay, 0)
-                        clock.advance(delay)
+                        clock.advance(delay + wake_latency)
                         if clock.mono >= 30:
                             c.stopping.set()
                 self_outer = self
                 c.wake = Wake()
                 with patch.object(n, 'quiet_hours', return_value=False):
                     c.run()
-                self.assertEqual(frames, [(i / 2, 25 if i % 2 == 0 else 0) for i in range(60)])
+                slots = [int(t / .5) for t, _ in frames]
+                self.assertEqual(len(slots), len(set(slots)))
+                self.assertEqual([b for _, b in frames], [25 if i % 2 == 0 else 0 for i in slots])
+                self.assertTrue(all(b[0] - a[0] >= .5 for a, b in zip(frames, frames[1:])))
+                self.assertGreaterEqual(len(frames), 30)
+                if wake_latency <= .02:
+                    alternating = sum(a[1] != b[1] for a, b in zip(frames, frames[1:]))
+                    self.assertGreaterEqual(alternating / (len(frames) - 1), .9)
+                if wake_latency == 0:
+                    self.assertEqual(frames, [(i / 2, 25 if i % 2 == 0 else 0) for i in range(60)])
 
-    def test_late_frame_skips_grid_slot_and_never_compresses_spacing(self):
+    def test_late_frame_uses_next_slot_after_spacing_floor(self):
         self.grant()
         self.at(.02)
         self.at(.5)
         self.assertEqual(len(self.colors()), 1)
+        self.at(.52)
         self.at(1)
-        self.at(1.5)
-        self.assertEqual(self.colors(), [(.02, 'B00000', 25), (1., 'B00000', 25), (1.5, 'B00000', 0)])
+        self.at(1.02)
+        self.at(1.52)
+        self.assertEqual(self.colors(), [(.02, 'B00000', 25), (.52, 'B00000', 0),
+                                        (1.02, 'B00000', 25), (1.52, 'B00000', 0)])
         self.assertTrue(all(b[0] - a[0] >= .5 for a, b in zip(self.colors(), self.colors()[1:])))
+
+    def test_missed_slot_sends_only_current_grid_phase(self):
+        self.grant()
+        self.at(.02)
+        self.at(1.01)  # Slot 1 has ended: skip it, without a catch-up OFF.
+        self.at(1.5)
+        self.assertEqual(len(self.colors()), 2)
+        self.at(1.51)
+        self.assertEqual(self.colors(), [(.02, 'B00000', 25), (1.01, 'B00000', 25), (1.51, 'B00000', 0)])
 
     def test_real_device_exception_backoff_overlay_and_cleanup(self):
         self.module._raw_transport = self.raw_transport
@@ -3115,6 +3173,52 @@ class RoundOverlayTest(unittest.TestCase):
         self.assertTrue(self.controller.storage_ok)
         self.assertFalse(self.controller.restore_pending)
 
+    def test_persistent_checkpoint_fault_backs_off_cleanup_pairs_to_60s(self):
+        self.grant(); self.at(0); self.clear()
+        atomic = self.module._atomic_json
+        def fail_checkpoint(path, value):
+            if path == self.controller.checkpoint:
+                raise OSError()
+            return atomic(path, value)
+        with patch.object(self.module, '_atomic_json', side_effect=fail_checkpoint):
+            self.at(.5); self.at(.8)
+            self.assertEqual(len(self.colors()), 3)
+            self.assertAlmostEqual(self.controller.retry_due, 60.8)
+            for instant in range(1, 61):
+                self.at(instant)
+            self.assertEqual(len(self.colors()), 3)
+            self.at(60.8); self.at(61.1)
+            self.assertEqual(len(self.colors()), 5)
+            self.assertTrue(self.controller.restore_pending)
+            self.assertFalse(self.controller.storage_ok)
+            self.assertEqual(self.grant()[0], 503)
+        self.at(121.1); self.at(121.4)
+        self.assertTrue(self.controller.storage_ok)
+        self.assertFalse(self.controller.restore_pending)
+
+    def test_degraded_deferred_writes_require_checkpoint_for_changed_and_identical_base(self):
+        self.controller.record((40 << 24) | 0xABCDEF, {})
+        self.grant(); self.at(0)
+        before = self.controller.read_checkpoint()
+        with patch.object(self.module, '_atomic_json', side_effect=OSError()):
+            for rgb, bri, accepted in (('112233', 20, False), ('334455', 30, False), ('ABCDEF', 40, True)):
+                with self.subTest(rgb=rgb):
+                    # The first failure fences the lease. Subsequent requests
+                    # are still inside the restore floor with broken storage.
+                    head, result = self.http('POST', f'hub=round&rgb={rgb}&bri={bri}',
+                                             'X-Nightlight: 1\r\n', path='/set')
+                    self.assertIn(b'200 OK', head)
+                    self.assertEqual((result['ok'], result['code'], result['accepted']),
+                                     (False, 'base_state', accepted))
+                    # The identical base may be accepted only because its
+                    # exact checkpoint was already present before the fault.
+                    self.assertEqual(self.controller.base['rgb'], 'ABCDEF')
+            self.assertEqual(self.controller.read_checkpoint(), before)
+            self.assertEqual(len(self.colors()), 1)
+            self.assertEqual(self.grant()[0], 503)
+        self.at(.5); self.at(.8)
+        self.assertFalse(self.controller.restore_pending)
+
     def test_identical_ordinary_write_recovers_storage_without_new_generation(self):
         self.grant()
         with patch.object(self.module, '_atomic_json', side_effect=OSError()):
@@ -3222,9 +3326,7 @@ class OverlayThreadTest(unittest.TestCase):
 
     def test_production_thread_order_spacing_pair_and_bounded_join(self):
         started = time.monotonic()
-        # A 600 ms half-period leaves scheduling slack above the strict 500 ms
-        # floor. Exact 500 ms slots, including skips, are fake-clock tested.
-        self.assertEqual(self.grant(period_ms=1200)[0], 200)
+        self.assertEqual(self.grant(period_ms=1000)[0], 200)
         self.wait_count(2)
         c = self.lifecycle
         self.assertEqual(c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision)), clear=True)[0], 200)
@@ -3248,6 +3350,22 @@ class OverlayThreadTest(unittest.TestCase):
             self.assertGreaterEqual(right[0] - left[0], .35)
             self.assertLessEqual(right[0] - left[0], 2)
         self.assertGreaterEqual(self.sent[3][0] - self.sent[2][0], .25)
+
+    def test_production_1000ms_thread_alternates_over_six_seconds(self):
+        with patch.object(self.module, 'quiet_hours', return_value=False):
+            self.assertEqual(self.grant(period_ms=1000)[0], 200)
+            self.wait_count(1)
+            threading.Event().wait(6)
+            self.lifecycle.close()
+        self.assertEqual(self.failures, [])
+        frames = [(t, params[0] >> 24) for t, _, _, params in self.sent]
+        self.assertGreaterEqual(len(frames), 7)
+        self.assertIn(0, [b for _, b in frames])
+        alternating = sum(a[1] != b[1] for a, b in zip(frames, frames[1:]))
+        self.assertGreaterEqual(alternating / (len(frames) - 1), .9)
+        self.assertTrue(all(b[0] - a[0] >= .5 for a, b in zip(frames, frames[1:])))
+        self.assertFalse(self.lifecycle.thread.is_alive())
+        self.assertFalse(self.lifecycle.supervisor.is_alive())
 
     def test_clear_during_admitted_on_late_ack_and_other_hubs(self):
         entered, release = threading.Event(), threading.Event()
