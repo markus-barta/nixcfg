@@ -66,6 +66,10 @@
       url = "github:markus-barta/hostdash/122da182a8ba9032d6a545ffb3108651c2eecdb4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # OPS-859: tailscale >= 1.106 (post-quantum WireGuard handshakes) needs Go >= 1.27.4, which the
+    # main pin lacks. modules/shared/tailscale-pq.nix takes ONLY `tailscale` from this nixpkgs master
+    # commit (1.106.3 + Go 1.27.4, cached) and bumps it to 1.106.4. Drop once the main pin has >= 1.106.4.
+    nixpkgs-tailscale.url = "github:NixOS/nixpkgs/39ed3f560f09ea292ebab16e447c5d3b4ff3b8f5";
     # OPS-846: agenix ciphertexts + recipient rules live in this private repo (nixcfg stays public).
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
@@ -225,6 +229,7 @@
         ./modules/common.nix # Shared config for ALL servers (fish, starship, packages, etc.)
         ./modules/hostdash-manifest.nix # Declarative HostDash/Pharos manifest schema
         ./modules/shared/nixcfg-secrets-access.nix # OPS-846: read-only key for the private nixcfg-secrets input
+        ./modules/shared/tailscale-pq.nix # OPS-859: tailscale 1.106.4, post-quantum WireGuard handshakes
         { nixpkgs.hostPlatform = linuxSystem; }
         (_: {
           nixpkgs.overlays = allOverlays;
