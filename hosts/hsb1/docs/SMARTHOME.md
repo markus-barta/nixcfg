@@ -742,7 +742,7 @@ See [Room Abbreviations](#🏠-room-abbreviations) for codes.
 
 - **MQTT credentials**: Stored in `/run/agenix/hsb1-mqtt-client-env` (agenix managed)
 - **hsb1 service environment**: A value-free key-name inventory on 2026-08-12 confirmed that `hsb1-smarthome-env` holds MQTT and service API credentials, not a Home Assistant access token.
-- **OpenClaw's Home Assistant token**: agenix `hsb0-openclaw-hass-token` on **hsb0**, mounted at `/run/secrets/hass-token` in the `openclaw-gateway` container and shared by both agents (see [`hosts/hsb0/docs/OPENCLAW-RUNBOOK.md`](../../hsb0/docs/OPENCLAW-RUNBOOK.md#home-assistant)). The independent csb0 fleet-alert poller uses `HA_TOKEN_HSB1` from agenix `csb0-ops-alerts-env`.
+- **Agents' Home Assistant token**: agenix `hsb0-openclaw-hass-token` on **hsb0** (`/run/agenix/hsb0-openclaw-hass-token`), used in place by a node script on hsb0; the OpenClaw gateway that introduced it is retired (OPS-860). See PPM runbooks host-hsb0 and host-hsb1. The independent csb0 fleet-alert poller uses `HA_TOKEN_HSB1` from agenix `csb0-ops-alerts-env`.
 - **Camera passwords**: Stored in `/run/agenix/hsb1-tapo-c210-env` (agenix managed)
 - **Never commit secrets to git**
 

@@ -4,18 +4,6 @@
       "name": "nixcfg",
       "path": ".",
     },
-    {
-      "name": "merlin-workspace",
-      "path": "../oc-workspace-merlin",
-    },
-    {
-      "name": "nimue-workspace",
-      "path": "../oc-workspace-nimue",
-    },
-    {
-      "name": "shared-workspace",
-      "path": "../oc-workspace-shared",
-    },
   ],
   "settings": {
     "files.associations": {

@@ -1764,75 +1764,13 @@ every 15 seconds and close if their source is revoked. Use the sync status,
 public JSON and mailbox refusal counter checks above. Private message storage
 and all existing container hardening stay in force.
 
-## OpenClaw Gateway (Merlin + Nimue)
+## OpenClaw Gateway (Merlin + Nimue) — retired
 
-**Status (2026-09-09)**: gateway parked behind inactive Compose profile `openclaw` (default `compose up` does not start it). Data remains under `/var/lib/openclaw-gateway`. Reactivate by removing the `profiles` line (or activating profile `openclaw`) in `compose-spec.nix` and switching.
-
-**Container**: `openclaw-gateway` | **Port**: 18789 | **Data**: `/var/lib/openclaw-gateway/data`
-**Telegram**: @merlin_oc_bot (Merlin), Nimue's bot (Nimue)
-
-Full operational runbook: **[OPENCLAW-RUNBOOK.md](./OPENCLAW-RUNBOOK.md)**
-
-### Top 3
-
-```bash
-# 1. UPDATE to latest version (rebuilds container, pulls openclaw@latest from npm)
-just oc-rebuild
-
-# 2. CHECK STATUS + recent logs
-just oc-status
-
-# 3. HEALTH CHECK
-curl http://192.168.1.99:18789/health
-```
-
-### Top 4-10
-
-```bash
-# 4. VIEW LIVE LOGS (follow mode)
-ssh mba@hsb0.lan "docker logs -f openclaw-gateway"
-
-# 5. RESTART (no rebuild, keeps current version)
-just oc-stop && just oc-start
-
-# 6. FULL DEPLOY (git pull + NixOS switch + container rebuild)
-#    Run on hsb0 or via SSH:
-ssh mba@hsb0.lan "cd ~/Code/nixcfg && gitpl && flock -w 900 /run/hsb0-deploy.lock just switch && just oc-rebuild"
-
-# 7. VIEW LIVE CONFIG (what's running vs what's in git)
-docker exec openclaw-gateway cat /home/node/.openclaw/openclaw.json | jq
-
-# 8. PULL AGENT WORKSPACE (sync workspace repo into container)
-# Merlin temporarily disabled until replacement GitHub PAT is configured
-just merlin-pull-workspace
-just nimue-pull-workspace
-
-# 9. TELEGRAM PAIRING (list pending, then approve)
-docker exec -it openclaw-gateway sh -c \
-  '. /home/node/.env && openclaw pairing list telegram --account merlin'
-docker exec -it openclaw-gateway sh -c \
-  '. /home/node/.env && openclaw pairing approve telegram <CODE> --account merlin'
-# Replace "merlin" with "nimue" for Nimue
-
-# 10. LIST AGENT SKILLS
-docker exec openclaw-gateway sh -c \
-  '. /home/node/.env && openclaw skills list --agent merlin'
-docker exec openclaw-gateway sh -c \
-  '. /home/node/.env && openclaw skills list --agent nimue'
-```
-
-### All Just Recipes
-
-| Recipe                       | What                                                           |
-| ---------------------------- | -------------------------------------------------------------- |
-| `just oc-rebuild`            | Update + rebuild container (--no-cache, pulls latest openclaw) |
-| `just oc-status`             | Container status + last 30 log lines                           |
-| `just oc-stop`               | Stop container                                                 |
-| `just oc-start`              | Start container                                                |
-| `just merlin-pull-workspace` | Pull Merlin's workspace repo in container (currently disabled) |
-| `just nimue-pull-workspace`  | Pull Nimue's workspace repo in container                       |
-
----
+Retired 2026-12-05 (OPS-860; Markus: "retired and safe to archive and delete"). The
+container, its config, the `oc-*` recipes, the port 18789 opening, 18 secrets and hsb1's `merlin`
+user were removed; the data under `/var/lib/openclaw-*` is archived and deleted on hsb0 (see OPS-860).
+`hsb0-openclaw-hass-token` stays: agents use it in place on hsb0 for Home Assistant (decision A,
+2026-11-28; PPM runbooks host-hsb0 and host-hsb1).
 
 ## Docker / Secrets
 
@@ -2290,7 +2228,6 @@ ssh mba@hsb0 "grep -A5 'autoSnapshot' ~/Code/nixcfg/hosts/hsb0/configuration.nix
 
 ## Related Documentation
 
-- [OPENCLAW-RUNBOOK.md](./OPENCLAW-RUNBOOK.md) - Full OpenClaw operational runbook
 - [Static Leases](../README.md#static-dhcp-leases) - Managing DHCP leases
 
 ## JoeDesk household v2 local staging (OPS-392)
