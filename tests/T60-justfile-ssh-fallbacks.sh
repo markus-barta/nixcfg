@@ -37,11 +37,22 @@ if retired_markers:
     )
 
 # OPS-860: the OpenClaw recipes (oc-*, _oc-*, merlin/nimue-pull-workspace, group openclaw) are gone.
-openclaw_recipes = re.findall(
-    r"(?m)^(_?oc-[a-z-]+|merlin-[a-z-]+|nimue-[a-z-]+)\b[^\n]*:\s*$|^\[group\('openclaw'\)\]",
-    justfile,
+# A recipe header is `name [params]: [dependencies]`; `name := value` is an assignment, not a recipe.
+RECIPE = re.compile(
+    r"(?m)^(_?oc-[a-z0-9-]+|merlin-[a-z0-9-]+|nimue-[a-z0-9-]+)\b[^:\n]*:(?!=)|^\[group\('openclaw'\)\]"
 )
-if openclaw_recipes or "openclaw" in justfile.lower():
+for fixture, expected in (
+    ("oc-rebuild host='':\n", True),
+    ("oc-rebuild: default\n", True),
+    ("_oc-run host cmd:\n", True),
+    ("merlin-pull-workspace:\n", True),
+    ("[group('openclaw')]\n", True),
+    ("other-recipe: oc-free\n", False),
+    ("oc-version := '1'\n", False),
+):
+    if bool(RECIPE.search(fixture)) != expected:
+        raise SystemExit("T60 self-check failed for fixture " + repr(fixture))
+if RECIPE.search(justfile) or "openclaw" in justfile.lower():
     raise SystemExit("justfile still carries retired OpenClaw recipes (OPS-860)")
 
 for marker in ("percy-workspace", "oc-workspace-"):
