@@ -536,5 +536,21 @@ class StandardPolicyTest(unittest.TestCase):
                 self.assertEqual(self.clears, [])
 
 
+class DispatcherLockTest(unittest.TestCase):
+    def test_contention_returns_retryable_status_and_action_diagnostic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dispatcher.lock"
+            with path.open("a") as held:
+                host.fcntl.flock(held, host.fcntl.LOCK_EX | host.fcntl.LOCK_NB)
+                for action, message in (("tick", "retry this invocation"),
+                                        ("enable", "enable not applied; retry ci-vm enable"),
+                                        ("disable", "disabled flag saved; drain pending")):
+                    error = io.StringIO()
+                    with self.subTest(action=action), redirect_stderr(error), patch.object(host.subprocess, "call") as call:
+                        self.assertEqual(host.lock(path, ["dispatcher", action]), 75)
+                        self.assertIn(message, error.getvalue())
+                        call.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

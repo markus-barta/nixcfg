@@ -17,7 +17,7 @@ heavy_helper=${CI_VM_HEAVY_LOCK_HELPER:-$(dirname "$0")/heavy-lock.py}
 heavy_lock=${CI_VM_HEAVY_LOCK:-/Users/Shared/ci-locks/@hostName@-heavy.lock.d}
 mkdir -p "$state"
 # Persist an off request even while a long boot/poll holds the dispatcher lock.
-# Its next tick will drain; no successful busy-lock return may lose the switch.
+# Its next tick will drain; lock contention (exit 75) must not lose the switch.
 if [ "${1:-}" = disable ] && [ "$#" -eq 1 ]; then touch "$state/disabled"; fi
 if [ "${1:-}" != --locked ]; then
   exec python3 "$helper" lock "$state/dispatcher.lock" /bin/bash "$0" --locked "$@"
@@ -152,6 +152,7 @@ local_worker_active() {
   return 2
 }
 worker_cap_reached() {
+  [ "$mode" = on-demand ] || return 1
   [ "$active" != true ] && [ -s "$state/worker-without-api-demand-since" ] || return 1
   read_stamp worker-without-api-demand-since
   [ "$((now - last))" -ge 3600 ]
@@ -174,7 +175,16 @@ stop_now() {
   stamp last-demand
 }
 failed_vm() {
-  local rc remaining_hostagent
+  local rc remaining_hostagent retries
+  if [ "$mode" = always-on ] && [ "$running" = true ]; then
+    retry_count always-on-health-failures
+    if [ "$retries" -lt 3 ]; then retries=$((retries + 1)); fi
+    printf '%s\n' "$retries" >"$state/always-on-health-failures"
+    if [ "$retries" -lt 3 ]; then
+      log "RETRY: $1; always-on health failure $retries/3, retaining ci"
+      return 1
+    fi
+  fi
   if [ "$running" = true ] && [ "$qos_failed" = false ]; then
     if [ "$active" = true ] || local_worker_active; then
       log "RETRY: $1; active work retained, retrying next tick"
@@ -182,7 +192,7 @@ failed_vm() {
       return 1
     fi
     record_failure "$1" "$failure_delay"
-    if stop_if_idle 'reactivation failed; draining the already-running ci instance'; then :; else
+    if stop_if_idle 'reactivation failed; draining the already-running ci instance' false true; then :; else
       rc=$?
       if [ "$rc" -ne 3 ]; then log 'ci stop failed or timed out; next poll must retry'; fi
     fi
@@ -217,7 +227,15 @@ stop_if_idle() {
       return 3
       ;;
     drained) ;;
-    *) log 'guest drain unavailable; enforcing the bounded uptime policy' ;;
+    *)
+      # Only failed_vm after its health threshold permits unknown-state
+      # recovery in always-on mode. A disabled drain waits for verified idle.
+      if [ "$mode" = always-on ] && [ "${3:-false}" != true ]; then
+        log 'guest drain unavailable; retaining always-on ci until work can be checked'
+        return 3
+      fi
+      log 'guest drain unavailable; enforcing the bounded recovery policy'
+      ;;
     esac
   fi
   stop_now
@@ -364,6 +382,10 @@ ensure_vm() {
   else
     activate_runners || return 1
   fi
+  if [ "$mode" = always-on ]; then
+    printf '0 0\n' >"$state/backoff"
+    printf '0\n' >"$state/always-on-health-failures"
+  fi
 }
 
 # Source only inside the request subshell. curl receives the Authorization
@@ -501,17 +523,21 @@ busy_runs() {
   lock_error=$(jq -r '.error // empty' <<<"$heavy_result") || return 1
   if [ -n "$lock_error" ]; then reason="$reason; $lock_error"; fi
   while IFS= read -r run; do
+    repo=$(jq -r .repository <<<"$run") || return 1
+    id=$(jq -r .id <<<"$run") || return 1
+    url=$(jq -r .html_url <<<"$run") || return 1
     # Cancelling a workflow kills every job, including jobs other hosts can
     # serve. Only host-pinned queued demand permits this host's busy timeout.
     # Old persisted notifications remain retryable after a confirmed cancel.
     if [ "$mode" != pending ] && ! jq -e '.host_pinned == true' <<<"$run" >/dev/null; then
-      log 'heavy lock busy; shared-selector run remains queued for another runner'
+      key="heavy-wait-${repo//\//-}-$id.shared-logged"
+      if [ ! -e "$state/$key" ]; then
+        log "heavy lock busy; shared-selector run remains queued run=$id $url for another runner"
+        stamp "$key"
+      fi
       continue
     fi
-    repo=$(jq -r .repository <<<"$run") || return 1
-    id=$(jq -r .id <<<"$run") || return 1
     attempt=$(jq -r .run_attempt <<<"$run") || return 1
-    url=$(jq -r .html_url <<<"$run") || return 1
     workflow=$(jq -r .path <<<"$run") || return 1
     pr=$(jq -r '.pull_requests[0].number // empty' <<<"$run") || return 1
     key="heavy-wait-${repo//\//-}-$id-$attempt"
@@ -687,13 +713,21 @@ demand_for_repo() {
   return 1
 }
 
+release_stopped_residue() {
+  if [ "$running" = false ] && [ -d "$heavy_lock" ]; then
+    local residue_hostagent
+    residue_hostagent=$(bounded 20 hostagent-state 2>/dev/null) || residue_hostagent=-1
+    heavy_operation residue "$$" "" "$residue_hostagent"
+  fi
+}
+
 runtime_allowed() {
   if [ -e "$state/disabled" ] || [ -L "$state/disabled" ]; then
     log 'runtime disabled; clear with ci-vm enable'
     return 1
   fi
-  # This command reads aeon-builder's own State and controller lock, locally.
-  # aeon-builder on holds our dispatcher lock across its check and mode change.
+  # Read aeon-builder's own state, controller lock and default Lima inventory.
+  # Both on and rebuild-base hold our dispatcher lock across admission/start.
   if [ -n "${CI_VM_AEON_BUILDER:-}" ] && ! "$CI_VM_AEON_BUILDER" ci-vm-ready; then
     log 'blocked by aeon-builder; run aeon-builder off and wait for it to finish'
     return 1
@@ -710,6 +744,8 @@ if { [ "$action" = start ] || [ "$action" = tick ]; } && ! runtime_allowed; then
       rc=$?
       [ "$rc" -eq 3 ] || exit "$rc"
     fi
+  else
+    release_stopped_residue
   fi
   if [ "$action" = start ]; then exit 1; fi
   exit 0
@@ -717,8 +753,11 @@ fi
 case "$action" in
 disable)
   touch "$state/disabled"
+  log 'runtime disabled; flag saved, draining any running ci'
   vm_status
   if [ "$running" = true ]; then stop_if_idle 'runtime disabled; draining ci'; fi
+  release_stopped_residue
+  log 'runtime disabled; ci stopped'
   exit
   ;;
 enable)
@@ -814,10 +853,7 @@ reconcile_heavy_waits "$complete_scan"
 busy_runs pending
 vm_status
 if [ "$running" = true ]; then heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"; fi
-if [ "$running" = false ] && [ -d "$heavy_lock" ]; then
-  residue_hostagent=$(bounded 20 hostagent-state 2>/dev/null) || residue_hostagent=-1
-  heavy_operation residue "$$" "" "$residue_hostagent"
-fi
+release_stopped_residue
 if [ "$active" = true ] || [ "$running" = false ]; then
   clear_stamp worker-without-api-demand-since
 elif worker_cap_reached; then

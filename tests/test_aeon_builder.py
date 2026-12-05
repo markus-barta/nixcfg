@@ -4048,6 +4048,7 @@ class CiVmInterlockTests(unittest.TestCase):
         self.ci = {"stateDir": str(self.root / "ci"),
                    "colimaHome": str(self.root / "xdg/colima"), "colima": "/fixture/colima"}
         self.cfg = {**CFG, "ciVm": self.ci}
+        self.cfg["limactl"] = "/fixture/limactl"
         self.pidfile = Path(self.ci["colimaHome"]) / "_lima/colima-ci/ha.pid"
         self.pidfile.parent.mkdir(parents=True)
         self.stopped = types.SimpleNamespace(returncode=1, stdout="", stderr="ci is not running")
@@ -4107,25 +4108,105 @@ class CiVmInterlockTests(unittest.TestCase):
     def test_readiness_uses_own_mode_slots_and_controller_without_github(self):
         with patch.object(ab, "State", return_value=self.state), \
                 patch.object(ab, "controller_pid", return_value=None) as controller, \
+                patch.object(ab.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="")), \
                 patch.object(ab, "GitHub", side_effect=AssertionError("no GitHub")):
-            ab.cmd_ci_vm_ready(CFG, Mock())  # missing state has CLI default off
+            ab.cmd_ci_vm_ready(self.cfg, Mock())  # missing state has CLI default off
             for mode in ("on", "paused", "draining", "stopping", "unknown"):
                 self.state.save({"mode": mode})
                 with self.subTest(mode=mode), self.assertRaises(ab.BuilderError):
-                    ab.cmd_ci_vm_ready(CFG, Mock())
+                    ab.cmd_ci_vm_ready(self.cfg, Mock())
             self.state.save({"mode": "off", "slots": {"1": {"vm": "aeon-job-1"}}})
             with self.assertRaises(ab.BuilderError):
-                ab.cmd_ci_vm_ready(CFG, Mock())
+                ab.cmd_ci_vm_ready(self.cfg, Mock())
             self.state.save({"mode": "off"})
             controller.return_value = 123
             with self.assertRaises(ab.BuilderError):
-                ab.cmd_ci_vm_ready(CFG, Mock())
+                ab.cmd_ci_vm_ready(self.cfg, Mock())
             controller.return_value = None
-            ab.cmd_ci_vm_ready(CFG, Mock())
+            ab.cmd_ci_vm_ready(self.cfg, Mock())
             for raw in ('{', '[]', '{}'):
                 self.state.file.write_text(raw)
                 with self.subTest(raw=raw), self.assertRaises(ab.BuilderError):
-                    ab.cmd_ci_vm_ready(CFG, Mock())
+                    ab.cmd_ci_vm_ready(self.cfg, Mock())
+
+    def test_readiness_checks_default_lima_home_and_all_aeon_instances(self):
+        with patch.object(ab, "State", return_value=self.state), \
+                patch.object(ab, "controller_pid", return_value=None), \
+                patch.dict(os.environ, {"LIMA_HOME": "/fixture/colima/_lima"}), \
+                patch.object(ab.subprocess, "run") as probe:
+            for name in ("aeon-base", "aeon-job-1", "aeon-probe", "aeon-other"):
+                for status in ("Running", "Starting", "Unknown"):
+                    probe.return_value = types.SimpleNamespace(returncode=0, stdout=json.dumps({"name": name, "status": status}))
+                    with self.subTest(name=name, status=status), self.assertRaisesRegex(ab.BuilderError, "not stopped"):
+                        ab.cmd_ci_vm_ready(self.cfg, Mock())
+            probe.return_value.stdout = '\n'.join(json.dumps(vm) for vm in (
+                {"name": "aeon-base", "status": "Stopped"}, {"name": "unrelated", "status": "Running"}))
+            ab.cmd_ci_vm_ready(self.cfg, Mock())
+            self.assertEqual(probe.call_args.args[0], ["/fixture/limactl", "list", "--json"])
+            self.assertEqual(probe.call_args.kwargs["env"]["LIMA_HOME"], str(ab.HOME / ".lima"))
+            self.assertEqual(probe.call_args.kwargs["timeout"], 20)
+            for text in ('{', '[]', '{}', '{"name": "aeon-base"}'):
+                probe.return_value.stdout = text
+                with self.subTest(text=text), self.assertRaises(ab.BuilderError):
+                    ab.cmd_ci_vm_ready(self.cfg, Mock())
+            probe.return_value.returncode = 1
+            with self.assertRaisesRegex(ab.BuilderError, "cannot list"):
+                ab.cmd_ci_vm_ready(self.cfg, Mock())
+            for error in (OSError("unavailable"), subprocess.TimeoutExpired("limactl", 20)):
+                probe.side_effect = error
+                with self.assertRaises(ab.BuilderError):
+                    ab.cmd_ci_vm_ready(self.cfg, Mock())
+
+    def test_rebuild_base_uses_dispatcher_interlock_through_preparation(self):
+        lockfile = Path(self.ci["stateDir"]) / "dispatcher.lock"
+        def verify_locked(*args, **kwargs):
+            self.assertTrue(kwargs["force"])
+            with open(lockfile, "a") as held:
+                with self.assertRaises(BlockingIOError):
+                    ab.fcntl.flock(held, ab.fcntl.LOCK_EX | ab.fcntl.LOCK_NB)
+        with patch.object(ab, "load_config", return_value=self.cfg), \
+                patch.object(ab, "Lima"), patch.object(ab, "prepare_base", side_effect=verify_locked) as prepare, \
+                patch.object(ab.subprocess, "run", return_value=self.stopped):
+            self.assertEqual(ab.main(["rebuild-base"]), 0)
+            prepare.assert_called_once()
+            prepare.reset_mock()
+            self.pidfile.write_text(str(os.getpid()))
+            with patch.object(sys, "stderr", io.StringIO()):
+                self.assertEqual(ab.main(["rebuild-base"]), 1)
+            prepare.assert_not_called()
+            self.pidfile.unlink()
+            with open(lockfile, "a") as held:
+                ab.fcntl.flock(held, ab.fcntl.LOCK_EX | ab.fcntl.LOCK_NB)
+                with patch.object(sys, "stderr", io.StringIO()):
+                    self.assertEqual(ab.main(["rebuild-base"]), 1)
+            prepare.assert_not_called()
+
+    def test_failed_base_preparation_stops_before_releasing_on_interlock(self):
+        cfg = {**self.cfg, "baseId": "fixture", "baseTemplate": "base.yaml",
+               "provisionScript": "provision.sh", "hookScript": "hook.sh",
+               "startRunnerScript": "start.sh", "cacheLockScript": "cache.sh",
+               "runner": {"version": "fixture", "sha256": "fixture"}, "prePullImages": []}
+        for fail_at in ("start", "copy", "shell", "stop"):
+            lima = Mock()
+            def fail(*args, **kwargs):
+                # The shared lock must cover cleanup as well as startup.
+                with open(Path(self.ci["stateDir"]) / "dispatcher.lock", "a") as held:
+                    with self.assertRaises(BlockingIOError):
+                        ab.fcntl.flock(held, ab.fcntl.LOCK_EX | ab.fcntl.LOCK_NB)
+                if args[0] == fail_at:
+                    raise ab.BuilderError("fixture failure")
+            lima.run.side_effect = fail
+            with self.subTest(fail_at=fail_at), patch.object(ab, "HOME", self.root), \
+                    patch.object(ab, "log"), \
+                    patch.object(ab, "controller_pid", return_value=None), \
+                    patch.object(ab, "lab_vms", return_value=[]), patch.object(ab, "State", return_value=self.state), \
+                    patch.object(ab, "Lima", return_value=lima), patch.object(ab, "base_expression", return_value=""), \
+                    patch.object(ab, "allowlist_document", return_value={}), \
+                    patch.object(ab.subprocess, "run", return_value=self.stopped):
+                with self.assertRaisesRegex(ab.BuilderError, "fixture failure"):
+                    ab.cmd_on(cfg, Mock(force=False, resume=False))
+            self.assertEqual(lima.run.call_args.args, ("stop", ab.BASE_VM))
+            self.assertFalse((self.root / ".lima" / ab.BASE_VM / "aeon-base-id").exists())
 
 
 if __name__ == "__main__":

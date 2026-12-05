@@ -908,12 +908,13 @@ python3 - "$dispatcher" <<'PY'
 import fcntl, os, subprocess, sys
 with open(os.environ['CI_VM_STATE_DIR'] + '/dispatcher.lock', 'w') as f:
     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    subprocess.run(['/bin/bash', sys.argv[1], 'tick'], check=True, stdout=subprocess.DEVNULL)
+    result = subprocess.run(['/bin/bash', sys.argv[1], 'tick'], capture_output=True)
+    assert result.returncode == 75 and b'holds the lock' in result.stderr
 PY
 [[ ! -s "$case_dir/calls" ]] || fail 'concurrent tick ignored lock'
 run_tick
 started || fail 'lock remained stale after owner exited'
-echo 'ok locking: concurrent invocation is skipped; lock releases without stale PID files'
+echo 'ok locking: concurrent invocation returns 75; lock releases without stale PID files'
 
 new_case
 export CI_TEST_SCENARIO=queued
@@ -1566,8 +1567,13 @@ import subprocess, sys
 state = Path(sys.argv[1])
 with (state / "dispatcher.lock").open("a") as held:
     fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    (state / "disabled").touch()
+    result = subprocess.run(["/bin/bash", sys.argv[2], "enable"], capture_output=True, timeout=5)
+    assert result.returncode == 75 and b"enable not applied; retry ci-vm enable" in result.stderr
+    assert (state / "disabled").is_file(), "contended enable changed the flag"
+    (state / "disabled").unlink()
     result = subprocess.run(["/bin/bash", sys.argv[2], "disable"], capture_output=True, timeout=5)
-    assert result.returncode == 0 and b"holds the lock" in result.stdout
+    assert result.returncode == 75 and b"disabled flag saved; drain pending" in result.stderr
     assert (state / "disabled").is_file(), "busy dispatcher lost the durable off request"
 SWITCH_CONTENTION
 echo 'ok off-switch contention: disable persists even while a dispatcher boot/poll holds its lock'
@@ -1579,7 +1585,13 @@ for dispatch_mode in on-demand always-on; do
     # Execute the real aeon-builder local readiness CLI, with no controller.
     mkdir -p "$HOME/.local/state/aeon-builder" "$case_dir/bin"
     printf '{"mode":"%s"}\n' "$pool_mode" >"$HOME/.local/state/aeon-builder/state.json"
-    printf '{}\n' >"$case_dir/aeon-config.json"
+    printf '{"limactl":"%s/bin/aeon-limactl"}\n' "$case_dir" >"$case_dir/aeon-config.json"
+    cat >"$case_dir/bin/aeon-limactl" <<'AEON_LIMA_STUB'
+#!/usr/bin/env bash
+[[ "$LIMA_HOME" == "$HOME/.lima" && "$*" == 'list --json' ]] || exit 88
+if [[ -f "$CI_VM_STATE_DIR/aeon-vms" ]]; then cat "$CI_VM_STATE_DIR/aeon-vms"; fi
+AEON_LIMA_STUB
+    chmod +x "$case_dir/bin/aeon-limactl"
     export CI_TEST_AEON_SOURCE="$root/modules/aeon-builder/aeon_builder.py"
     export CI_TEST_AEON_CONFIG="$case_dir/aeon-config.json"
     cat >"$case_dir/bin/aeon-builder" <<'AEON_STUB'
@@ -1597,6 +1609,13 @@ AEON_STUB
     run_tick
     [[ "$(calls 'colima stop')" == 1 ]] || fail 'interlock did not stop already-running idle ci'
     printf '{"mode":"off"}\n' >"$HOME/.local/state/aeon-builder/state.json"
+    for aeon_vm in aeon-base aeon-job-1 aeon-probe; do
+      printf '{"name":"%s","status":"Running"}\n' "$aeon_vm" >"$CI_VM_STATE_DIR/aeon-vms"
+      run_tick
+      [[ "$(calls 'colima start')" == 0 ]] || fail 'residual aeon VM bypassed readiness'
+      grep -q 'not stopped' "$case_dir/out" || fail 'missing residual aeon VM diagnostic'
+    done
+    : >"$CI_VM_STATE_DIR/aeon-vms"
     run_tick
     started || fail 'fully off pool did not release interlock'
   done
@@ -1608,10 +1627,94 @@ for scenario in shared mixed-pinned-shared shared-job-page; do
   heavy_owner papp-night "$$"
   export CI_TEST_SCENARIO=$scenario
   run_tick
+  cp "$case_dir/out" "$case_dir/first-shared-out"
+  grep -q 'shared-selector run remains queued run=11 https://github.com/inspr-at/hausnetz/actions/runs/11' "$case_dir/out" || fail 'shared wait lacks run identity and URL'
   export CI_TEST_NOW=4600
   run_tick
   [[ "$(calls 'POST .*cancel')" == 0 && "$(calls 'POST .*comments')" == 0 ]] || fail 'shared or mixed queued labels triggered whole-run cancellation'
-  grep -q 'shared-selector run remains queued' "$case_dir/out" || fail 'shared-selector wait not logged'
+  ! grep -q 'shared-selector run remains queued' "$case_dir/out" || fail 'shared wait repeated for the same run'
+  export CI_TEST_RUN_ID=12
+  run_tick
+  grep -q 'shared-selector run remains queued run=12 .*actions/runs/12' "$case_dir/out" || fail 'new shared run not logged'
 done
 echo 'ok shared selectors: shared-only, mixed pinned/shared and cross-page mixed runs only log while host-pinned timeout tests still cancel'
+
+new_case
+export CI_VM_MODE=always-on CI_TEST_ENROLLED=hausnetz
+run_tick
+export CI_TEST_NOW=10000 CI_TEST_WORKER=0
+printf '1000\n' >"$CI_VM_STATE_DIR/worker-without-api-demand-since"
+if /bin/bash "$dispatcher" disable >"$case_dir/out" 2>&1; then fail 'disable ignored old active worker'; else rc=$?; fi
+[[ "$rc" == 3 && "$(calls 'colima stop')" == 0 ]] || fail 'always-on drain applied the on-demand 60-minute cap'
+run_tick
+[[ "$(calls 'colima stop')" == 0 ]] || fail 'disabled tick killed old active worker'
+export CI_TEST_WORKER=255 CI_TEST_DRAIN=255
+run_tick
+[[ "$(calls 'colima stop')" == 0 ]] || fail 'disabled always-on tick stopped on unknown drain'
+export CI_TEST_WORKER=1 CI_TEST_DRAIN=0
+run_tick
+[[ "$(calls 'colima stop')" == 1 && "$(calls 'GET\|POST')" == 0 ]] || fail 'always-on drain did not wait for verified completion without API'
+echo 'ok always-on old worker: disable and disabled ticks retain work beyond 60 minutes and SSH outage; stop only after verified drain'
+
+new_case
+export CI_VM_MODE=always-on CI_TEST_ENROLLED=hausnetz CI_TEST_START_FAIL=1
+if run_tick; then fail 'failed always-on boot succeeded'; fi
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '1 1060' ]] || fail 'first always-on failure did not back off'
+export CI_TEST_NOW=1060 CI_TEST_START_FAIL=0
+run_tick
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '0 0' ]] || fail 'always-on success did not reset backoff'
+printf '5 0\n' >"$CI_VM_STATE_DIR/backoff"
+run_tick
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '0 0' ]] || fail 'running always-on success did not reset backoff'
+/bin/bash "$dispatcher" stop --force >"$case_dir/out" 2>&1
+export CI_TEST_NOW=1120 CI_TEST_START_FAIL=1
+if run_tick; then fail 'second failed boot succeeded'; fi
+[[ "$(<"$CI_VM_STATE_DIR/backoff")" == '1 1180' ]] || fail 'post-success failure inherited old backoff'
+echo 'ok always-on backoff: stopped and running ensure success reset history; next failure starts at attempt one'
+
+new_case
+export CI_VM_MODE=always-on CI_TEST_ENROLLED=hausnetz
+run_tick
+export CI_TEST_READY_FAIL=255 CI_TEST_WORKER=255 CI_TEST_DRAIN=255
+for tick in 1060 1120; do
+  export CI_TEST_NOW=$tick
+  if run_tick; then fail 'failed readiness returned success'; fi
+  [[ "$(calls 'colima stop')" == 0 ]] || fail 'always-on stopped before three failed ticks'
+done
+export CI_TEST_READY_FAIL=0 CI_TEST_WORKER=1 CI_TEST_DRAIN=0
+run_tick
+[[ "$(<"$CI_VM_STATE_DIR/always-on-health-failures")" == 0 ]] || fail 'healthy tick did not reset consecutive failures'
+export CI_TEST_READY_FAIL=255 CI_TEST_WORKER=255 CI_TEST_DRAIN=255
+for tick in 1180 1240 1300; do
+  export CI_TEST_NOW=$tick
+  if run_tick; then fail 'failed readiness returned success'; fi
+  if [[ "$tick" != 1300 ]]; then [[ "$(calls 'colima stop')" == 0 ]] || fail 'nonconsecutive failures caused early stop'; fi
+done
+[[ "$(calls 'colima stop')" == 1 && "$(calls 'GET\|POST')" == 0 ]] || fail 'three always-on failures did not trigger bounded local recovery'
+echo 'ok always-on health: two guest-SSH outages retain ci, success resets streak, three consecutive failures recover without API'
+
+for holder in dead-own live-own unknown-own foreign; do
+  new_case
+  case "$holder" in
+  dead-own) heavy_owner hausnetz-ci-vm 99999999 ;;
+  live-own)
+    heavy_owner hausnetz-ci-vm "$$"
+    export CI_TEST_HA_LIVE=1
+    ;;
+  unknown-own)
+    heavy_owner hausnetz-ci-vm 99999999
+    export CI_TEST_HA_UNKNOWN=1
+    ;;
+  foreign) heavy_owner papp-night "$$" ;;
+  esac
+  touch "$CI_VM_STATE_DIR/disabled"
+  run_tick
+  if [[ "$holder" == dead-own ]]; then
+    [[ ! -d "$CI_VM_HEAVY_LOCK" ]] || fail 'disabled stopped dispatcher retained crashed own lock'
+  else
+    [[ -d "$CI_VM_HEAVY_LOCK" ]] || fail 'disabled dispatcher released live/unknown/foreign lock'
+  fi
+  unchanged && [[ "$(calls 'GET\|POST')" == 0 ]] || fail 'disabled residue cleanup booted or polled'
+done
+echo 'ok disabled residue: stopped VM releases dead own heavy lock while live/unknown/foreign locks remain'
 echo 'ci-vm dispatcher test: PASS'

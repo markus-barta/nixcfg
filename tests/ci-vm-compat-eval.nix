@@ -4,6 +4,7 @@
   root,
   baselineRoot,
   allowRuntimeChanges ? false,
+  allowDrainChanges ? false,
   pkgs ? import <nixpkgs> { },
 }:
 let
@@ -40,6 +41,7 @@ let
         # helper/source dependencies without building the CLI.
         pkgs = pkgs // {
           writeShellScriptBin = name: text: (pkgs.writeShellScriptBin name text) // { ciVmText = text; };
+          writeText = name: text: (pkgs.writeText name text) // { ciVmText = text; };
         };
       };
       modules = [
@@ -65,6 +67,7 @@ let
       package = { inherit (cli) outPath drvPath; };
       wrapper = cli.ciVmText;
       colima = cfg.home.file.".config/ci-vm/colima.yaml".source.outPath;
+      colimaText = builtins.fromJSON cfg.home.file.".config/ci-vm/colima.yaml".source.ciVmText;
       repositories = cfg.home.file.".config/ci-vm/repositories.json".source.outPath;
       inherit dependencies;
       launchd = cfg.launchd.agents;
@@ -76,7 +79,38 @@ let
   # runtime switch and host-pinned cancellation. Preserve the strict identity
   # gate by default; opt in only to those runtime dependency/path changes.
   runtimeLine =
-    line: lib.hasPrefix "export CI_VM_HOST_HELPER=" line || lib.hasPrefix "exec /bin/bash " line;
+    line:
+    lib.hasPrefix "export CI_VM_HOST_HELPER=" line
+    || lib.hasPrefix "exec /bin/bash " line
+    || (allowDrainChanges && lib.hasPrefix "export CI_VM_CONFIG=" line);
+  # Round 4 changes the control helper and the three runner drain directives.
+  # Compare every other provisioning/configuration byte, retaining identities.
+  normalizeColima =
+    colima:
+    colima
+    // lib.optionalAttrs allowDrainChanges {
+      provision = map (
+        entry:
+        entry
+        // {
+          script =
+            lib.replaceStrings
+              [
+                (builtins.readFile (root + "/modules/ci-vm/files/control.sh"))
+                "ConditionPathExists=!/run/ci-vm-draining\n"
+                "Environment=ACTIONS_RUNNER_INPUT_ONCE=true\n"
+                "Restart=always\n"
+              ]
+              [
+                (builtins.readFile (baselineRoot + "/hosts/mbp2607/files/ci-vm/control.sh"))
+                ""
+                ""
+                "Restart=on-failure\n"
+              ]
+              entry.script;
+        }
+      ) colima.provision;
+    };
   stable =
     snapshot:
     let
@@ -86,6 +120,8 @@ let
     snapshot
     // {
       package = "<runtime-package>";
+      colima = if allowDrainChanges then "<drain-config>" else snapshot.colima;
+      colimaText = normalizeColima snapshot.colimaText;
       wrapper = lib.replaceStrings runtimeLines (map (
         _: "<runtime-dependency>"
       ) runtimeLines) snapshot.wrapper;

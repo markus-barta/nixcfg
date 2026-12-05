@@ -218,6 +218,7 @@ Requires=ci-vm-firewall.service
 After=network-online.target nix-daemon.socket ci-vm-firewall.service
 # Skip enrollment and execution entirely until configuration or a token exists.
 ConditionPathExists=/run/ci-vm-host-qos-ready
+ConditionPathExists=!/run/ci-vm-draining
 ConditionPathExists=|$dir/.runner
 ConditionPathExists=|/etc/ci-vm-private/secrets/$id.token
 
@@ -228,10 +229,11 @@ Group=$user
 SupplementaryGroups=kvm
 WorkingDirectory=$dir
 Environment=HOME=$dir
+Environment=ACTIONS_RUNNER_INPUT_ONCE=true
 Environment=PATH=/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
 ExecStartPre=+/usr/local/libexec/ci-vm/register $id
 ExecStart=$dir/bin/runsvc.sh
-Restart=on-failure
+Restart=always
 RestartSec=60
 TimeoutStopSec=120
 KillMode=control-group

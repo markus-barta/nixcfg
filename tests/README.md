@@ -628,6 +628,15 @@ and still reports `equal = false`. Only CLI package identity, dispatcher and
 host-helper references, and the launchd executable path may differ; Colima,
 provisioning, repositories, heavy-lock helper/path, all other wrapper bytes,
 activation and remaining launchd settings must compare equal.
+OPS-871 round 4 also changes guest drain control and runs listener sessions
+once, with clean-exit restarts gated by `/run/ci-vm-draining`. Add
+`--arg allowDrainChanges true` alongside `allowRuntimeChanges`: only that
+helper's exact bytes and the three unit directives (once environment, restart
+policy and drain condition) are normalized back to the baseline for comparison,
+plus the resulting Colima config reference.
+All other Colima/provisioning bytes still have to match; actual config and CLI
+identities remain in both snapshots. Without this explicit flag, the old
+configuration comparison must reject the drain change.
 It uses real nixpkgs derivations without building them, with a minimal Home
 Manager option harness fixed to `/Users/markus` (the actual `markus@mbp2607`
 config; this host has no `mba@mbp2607` output). The dispatcher is rendered with

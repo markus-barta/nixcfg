@@ -86,8 +86,23 @@ After one-shot enrollment the runner uses its own guest-side registration.
 Workflows can use the shared selector
 `[self-hosted, linux, arm64, hausnetz, kvm]` or pin `mbp2606` explicitly.
 
+Before the first Home Manager switch, set the persistent disabled flag as `ci`
+(`mkdir -p ~/.local/state/ci-vm` then `touch ~/.local/state/ci-vm/disabled`).
+If `ci-vm` is already installed, run `ci-vm disable` and wait for shutdown;
+exit 3 means the worker is still draining. Check the old pf anchor **before
+that switch or the first `aeon-builder off`**:
+
+```bash
+sudo pfctl -a com.apple/aeon-builder -sr
+```
+
+Keep ci-vm disabled throughout. Loaded rules must be cleared after the pool
+finishes shutdown, as described below, and the empty-anchor check must pass
+before `ci-vm enable`.
+
 FileVault requires a console unlock **and a graphical `ci` login after every
-reboot** so the user launchd dispatcher can load. Apply `home-ci.nix` as `ci`.
+reboot** so the user launchd dispatcher can load. With the disabled flag in
+place and the pf check complete, apply `home-ci.nix` as `ci`.
 `ci` owns the console session (verified 2026-12-05). Follow the coordinator-only
 enrollment and operating procedure in
 [mbp2607's CI VM notes](../mbp2607/README.md#on-demand-linux-ci-vm-ops-669),
@@ -99,24 +114,37 @@ The runner/Nix archives and digests are shared.
 
 On this 36 GiB host, the two VM roles are mutually exclusive. Both CLIs share
 the dispatcher lock across the start checks and startup: `ci-vm` requires
-aeon-builder mode **off**, no occupied slots and no controller. **Paused with
+aeon-builder mode **off**, no occupied slots, no controller and no running
+`aeon-*` VM in ci's default `~/.lima` home (including bases and probes). **Paused with
 no controller is still blocked**; run `aeon-builder off` and wait for success.
-`aeon-builder on` refuses a live same-user colima-ci hostagent, running VM or
-uncertain VM state, even with `--force`.
+`aeon-builder on` and `rebuild-base` refuse a live same-user colima-ci
+hostagent, running VM or uncertain VM state, even with `--force` on `on`.
+Failed base preparation attempts stop the base before releasing the lock;
+the readiness check blocks ci-vm if cleanup leaves it running.
 
 To switch to paimos, run `ci-vm disable` as `ci`. This creates
 `~/.local/state/ci-vm/disabled`, drains the listeners and stops the VM when its
 worker finishes. Exit 3 means a worker is still active; the flag stays set and
-the dispatcher retries the drain every 60 seconds. Once stopped, run
+the dispatcher retries the drain every 60 seconds. Always-on drain has no
+60-minute on-demand worker cap: it waits for the current job, including jobs
+older than an hour. Each listener serves one job and keeps renewing its lease
+while it finishes; a local drain gate blocks restarts and idle listeners stop
+under the cgroup freeze, so draining runners cannot take new jobs.
+Unknown guest state also retains the VM during
+disable; `ci-vm stop --force` remains the explicit emergency stop.
+Exit 75 means dispatcher contention: disable saved the flag and drain is
+pending; retry to confirm shutdown. Enable on contention does not clear the
+flag and reports that it must be retried. Once stopped, run
 `aeon-builder on` (or its existing `--resume` flow after investigating a pause).
-To return to hausnetz, run `aeon-builder off`, wait for success, then
-`ci-vm enable`. Enable removes only the flag; the next tick starts the VM if
+To return to hausnetz, keep ci-vm disabled, run `aeon-builder off`, wait for
+success, verify the pf anchor is empty as below, then run `ci-vm enable`.
+Enable removes only the flag; the next tick starts the VM if
 the interlocks and heavy lock allow it. `ci-vm start` also respects the flag
 and pool state. `ci-vm stop` alone is temporary in always-on mode.
 The flag can also be set with `mkdir -p ~/.local/state/ci-vm` then
 `touch ~/.local/state/ci-vm/disabled`; use `ci-vm enable` to clear it.
 
-Before enabling hausnetz, check the old aeon-builder pf anchor:
+Before enabling hausnetz, repeat the old aeon-builder pf anchor check:
 
 ```bash
 sudo pfctl -a com.apple/aeon-builder -sr
@@ -130,6 +158,14 @@ and repeat the check before `ci-vm enable`. Do not disable pf globally.
 Measured 2026-12-05: `/etc/pf.anchors/at.inspr.aeon-builder` exists (2026-09-30),
 its LaunchDaemon is `at.inspr.aeon-builder-pf.plist.disabled`, and `/etc/pf.conf`
 has no aeon entry; the file's existence alone does not mean rules are loaded.
+
+An already-running always-on VM is retained through the first two consecutive
+health failures (including guest SSH failures); the third tick may stop an
+unverifiable/unhealthy VM for recovery. Locally confirmed workers still retain
+the VM unless QoS enforcement failed. A successful ensure resets both the
+failure streak and startup backoff, so a later boot failure starts at the
+initial delay. This recovery policy never calls GitHub. It is separate from
+disabled drain, which waits for verified completion without a time ceiling.
 
 The 150 GiB VM disk is additional host storage; host nix-gc's **100 GiB free**
 threshold does not reclaim the guest's store/workspaces. The guest has its own

@@ -1876,17 +1876,21 @@ def prepare_base(cfg, lima, force=False):
     log(f"building base VM {cfg['baseId'][:12]}")
     lima.delete(BASE_VM)
     lima.run("create", "--tty=false", "--name", BASE_VM, "--set", base_expression(cfg), cfg["baseTemplate"])
-    lima.run("start", "--tty=false", BASE_VM)
-    with tempfile.TemporaryDirectory() as tmp:
-        allow = Path(tmp) / "allowlist.json"
-        allow.write_text(json.dumps(allowlist_document(cfg), indent=2))
-        for src, dst in ((cfg["provisionScript"], "/tmp/provision-base.sh"), (cfg["hookScript"], "/tmp/job-started.sh"),
-                         (cfg["startRunnerScript"], "/tmp/start-runner"), (cfg["cacheLockScript"], "/tmp/cache-lock"),
-                         (str(allow), "/tmp/allowlist.json")):
-            lima.run("copy", src, f"{BASE_VM}:{dst}")
-    lima.run("shell", "--workdir", "/", BASE_VM, "--", "sudo", "bash", "/tmp/provision-base.sh",
-             cfg["runner"]["version"], cfg["runner"]["sha256"], *cfg["prePullImages"], timeout=1800)
-    lima.run("stop", BASE_VM)
+    try:
+        lima.run("start", "--tty=false", BASE_VM)
+        with tempfile.TemporaryDirectory() as tmp:
+            allow = Path(tmp) / "allowlist.json"
+            allow.write_text(json.dumps(allowlist_document(cfg), indent=2))
+            for src, dst in ((cfg["provisionScript"], "/tmp/provision-base.sh"), (cfg["hookScript"], "/tmp/job-started.sh"),
+                             (cfg["startRunnerScript"], "/tmp/start-runner"), (cfg["cacheLockScript"], "/tmp/cache-lock"),
+                             (str(allow), "/tmp/allowlist.json")):
+                lima.run("copy", src, f"{BASE_VM}:{dst}")
+        lima.run("shell", "--workdir", "/", BASE_VM, "--", "sudo", "bash", "/tmp/provision-base.sh",
+                 cfg["runner"]["version"], cfg["runner"]["sha256"], *cfg["prePullImages"], timeout=1800)
+    finally:
+        # Also stop after a partially successful start or failed provisioning.
+        # ci-vm-ready refuses any residue if this cleanup itself fails.
+        lima.run("stop", BASE_VM)
     marker.write_text(cfg["baseId"] + "\n")
     log("base VM sealed")
     return True
@@ -1952,8 +1956,23 @@ def cmd_ci_vm_ready(cfg, args):
         data = state.load()
         if data["mode"] != "off" or not isinstance(data["slots"], dict) or data["slots"] or controller_pid():
             raise BuilderError("pool is not fully off; wait for `aeon-builder off` to finish")
-    except (OSError, ValueError, TypeError) as err:
-        raise BuilderError("pool state unreadable; refusing ci-vm startup") from err
+        # ci-vm exports its own Colima LIMA_HOME. Inspect ci's aeon inventory
+        # in the default Lima home, including bases/probes left after failures.
+        inventory = subprocess.run([cfg["limactl"], "list", "--json"],
+                                   env=dict(os.environ, LIMA_HOME=str(HOME / ".lima")),
+                                   capture_output=True, text=True, timeout=20)
+        if inventory.returncode:
+            raise BuilderError("cannot list aeon VMs; refusing ci-vm startup")
+        for line in inventory.stdout.splitlines():
+            if not line.strip():
+                continue
+            vm = json.loads(line)
+            if not isinstance(vm, dict) or not isinstance(vm.get("name"), str) or not isinstance(vm.get("status"), str):
+                raise ValueError("invalid Lima inventory record")
+            if vm["name"].startswith("aeon-") and vm["status"] != "Stopped":
+                raise BuilderError(f"aeon VM {vm['name']} is not stopped; refusing ci-vm startup")
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired) as err:
+        raise BuilderError("pool state or VM inventory unreadable; refusing ci-vm startup") from err
 
 
 def cmd_on(cfg, args):
@@ -2216,7 +2235,8 @@ def main(argv=None):
     cfg = load_config(args.config)
     try:
         if args.command == "rebuild-base":
-            prepare_base(cfg, Lima(cfg), force=True)
+            with ci_vm_interlock(cfg):
+                prepare_base(cfg, Lima(cfg), force=True)
         else:
             code = {"on": cmd_on, "off": cmd_off, "status": cmd_status, "pf-rules": cmd_pf_rules,
                     "pf-install": cmd_pf_install, "busy-install": cmd_busy_install, "controller": cmd_controller,

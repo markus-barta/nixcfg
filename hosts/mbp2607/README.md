@@ -366,6 +366,11 @@ To let either mbp2606 or mbp2607 serve the job, omit the host label:
 runs-on: [self-hosted, linux, arm64, hausnetz, kvm]
 ```
 
+Keep jobs host-pinned unless mbp2606 is online. This host remains on-demand:
+shared demand still makes mbp2607 acquire its heavy lock (blocking PAPP), boot
+the 16 GiB VM and idle for about 20 minutes if mbp2606 takes the job first.
+The shared selector does not defer mbp2607's boot to the always-on runner.
+
 The hausnetz owner must also change explicitly selected `checks.x86_64-linux.*`
 to `checks.aarch64-linux.*`. That repository's workflows are maintained there.
 
@@ -465,6 +470,16 @@ record, the expected status for the operation, and configured, unique enrollment
 IDs. SSH failure, missing/extra output and malformed records mean unknown;
 among guest responses, only a verified `no-worker` record can clear the local-worker cap. Unknown drain
 state still follows the bounded shutdown policy and never claims verified idle.
+Runner 2.338.2 sessions use `ACTIONS_RUNNER_INPUT_ONCE=true` through the shipped
+`bin/runsvc.sh`: each listener exits after one job, retaining its registration.
+Systemd restarts clean exits while enabled. Drain first creates the local
+`/run/ci-vm-draining` gate, blocking new service sessions, then freezes runner
+cgroups and stops each idle listener. Busy sessions thaw and keep renewing
+their job leases until completion; they cannot accept a second job. Successful
+runner activation clears the gate; provision-only inspection preserves it.
+After deploying this change, stop and restart an existing CI VM while idle
+so all sessions start with the one-job setting. Do not pause a busy listener
+with SIGSTOP: the listener owns the active job's lease renewal.
 The host helper selects named operations from fixed command arrays scoped to
 `ci`. The module pins its lock, hostagent PID and dispatcher script paths in
 the immutable helper, including the configured XDG home.
