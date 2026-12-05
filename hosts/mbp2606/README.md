@@ -120,18 +120,20 @@ The delay limits restart churn on enrollment or listener failures.
 
 On this 36 GiB host, the two VM roles are mutually exclusive. Both CLIs share
 the dispatcher lock across the start checks and startup: `ci-vm` requires
-aeon-builder mode **off**, no occupied slots, no controller and no running
-`aeon-*` VM in ci's default `~/.lima` home (including bases and probes). **Paused with
+aeon-builder mode **off**, no occupied slots, no controller and only Stopped
+`aeon-*` VMs in ci's default `~/.lima` home (including bases and probes). **Paused with
 no controller is still blocked**; run `aeon-builder off` and wait for success.
 `aeon-builder on` and `rebuild-base` refuse a live same-user colima-ci
 hostagent, running VM or uncertain VM state, even with `--force` on `on`.
 Failed base preparation attempts stop the base before releasing the lock;
 the readiness check blocks ci-vm if cleanup leaves it running.
 The default Lima inventory read retries once before blocking ci-vm, avoiding
-a drain on a single transient read failure. A non-running instance that is
-not Stopped (for example Broken) needs `aeon-builder rebuild-base` for the base
-or deletion of the affected unused instance in the default Lima home;
-`aeon-builder off` alone does not repair it.
+a drain on a single transient read failure. For any instance that is not
+Stopped (including Running or Broken), use `aeon-builder rebuild-base` for
+`aeon-base`, or `aeon-builder off` for `aeon-job-*` and `aeon-probe`, and wait
+for success. With no controller, `off` force-deletes job/probe leftovers and
+verifies their removal; it does not repair the base. Inspect any other
+`aeon-*` instance by hand in the default Lima home.
 
 To switch to paimos, run `ci-vm disable` as `ci`. This creates
 `~/.local/state/ci-vm/disabled`, drains the listeners and stops the VM when its

@@ -4174,14 +4174,26 @@ class CiVmInterlockTests(unittest.TestCase):
                     self.assertEqual(probe.call_count, 2)
             self.assertEqual(logged.getvalue().count("retrying once"), 8)
 
-    def test_broken_inventory_names_repair_instead_of_off(self):
+    def test_inventory_recovery_hint_depends_on_name_not_status(self):
         with patch.object(ab, "State", return_value=self.state), \
                 patch.object(ab, "controller_pid", return_value=None), patch.object(ab.subprocess, "run") as probe:
-            for name in ("aeon-base", "aeon-job-1", "aeon-probe"):
-                probe.return_value = types.SimpleNamespace(returncode=0, stdout=json.dumps({"name": name, "status": "Broken"}))
-                with self.subTest(name=name), self.assertRaisesRegex(ab.BuilderError, "rebuild-base.*delete") as raised:
-                    ab.cmd_ci_vm_ready(self.cfg, Mock())
-                self.assertNotIn("aeon-builder off", str(raised.exception))
+            for name, hint in (("aeon-base", "run `aeon-builder rebuild-base`"),
+                               ("aeon-job-1", "run `aeon-builder off`"),
+                               ("aeon-probe", "run `aeon-builder off`"),
+                               ("aeon-other", "inspect the instance by hand")):
+                for status in ("Running", "Starting", "Unknown", "Broken", "Stopped"):
+                    probe.return_value = types.SimpleNamespace(returncode=0, stdout=json.dumps({"name": name, "status": status}))
+                    with self.subTest(name=name, status=status):
+                        if status == "Stopped":
+                            ab.cmd_ci_vm_ready(self.cfg, Mock())
+                            continue
+                        with self.assertRaises(ab.BuilderError) as raised:
+                            ab.cmd_ci_vm_ready(self.cfg, Mock())
+                        message = str(raised.exception)
+                        self.assertIn(hint, message)
+                        for command in ("aeon-builder off", "aeon-builder rebuild-base"):
+                            if command not in hint:
+                                self.assertNotIn(command, message)
 
     def test_rebuild_base_uses_dispatcher_interlock_through_preparation(self):
         lockfile = Path(self.ci["stateDir"]) / "dispatcher.lock"
