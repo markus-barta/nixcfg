@@ -1829,6 +1829,148 @@ user were removed; the data under `/var/lib/openclaw-*` is archived and deleted 
 
 The `merlin` user (SSH from the gateway, wheel + docker) no longer exists on this host.
 
+## Leased round call overlay (OPS-858)
+
+Normal RGB writers stay synchronous. While a call lease is active, round
+`/set`, `/apply`, Desk ticks, previews and mode finishes record the latest base
+without a device send. Successful deferred actions still return HTTP 200
+`ok:true`, with `accepted:true,confirmed:false,deferred:true`, a reason
+(`overlay` or `restore_spacing`), base generation and compact base/overlay
+status. Ordinary replies retain their existing fields. The page labels these
+as saved; an ACK and approximate `/get` readback cannot establish arrival.
+The standalone `set round` CLI now forwards to loopback POST `/set` with a
+20-second timeout and no UDP fallback. Other CLI operations remain direct.
+
+The call client obtains `/overlay?hub=round`, then POSTs a query-only lease
+using that `boot_id` and `if_revision`. The normal call appearance is
+`B00000`, requested brightness 25, period 1000 ms, 50% duty, TTL 15 seconds,
+renewed every five seconds by the separately managed bridge. Each ON clamps
+to the hub limit and 25 by day or 5 during the existing Vienna 20:00–07:30
+quiet hours, including DST. Monotonic time controls the lease; equality is
+expired. Identical renewals do not restart the phase. Frames use an absolute
+half-period grid from lease start (500 ms for the 1000 ms call pattern);
+ON/OFF follows the grid index. The loop waits until the next due instant,
+checking at most every 100 ms. A late frame goes out at the later of its
+slot start and 500 ms after the preceding RGB dispatch, while that instant
+still fits inside its slot. Only fully missed slots are skipped; phase always
+follows the current grid index, with no compressed catch-up frames.
+Each overlay frame is one attempt, with no echo; failures retry
+after 1/2/4/5 seconds from completion. Reply loss, checksum faults and
+exhausted recoverable hub errors wrapped in python-miio DeviceException
+follow this transport backoff, including during startup cleanup. The next
+frame is always reselected; transport failures never kill the loop.
+
+On clear/expiry the service restores the latest base, including OFF, without
+waiting for a Desk tick or an external client. Restoration starts no earlier
+than 500 ms after the last overlay packet. Its primary ACK is followed by a
+cancellable echo at least 300 ms after completion. A changed base starts a
+fresh pair; a new lease cancels cleanup. Pending becomes false only after
+both ACKs for the same current base, colour-cache maintenance and checkpoint
+completion. Ordinary primary/echo pairs do not complete this bookkeeping;
+a duplicate cleanup pair is intentional. The base retains its own brightness,
+without the overlay cap. Desk steady refreshes at 0/30/60 seconds continue.
+Neither ACK proves physical illumination; commissioning must observe the lamp.
+If the pair succeeds but its checkpoint still cannot be marked inert, cleanup
+keeps pending and waits 60 seconds before another pair. This backoff applies
+only after both ACKs and successful colour-cache maintenance. If the cache
+write fails first (for example, when the disk is full), cleanup keeps pending
+and retries with the 1/2/4/5-second transport backoff, repainting the same base
+every five seconds while the fault persists.
+
+The loop retries a busy hub after at most 100 ms and uses a nonblocking
+colour-file flock. Normal reads/sounds keep their 3.2-second page-lock wait
+and normal retry budget. There is no FIFO priority. Contention may delay
+blinking/cleanup by the normal operation budget (up to 19.4 seconds plus local
+I/O/scheduling). Healthy idle-hub 1 Hz is a commissioning target. Reads,
+sounds and other hubs retain their existing behavior and do not clear a lease.
+
+`base-round.json` is a private 0600 recovery checkpoint in the existing
+0700 state root. Its exact version-1 fields are `version`, `written_at` (UTC
+Unix seconds), `recovery_pending`, `base` and `fallback`. Base contains
+generation, uppercase RGB, effective brightness 0–50, nonblack resume RGB
+and a neutral producer source; fallback omits generation and never contains a
+preview. Before red is admitted the checkpoint becomes pending. Changed bases
+are checkpointed throughout the call and pending recovery, including ordinary
+writes already sent after the spacing floor. Identical intents and ordinary
+animation outside recovery do not cause checkpoint fsyncs. Deferred intents,
+physical reads and overlay frames never update `last-color-round.json`.
+
+A clean/missing/inert checkpoint seeds RAM with one bounded read and sends
+nothing. A pending checkpoint older than two hours, or dated in the future,
+is inert too. Call-red readback is treated as unknown `8FA3B0/5`, with a
+validated nonblack resume colour. A recent pending checkpoint restores after
+at least 500 ms of startup, with no old lease. Current pure Desk resolution
+may supply a fresher base; resolution failure uses the validated stored base
+immediately. A preview is never recovered after restart; its non-test fallback
+becomes a new generation. During normal cleanup, an expired preview likewise
+uses that fallback even with a stalled producer or corrupt settings.
+
+Corrupt checkpoint evidence is preserved, grants are refused and no
+checkpoint-driven paint is guessed. Storage failures fence the lease, return
+fixed `base_state`, and keep validated RAM cleanup available. An uncertain
+atomic rename/fsync is re-read: an exact committed candidate is retained but
+reported `ok:false,accepted:true`; an unchanged old record retains the old
+base and reports `accepted:false`. A deferred action error remains HTTP 200;
+a grant fault is 503. Repair/archive damaged evidence under the authorized
+operator procedure. A successful checkpoint write restores storage readiness;
+cleanup retries the inert write even while storage is faulted. After the
+fault fences the lease, ordinary writers continue using validated RAM and
+can reach the hub after the unchanged spacing floor, even if checkpoint
+storage is still unavailable. Grants remain refused until storage recovers.
+Inside the restore spacing floor, a deferred write still requires its exact
+checkpoint: failure returns `ok:false,code:"base_state"` and reports
+`accepted:false` unless a validating reread confirms that candidate on disk.
+Never alter the
+shared message-ID high-water file as part of overlay recovery.
+
+`/overlay` exposes boot/revision, active lease, base, last attempted output
+and ACK identity, cleanup/fallback flags, fixed last error and loop heartbeat.
+An independent supervisor checks every 100 ms without hub/state locks. A dead
+loop or heartbeat older than **10 seconds** exits nonzero; the threshold allows
+a bounded 3-second discovery/send plus message-ID reservation/fsync overhead.
+Heartbeat updates bracket loop work and pre-send admission. Normal busy
+handlers do not own that heartbeat. Shutdown disarms and joins the supervisor
+before joining the loop; it sends no shutdown colour. Pending startup recovery
+covers process termination. The supervisor rechecks stopping after liveness
+evaluation so an orderly loop exit cannot trigger failure. Exit action and
+clocks are injectable in tests.
+
+Fail-fast restarts affect the whole service, including plug and kg. A
+repeatable programming error can restart all three hubs every five seconds
+with the existing `Restart=on-failure`, `RestartSec=5`, disabled start limit.
+Inspect the fixed error and repair the service; do not mask failures by
+starting a second loop. An unavailable host, supervisor, storage or hub cannot
+guarantee physical restoration. Offline tests do not commission 2 writes/s.
+
+Before later enablement, inventory and disable/reconfigure every competing
+direct round writer in its owning context, including miio scripts and HA or
+HomeKit controls. Record immutable previous/new service artifacts, bridge flow
+revision/manifest and a validated `/overlay` base snapshot. Deploy service
+first and verify ordinary compatibility/recovery, then the bridge under
+separate authorization. Commission actual cadence/night cap, base changes,
+clear/timeout, bridge stopped across TTL, external clients asleep and service
+restart during red. Observe the lamp; do not infer success from ACKs alone.
+
+Normal rollback first latches the bridge disabled across redeploy and fences
+its continuations. With the new service still running, CAS DELETE using a
+fresh GET on conflict. Require inactive status, both cleanup ACKs for the
+current base, no storage/loop error, `restore_pending:false`, stable observations
+at least 500 ms apart and observed lamp restoration. Keep the arbiter installed
+if any check fails. Only then remove the exact bridge manifest entries with
+revision/FROM checks. If reverting the service too, stop it and archive its
+known checkpoint before selecting the recorded old artifact; preserve msgid.
+
+If the new HTTP/loop is unusable, disable the bridge and stop the failing unit
+through the authorized operator path, preserve/archive checkpoint and msgid,
+start the recorded legacy artifact, then issue one explicit header-protected
+POST `/set` using the saved validated base (non-test fallback if needed).
+That legacy call includes its echo. Observe restoration and retry on reported
+failure. Without a validated snapshot or available hub recovery is unverified;
+never invent an OFF/default. Keep bridge removal gated on verified recovery.
+This package neither modifies nor deploys the separate bridge.
+
+---
+
 ## Related Documentation
 
 - [SMARTHOME.md](./SMARTHOME.md#🏆-naming--ux-best-practices) - UX and Naming Best Practices (HomeKit/Z2M)
