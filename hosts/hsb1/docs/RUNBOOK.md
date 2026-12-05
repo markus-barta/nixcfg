@@ -1871,8 +1871,11 @@ a duplicate cleanup pair is intentional. The base retains its own brightness,
 without the overlay cap. Desk steady refreshes at 0/30/60 seconds continue.
 Neither ACK proves physical illumination; commissioning must observe the lamp.
 If the pair succeeds but its checkpoint still cannot be marked inert, cleanup
-keeps pending and waits 60 seconds before another pair, avoiding continuous
-five-second repaints during a persistent checkpoint fault.
+keeps pending and waits 60 seconds before another pair. This backoff applies
+only after both ACKs and successful colour-cache maintenance. If the cache
+write fails first (for example, when the disk is full), cleanup keeps pending
+and retries with the 1/2/4/5-second transport backoff, repainting the same base
+every five seconds while the fault persists.
 
 The loop retries a busy hub after at most 100 ms and uses a nonblocking
 colour-file flock. Normal reads/sounds keep their 3.2-second page-lock wait

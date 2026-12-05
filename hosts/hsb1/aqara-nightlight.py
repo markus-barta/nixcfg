@@ -310,9 +310,9 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
             else:
                 if controller:
                     controller.ack(plan, identity, params[0], True)
-                # RGB versuche counts admitted sends; other commands retain
-                # their existing discovery-inclusive attempt count.
-                return reply, started if name == "round" and cmd == "set_rgb" else attempt
+                # Ordinary replies retain the discovery-inclusive attempt count;
+                # only DeferredRGB reports the number of admitted sends.
+                return reply, attempt
     # Never include library exception strings: they can carry packet/token data.
     raise HubUnavailableError(attempts)
 

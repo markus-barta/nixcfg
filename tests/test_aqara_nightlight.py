@@ -2083,13 +2083,33 @@ class StreamingProgressTest(unittest.TestCase):
         callback.assert_called_once_with(1)
         self.ids.assert_not_called()
 
-    def test_discovery_failure_does_not_count_as_an_rgb_send(self):
+    def test_successful_rgb_reply_counts_discovery_attempts(self):
         protocol = Mock()
         protocol.send.return_value = ['ok']
         with patch.object(self.module, '_connect', side_effect=[TimeoutError(), protocol]):
             reply, attempts = self.module.call('round', 'set_rgb', [(10 << 24) | 0x112233])
-        self.assertEqual((reply, attempts), (['ok'], 1))
+        self.assertEqual((reply, attempts), (['ok'], 2))
         protocol.send.assert_called_once()
+
+    def test_ordinary_set_discovery_retry_matches_progress_with_real_controller(self):
+        self.module._overlay = controller = self.module.RoundOverlay()
+        controller.initialize(bootstrap=dict(rgb='ABCDEF', bri=40))
+        for hub in ('round', 'plug', 'kg'):
+            protocol = Mock()
+            protocol.send.return_value = ['ok']
+            with self.subTest(hub=hub), patch.object(
+                    self.module, '_connect', side_effect=[TimeoutError(), protocol]) as connect:
+                _, body = self.parsed_request(
+                    f'POST /set?hub={hub}&rgb=112233&bri=20 HTTP/1.1\r\nHost: hsb1:8765\r\n'
+                    'X-Nightlight: 1\r\nAccept: application/x-ndjson\r\nContent-Length: 0\r\n\r\n'.encode())
+            frames = [json.loads(line) for line in body.splitlines()]
+            self.assertEqual(frames[:-1], [dict(progress=i, attempts=4) for i in (1, 2)])
+            self.assertEqual((frames[-1]['ok'], frames[-1]['reply'], frames[-1]['versuche']),
+                             (True, ['ok'], 2))
+            self.assertNotIn('deferred', frames[-1])
+            self.assertEqual(connect.call_count, 2)
+            self.assertEqual(protocol.send.call_count, 2)  # Primary and ordinary echo.
+            self.assertIsNone(self.module._request_progress.callback)
 
     def test_retry_frames_and_final_reply_share_one_guarded_response(self):
         lost,good=Mock(),Mock()
@@ -3351,15 +3371,17 @@ class OverlayThreadTest(unittest.TestCase):
             self.assertLessEqual(right[0] - left[0], 2)
         self.assertGreaterEqual(self.sent[3][0] - self.sent[2][0], .25)
 
-    def test_production_1000ms_thread_alternates_over_six_seconds(self):
+    def test_production_1000ms_thread_alternates_over_twelve_seconds(self):
         with patch.object(self.module, 'quiet_hours', return_value=False):
             self.assertEqual(self.grant(period_ms=1000)[0], 200)
             self.wait_count(1)
-            threading.Event().wait(6)
+            threading.Event().wait(12)
             self.lifecycle.close()
         self.assertEqual(self.failures, [])
         frames = [(t, params[0] >> 24) for t, _, _, params in self.sent]
-        self.assertGreaterEqual(len(frames), 7)
+        # At least 20 adjacent pairs keep the 90% requirement while tolerating
+        # two repeated phases around a single CI scheduling stall.
+        self.assertGreaterEqual(len(frames), 21)
         self.assertIn(0, [b for _, b in frames])
         alternating = sum(a[1] != b[1] for a, b in zip(frames, frames[1:]))
         self.assertGreaterEqual(alternating / (len(frames) - 1), .9)
