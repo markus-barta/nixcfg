@@ -1,5 +1,5 @@
 # OPS-669: on-demand Linux CI, confined to Colima's `ci` profile.
-# No VM starts during activation. See README.md for enrollment and operation.
+# No VM starts during activation. See hosts/mbp2607/README.md for enrollment and operation.
 {
   config,
   lib,
@@ -39,21 +39,21 @@ let
       ]
       [
         reposJson
-        (builtins.readFile ./files/ci-vm/register.sh)
-        (builtins.readFile ./files/ci-vm/control.sh)
+        (builtins.readFile ./files/register.sh)
+        (builtins.readFile ./files/control.sh)
         "2.31.2"
         "64db528412096d718b4bf8f78f85e5ac2b714b774e5005500dee37d23f560456"
         "2.338.2"
         "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945"
       ]
-      (builtins.readFile ./files/ci-vm/provision.sh);
+      (builtins.readFile ./files/provision.sh);
   # JSON is valid YAML. Colima rewrites this file: the starter COPIES it.
   colimaConfig = pkgs.writeText "ci-colima.yaml" (
     builtins.toJSON {
-      cpu = 4;
-      memory = 16;
-      disk = 150;
-      rootDisk = 150;
+      cpu = cfg.cpus;
+      memory = cfg.memoryGiB;
+      disk = cfg.diskGiB;
+      rootDisk = cfg.diskGiB;
       arch = "aarch64";
       vmType = "vz";
       nestedVirtualization = true;
@@ -80,6 +80,15 @@ let
       ];
     }
   );
+  # Normalize the rendered file as a source path (NAR hash), just like the old
+  # literal path interpolation. writeText/toFile alone use a different store-path
+  # hash. Keeping the basename and bytes preserves mbp2607's dependent paths.
+  dispatcherSource = builtins.path {
+    name = "dispatcher.sh";
+    path = builtins.toFile "ci-vm-dispatcher-source" (
+      lib.replaceStrings [ "@hostName@" ] [ cfg.hostName ] (builtins.readFile ./files/dispatcher.sh)
+    );
+  };
   hostHelper = pkgs.writeText "ci-vm-host.py" (
     lib.replaceStrings
       (map builtins.toJSON [
@@ -90,15 +99,15 @@ let
       (map builtins.toJSON [
         stateDir
         "${colimaHome}/_lima/colima-ci/ha.pid"
-        "${./files/ci-vm/dispatcher.sh}"
+        "${dispatcherSource}"
       ])
-      (builtins.readFile ./files/ci-vm/host.py)
+      (builtins.readFile ./files/host.py)
   );
   heavyLockHelper = pkgs.writeText "ci-vm-heavy-lock.py" (
     lib.replaceStrings
-      [ (builtins.toJSON "/Users/Shared/ci-locks/mbp2607-heavy.lock.d") ]
-      [ (builtins.toJSON cfg.heavyLockPath) ]
-      (builtins.readFile ./files/ci-vm/heavy-lock.py)
+      [ "@hostName@" (builtins.toJSON "@heavyLockPath@") ]
+      [ cfg.hostName (builtins.toJSON cfg.heavyLockPath) ]
+      (builtins.readFile ./files/heavy-lock.py)
   );
   dispatcher = pkgs.writeShellScriptBin "ci-vm" ''
     ${colimaEnvironment}
@@ -114,7 +123,7 @@ let
     export CI_VM_HEAVY_LOCK_HELPER=${heavyLockHelper}
     export CI_VM_HEAVY_LOCK=${lib.escapeShellArg cfg.heavyLockPath}
     export CI_VM_HOST_HELPER=${hostHelper}
-    exec /bin/bash ${./files/ci-vm/dispatcher.sh} "$@"
+    exec /bin/bash ${dispatcherSource} "$@"
   '';
 in
 {
@@ -126,9 +135,28 @@ in
       description = "The lock-respecting ci-vm operator CLI.";
     };
     enable = lib.mkEnableOption "the memory-capped, on-demand Colima CI VM";
+    hostName = lib.mkOption {
+      type = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9_-]*";
+      description = "Host identity used in runner names, labels and the shared heavy-CI lock.";
+    };
+    cpus = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 4;
+      description = "CI VM vCPU count.";
+    };
+    memoryGiB = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 16;
+      description = "CI VM memory in GiB.";
+    };
+    diskGiB = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 150;
+      description = "CI VM root disk size in GiB.";
+    };
     heavyLockPath = lib.mkOption {
       type = lib.types.str;
-      default = "/Users/Shared/ci-locks/mbp2607-heavy.lock.d";
+      default = "/Users/Shared/ci-locks/${cfg.hostName}-heavy.lock.d";
       description = "OPS-669 detail spec v1 heavy-CI lock shared with PAPP.";
     };
     repositories = lib.mkOption {
@@ -145,12 +173,12 @@ in
               };
               runnerName = lib.mkOption {
                 type = lib.types.strMatching "[A-Za-z0-9_-]+";
-                default = "mbp2607-${name}";
+                default = "${cfg.hostName}-${name}";
               };
               labels = lib.mkOption {
                 type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9_-]+");
                 default = [
-                  "mbp2607"
+                  cfg.hostName
                   name
                   "kvm"
                 ];

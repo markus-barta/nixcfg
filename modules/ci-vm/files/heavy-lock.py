@@ -11,9 +11,9 @@ import tempfile
 from urllib.parse import urlparse
 
 OWNER = "hausnetz-ci-vm"
-SCHEMA = "mbp2607-heavy-lock.v1"
+SCHEMA = "@hostName@-heavy-lock.v1"
 # Replaced by Nix at build time. Production never accepts a path from argv/env.
-LOCK_PATH = "/Users/Shared/ci-locks/mbp2607-heavy.lock.d"
+LOCK_PATH = "@heavyLockPath@"
 
 
 def utc(seconds):
@@ -161,7 +161,7 @@ def _operate(action, path, pid, now, job_url="", hostagent=0):
             owner["pid"] = hostagent
         else:
             path.chmod(0o755)
-            owner = dict(schema=SCHEMA, owner=OWNER, pid=hostagent, started_at=utc(now), job_url=job_url, host="mbp2607")
+            owner = dict(schema=SCHEMA, owner=OWNER, pid=hostagent, started_at=utc(now), job_url=job_url, host="@hostName@")
         write_owner(path, owner)
         return {"transitions": ["acquired running-hostagent"], "busy": False, "owner": owner}
     if action == "acquire":
@@ -215,7 +215,7 @@ def _operate(action, path, pid, now, job_url="", hostagent=0):
                 return {"transitions": transitions, "busy": True, "owner": owner}
             else:
                 path.chmod(0o755)
-                owner = dict(schema=SCHEMA, owner=OWNER, pid=pid, started_at=utc(now), job_url=job_url, host="mbp2607")
+                owner = dict(schema=SCHEMA, owner=OWNER, pid=pid, started_at=utc(now), job_url=job_url, host="@hostName@")
                 write_owner(path, owner)
                 transitions.append("acquired")
                 return {"transitions": transitions, "busy": False, "owner": owner}

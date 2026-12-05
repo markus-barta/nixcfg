@@ -6,9 +6,12 @@ if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
   exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
-dispatcher="$root/hosts/mbp2607/files/ci-vm/dispatcher.sh"
+dispatcher_template="$root/modules/ci-vm/files/dispatcher.sh"
 mkdir -p "$root/tests/.tmp"
 work=$(mktemp -d "$root/tests/.tmp/ci-vm-dispatcher.XXXXXXXX")
+dispatcher="$work/dispatcher.sh"
+# Render the same host substitutions as services.ciVm (without starting a VM).
+sed 's/@hostName@/mbp2607/g' "$dispatcher_template" >"$dispatcher"
 # CI runners without trash are disposable. Never rm -rf.
 trap 'trash "$work" >/dev/null 2>&1 || true' EXIT
 fail() {
@@ -23,16 +26,18 @@ jq .repos "$work/module.json" >"$work/repos.json"
 echo "ok module: $(jq '.checks | length' "$work/module.json") evaluated contracts"
 # Mutate only disposable copies: the eval contracts must reject each regression.
 mutant_root="$work/eval-mutant"
-mkdir -p "$mutant_root/hosts/mbp2607/files"
-cp -R "$root/hosts/mbp2607/files/ci-vm" "$mutant_root/hosts/mbp2607/files/"
+mkdir -p "$mutant_root/modules/ci-vm" "$mutant_root/hosts/mbp2607" "$mutant_root/hosts/mbp2606"
+cp -R "$root/modules/ci-vm/files" "$mutant_root/modules/ci-vm/"
 cp "$root/hosts/mbp2607/README.md" "$mutant_root/hosts/mbp2607/README.md"
+cp "$root/hosts/mbp2607/home.nix" "$mutant_root/hosts/mbp2607/home.nix"
+cp "$root/hosts/mbp2606/home-ci.nix" "$mutant_root/hosts/mbp2606/home-ci.nix"
 for mutation in cpu background low-io low-background-io starter; do
-  python3 - "$root/hosts/mbp2607/ci-vm.nix" "$mutant_root/hosts/mbp2607/ci-vm.nix" "$mutation" <<'PY'
+  python3 - "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix" "$mutation" <<'PY'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 old, new = {
-    'cpu': ('cpu = 4;', 'cpu = 6;'),
+    'cpu': ('cpu = cfg.cpus;', 'cpu = 6;'),
     'background': ('ProcessType = "Standard";', 'ProcessType = "Background";'),
     'low-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityIO = true;'),
     'low-background-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityBackgroundIO = true;'),
@@ -52,14 +57,14 @@ PY
   grep -q "OPS-669 eval failed: $contract" "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
 done
 echo 'ok eval must-fail: cpu=6, ProcessType=Background, LowPriorityIO, LowPriorityBackgroundIO and taskpolicy starter wrapper are rejected by their contracts'
-cp "$root/hosts/mbp2607/ci-vm.nix" "$mutant_root/hosts/mbp2607/ci-vm.nix"
+cp "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix"
 for mutation in wrong-heavy-path heavy-cli-env; do
-  python3 - "$root/hosts/mbp2607/files/ci-vm/heavy-lock.py" "$mutant_root/hosts/mbp2607/files/ci-vm/heavy-lock.py" "$mutation" <<'PY_HEAVY_EVAL'
+  python3 - "$root/modules/ci-vm/files/heavy-lock.py" "$mutant_root/modules/ci-vm/files/heavy-lock.py" "$mutation" <<'PY_HEAVY_EVAL'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 old, new = {
-    "wrong-heavy-path": ('LOCK_PATH = "/Users/Shared/ci-locks/mbp2607-heavy.lock.d"', 'LOCK_PATH = "/fixture/wrong-heavy.lock.d"'),
+    "wrong-heavy-path": ('LOCK_PATH = "@heavyLockPath@"', 'LOCK_PATH = "/fixture/wrong-heavy.lock.d"'),
     "heavy-cli-env": ('        action, pid, now, *extra = sys.argv[1:]', '        os.environ.get("CI_VM_HEAVY_LOCK")\n        action, pid, now, *extra = sys.argv[1:]'),
 }[sys.argv[3]]
 assert source.count(old) == 1
@@ -309,7 +314,7 @@ STUB
 chmod +x "$work/bin/"*
 
 render_host_helper() {
-  python3 - "$root/hosts/mbp2607/files/ci-vm/host.py" "$CI_VM_HOST_HELPER" "$CI_VM_STATE_DIR" "$LIMA_HOME/colima-ci/ha.pid" "$1" "$work/bin/qos" <<'PY'
+  python3 - "$root/modules/ci-vm/files/host.py" "$CI_VM_HOST_HELPER" "$CI_VM_STATE_DIR" "$LIMA_HOME/colima-ci/ha.pid" "$1" "$work/bin/qos" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -346,10 +351,10 @@ new_case() {
   export CI_VM_HEAVY_LOCK_HELPER="$case_dir/heavy-lock.py" CI_TEST_HA_PID=$$
   # The fixture invokes the test-only function with its disposable path.
   # Production's CLI has no path argument or environment override.
-  python3 - "$root/hosts/mbp2607/files/ci-vm/heavy-lock.py" "$CI_VM_HEAVY_LOCK_HELPER" <<'PY_HEAVY_FIXTURE'
+  python3 - "$root/modules/ci-vm/files/heavy-lock.py" "$CI_VM_HEAVY_LOCK_HELPER" <<'PY_HEAVY_FIXTURE'
 from pathlib import Path
 import sys
-source = Path(sys.argv[1]).read_text().replace('if __name__ == "__main__":', 'if False:')
+source = Path(sys.argv[1]).read_text().replace('@hostName@', 'mbp2607').replace('@heavyLockPath@', '/Users/Shared/ci-locks/mbp2607-heavy.lock.d').replace('if __name__ == "__main__":', 'if False:')
 source += '\nif __name__ == "__main__":\n    action, pid, now, *extra = sys.argv[1:]\n    print(json.dumps(operate(action, Path(os.environ["CI_VM_HEAVY_LOCK"]), int(pid), int(now), extra[0] if extra else "", int(extra[1]) if len(extra) > 1 else 0)))\n'
 Path(sys.argv[2]).write_text(source)
 PY_HEAVY_FIXTURE

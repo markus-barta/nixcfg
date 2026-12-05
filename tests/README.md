@@ -203,7 +203,7 @@ racing a second liveness probe against asynchronous process termination.
 bash tests/T126-ci-vm-cgroup-delegation.sh
 ```
 
-Offline text check of `hosts/mbp2607/files/ci-vm/provision.sh`: the guest's
+Offline text check of `modules/ci-vm/files/provision.sh`: the guest's
 nix-daemon drop-in resets the stock `Delegate=yes` and delegates only cpu, io,
 memory and pids (no cpuset in `/system.slice`, which hausnetz's nightly host
 sampler refuses), and Nix is not configured to use cgroups. The Delegate lines
@@ -575,3 +575,48 @@ The Linux collector test checks atomic generations and one child per tick;
 the Darwin test compiles the native sampler and checks real output on macOS.
 The check workflow runs both the Linux suite and a native macOS job. Local
 sandbox API denials are explicit skips, never reported as runtime proof.
+
+### Shared CI VM and mbp2607 identity (OPS-871)
+
+`tests/mbp2607-ci-vm-eval.nix` covers both `markus@mbp2607` and `ci@mbp2606`
+identities, default VM caps, custom sizing, labels and per-user paths. Run:
+
+```bash
+nix-instantiate --eval --strict --json --arg root "$PWD" tests/mbp2607-ci-vm-eval.nix
+bash tests/ci-vm-dispatcher-test.sh # Bash >= 4
+python3 -B tests/ci-vm-host-test.py
+bash tests/T126-ci-vm-cgroup-delegation.sh
+```
+
+With Nix daemon access denied, the identity/provisioning subset still runs:
+
+```bash
+nix-instantiate --eval --strict --json --arg root "$PWD" \
+  --arg identityOnly true tests/mbp2607-ci-vm-eval.nix
+```
+
+Compare actual CLI derivation outPath/drvPath, both helper paths, dispatcher
+source path, colima.yaml and repositories JSON outPaths, plus launchd and
+activation settings, against the task's main baseline with identical nixpkgs:
+
+```bash
+ci_baseline=$(mktemp -d /tmp/ops871-main.XXXXXXXX)
+git archive b7dc9ac9 hosts/mbp2607/ci-vm.nix hosts/mbp2607/files/ci-vm |
+  tar -x -C "$ci_baseline"
+nix-instantiate --eval --strict --json --arg root "$PWD" \
+  --arg baselineRoot "$ci_baseline" tests/ci-vm-compat-eval.nix
+trash "$ci_baseline"
+```
+
+The comparison asserts equality and prints both snapshots. It uses real
+nixpkgs derivations without building them, with a minimal Home Manager option
+harness fixed to `/Users/markus` (the actual `markus@mbp2607` config; this host
+has no `mba@mbp2607` output). It needs local Nix store access to materialize the
+rendered dispatcher source. The original source-file NAR identity is retained;
+using writeText alone for that file would change every dependent CLI path.
+For complete Home Manager evaluation, including new untracked module files
+before the coordinator stages them, use a `path:` input explicitly:
+
+```bash
+nix eval --offline --impure --json --expr 'let f = builtins.getFlake ("path:" + toString ./.); in builtins.mapAttrs (_: h: { package = h.config.services.ciVm.package.outPath; launchd = h.config.launchd.agents.ci-vm-dispatcher; colima = h.config.home.file.".config/ci-vm/colima.yaml".source.outPath; repositories = h.config.home.file.".config/ci-vm/repositories.json".source.outPath; }) { inherit (f.homeConfigurations) "markus@mbp2607" "ci@mbp2606"; }'
+```
