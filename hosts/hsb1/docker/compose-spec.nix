@@ -44,10 +44,11 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 2f15f2c (PIXD-95 #99: a suppression retired while config.json is invalid leaves the file once
-  # it is valid; #100: a late Revert or page end cannot undo a newer settings preview); multi-arch image
-  # built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2f15f2c@sha256:84800b32632bd25ed43abd60be3c1638347b3cb57fc6c8b94ac99ce15a930bb3";
+  # pixdcon main c99418b (PIXD-95 #101: a blob-only display stays listed and held across a reconnect;
+  # PIXD-112 #102: settings preview markers follow the preview pixdcon holds; PIXD-90 #105: a released old
+  # loop no longer cancels a rebuilt loop's first acquire; PIXD-131 #104, PIXD-93 #103: tool and test only);
+  # multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-c99418b@sha256:3f16c3372d38fd88fedc2c9fd3a1db13f0502e00b4930fed1d6362da73431f42";
 in
 {
   services = {
