@@ -11,8 +11,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "2e90c5ebaae65af5600e71c555c36e38de849d61";
-    hash = "sha256-x4jiIAQPnj8caf+mhx52ceseff5QGSwN59zt6BZ+Vx0=";
+    rev = "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
+    hash = "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # The standalone producer imports library.py by sibling path. Package only

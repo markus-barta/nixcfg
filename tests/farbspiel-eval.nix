@@ -45,8 +45,8 @@ let
     FARBSPIEL_SCENE_FILE = "${system.config.system.build.farbspielScene}";
   };
 in
-assert source.rev == "2e90c5ebaae65af5600e71c555c36e38de849d61";
-assert source.outputHash == "sha256-x4jiIAQPnj8caf+mhx52ceseff5QGSwN59zt6BZ+Vx0=";
+assert source.rev == "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
+assert source.outputHash == "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
 assert !(service.environment ? FARBSPIEL_V3_ENABLED);
 assert builtins.all (name: service.environment.${name} == expectedEnvironment.${name}) (
   builtins.attrNames expectedEnvironment

@@ -98,8 +98,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "2e90c5ebaae65af5600e71c555c36e38de849d61";' in packaging, "producer revision"
-assert 'hash = "sha256-x4jiIAQPnj8caf+mhx52ceseff5QGSwN59zt6BZ+Vx0=";' in packaging, "producer hash"
+assert 'rev = "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";' in packaging, "producer revision"
+assert 'hash = "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 assert 'cp ${lightycon}/service/farbspiel-page.html "$out"' in packaging, "production v2 page"
@@ -142,8 +142,8 @@ def verify(result):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-producer/service/farbspiel.py") and "/bin/python3 " in unit["ExecStart"]
     assert result["source"] == {
-        "rev": "2e90c5ebaae65af5600e71c555c36e38de849d61",
-        "outputHash": "sha256-x4jiIAQPnj8caf+mhx52ceseff5QGSwN59zt6BZ+Vx0=",
+        "rev": "3c4b79d07fc85dbba247c902ec3668d01d08bdf3",
+        "outputHash": "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=",
     }
     assert unit["LoadCredential"] == ["mqtt:/run/agenix/hsb1-mqtt-client-env"]
     assert unit["DynamicUser"] is True
