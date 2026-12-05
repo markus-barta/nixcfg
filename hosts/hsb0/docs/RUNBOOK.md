@@ -1766,7 +1766,7 @@ and all existing container hardening stay in force.
 
 ## OpenClaw Gateway (Merlin + Nimue) — retired
 
-Retired 2026-12-05 (OPS-860; Markus: "retired and safe to archive and delete"). The
+Retired 2026-12-05 (OPS-860; operator: "retired and safe to archive and delete"). The
 container, its config, the `oc-*` recipes, the port 18789 opening, 18 secrets and hsb1's `merlin`
 user were removed; the data under `/var/lib/openclaw-*` is archived and deleted on hsb0 (see OPS-860).
 `hsb0-openclaw-hass-token` stays: agents use it in place on hsb0 for Home Assistant (decision A,

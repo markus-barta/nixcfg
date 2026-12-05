@@ -1296,7 +1296,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # Home Assistant long-lived token of the HA owner account (admin). The OpenClaw
   # gateway that introduced it is retired (OPS-860, 2026-12-05); agents use the token in place
-  # on hsb0 (node script against HA on hsb1, Markus decision A 2026-11-28, PPM runbooks
+  # on hsb0 (node script against HA on hsb1, operator decision A 2026-11-28, PPM runbooks
   # host-hsb0/host-hsb1). The name is kept so those routes keep working.
   age.secrets.hsb0-openclaw-hass-token = {
     file = secretPath "hsb0-openclaw-hass-token.age";
