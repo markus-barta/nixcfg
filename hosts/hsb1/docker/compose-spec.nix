@@ -44,9 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 6825b3e (PIXD-154 #95: each photo-frame command logs queued, done with its time, expired or
-  # dropped; setting keys, never values); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-6825b3e@sha256:a18fc49e12657a3cf2383b14ac3c2d8ed5c5497b4a3af07ae115e52553097b18";
+  # pixdcon main ed2d370 (PIXD-91 #98: a scene choice whose save crosses a reconnect, a new command or a
+  # drive switch never deletes a newer overlay; plus test-only #96 #97); multi-arch image built by CI;
+  # updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-ed2d370@sha256:6140fe331acf66aa8770c6ac5e6d0224c16d21bd252b121e00358654fc33e227";
 in
 {
   services = {
