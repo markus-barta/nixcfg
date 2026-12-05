@@ -16,11 +16,20 @@ helper=${CI_VM_HOST_HELPER:-$(dirname "$0")/host.py}
 heavy_helper=${CI_VM_HEAVY_LOCK_HELPER:-$(dirname "$0")/heavy-lock.py}
 heavy_lock=${CI_VM_HEAVY_LOCK:-/Users/Shared/ci-locks/@hostName@-heavy.lock.d}
 mkdir -p "$state"
+# Persist an off request even while a long boot/poll holds the dispatcher lock.
+# Its next tick will drain; no successful busy-lock return may lose the switch.
+if [ "${1:-}" = disable ] && [ "$#" -eq 1 ]; then touch "$state/disabled"; fi
 if [ "${1:-}" != --locked ]; then
   exec python3 "$helper" lock "$state/dispatcher.lock" /bin/bash "$0" --locked "$@"
 fi
 shift
 action=${1:-tick}
+mode=${CI_VM_MODE:-on-demand}
+case "$mode" in on-demand | always-on) ;; *)
+  printf 'ci-vm: invalid mode\n' >&2
+  exit 2
+  ;;
+esac
 log() { printf '%s ci-vm: %s\n' "$(date '+%F %T')" "$*"; }
 bounded() { python3 "$helper" run "$@"; }
 guest() { bounded "$1" "$2" </dev/null; }
@@ -323,18 +332,19 @@ activate_runners() {
     *) return 1 ;;
     esac
     cleanup_tokens "$enrolled" || return 1
-    check_enrollments "$enrolled" || return 1
+    if [ "$mode" = on-demand ]; then check_enrollments "$enrolled" || return 1; fi
   fi
   [ "$ready" = true ]
 }
 
 ensure_vm() {
   if [ "$running" = false ]; then
+    runtime_allowed || return 1
     # Busy is handled before this function, so failure cleanup cannot stop work
     # belonging to another holder. Explicit starts use the same acquisition.
     [ "$heavy_acquired" = true ] || return 1
     prepare || return 1
-    log 'starting ci (4 CPUs, 16 GiB RAM, 150 GiB disk, standard priority)'
+    log 'starting ci (declared CPU/RAM/disk caps, standard priority)'
     bounded 900 start </dev/null || return 1
     local hostagent
     hostagent=$(bounded 20 hostagent) || return 1
@@ -491,6 +501,13 @@ busy_runs() {
   lock_error=$(jq -r '.error // empty' <<<"$heavy_result") || return 1
   if [ -n "$lock_error" ]; then reason="$reason; $lock_error"; fi
   while IFS= read -r run; do
+    # Cancelling a workflow kills every job, including jobs other hosts can
+    # serve. Only host-pinned queued demand permits this host's busy timeout.
+    # Old persisted notifications remain retryable after a confirmed cancel.
+    if [ "$mode" != pending ] && ! jq -e '.host_pinned == true' <<<"$run" >/dev/null; then
+      log 'heavy lock busy; shared-selector run remains queued for another runner'
+      continue
+    fi
     repo=$(jq -r .repository <<<"$run") || return 1
     id=$(jq -r .id <<<"$run") || return 1
     attempt=$(jq -r .run_attempt <<<"$run") || return 1
@@ -606,7 +623,7 @@ busy_runs() {
       done
     else
       cat "$state/heavy-demand.jsonl"
-    fi | jq -sc 'unique_by([.repository,.id,.run_attempt])[]'
+    fi | jq -sc 'group_by([.repository,.id,.run_attempt])[] | .[0] + {host_pinned:all(.[]; .host_pinned == true)}'
   )
 }
 
@@ -614,7 +631,7 @@ busy_runs() {
 # GitHub limits filtered workflow-run searches to 1000 results: refuse a full
 # tenth page rather than incorrectly certify an empty queue.
 demand_for_repo() {
-  local repo=$1 offered runner status page response count total ids run_id jobs_page jobs job_count job_total match queued=false
+  local repo=$1 offered runner status page response count total ids run_id jobs_page jobs job_count job_total match pinned run_queued queued=false
   # Every command is checked explicitly: this function is called in an `if`,
   # where Bash deliberately suspends errexit, even for nested commands.
   offered=$(jq -c '["self-hosted", "linux", "arm64"] + .labels | map(ascii_downcase) | unique' <<<"$repo") || return 2
@@ -630,6 +647,7 @@ demand_for_repo() {
       ids=$(jq -r '.workflow_runs[].id' <<<"$response") || return 2
       for run_id in $ids; do
         jobs_page=1
+        run_queued=false pinned=true
         while :; do
           jobs=$(api_get "https://api.github.com/repos/$repo/actions/runs/$run_id/jobs?filter=latest&per_page=100&page=$jobs_page") || return 2
           jq -e '(.jobs | type == "array") and (.total_count | type == "number" and . >= 0 and . <= 100000000 and . == floor) and all(.jobs[]; (.status | type == "string") and (.labels | type == "array") and all(.labels[]; type == "string") and (.status != "in_progress" or (.runner_name | type == "string" and length > 0)))' <<<"$jobs" >/dev/null || return 2
@@ -639,10 +657,11 @@ demand_for_repo() {
             else "idle" end' <<<"$jobs") || return 2
           if [ "$match" = active ]; then return 0; fi
           if [ "$match" = queued ]; then
-            queued=true
-            jq -c --argjson id "$run_id" --arg repo "$repo" '.workflow_runs[] | select(.id == $id) |
-              {id, run_attempt:(.run_attempt // 1), repository:$repo, html_url:(.html_url // ("https://github.com/" + $repo + "/actions/runs/" + (.id|tostring))),
-               path:(.path // ""), pull_requests:(.pull_requests // [])}' <<<"$response" >>"$state/heavy-demand.jsonl" || return 2
+            queued=true run_queued=true
+          fi
+          if ! jq -e --arg host '@hostName@' 'all(.jobs[] | select(.status == "queued");
+            (.labels | map(ascii_downcase) | index($host | ascii_downcase)) != null)' <<<"$jobs" >/dev/null; then
+            pinned=false
           fi
           job_count=$(jq '.jobs | length' <<<"$jobs") || return 2
           job_total=$(jq .total_count <<<"$jobs") || return 2
@@ -651,6 +670,11 @@ demand_for_repo() {
           [ "$job_count" -eq 100 ] && [ "$jobs_page" -lt 100 ] || return 2
           jobs_page=$((jobs_page + 1))
         done
+        if [ "$run_queued" = true ]; then
+          jq -c --argjson id "$run_id" --arg repo "$repo" --argjson pinned "$pinned" '.workflow_runs[] | select(.id == $id) |
+            {id, run_attempt:(.run_attempt // 1), repository:$repo, html_url:(.html_url // ("https://github.com/" + $repo + "/actions/runs/" + (.id|tostring))),
+             path:(.path // ""), pull_requests:(.pull_requests // []), host_pinned:$pinned}' <<<"$response" >>"$state/heavy-demand.jsonl" || return 2
+        fi
       done
       if [ "$count" -lt 100 ] && [ "$(((page - 1) * 100 + count))" -lt "$total" ]; then return 2; fi
       if [ "$page" -eq 10 ] && [ "$count" -eq 100 ]; then return 2; fi
@@ -663,9 +687,46 @@ demand_for_repo() {
   return 1
 }
 
+runtime_allowed() {
+  if [ -e "$state/disabled" ] || [ -L "$state/disabled" ]; then
+    log 'runtime disabled; clear with ci-vm enable'
+    return 1
+  fi
+  # This command reads aeon-builder's own State and controller lock, locally.
+  # aeon-builder on holds our dispatcher lock across its check and mode change.
+  if [ -n "${CI_VM_AEON_BUILDER:-}" ] && ! "$CI_VM_AEON_BUILDER" ci-vm-ready; then
+    log 'blocked by aeon-builder; run aeon-builder off and wait for it to finish'
+    return 1
+  fi
+}
+
 now=$(date +%s)
 : >"$state/heavy-demand.jsonl"
+if { [ "$action" = start ] || [ "$action" = tick ]; } && ! runtime_allowed; then
+  vm_status
+  if [ "$running" = true ]; then
+    heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"
+    if stop_if_idle 'runtime switch/interlock: draining ci'; then :; else
+      rc=$?
+      [ "$rc" -eq 3 ] || exit "$rc"
+    fi
+  fi
+  if [ "$action" = start ]; then exit 1; fi
+  exit 0
+fi
 case "$action" in
+disable)
+  touch "$state/disabled"
+  vm_status
+  if [ "$running" = true ]; then stop_if_idle 'runtime disabled; draining ci'; fi
+  exit
+  ;;
+enable)
+  # Clear only our flag; the next launchd tick still checks all interlocks.
+  python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).unlink(missing_ok=True)' "$state/disabled"
+  log 'runtime enabled; next tick may start ci'
+  exit
+  ;;
 start)
   vm_status
   if [ "$running" = true ]; then heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"; fi
@@ -700,10 +761,29 @@ prepare)
   ;;
 tick) ;;
 *)
-  log 'usage: ci-vm [tick|start [--provision-only]|stop [--force]|prepare]'
+  log 'usage: ci-vm [tick|start [--provision-only]|stop [--force]|disable|enable|prepare]'
   exit 2
   ;;
 esac
+
+if [ "$mode" = always-on ]; then
+  # No demand scan, runner-inventory API, busy cancellation or idle shutdown.
+  vm_status
+  if [ "$running" = true ]; then heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"; fi
+  if [ "$running" = false ]; then
+    if backoff_pending; then exit 0; fi
+    if heavy_acquire; then :; else
+      rc=$?
+      if [ "$rc" -eq 75 ]; then
+        log 'heavy lock busy; always-on ci remains stopped'
+        exit 0
+      fi
+      exit "$rc"
+    fi
+  fi
+  if ! ensure_vm; then failed_vm 'startup, provisioning, QoS or runner readiness failed'; fi
+  exit 0
+fi
 
 queued=false
 unknown=false

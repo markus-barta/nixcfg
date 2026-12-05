@@ -1,10 +1,11 @@
 # ╔══════════════════════════════════════════════════════════════════════════════╗
-# ║            mbp2606 — `ci` user: runner pool for inspr-at/paimos             ║
+# ║       mbp2606 — `ci` user: paimos pool / hausnetz Linux CI runner          ║
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 #
-# Third account on this host (NIX-600). It runs the Lima job VMs and the runner
-# controller and holds nothing personal: no git identity, no agent secrets, no
-# fleet ssh config. Its only credential is the inspr-mbp2606-runner GitHub App
+# Third account on this host (NIX-600, OPS-871). It runs either the Lima job pool
+# or the always-on hausnetz Colima runner. No personal git identity, agent
+# secrets, GH_TOKEN or fleet ssh config. Its paimos credential is the
+# inspr-mbp2606-runner GitHub App
 # key in ~/.config/aeon-builder (1Password: "GitHub App inspr-mbp2606-runner
 # (inspr-at)"), which never enters a VM.
 #
@@ -20,7 +21,7 @@
 
 {
   imports = [
-    ../../modules/ci-vm # OPS-871: on-demand hausnetz Linux runner
+    ../../modules/ci-vm # OPS-871: token-free always-on hausnetz Linux runner
     ../../modules/aeon-builder
     ../../modules/uzumaki/nix-gc.nix # NIX-603: weekly Nix GC for this Mac's shared store
   ];
@@ -38,13 +39,15 @@
 
   services.ciVm = {
     enable = true;
+    mode = "always-on";
     hostName = "mbp2606";
     repositories.hausnetz.repository = "inspr-at/hausnetz";
   };
 
   # OPS-871: on this 36 GiB host, NEVER run ci-vm and aeon-builder together.
   # Keep the paimos pool OFF (aeon-builder off) while hausnetz uses ci-vm;
-  # stop ci-vm before turning the pool on. enable below installs the controller,
+  # ci-vm disable drains/stops Colima before turning the pool on; both CLIs
+  # enforce this under the dispatcher lock. enable installs the controller,
   # not its operator-controlled runtime mode.
   services.aeonBuilder = {
     enable = true;

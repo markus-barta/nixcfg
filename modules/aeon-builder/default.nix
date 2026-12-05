@@ -82,6 +82,15 @@ let
       rulesetQuarantineMaxPerDay
       ;
     inherit baseId;
+    ciVm =
+      if cfg.ciVmInterlock then
+        {
+          stateDir = "${config.home.homeDirectory}/.local/state/ci-vm";
+          colimaHome = "${config.xdg.configHome}/colima";
+          colima = "${pkgs.colima}/bin/colima";
+        }
+      else
+        null;
     appEnv = "${cfg.configDir}/app.env";
     appKey = "${cfg.configDir}/github-app.pem";
     limactl = "${cfg.limaPackage}/bin/limactl";
@@ -107,6 +116,17 @@ let
 in
 {
   options.services.aeonBuilder = {
+    package = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = aeonBuilder;
+      description = "The aeon-builder operator CLI, including its local ci-vm readiness check.";
+    };
+    ciVmInterlock = lib.mkOption {
+      type = lib.types.bool;
+      default = config.services.ciVm.enable or false;
+      description = "Serialize on with the same user's ci-vm dispatcher and refuse while its Colima VM is alive. Not bypassed by --force.";
+    };
     enable = lib.mkEnableOption "the mbp2606 runner pool for inspr-at/paimos (NIX-600)";
 
     limaPackage = lib.mkPackageOption pkgs "lima" { };

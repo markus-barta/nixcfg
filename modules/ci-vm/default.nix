@@ -1,5 +1,5 @@
-# OPS-669: on-demand Linux CI, confined to Colima's `ci` profile.
-# No VM starts during activation. See hosts/mbp2607/README.md for enrollment and operation.
+# OPS-669 / OPS-871: Linux CI, confined to Colima's `ci` profile.
+# Activation prepares directories; launchd drives startup. See the host READMEs.
 {
   config,
   lib,
@@ -23,6 +23,11 @@ let
     inherit (repo) repository runnerName labels;
   }) cfg.repositories;
   reposJson = builtins.toJSON repos;
+  runtimeEnvironment =
+    lib.optionalString (cfg.mode != "on-demand") "export CI_VM_MODE=${cfg.mode}\n"
+    + lib.optionalString (
+      cfg.aeonBuilderPackage != null
+    ) "export CI_VM_AEON_BUILDER=${cfg.aeonBuilderPackage}/bin/aeon-builder\n";
   reposFile = pkgs.writeText "ci-vm-repositories.json" reposJson;
   # The entire upstream installer archive is authenticated before extraction.
   # Runner digest: GitHub release asset digest, actions/runner v2.338.2.
@@ -80,15 +85,12 @@ let
       ];
     }
   );
-  # Normalize the rendered file as a source path (NAR hash), just like the old
-  # literal path interpolation. writeText/toFile alone use a different store-path
-  # hash. Keeping the basename and bytes preserves mbp2607's dependent paths.
-  dispatcherSource = builtins.path {
-    name = "dispatcher.sh";
-    path = builtins.toFile "ci-vm-dispatcher-source" (
-      lib.replaceStrings [ "@hostName@" ] [ cfg.hostName ] (builtins.readFile ./files/dispatcher.sh)
-    );
-  };
+  # Render without reading a generated store file during read-only evaluation.
+  # Keep the dispatcher.sh basename expected by consumers;
+  # OPS-871's runtime changes already require new dependent store paths.
+  dispatcherSource = pkgs.writeText "dispatcher.sh" (
+    lib.replaceStrings [ "@hostName@" ] [ cfg.hostName ] (builtins.readFile ./files/dispatcher.sh)
+  );
   hostHelper = pkgs.writeText "ci-vm-host.py" (
     lib.replaceStrings
       (map builtins.toJSON [
@@ -123,7 +125,7 @@ let
     export CI_VM_HEAVY_LOCK_HELPER=${heavyLockHelper}
     export CI_VM_HEAVY_LOCK=${lib.escapeShellArg cfg.heavyLockPath}
     export CI_VM_HOST_HELPER=${hostHelper}
-    exec /bin/bash ${dispatcherSource} "$@"
+    ${runtimeEnvironment}exec /bin/bash ${dispatcherSource} "$@"
   '';
 in
 {
@@ -134,7 +136,21 @@ in
       default = dispatcher;
       description = "The lock-respecting ci-vm operator CLI.";
     };
-    enable = lib.mkEnableOption "the memory-capped, on-demand Colima CI VM";
+    enable = lib.mkEnableOption "the memory-capped Colima CI VM";
+    mode = lib.mkOption {
+      type = lib.types.enum [
+        "on-demand"
+        "always-on"
+      ];
+      default = "on-demand";
+      description = "On-demand polls GitHub; always-on keeps the runner listening without a host GitHub token.";
+    };
+    aeonBuilderPackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default =
+        if config.services.aeonBuilder.enable or false then config.services.aeonBuilder.package else null;
+      description = "Same-user aeon-builder CLI for the runtime interlock; automatically set when that module is enabled.";
+    };
     hostName = lib.mkOption {
       type = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9_-]*";
       description = "Host identity used in runner names, labels and the shared heavy-CI lock.";
@@ -193,6 +209,10 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion = cfg.memoryGiB >= 16;
+        message = "ciVm requires at least 16 GiB for its fixed 9G Nix and 6G runner caps.";
+      }
       {
         assertion =
           repos != [ ] && lib.all (repo: builtins.match "[a-z][a-z0-9-]{0,23}" repo.id != null) repos;

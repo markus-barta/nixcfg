@@ -342,8 +342,9 @@
         mkDarwinHomeModule "aarch64-darwin" "mbp2606"
           ./hosts/mbp2606/home-mailina.nix;
 
-      # Third user: the runner pool for inspr-at/paimos (NIX-600). No personal
-      # identity or secrets; see hosts/mbp2606/home-ci.nix.
+      # Third user: paimos pool / always-on hausnetz runner (NIX-600, OPS-871).
+      # No personal identity or agent secrets; hausnetz needs no GH_TOKEN.
+      # The paimos GitHub App key stays host-side; see hosts/mbp2606/home-ci.nix.
       homeConfigurations."ci@mbp2606" =
         mkDarwinHomeModule "aarch64-darwin" "mbp2606"
           ./hosts/mbp2606/home-ci.nix;

@@ -40,7 +40,7 @@ COMMANDS = {
 LOCK_COMMANDS = {
     ("/bin/bash", DISPATCHER, "--locked", *arguments):
         ("/bin/bash", DISPATCHER, "--locked", *arguments)
-    for arguments in ((), ("tick",), ("prepare",), ("start",),
+    for arguments in ((), ("tick",), ("prepare",), ("disable",), ("enable",), ("start",),
                       ("start", "--provision-only"), ("stop",), ("stop", "--force"))
 }
 

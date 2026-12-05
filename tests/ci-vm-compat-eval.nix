@@ -3,6 +3,7 @@
 {
   root,
   baselineRoot,
+  allowRuntimeChanges ? false,
   pkgs ? import <nixpkgs> { },
 }:
 let
@@ -62,6 +63,7 @@ let
     in
     {
       package = { inherit (cli) outPath drvPath; };
+      wrapper = cli.ciVmText;
       colima = cfg.home.file.".config/ci-vm/colima.yaml".source.outPath;
       repositories = cfg.home.file.".config/ci-vm/repositories.json".source.outPath;
       inherit dependencies;
@@ -70,13 +72,42 @@ let
     };
   main = snapshot before;
   branch = snapshot after;
+  # OPS-871 round 2 intentionally changes dispatcher/host-helper bytes for the
+  # runtime switch and host-pinned cancellation. Preserve the strict identity
+  # gate by default; opt in only to those runtime dependency/path changes.
+  runtimeLine =
+    line: lib.hasPrefix "export CI_VM_HOST_HELPER=" line || lib.hasPrefix "exec /bin/bash " line;
+  stable =
+    snapshot:
+    let
+      agent = snapshot.launchd.ci-vm-dispatcher;
+      runtimeLines = builtins.filter runtimeLine (lib.splitString "\n" snapshot.wrapper);
+    in
+    snapshot
+    // {
+      package = "<runtime-package>";
+      wrapper = lib.replaceStrings runtimeLines (map (
+        _: "<runtime-dependency>"
+      ) runtimeLines) snapshot.wrapper;
+      dependencies = builtins.filter (line: !runtimeLine line) snapshot.dependencies;
+      launchd = snapshot.launchd // {
+        ci-vm-dispatcher = agent // {
+          config = agent.config // {
+            ProgramArguments = [ "<runtime-package>/bin/ci-vm" ] ++ builtins.tail agent.config.ProgramArguments;
+          };
+        };
+      };
+    };
+  equal = main == branch;
+  configurationEqual = stable main == stable branch;
 in
 assert lib.assertMsg (lib.all (a: a.assertion) before.assertions) "Invalid baseline";
 assert lib.assertMsg (lib.all (a: a.assertion) after.assertions) "Invalid shared module";
-assert lib.assertMsg (
-  main == branch
-) "mbp2607 CI VM derivation/launchd/activation identity changed";
+assert lib.assertMsg configurationEqual
+  "mbp2607 configuration changed beyond approved runtime dependencies";
+assert lib.assertMsg (equal || allowRuntimeChanges)
+  "mbp2607 CI VM runtime identity changed; review and explicitly allowRuntimeChanges for OPS-871 round 2";
 {
-  equal = true;
+  inherit equal configurationEqual;
   inherit main branch;
 }

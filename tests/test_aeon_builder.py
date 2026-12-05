@@ -209,12 +209,15 @@ class HostConfigTests(unittest.TestCase):
               inherit lib;
               pkgs = {
                 python3 = "/python";
+                colima = "/colima";
                 coreutils = "/coreutils";
                 writeText = _: text: text;
                 writeShellApplication = x: x // { outPath = "/aeon-builder"; };
               };
               config = {
                 home.homeDirectory = "/test";
+                xdg.configHome = "/test/custom-xdg";
+                services.ciVm.enable = overrides.testCiVmEnabled or false;
                 services.aeonBuilder = builtins.mapAttrs (_: option: option.default)
                   module.options.services.aeonBuilder // { enable = true; } // overrides;
               };
@@ -253,6 +256,7 @@ class HostConfigTests(unittest.TestCase):
           lowType = low.type.type;
           nonnegative = map low.type.check [ (-1.0) (-1) 0.0 0 8.0 8 ];
           command = (builtins.head module.config.home.packages).text;
+          interlockCommand = (builtins.head (evaluate { testCiVmEnabled = true; }).config.home.packages).text;
           overrideCommand = (builtins.head (evaluate {
             claimSpacingSeconds = 240; memFreeLow = 25.5; memFreeHigh = 40.5; busyFile = "/tmp/test-busy";
             busyFileGroup = "test-group";
@@ -307,6 +311,10 @@ class HostConfigTests(unittest.TestCase):
         self.assertEqual(result["lowType"], "number")
         self.assertEqual(result["nonnegative"], [False, False, True, True, True, True])
         settings = json.loads(result["command"].split("--config ", 1)[1].split(' "$@"', 1)[0])
+        self.assertIsNone(settings["ciVm"])
+        interlock = json.loads(result["interlockCommand"].split("--config ", 1)[1].split(' "$@"', 1)[0])
+        self.assertEqual(interlock["ciVm"], {"stateDir": "/test/.local/state/ci-vm",
+                                          "colimaHome": "/test/custom-xdg/colima", "colima": "/colima/bin/colima"})
         self.assertEqual(settings["loadHigh"], CFG["loadHigh"])
         self.assertEqual(settings["loadLow"], CFG["loadLow"])
         for key in ("claimSpacingSeconds", "memFreeLow", "memFreeHigh", "memHoldSeconds", "rulesetQuarantineEnable",
@@ -4029,6 +4037,95 @@ class RulesetRoundFiveRegressionTests(unittest.TestCase):
                 self.assertEqual(ctl.mode(), "paused")
                 self.assertEqual(self.state.load()["rulesetRejectedWindows"], [{"since": since, "until": 1011}])
                 self.assert_delayed_run_rejected(ctl, gh, job)
+
+
+class CiVmInterlockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory(prefix="aeon-ci-interlock-")
+        self.addCleanup(self.tmpdir.cleanup)
+        self.root = Path(self.tmpdir.name)
+        self.state = ab.State(self.root / "aeon")
+        self.ci = {"stateDir": str(self.root / "ci"),
+                   "colimaHome": str(self.root / "xdg/colima"), "colima": "/fixture/colima"}
+        self.cfg = {**CFG, "ciVm": self.ci}
+        self.pidfile = Path(self.ci["colimaHome"]) / "_lima/colima-ci/ha.pid"
+        self.pidfile.parent.mkdir(parents=True)
+        self.stopped = types.SimpleNamespace(returncode=1, stdout="", stderr="ci is not running")
+
+    def test_on_refuses_live_same_user_hostagent_even_with_force(self):
+        self.pidfile.write_text(str(os.getpid()))
+        with patch.object(ab, "start_pool") as start:
+            with self.assertRaisesRegex(ab.BuilderError, "hostagent is alive"):
+                ab.cmd_on(self.cfg, Mock(force=True, resume=True))
+        start.assert_not_called()
+
+    def test_on_checks_colima_even_without_pid_and_fails_closed(self):
+        for result in (types.SimpleNamespace(returncode=0, stdout="Running", stderr=""),
+                       types.SimpleNamespace(returncode=1, stdout="", stderr="unavailable"),
+                       subprocess.TimeoutExpired("colima", 20)):
+            with self.subTest(result=result), patch.object(ab, "start_pool") as start, \
+                    patch.object(ab.subprocess, "run") as probe:
+                if isinstance(result, Exception):
+                    probe.side_effect = result
+                else:
+                    probe.return_value = result
+                with self.assertRaises(ab.BuilderError):
+                    ab.cmd_on(self.cfg, Mock(force=True))
+                start.assert_not_called()
+
+    def test_on_serializes_with_dispatcher_and_holds_lock_through_start(self):
+        lockfile = Path(self.ci["stateDir"]) / "dispatcher.lock"
+        def verify_locked(*_):
+            with open(lockfile, "a") as probe:
+                with self.assertRaises(BlockingIOError):
+                    ab.fcntl.flock(probe, ab.fcntl.LOCK_EX | ab.fcntl.LOCK_NB)
+        with patch.object(ab.subprocess, "run", return_value=self.stopped) as probe, \
+                patch.object(ab, "start_pool", side_effect=verify_locked):
+            ab.cmd_on(self.cfg, Mock())
+        self.assertEqual(probe.call_args.args[0], ["/fixture/colima", "status", "ci", "--json"])
+        self.assertEqual(probe.call_args.kwargs["env"]["LIMA_HOME"], str(self.pidfile.parent.parent))
+        with open(lockfile, "a") as held:
+            ab.fcntl.flock(held, ab.fcntl.LOCK_EX | ab.fcntl.LOCK_NB)
+            with patch.object(ab, "start_pool") as start:
+                with self.assertRaisesRegex(ab.BuilderError, "dispatcher is busy"):
+                    ab.cmd_on(self.cfg, Mock(force=True))
+                start.assert_not_called()
+
+    def test_corrupt_or_unreadable_pid_refuses_without_start(self):
+        for value in ("garbage", "0", "-1"):
+            self.pidfile.write_text(value)
+            with self.subTest(value=value), patch.object(ab, "start_pool") as start:
+                with self.assertRaisesRegex(ab.BuilderError, "cannot verify"):
+                    ab.cmd_on(self.cfg, Mock(force=True))
+                start.assert_not_called()
+
+    def test_no_interlock_leaves_existing_on_path_unchanged(self):
+        with patch.object(ab, "start_pool", return_value=42) as start:
+            self.assertEqual(ab.cmd_on(CFG, Mock()), 42)
+            start.assert_called_once()
+
+    def test_readiness_uses_own_mode_slots_and_controller_without_github(self):
+        with patch.object(ab, "State", return_value=self.state), \
+                patch.object(ab, "controller_pid", return_value=None) as controller, \
+                patch.object(ab, "GitHub", side_effect=AssertionError("no GitHub")):
+            ab.cmd_ci_vm_ready(CFG, Mock())  # missing state has CLI default off
+            for mode in ("on", "paused", "draining", "stopping", "unknown"):
+                self.state.save({"mode": mode})
+                with self.subTest(mode=mode), self.assertRaises(ab.BuilderError):
+                    ab.cmd_ci_vm_ready(CFG, Mock())
+            self.state.save({"mode": "off", "slots": {"1": {"vm": "aeon-job-1"}}})
+            with self.assertRaises(ab.BuilderError):
+                ab.cmd_ci_vm_ready(CFG, Mock())
+            self.state.save({"mode": "off"})
+            controller.return_value = 123
+            with self.assertRaises(ab.BuilderError):
+                ab.cmd_ci_vm_ready(CFG, Mock())
+            controller.return_value = None
+            ab.cmd_ci_vm_ready(CFG, Mock())
+            for raw in ('{', '[]', '{}'):
+                self.state.file.write_text(raw)
+                with self.subTest(raw=raw), self.assertRaises(ab.BuilderError):
+                    ab.cmd_ci_vm_ready(CFG, Mock())
 
 
 if __name__ == "__main__":

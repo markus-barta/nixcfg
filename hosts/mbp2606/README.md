@@ -77,19 +77,66 @@ material, and rewriting it would force a pointless rekey.
 `ci@mbp2606` enables the shared `modules/ci-vm/default.nix` module: Colima
 profile `ci`, VZ with nested virtualization, 4 vCPU / 16 GiB RAM / 150 GiB disk.
 Runner `mbp2606-hausnetz` serves `inspr-at/hausnetz` with labels
-`self-hosted, Linux, ARM64, mbp2606, hausnetz, kvm`. It starts on demand.
+`self-hosted, Linux, ARM64, mbp2606, hausnetz, kvm`.
+`services.ciVm.mode = "always-on"` starts it at graphical login and keeps the
+runner listening, with a 60-second retry/health tick. There is no host demand
+polling, GitHub API access, busy cancellation or idle shutdown in this mode.
+The `ci` account needs **no GH_TOKEN or agent secrets**; none are to be created.
+After one-shot enrollment the runner uses its own guest-side registration.
+Workflows can use the shared selector
+`[self-hosted, linux, arm64, hausnetz, kvm]` or pin `mbp2606` explicitly.
 
 FileVault requires a console unlock **and a graphical `ci` login after every
 reboot** so the user launchd dispatcher can load. Apply `home-ci.nix` as `ci`.
-Follow the coordinator-only enrollment and operating procedure in
+`ci` owns the console session (verified 2026-12-05). Follow the coordinator-only
+enrollment and operating procedure in
 [mbp2607's CI VM notes](../mbp2607/README.md#on-demand-linux-ci-vm-ops-669),
 using `/Users/ci/.local/state/ci-vm/secrets` for the one-shot enrollment token.
-The coordinator supplies credentials through the approved path; do not copy
-another user's credential setup. The runner/Nix archives and digests are shared.
+The coordinator mints the short-lived registration token elsewhere and supplies
+only that one-shot token through the approved path. Do not copy the mbp2607
+agent-token sourcing snippet or another user's credential setup to `ci`.
+The runner/Nix archives and digests are shared.
 
-On this 36 GiB host, keep the paimos pool **OFF** (`aeon-builder off`) while
-using `ci-vm`; stop `ci-vm` before enabling the pool. Both controllers remain
-installed, and the aeonBuilder runtime switch is unchanged.
+On this 36 GiB host, the two VM roles are mutually exclusive. Both CLIs share
+the dispatcher lock across the start checks and startup: `ci-vm` requires
+aeon-builder mode **off**, no occupied slots and no controller. **Paused with
+no controller is still blocked**; run `aeon-builder off` and wait for success.
+`aeon-builder on` refuses a live same-user colima-ci hostagent, running VM or
+uncertain VM state, even with `--force`.
+
+To switch to paimos, run `ci-vm disable` as `ci`. This creates
+`~/.local/state/ci-vm/disabled`, drains the listeners and stops the VM when its
+worker finishes. Exit 3 means a worker is still active; the flag stays set and
+the dispatcher retries the drain every 60 seconds. Once stopped, run
+`aeon-builder on` (or its existing `--resume` flow after investigating a pause).
+To return to hausnetz, run `aeon-builder off`, wait for success, then
+`ci-vm enable`. Enable removes only the flag; the next tick starts the VM if
+the interlocks and heavy lock allow it. `ci-vm start` also respects the flag
+and pool state. `ci-vm stop` alone is temporary in always-on mode.
+The flag can also be set with `mkdir -p ~/.local/state/ci-vm` then
+`touch ~/.local/state/ci-vm/disabled`; use `ci-vm enable` to clear it.
+
+Before enabling hausnetz, check the old aeon-builder pf anchor:
+
+```bash
+sudo pfctl -a com.apple/aeon-builder -sr
+```
+
+It must have no loaded rules while ci-vm runs. The pool's loopback TCP block
+permits only ports 41019–41023 and would block Colima SSH to its dynamic port.
+If rules are loaded, first finish `aeon-builder off`, keep ci-vm disabled, then
+clear **only this anchor** with `sudo pfctl -a com.apple/aeon-builder -F rules`
+and repeat the check before `ci-vm enable`. Do not disable pf globally.
+Measured 2026-12-05: `/etc/pf.anchors/at.inspr.aeon-builder` exists (2026-09-30),
+its LaunchDaemon is `at.inspr.aeon-builder-pf.plist.disabled`, and `/etc/pf.conf`
+has no aeon entry; the file's existence alone does not mean rules are loaded.
+
+The 150 GiB VM disk is additional host storage; host nix-gc's **100 GiB free**
+threshold does not reclaim the guest's store/workspaces. The guest has its own
+5 GiB Nix free-space reserve. Measured host free space was **534 GiB** on
+2026-12-05; even allocating a full new 150 GiB disk leaves about 384 GiB at
+that snapshot. Monitor host free space as other data grows; host GC cannot
+shrink the VM disk. Keep its enrollment/disk when disabling for rollback.
 
 ## CI runner pool: main ruleset pin (OPS-264)
 
@@ -139,7 +186,7 @@ It runs as `ci` whenever the builder module is enabled, regardless of pool mode;
 an off pool with no occupied slots reports `0/4 <unix-epoch>`, using the same
 state snapshot and slot count as `aeon-builder status`. No GitHub credentials,
 API calls or Lima inspection are needed by the refresh command.
-That per-user agent only runs inside ci's launchd GUI domain, and on mbp2606 another account normally holds the console. So since OPS-409 (Markus, Decision Desk e79ff740, 2026-10-21) a system LaunchDaemon `at.inspr.aeon-builder-busy` runs the same `busy-file` refresh every 60 seconds and at load **as ci** (UserName ci, HOME /Users/ci, ci's profile binary). It writes only the busy file and ci's own state dir. Install it once on mbp2606 with `sudo /Users/ci/.nix-profile/bin/aeon-builder busy-install`, the same pattern as `pf-install`; repeat that only if the plist itself changes. Remove it with `sudo launchctl bootout system /Library/LaunchDaemons/at.inspr.aeon-builder-busy.plist` and delete the plist. Logs: `~ci/.local/state/aeon-builder/busy-file.daemon.{out,err}`. Set `busyFileRefresh = false` to disable that agent. Its logs live alongside the
+That per-user agent only runs inside ci's launchd GUI domain. Historically another account held the console, so since OPS-409 (Markus, Decision Desk e79ff740, 2026-10-21) a system LaunchDaemon `at.inspr.aeon-builder-busy` runs the same `busy-file` refresh every 60 seconds and at load **as ci** (UserName ci, HOME /Users/ci, ci's profile binary). Since 2026-12-05, ci owns the console; the system daemon still refreshes independently of GUI login. It writes only the busy file and ci's own state dir. Install it once on mbp2606 with `sudo /Users/ci/.nix-profile/bin/aeon-builder busy-install`, the same pattern as `pf-install`; repeat that only if the plist itself changes. Remove it with `sudo launchctl bootout system /Library/LaunchDaemons/at.inspr.aeon-builder-busy.plist` and trash the plist. Logs: `~ci/.local/state/aeon-builder/busy-file.daemon.{out,err}`. Set `busyFileRefresh = false` to disable the per-user agent. Its logs live alongside the
 controller logs in `~/.local/state/aeon-builder`. The last write error is saved
 in `busy-file.lasterror`; repeated failures log only when the error changes,
 including across refresh processes, and a successful write clears the error.

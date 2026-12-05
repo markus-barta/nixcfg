@@ -1,4 +1,4 @@
-# Offline: nix-instantiate --eval --strict --json --arg root "$PWD" \
+# Offline: nix-instantiate --readonly-mode --eval --strict --json --arg root "$PWD" \
 #   tests/mbp2607-ci-vm-eval.nix
 {
   root,
@@ -26,7 +26,7 @@ let
         || (
           lib.hasInfix ("STATE_DIR = " + builtins.toJSON "${expectedHome}/.local/state/ci-vm") text
           && lib.hasInfix ''/colima/_lima/colima-ci/ha.pid"'' text
-          && lib.hasInfix ''DISPATCHER = "/nix/store/'' text
+          && lib.hasInfix ''DISPATCHER = "/fixture/dispatcher.sh"'' text
           && !lib.hasInfix "@stateDir@" text
           && !lib.hasInfix "@pidfile@" text
           && !lib.hasInfix "@dispatcher@" text
@@ -61,6 +61,17 @@ let
       assertions = lib.mkOption {
         type = lib.types.listOf lib.types.attrs;
         default = [ ];
+      };
+      services.aeonBuilder.enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+      };
+      services.aeonBuilder.package = lib.mkOption {
+        type = lib.types.package;
+        default = {
+          type = "derivation";
+          outPath = "/fixture/aeon-builder";
+        };
       };
     };
     config = {
@@ -101,6 +112,7 @@ let
     home.homeDirectory = home2606.home.homeDirectory;
     xdg.configHome = "${home2606.home.homeDirectory}/.config";
     services.ciVm = home2606.services.ciVm;
+    services.aeonBuilder.enable = true;
   };
   secondColima = builtins.fromJSON second.home.file.".config/ci-vm/colima.yaml".source.text;
   secondRepos = builtins.fromJSON second.home.file.".config/ci-vm/repositories.json".source.text;
@@ -108,12 +120,19 @@ let
     services.ciVm = {
       enable = true;
       cpus = 2;
-      memoryGiB = 8;
+      memoryGiB = 24;
       diskGiB = 80;
       repositories.hausnetz.repository = "inspr-at/hausnetz";
     };
   };
   sizedColima = builtins.fromJSON sized.home.file.".config/ci-vm/colima.yaml".source.text;
+  undersized = evaluate {
+    services.ciVm = {
+      enable = true;
+      memoryGiB = 15;
+      repositories.hausnetz.repository = "inspr-at/hausnetz";
+    };
+  };
   agent = host.launchd.agents.ci-vm-dispatcher;
   launch = agent.config;
   colima = builtins.fromJSON module.home.file.".config/ci-vm/colima.yaml".source.text;
@@ -166,6 +185,12 @@ let
     builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir ciFiles))
   );
   allChecks = {
+    secondRuntime =
+      lib.hasInfix "export CI_VM_MODE=always-on" (builtins.head second.home.packages).text
+      && lib.hasInfix "export CI_VM_AEON_BUILDER=/fixture/aeon-builder/bin/aeon-builder" (builtins.head second.home.packages)
+      .text
+      && !lib.hasInfix "export CI_VM_MODE=" command
+      && !lib.hasInfix "export CI_VM_AEON_BUILDER=" command;
     secondHost =
       secondRepos == [
         {
@@ -184,14 +209,17 @@ let
       && secondColima.memory == 16
       && secondColima.disk == 150
       && secondColima.rootDisk == 150
+      && second.services.ciVm.mode == "always-on"
+      && module.services.ciVm.mode == "on-demand"
       && (builtins.head secondColima.mounts).location == "/Users/ci/.local/state/ci-vm/secrets"
       && second.launchd.agents.ci-vm-dispatcher.config.EnvironmentVariables.HOME == "/Users/ci"
       && lib.all (a: a.assertion) second.assertions;
     configurableSize =
       sizedColima.cpu == 2
-      && sizedColima.memory == 8
+      && sizedColima.memory == 24
       && sizedColima.disk == 80
       && sizedColima.rootDisk == 80;
+    undersizedRejected = !lib.all (a: a.assertion) undersized.assertions;
     enabled = agent.enable && host.services.ciVm.enable;
     explicitColimaHome =
       lib.hasInfix "export XDG_CONFIG_HOME=/Users/markus/.config" command
@@ -308,8 +336,8 @@ let
       && !lib.hasInfix "@control@" provision
       && !lib.hasInfix "@nixVersion@" provision;
   };
-  # This subset does not materialize the rendered dispatcher source. It can
-  # still run in a sandbox without Nix daemon access; the full gate is default.
+  # Optional identity/provisioning subset; the full gate also supports read-only
+  # evaluation without Nix daemon access and remains the default.
   checks =
     if identityOnly then
       lib.filterAttrs (
@@ -317,6 +345,7 @@ let
         builtins.elem name [
           "secondHost"
           "configurableSize"
+          "undersizedRejected"
           "runnerIdentity"
           "hardCaps"
           "linuxKvm"

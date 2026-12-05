@@ -1892,7 +1892,76 @@ def prepare_base(cfg, lima, force=False):
     return True
 
 
+@contextlib.contextmanager
+def ci_vm_interlock(cfg):
+    """Share ci-vm's start lock until mode=on and controller startup finish.
+
+    close_fds on subprocesses keeps this lock out of detached VM processes.
+    --force remains only the lab-user override; it never bypasses this guard.
+    """
+    ci = cfg.get("ciVm")
+    if not ci:
+        yield
+        return
+    root = Path(ci["stateDir"])
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(root / "dispatcher.lock", "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as err:
+            raise BuilderError("ci-vm dispatcher is busy; `ci-vm disable`, wait for shutdown, then retry") from err
+        try:
+            pidfile = Path(ci["colimaHome"]) / "_lima/colima-ci/ha.pid"
+            try:
+                pid = int(pidfile.read_text().strip())
+            except FileNotFoundError:
+                pid = None
+            if pid is not None:
+                if pid <= 0:
+                    raise ValueError("invalid hostagent PID")
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    raise BuilderError("colima-ci hostagent is alive; `ci-vm disable` and wait for shutdown first")
+            scope = dict(os.environ, COLIMA_HOME=ci["colimaHome"], LIMA_HOME=str(pidfile.parent.parent))
+            status = subprocess.run([ci["colima"], "status", "ci", "--json"],
+                                    env=scope, capture_output=True, text=True, timeout=20)
+            if status.returncode == 0:
+                raise BuilderError("colima-ci VM is running; `ci-vm disable` and wait for shutdown first")
+            if "not running" not in status.stdout + status.stderr:
+                raise BuilderError("cannot determine colima-ci state; refusing to enable the pool")
+        except (OSError, ValueError, subprocess.TimeoutExpired) as err:
+            raise BuilderError("cannot verify colima-ci is stopped; refusing to enable the pool") from err
+        yield
+
+
+def cmd_ci_vm_ready(cfg, args):
+    """Local-only readiness, using the same mode/slot state as status.
+
+    A paused pool without a controller is deliberately NOT off. Corrupt state
+    must not turn into State.load's normal CLI fallback to an empty off pool.
+    """
+    state = State()
+    try:
+        if state.file.exists():
+            raw = json.loads(state.file.read_text())
+            if not isinstance(raw, dict) or raw.get("mode") != "off":
+                raise BuilderError("pool mode is not off (including paused); run `aeon-builder off`")
+        data = state.load()
+        if data["mode"] != "off" or not isinstance(data["slots"], dict) or data["slots"] or controller_pid():
+            raise BuilderError("pool is not fully off; wait for `aeon-builder off` to finish")
+    except (OSError, ValueError, TypeError) as err:
+        raise BuilderError("pool state unreadable; refusing ci-vm startup") from err
+
+
 def cmd_on(cfg, args):
+    with ci_vm_interlock(cfg):
+        return start_pool(cfg, args)
+
+
+def start_pool(cfg, args):
     busy = lab_vms(cfg)
     if busy and not args.force:
         raise BuilderError(f"a lab VM of {', '.join(busy)} is running; stop it first (memory)")
@@ -2142,6 +2211,7 @@ def main(argv=None):
     bi.add_argument("--user", default="ci")
     sub.add_parser("controller", help=argparse.SUPPRESS)
     sub.add_parser("busy-file")
+    sub.add_parser("ci-vm-ready", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     try:
@@ -2150,7 +2220,7 @@ def main(argv=None):
         else:
             code = {"on": cmd_on, "off": cmd_off, "status": cmd_status, "pf-rules": cmd_pf_rules,
                     "pf-install": cmd_pf_install, "busy-install": cmd_busy_install, "controller": cmd_controller,
-                    "busy-file": cmd_busy_file}[args.command](cfg, args)
+                    "busy-file": cmd_busy_file, "ci-vm-ready": cmd_ci_vm_ready}[args.command](cfg, args)
             return code or 0
     except BuilderError as err:
         print(f"aeon-builder: {err}", file=sys.stderr)
