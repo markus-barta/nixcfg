@@ -144,7 +144,7 @@ module.exports = function nightlightPage() {
     const timer = setTimeout(() => controller.abort(), 30000);
     try {
       const response = await fetch(path + "?" + new URLSearchParams(params), {
-        method: ["/get", "/presets", "/config", "/signal"].includes(path)
+        method: ["/get", "/presets", "/config", "/signal", "/overlay"].includes(path)
           ? "GET"
           : "POST",
         headers: {
@@ -262,8 +262,12 @@ module.exports = function nightlightPage() {
       }
       const attempts = Number(result.versuche || 1);
       status(
-        attempts > 1 ? "retry" : "ok",
-        options.message ||
+        result.deferred ? "wait" : attempts > 1 ? "retry" : "ok",
+        result.deferred
+          ? result.defer_reason === "restore_spacing"
+            ? "Gespeichert · Wiederherstellung läuft"
+            : "Gespeichert · Rufsignal hat Vorrang"
+          : options.message ||
           `${label} → ${target} · angekommen${attempts > 1 ? ` nach ${attempts} Versuchen` : ""}`,
         options.undo ? "undo" : null,
       );
@@ -287,6 +291,7 @@ module.exports = function nightlightPage() {
     }
   }
   async function refreshReadback(target = selected, mine = sequence) {
+    await loadOverlay(target);
     if (serverRejected) return;
     try {
       const result = await request("/get", { hub: HUB_HANDLES[target] });
@@ -306,7 +311,7 @@ module.exports = function nightlightPage() {
     s.readback = result;
     if (mine >= s.lightSequence && nonBlack(result.last_rgb))
       s.lastRgb = result.last_rgb;
-    if (!s.last && !s.lightTouched) {
+    if (!s.last && !s.lightTouched && !s.overlay?.overlay?.active && !s.overlay?.restore_pending) {
       s.rgb = lightColor(result.rgb, target);
       s.bri = result.brightness;
       s.colorName = colorName(s.rgb);
@@ -323,6 +328,8 @@ module.exports = function nightlightPage() {
     const s = states[target];
     if (mine < s.lightSequence) return;
     s.lightSequence = mine;
+    if (result.overlay) s.overlay = { overlay: result.overlay, base: result.base };
+    if (nonBlack(result.base?.resume_rgb)) s.lastRgb = result.base.resume_rgb;
     if (nonBlack(result.rgb)) s.lastRgb = result.rgb;
     s.last = {
       rgb: result.rgb,
@@ -1060,7 +1067,9 @@ module.exports = function nightlightPage() {
       previewPaused ? "Vorschau fortsetzen" : "Vorschau anhalten",
     );
     $("preview-pause").textContent = previewPaused ? "▶" : "Ⅱ";
-    $("desk-applied").textContent = applied
+    $("desk-applied").textContent = applied?.overridden || state().overlay?.overlay?.active
+      ? "Basisvorschau · Rufsignal hat Vorrang"
+      : applied
       ? `Zuletzt gesendet: ${ruleName(applied.key)} · ${percent(applied.bri)} · ${stamp(applied.at)} · ${applied.confirmed ? "bestätigt" : "nicht bestätigt"}`
       : "Zuletzt gesendet: noch kein Befehl · nicht bestätigt";
     if (colors.length > 1 && animate && !previewPaused)
@@ -1368,6 +1377,8 @@ module.exports = function nightlightPage() {
     const target = selected,
       revision = ++signalRevision;
     try {
+      await loadOverlay(target);
+      if (revision !== signalRevision) return;
       const result = await request("/signal", { hub: HUB_HANDLES[target] });
       if (revision !== signalRevision) return;
       if (result.ok && target === selected) {
@@ -1381,6 +1392,25 @@ module.exports = function nightlightPage() {
         signal = null;
         render();
       }
+    }
+  }
+  async function loadOverlay(target = selected) {
+    if (HUB_HANDLES[target] !== "round") return;
+    const issued = states[target].lightIssued;
+    try {
+      const overlay = await request("/overlay", { hub: "round" });
+      const s = states[target];
+      if (!overlay.ok || issued !== s.lightIssued || sending) return;
+      s.overlay = overlay;
+      if ((overlay.overlay.active || overlay.restore_pending) && overlay.base) {
+        if (nonBlack(overlay.base.resume_rgb)) s.lastRgb = overlay.base.resume_rgb;
+        s.rgb = lightColor(overlay.base.rgb, target);
+        s.bri = overlay.base.bri;
+        s.colorName = colorName(s.rgb);
+        s.lightReady = true;
+      }
+    } catch (error) {
+      if (error.rejected) rejectServer();
     }
   }
   function saveConfig(params, label) {
@@ -2277,6 +2307,10 @@ module.exports = function nightlightPage() {
   refreshReadback();
   function refreshSignalLater() {
     setTimeout(async () => {
+      if (hub() === "round" && !sending) {
+        await loadOverlay();
+        render();
+      }
       if (
         usageFor() === "desk" &&
         !sending &&

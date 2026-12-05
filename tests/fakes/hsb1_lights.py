@@ -41,7 +41,8 @@ SAFE_HEADERS = frozenset(("host", "origin", "sec-fetch-site", "content-type",
                           "x-nightlight", "x-nightlight-mode", "if-none-match"))
 SAFE_FIELDS = frozenset(("hub", "rgb", "bri", "id", "name", "preset", "reset", "new",
                          "delete", "vol", "ms", "rule", "rgb2", "mode", "takt", "look",
-                         "program", "round", "brightness", "offset", "duration", "end"))
+                         "program", "round", "brightness", "offset", "duration", "end",
+                         "boot_id", "if_revision", "lease_id", "pattern", "period_ms", "ttl_s"))
 _network_guard_installed = False
 
 
@@ -317,7 +318,7 @@ class LightsFake:
             self.controller = self.f.Controller(MemoryMQTT(self.device_calls, self.lock), farbspiel_root, clock=self.clock)
             self.controller.connection(True)
             self.lights = {hub: {"rgb": "5C0701", "bri": 44, "illumination": 0} for hub in self.n.HUBS}
-            self.n.call = self.device_call
+            self.n._raw_transport = self.device_transport
             page_command = self.n.page_command
 
             @contextmanager
@@ -339,6 +340,7 @@ class LightsFake:
 
             class Nachtlicht(Recording, self.n.H):
                 def _progress(handler, attempt):
+                    self.activate("nachtlicht")
                     super()._progress(attempt)
                     if (handler.outcome and handler.outcome["outcome"] == "stream_cut"
                             and handler.outcome.get("after_progress") == attempt):
@@ -373,9 +375,17 @@ class LightsFake:
 
             self.controller.tick = observed_tick
             self.controller.start_worker()
+            self.overlay = self.n.start_overlay(bootstrap=self.lights["round"], exit_action=self.overlay_exit)
         except BaseException:
+            if hasattr(self, "overlay"):
+                self.overlay.close()
             self.temporary.cleanup()
             raise
+
+    def overlay_exit(self, status):
+        self.failure = "nightlight overlay supervisor failed"
+        self.stop.set()
+        self.exits.put("failure")
 
     def activate(self, service, *, stale_eligible=False):
         handler = getattr(self.local, "handler", None)
@@ -393,23 +403,23 @@ class LightsFake:
                 self.stop.wait(handler.outcome["seconds"])
         return handler.outcome
 
-    def device_call(self, hub, command, params=None, attempts=None):
+    def device_transport(self, hub, command, params, message_id, before_send):
         if hub not in self.lights:
             raise ValueError("unknown fake hub")
         scenario = self.activate("nachtlicht")
-        progress = getattr(self.n._request_progress, "callback", None)
-        count = 1
+        handler = getattr(self.local, "handler", None)
+        attempt = getattr(handler, "device_attempt", 0) + 1
+        if handler is not None:
+            handler.device_attempt = attempt
         if scenario["outcome"] in {"timeout", "slow_ndjson", "stream_cut"}:
-            count = min(self.n.ATTEMPTS, attempts if attempts is not None else self.n.ATTEMPTS)
-        for attempt in range(1, count + 1):
-            if progress and attempts != 1:
-                progress(attempt)
-            if scenario["outcome"] in {"timeout", "slow_ndjson", "stream_cut"}:
-                self.stop.wait(scenario["seconds"])
+            self.stop.wait(scenario["seconds"])
+        before_send()  # Shared production admission, immediately before simulation.
         with self.lock:
             self.device_calls.append({"service": "nachtlicht", "hub": hub, "command": command, "params": params})
             if scenario["outcome"] == "timeout":
-                raise self.n.HubUnavailableError(count)
+                raise TimeoutError()
+            if scenario["outcome"] in {"slow_ndjson", "stream_cut"} and attempt < self.n.ATTEMPTS:
+                raise TimeoutError()
             if scenario["outcome"] == "device_error":
                 raise self.n.DeviceError("synthetic device error")
             light = self.lights[hub]
@@ -422,7 +432,8 @@ class LightsFake:
                 reply = ["ok"]
             else:
                 raise ValueError("unsupported fake device command")
-        return reply, count
+            self.changed.notify_all()
+        return reply
 
     def _listen(self, service):
         server = LoopbackServer((self.bind, self.ports[service]), self.handlers[service])
@@ -593,6 +604,7 @@ class LightsFake:
     def close(self):
         self.stop.set()
         self.exits.put("stop")
+        self.overlay.close()
         with self.lock:
             servers = list(self.servers.values())
             self.servers.clear()

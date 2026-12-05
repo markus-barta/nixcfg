@@ -26,7 +26,7 @@ nix-instantiate --parse "${repo}/tests/aqara-nightlight-eval.nix" >/dev/null
 grep -Fq './aqara-nightlight.nix # OPS-496:' "${repo}/hosts/hsb1/configuration.nix"
 
 if [ "$mode" = "--local-only" ]; then
-  printf 'T117: three fake hubs, two-hub v3.3 compatibility, shared IDs, UI switching and slider limits and Nix parse checks passed; NixOS evaluation omitted (required before release)\n'
+  printf 'T117: fake hubs, guard arbitration, monotonic leases/CAS fencing, recovery checkpoints, restore primary/echo, supervised lifecycle, CLI forwarding, UI priority/caps, shared IDs and Nix parse checks passed; separate CI fake-harness gate and NixOS evaluation remain required before release\n'
   exit 0
 fi
 

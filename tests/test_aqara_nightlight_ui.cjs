@@ -504,6 +504,8 @@ async function setup(
       const u = new URL(url, "http://hsb1:8765");
       calls.push({ path: u.pathname, params: u.searchParams, options });
       if (initial[u.pathname]) return initial[u.pathname](u, options);
+      if (u.pathname === "/overlay")
+        return Promise.resolve(response({ ok: true, overlay: { active: false }, base: null, restore_pending: false }));
       if (u.pathname === "/config")
         return Promise.resolve(
           response({
@@ -3106,4 +3108,39 @@ test("Tick -fix5: multiple desks share selected styling and select exactly one s
     }
     assert.equal(a.pending.length, 0);
   }
+});
+
+test('deferred set and apply report saved priority or restoration without arrival claims', async () => {
+  for (const [path, reason, message] of [
+    ['/set', 'overlay', 'Gespeichert · Rufsignal hat Vorrang'],
+    ['/apply', 'restore_spacing', 'Gespeichert · Wiederherstellung läuft'],
+  ]) {
+    const a = await setup();
+    a.pending.push(() => response({ ok: true, deferred: true, confirmed: false, accepted: true,
+      defer_reason: reason, rgb: '123456', bri: 20, brightness: 20, reply: null, versuche: 0 }));
+    await a.eval(`command('${path}', {hub:'plug', rgb:'123456', bri:20}, 'Probe')`);
+    assert.equal(a.el('status-text').textContent, message);
+    assert.doesNotMatch(a.el('status-text').textContent, /angekommen|bestätigt/);
+  }
+});
+
+test('active overlay displays base controls and labels overridden Desk preview', async () => {
+  const a = await setup({}, false, {
+    '/overlay': () => Promise.resolve(response({ ok: true, overlay: { active: true },
+      base: { rgb: '112233', bri: 12 }, restore_pending: false })),
+    '/signal': () => Promise.resolve(response({ ok: true, key: 'unknown',
+      rule: configDefaults.round.rules.unknown, settings: configDefaults.round, feed: null,
+      applied: { key: 'unknown', rgb: '112233', bri: 12, at: 1, confirmed: false, overridden: true } })),
+  });
+  await a.buttons('[data-hub]')[1].fire('click');
+  await flush();
+  assert.equal(a.eval('state().rgb'), '112233');
+  assert.equal(a.eval('state().bri'), 12);
+  assert.equal(a.el('desk-applied').textContent, 'Basisvorschau · Rufsignal hat Vorrang');
+  await a.eval("acceptReadback({rgb:'B00000',brightness:25,last_rgb:'ABCDEF'}, selected, sequence)");
+  assert.equal(a.eval('state().rgb'), '112233');
+  assert.equal(a.eval('state().bri'), 12);
+  const overlay = a.calls.find(c => c.path === '/overlay');
+  assert.equal(overlay.options.method, 'GET');
+  assert.equal(overlay.params.get('hub'), 'round');
 });

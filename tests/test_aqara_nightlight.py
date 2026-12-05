@@ -14,12 +14,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlencode
 from unittest.mock import MagicMock, Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -878,7 +880,7 @@ class PageTest(unittest.TestCase):
             page.write_text("<!doctype html><title>fixture</title><script>const a=1;</script>")
             restarted = load(page=False, page_file=page)
             self.assertEqual(restarted.PAGE, "")
-            with patch.dict(restarted.os.environ, {"AQARA_LISTEN_ADDRESSES": "127.0.0.1"}), patch.object(restarted, "Server", MagicMock()), patch.object(restarted.SignalEngine, "start"), patch("sys.stdout", new_callable=io.StringIO):
+            with patch.dict(restarted.os.environ, {"AQARA_LISTEN_ADDRESSES": "127.0.0.1"}), patch.object(restarted, "Server", MagicMock()), patch.object(restarted.SignalEngine, "start"), patch.object(restarted, "start_overlay"), patch("sys.stdout", new_callable=io.StringIO):
                 restarted.serve()
             self.assertEqual(restarted.PAGE, page.read_text())
             page.write_text("changed after startup")
@@ -887,7 +889,7 @@ class PageTest(unittest.TestCase):
     def test_standalone_cli_does_not_need_the_page_or_page_environment(self):
         with patch.object(self.module.Path, "read_text", side_effect=AssertionError("CLI read the page")):
             standalone = load(page=False)
-            for args, name in ((["get", "plug"], "get_light"), (["set", "round", "5C0701", "44"], "set_light"), (["tone", "plug", "27"], "play_tone"), (["stop", "round"], "stop_sound")):
+            for args, name in ((["get", "plug"], "get_light"), (["set", "round", "5C0701", "44"], "forward_round"), (["tone", "plug", "27"], "play_tone"), (["stop", "round"], "stop_sound")):
                 with patch.object(standalone, name, return_value={"ok": True}) as action, patch("sys.stdout", new_callable=io.StringIO):
                     self.assertEqual(standalone.main(args), 0)
                     action.assert_called_once()
@@ -980,10 +982,11 @@ class ListenerTest(unittest.TestCase):
         for server in servers:
             server.__enter__.return_value = server
         settings = {"AQARA_LISTEN_ADDRESSES": "127.0.0.1, 192.168.1.101,100.64.0.7", "AQARA_PORT": "8765"}
-        with patch.dict(self.module.os.environ, settings), patch.object(self.module, "Server", side_effect=servers) as constructor, patch.object(self.module.threading, "Thread") as thread, patch("sys.stdout", new_callable=io.StringIO):
+        with patch.dict(self.module.os.environ, settings), patch.object(self.module, "Server", side_effect=servers) as constructor, patch.object(self.module.threading, "Thread") as thread, patch.object(self.module, "start_overlay") as lifecycle, patch("sys.stdout", new_callable=io.StringIO):
             self.module.serve()
         self.assertEqual(constructor.call_args_list, [call((address, 8765), self.module.H) for address in ("127.0.0.1", "192.168.1.101", "100.64.0.7")])
-        self.assertEqual(thread.call_count, 5)  # two listeners + three per-hub signal workers
+        self.assertEqual(thread.call_count, 5)  # lifecycle stubbed; two listeners + three signal workers
+        lifecycle.return_value.close.assert_called_once()
         self.assertEqual(thread.return_value.start.call_count, 5)
         servers[-1].serve_forever.assert_called_once_with()
         for server in servers:
@@ -1009,7 +1012,7 @@ class ListenerTest(unittest.TestCase):
                 raise OSError("address not assigned")
         sockets[-1].bind.side_effect = bind_tailnet
         settings = {"AQARA_LISTEN_ADDRESSES": ",".join(addresses), "AQARA_PORT": "8765"}
-        with patch.dict(self.module.os.environ, settings), patch.object(self.module.sys, "platform", "linux"), patch.object(self.module.socket, "socket", side_effect=sockets), patch.object(self.module.socket, "getfqdn", return_value="hsb1"), patch.object(self.module.Server, "serve_forever") as serve, patch.object(self.module.threading, "Thread") as thread, patch("sys.stdout", new_callable=io.StringIO):
+        with patch.dict(self.module.os.environ, settings), patch.object(self.module.sys, "platform", "linux"), patch.object(self.module.socket, "socket", side_effect=sockets), patch.object(self.module.socket, "getfqdn", return_value="hsb1"), patch.object(self.module.Server, "serve_forever") as serve, patch.object(self.module.threading, "Thread") as thread, patch.object(self.module, "start_overlay") as lifecycle, patch("sys.stdout", new_callable=io.StringIO):
             self.module.serve()
         for address, listener in zip(addresses, sockets):
             listener.bind.assert_called_once_with((address, 8765))
@@ -2207,7 +2210,7 @@ class BrightnessLimitTest(unittest.TestCase):
                     result = self.result(f"/set?hub={hub}&rgb=ABCDEF&bri=90", method)
                     self.assert_effective(result, expected, capped)
                     self.assertEqual(result["brightness"], expected)
-            with patch("sys.stdout", new_callable=io.StringIO) as output:
+            with patch("sys.stdout", new_callable=io.StringIO) as output, patch.object(self.module, "forward_round", side_effect=lambda rgb, bri: self.result(f"/set?hub=round&rgb={rgb}&bri={bri}", "POST")):
                 self.assertEqual(self.module.main(["set", hub, "ABCDEF", "90"]), 0)
             self.assert_effective(json.loads(output.getvalue()), expected, capped)
         self.assert_effective(self.result("/set?hub=round&rgb=ABCDEF&bri=50"), 50, False)
@@ -2341,5 +2344,723 @@ class BrightnessLimitTest(unittest.TestCase):
             self.assertEqual(engine.finish(hub), {})
 
 
-if __name__ == "__main__":
+
+
+class OverlayClock:
+    def __init__(self):
+        self.mono, self.wall = 0., 1807012800.  # daytime; lease time is independent
+
+    def monotonic(self):
+        return self.mono
+
+    def time(self):
+        return self.wall
+
+    def advance(self, seconds):
+        self.mono += seconds
+        self.wall += seconds
+
+
+class RoundOverlayTest(unittest.TestCase):
+    parsed_request = ApiTest.parsed_request
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.module = load(state_directory=self.tmp.name)
+        self.clock = OverlayClock()
+        self.sent, self.hook, self.failure, self.dropped = [], None, None, False
+        self.light = dict(rgb='ABCDEF', bri=40)
+        self.module._raw_transport = self.transport
+        self.controller = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = self.controller
+        self.controller.initialize(bootstrap=self.light)
+        self.sleep = patch.object(self.module.time, 'sleep', side_effect=self.clock.advance)
+        self.sleep.start()
+        self.addCleanup(self.sleep.stop)
+        self.quiet = patch.object(self.module, 'quiet_hours', return_value=False)
+        self.quiet.start()
+        self.addCleanup(self.quiet.stop)
+
+    def transport(self, hub, command, params, message_id, before_send):
+        if self.hook:
+            hook, self.hook = self.hook, None
+            hook()
+        before_send()
+        self.sent.append((self.clock.monotonic(), hub, command, params))
+        if self.failure:
+            raise self.failure
+        if command == 'get_prop':
+            return [(self.light['bri'] << 24) | int(self.light['rgb'], 16), 0]
+        if command == 'set_rgb' and not self.dropped:
+            self.light.update(rgb=f'{params[0] & 0xFFFFFF:06X}', bri=params[0] >> 24)
+        self.dropped = False
+        return ['ok']
+
+    def grant(self, **changes):
+        c = self.controller
+        query = dict(hub='round', boot_id=c.boot_id, if_revision=str(c.revision), lease_id='test',
+                     pattern='blink', rgb='B00000', bri=25, period_ms=1000, ttl_s=15)
+        query.update(changes)
+        return c.mutate(query)
+
+    def clear(self):
+        c = self.controller
+        return c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision)), clear=True)
+
+    def at(self, instant):
+        self.clock.advance(instant - self.clock.mono)
+        self.controller.step()
+
+    def colors(self):
+        return [(t, f'{p[0] & 0xFFFFFF:06X}', p[0] >> 24) for t, h, cmd, p in self.sent if cmd == 'set_rgb' and h == 'round']
+
+    def http(self, method, query='hub=round', headers='', path='/overlay'):
+        raw = f'{method} {path}?{query} HTTP/1.1\r\nHost: hsb1:8765\r\n{headers}\r\n'.encode()
+        head, body = self.parsed_request(raw)
+        return head, json.loads(body) if body.startswith(b'{') else body
+
+    def test_exact_cadence_renewal_caps_and_phase_skip(self):
+        self.assertEqual(self.grant(bri=100)[0], 200)
+        for t in (0, .5, 1, 1.5):
+            self.at(t)
+        self.assertEqual(self.colors(), [(0., 'B00000', 25), (.5, 'B00000', 0), (1., 'B00000', 25), (1.5, 'B00000', 0)])
+        self.at(1.7)
+        self.assertEqual(self.grant(bri=100)[0], 200)
+        self.controller.step()
+        self.assertEqual(len(self.colors()), 4)
+        self.at(4.5)  # missed edges never catch up
+        self.assertEqual(self.colors()[-1], (4.5, 'B00000', 0))
+        self.quiet.stop()
+        with patch.object(self.module, 'quiet_hours', return_value=True):
+            self.at(5)
+        self.assertEqual(self.colors()[-1][2], 5)
+        self.assertEqual(self.module.max_brightness('round'), 50)
+
+    def test_ttl_equality_expiry_revision_once_and_wall_jumps(self):
+        self.grant(ttl_s=5)
+        self.at(0)
+        self.clock.wall += 86400 * 10
+        self.clock.advance(4.999 - self.clock.mono)
+        self.assertTrue(self.controller.snapshot()['overlay']['active'])
+        self.at(5)
+        self.assertFalse(self.controller.snapshot()['overlay']['active'])
+        revision = self.controller.revision
+        self.controller.snapshot()
+        self.assertEqual(self.controller.revision, revision)
+        self.at(5.3)
+        self.assertFalse(self.controller.restore_pending)
+        self.assertEqual(self.colors()[-2:], [(5., 'ABCDEF', 40), (5.3, 'ABCDEF', 40)])
+
+    def test_normal_parity_real_controller_and_inert_disk(self):
+        result = self.module.set_light('round', '123456', 90)
+        self.assertEqual(set(result), {'ok', 'hub', 'cmd', 'sent', 'brightness', 'bri', 'capped', 'rgb', 'reply', 'versuche'})
+        self.assertEqual(result['bri'], 50)
+        self.assertEqual([x[1:] for x in self.colors()], [('123456', 50), ('123456', 50)])
+        self.assertFalse(self.controller.checkpoint.exists())
+
+    def test_deferred_set_apply_black_resume_and_latest_off_pair(self):
+        self.grant()
+        self.at(0)
+        count = len(self.sent)
+        self.module.save_preset('round', 'p2', '112233', 90)
+        result = self.module.apply_preset('round', 'p2')
+        self.assertTrue(result['deferred'])
+        self.assertEqual((result['versuche'], result['reply'], result['bri']), (0, None, 50))
+        result = self.module.set_light('round', '000000', 30)
+        self.assertEqual(result['rgb'], '112233')
+        self.module.set_light('round', '000000', 0)
+        self.assertEqual(len(self.sent), count)
+        self.assertFalse(Path(self.tmp.name, 'last-color-round.json').exists())
+        self.clear()
+        result = self.module.set_light('round', 'FEDCBA', 0)
+        self.assertEqual(result['defer_reason'], 'restore_spacing')
+        self.at(.499)
+        self.assertEqual(len(self.sent), count)
+        self.at(.5)
+        self.assertTrue(self.controller.restore_pending)
+        self.at(.799)
+        self.assertTrue(self.controller.restore_pending)
+        self.at(.8)
+        self.assertFalse(self.controller.restore_pending)
+        self.assertEqual(self.colors()[-2:], [(.5, 'FEDCBA', 0), (.8, 'FEDCBA', 0)])
+        self.assertFalse(self.controller.read_checkpoint()['recovery_pending'])
+
+    def test_cleanup_repairs_acked_drop_and_new_base_cancels_echo(self):
+        self.grant(); self.at(0); self.clear()
+        self.dropped = True
+        self.at(.5)
+        self.assertEqual(self.light['rgb'], 'B00000')
+        self.at(.8)
+        self.assertEqual(self.light['rgb'], 'ABCDEF')
+        self.grant(); self.at(1.3); self.clear(); self.at(1.8)
+        self.module.set_light('round', '123456', 12)
+        self.controller.step()  # fresh pair for the new base, not stale echo
+        self.clock.advance(.3); self.controller.step()
+        self.assertEqual(self.colors()[-1][1:], ('123456', 12))
+        self.assertFalse(self.controller.restore_pending)
+
+    def test_renewal_new_lease_and_dispatch_spacing(self):
+        self.grant(); self.at(0)
+        self.clock.advance(.1)
+        self.grant(lease_id='new')
+        self.controller.step()
+        self.assertEqual(len(self.colors()), 1)
+        self.at(.5)
+        self.assertEqual(self.colors()[-1], (.5, 'B00000', 25))
+        self.clear(); self.at(1)
+        self.grant(lease_id='third'); self.at(1.1)
+        self.assertEqual(self.colors()[-1][1], 'ABCDEF')
+        self.at(1.5)
+        self.assertEqual(self.colors()[-1][1], 'B00000')
+
+    def test_restore_failure_pair_backoff_from_completion(self):
+        self.grant(); self.at(0); self.clear()
+        self.failure = TimeoutError()
+        self.at(.5)
+        self.assertEqual(self.controller.retry_due, 1.5)
+        self.failure = None
+        self.at(1.499)
+        self.assertEqual(len(self.colors()), 2)
+        self.at(1.5); self.at(1.8)
+        self.assertFalse(self.controller.restore_pending)
+
+    def test_overlay_failure_backoff_expiry_bypasses_it(self):
+        self.grant(ttl_s=5)
+        self.failure = self.module.DeviceError()
+        self.at(0); self.at(1); self.at(3)
+        self.assertEqual(self.controller.retry_due, 7)
+        self.failure = None
+        self.at(5); self.at(5.3)
+        self.assertFalse(self.controller.restore_pending)
+        self.assertEqual(self.colors()[-1][1], 'ABCDEF')
+
+    def test_grant_during_discovery_and_expiry_before_send(self):
+        self.hook = lambda: self.grant()
+        result = self.module.set_light('round', '112233', 20)
+        self.assertTrue(result['deferred'])
+        self.assertEqual(self.sent, [])
+        self.controller.step()
+        self.clear(); self.at(.5); self.at(.8)
+        self.grant(ttl_s=5)
+        self.hook = lambda: self.clock.advance(5)
+        self.at(1.3)
+        self.assertNotEqual(self.colors()[-1][1], 'B00000')
+        self.assertFalse(self.controller.snapshot()['overlay']['active'])
+
+    def test_grant_during_retry_and_echo(self):
+        def fail_then_grant(hub, cmd, params, message_id, before_send):
+            before_send()
+            self.grant()
+            raise TimeoutError()
+        with patch.object(self.module, '_raw_transport', side_effect=fail_then_grant):
+            result = self.module.set_light('round', '112233', 20)
+        self.assertTrue(result['deferred'])
+        self.clear(); self.at(.5); self.at(.8)
+        def sleep(seconds):
+            self.clock.advance(seconds)
+            self.grant()
+        with patch.object(self.module.time, 'sleep', side_effect=sleep):
+            result = self.module.set_light('round', 'ABC123', 15)
+        self.assertTrue(result['deferred'])
+        self.assertEqual(result['reply'], ['ok'])
+        self.assertEqual(result['versuche'], 1)
+        self.assertEqual(self.colors()[-1][1], 'ABC123')
+
+    def test_test_fallback_expiry_independent_of_producer_and_page(self):
+        self.grant(); self.at(0)
+        with self.module.rgb_context(source='signal_test', until=1):
+            self.module.set_light('round', 'FFFFFF', 10)
+        self.module._page_active['round'] = 1
+        self.clear()
+        with patch.object(self.module, '_engine_settings', side_effect=ValueError()):
+            self.at(1); self.at(1.3)
+        self.assertTrue(self.controller.restore_fallback)
+        self.assertEqual(self.colors()[-1][1:], ('ABCDEF', 40))
+        self.assertNotEqual(self.controller.base['source'], 'signal_test')
+
+    def test_checkpoint_active_changes_only_and_private_mode(self):
+        self.grant()
+        path = self.controller.checkpoint
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        with patch.object(self.module, '_atomic_json', wraps=self.module._atomic_json) as write:
+            self.module.set_light('round', '123456', 20)
+            self.module.set_light('round', '123456', 20)
+        self.assertEqual(write.call_count, 1)
+        self.assertEqual(self.controller.read_checkpoint()['base']['rgb'], '123456')
+        self.clear(); self.at(.5)
+        self.module.set_light('round', 'FEDCBA', 40)
+        self.assertEqual(self.controller.read_checkpoint()['base']['rgb'], 'FEDCBA')
+
+    def test_uncertain_replace_adopts_candidate_but_returns_safe_failure(self):
+        self.grant()
+        atomic = self.module._atomic_json
+        def uncertain(path, value):
+            atomic(path, value)
+            raise OSError('private exception')
+        with patch.object(self.module, '_atomic_json', side_effect=uncertain):
+            with self.assertRaises(self.module.BaseStateError) as caught:
+                self.module.set_light('round', '123456', 20)
+        self.assertTrue(caught.exception.accepted)
+        self.assertEqual(self.controller.base['rgb'], '123456')
+        self.assertFalse(self.controller.lease)
+        self.assertEqual(self.grant()[0], 503)
+        self.assertNotIn('private', json.dumps(self.module.error_response(caught.exception)))
+        self.at(.5); self.at(.8)
+        self.assertEqual(self.light['rgb'], '123456')
+        self.assertTrue(self.controller.restore_pending)
+
+    def test_old_record_retained_on_replace_failure_and_corruption_preserved(self):
+        self.grant()
+        before = self.controller.checkpoint.read_bytes()
+        with patch.object(self.module.os, 'replace', side_effect=OSError()):
+            with self.assertRaises(self.module.BaseStateError) as caught:
+                self.module.set_light('round', '123456', 20)
+        self.assertFalse(caught.exception.accepted)
+        self.assertEqual(self.controller.base['rgb'], 'ABCDEF')
+        self.assertEqual(self.controller.checkpoint.read_bytes(), before)
+        self.controller.checkpoint.write_text('{}')
+        restarted = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = restarted
+        restarted.initialize()
+        restarted.step()
+        self.assertEqual(restarted.last_error, 'base_state')
+        self.assertEqual(restarted.checkpoint.read_text(), '{}')
+        self.assertIsNone(restarted.base)
+
+    def test_startup_pending_pair_and_no_saved_colour_on_clean_start(self):
+        self.grant(); self.at(0)
+        old_boot = self.controller.boot_id
+        restarted = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = restarted
+        self.controller = restarted
+        with patch.object(self.module, '_engine_settings', side_effect=ValueError()):
+            restarted.initialize()
+        self.assertNotEqual(old_boot, restarted.boot_id)
+        self.assertIsNone(restarted.lease)
+        self.assertEqual(self.grant()[0], 503)
+        self.at(.499); self.assertEqual(len(self.colors()), 1)
+        self.at(.5); self.at(.8)
+        self.assertFalse(restarted.restore_pending)
+        count = len(self.colors())
+        self.light.update(rgb='112233', bri=20)
+        clean = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = clean
+        clean.initialize(); clean.step()
+        self.assertEqual(len(self.colors()), count)
+        self.assertEqual(clean.base['rgb'], '112233')
+
+    def test_stale_pending_is_inert_and_red_read_is_unknown(self):
+        self.grant(); self.at(0)
+        self.clock.wall += 7201
+        restarted = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = restarted
+        restarted.initialize(); restarted.step()
+        self.assertEqual(restarted.base['rgb'], '8FA3B0')
+        self.assertFalse(restarted.restore_pending)
+        self.assertEqual(len(self.colors()), 1)
+
+    def test_restart_does_not_restore_transient_test(self):
+        self.grant()
+        with self.module.rgb_context(source='signal_test', until=100):
+            self.module.set_light('round', 'FFFFFF', 10)
+        generation = self.controller.base['generation']
+        restarted = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = restarted
+        with patch.object(self.module, '_engine_settings', side_effect=ValueError()):
+            restarted.initialize()
+        self.assertEqual(restarted.base['rgb'], 'ABCDEF')
+        self.assertGreater(restarted.base['generation'], generation)
+        self.assertTrue(restarted.restore_fallback)
+
+    def test_startup_physical_read_cannot_overwrite_normal_writer(self):
+        restarted = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = restarted
+        self.hook = lambda: self.module.set_light('round', '112233', 20)
+        restarted.initialize()
+        self.assertEqual(restarted.base['rgb'], '112233')
+        self.assertEqual(restarted.base['source'], 'external')
+
+    def test_cas_clear_expiry_boot_and_no_replay(self):
+        revision = self.controller.revision
+        self.assertEqual(self.clear()[0], 200)
+        self.assertEqual(self.grant(if_revision=str(revision))[0], 409)
+        self.assertEqual(self.grant(boot_id='0' * 32)[0], 409)
+        self.assertEqual(self.grant()[0], 200)
+        used = self.controller.revision - 1
+        self.assertEqual(self.grant(if_revision=str(used))[0], 409)
+        self.assertEqual(self.clear()[0], 200)
+        self.assertEqual(self.grant(if_revision=str(used))[0], 409)
+
+    def test_counter_exhaustion_never_wraps(self):
+        self.controller.base['generation'] = self.module.UINT53
+        with self.assertRaises(self.module.BaseStateError):
+            self.module.set_light('round', '112233', 20)
+        self.assertEqual(self.controller.base['generation'], self.module.UINT53)
+        self.controller.revision = self.module.UINT53
+        self.assertEqual(self.grant()[0], 503)
+        self.assertEqual(self.controller.revision, self.module.UINT53)
+
+    def test_strict_http_overlay_json_guards_methods_and_validation(self):
+        head, state = self.http('GET')
+        self.assertIn(b'200 OK', head)
+        self.assertFalse(state['overlay']['active'])
+        self.assertEqual(self.sent, [])
+        mutation = urlencode(dict(hub='round', boot_id=state['boot_id'], if_revision=0, lease_id='x',
+                                  pattern='blink', rgb='b00000', bri=25, period_ms=1000, ttl_s=15))
+        head, result = self.http('POST', mutation, 'X-Nightlight: 1\r\nContent-Length: 0\r\nAccept: application/x-ndjson\r\n')
+        self.assertIn(b'application/json', head)
+        self.assertTrue(result['overlay']['active'])
+        for query in ('hub=round&hub=round', 'hub=round&x=1', 'hub=', 'hub=%zz', 'hub=%ff', 'hub=round&', 'hub=plug'):
+            with self.subTest(query=query):
+                head, result = self.http('GET', query)
+                self.assertIn(b'400 Bad Request', head)
+                self.assertEqual(result['code'], 'invalid_overlay')
+        for headers in ('Content-Length: 1\r\n', 'Content-Length: 0\r\nContent-Length: 0\r\n', 'Transfer-Encoding: chunked\r\n'):
+            self.assertIn(b'400 Bad Request', self.http('GET', headers=headers)[0])
+        for method in ('HEAD', 'PUT', 'PATCH'):
+            head, _ = self.http(method)
+            self.assertIn(b'405 Method Not Allowed', head)
+            self.assertIn(b'Allow: GET, POST, DELETE', head)
+        self.assertIn(b'501 Unsupported method', self.parsed_request(b'HEAD / HTTP/1.1\r\nHost: hsb1:8765\r\n\r\n')[0])
+        head, _ = self.http('DELETE', f'hub=round&boot_id={self.controller.boot_id}&if_revision={self.controller.revision}', 'X-Nightlight: 1\r\n')
+        self.assertIn(b'200 OK', head)
+        self.module._overlay = None
+        self.assertIn(b'503 Service Unavailable', self.http('GET')[0])
+
+    def test_api_fault_200_deferred_stream_has_only_final_and_no_ids(self):
+        self.grant()
+        raw = b'POST /set?hub=round&rgb=112233&bri=20 HTTP/1.1\r\nHost: hsb1:8765\r\nX-Nightlight: 1\r\nAccept: application/x-ndjson\r\nContent-Length: 0\r\n\r\n'
+        with patch.object(self.module, '_next_id') as ids:
+            _, body = self.parsed_request(raw)
+        frames = [json.loads(line) for line in body.splitlines()]
+        self.assertEqual(len(frames), 1)
+        self.assertTrue(frames[0]['deferred'])
+        ids.assert_not_called()
+        with patch.object(self.module, '_atomic_json', side_effect=OSError('private')):
+            head, body = self.parsed_request(raw.replace(b'112233', b'223344'))
+        self.assertIn(b'200 OK', head)
+        self.assertEqual(json.loads(body)['code'], 'base_state')
+        self.assertIsNone(self.module._request_progress.callback)
+
+    def test_supervisor_dead_wedged_and_stop_disarmed_without_locks(self):
+        exits = []
+        c = self.controller
+        c.exit_action = exits.append
+        c.thread = Mock()
+        c.thread.is_alive.return_value = True
+        self.clock.advance(9.9)
+        self.assertTrue(c.supervise_once())
+        self.clock.advance(.2)
+        with patch.object(c, 'lock', object()):
+            self.assertFalse(c.supervise_once())
+        self.assertEqual(exits, [1])
+        c.stopping.set()
+        c.thread.is_alive.return_value = False
+        self.assertTrue(c.supervise_once())
+        self.assertEqual(exits, [1])
+
+    def test_cli_loopback_forwards_and_never_uses_udp_on_failure(self):
+        reply = io.BytesIO(b'{"ok":true,"deferred":true,"brightness":50}')
+        with patch.object(self.module, 'urlopen', return_value=reply) as http, patch.object(self.module, '_raw_transport') as udp, patch('sys.stdout', new_callable=io.StringIO):
+            self.assertEqual(self.module.main(['set', 'round', 'ABCDEF', '90']), 0)
+        request = http.call_args.args[0]
+        self.assertEqual(request.method, 'POST')
+        self.assertTrue(request.full_url.startswith('http://127.0.0.1:8765/set?'))
+        self.assertEqual(http.call_args.kwargs['timeout'], 20)
+        udp.assert_not_called()
+        with patch.object(self.module, 'urlopen', side_effect=OSError('private')), patch.object(self.module, '_raw_transport') as udp, patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.assertEqual(self.module.main(['set', 'round', 'ABCDEF', '90']), 1)
+        udp.assert_not_called()
+        self.assertNotIn('private', output.getvalue())
+
+    def test_real_engine_tick_finish_test_expiry_and_steady_refresh(self):
+        engine = self.module.SignalEngine()
+        self.module._engine = engine
+        self.grant(); self.at(0)
+        self.assertTrue(engine.tick('round', self.clock.time(), 0))
+        self.assertFalse(engine.applied['round']['confirmed'])
+        self.assertTrue(engine.applied['round']['overridden'])
+        self.assertEqual(len(self.colors()), 1)
+        with patch.object(self.module.time, 'monotonic', side_effect=self.clock.monotonic):
+            result = self.module.test_signal('round', dict(rule='unknown'))
+        self.assertTrue(result['deferred'])
+        self.assertEqual(self.controller.base['source'], 'signal_test')
+        self.clock.advance(11)
+        self.controller.beat()
+        self.assertTrue(engine.tick('round', self.clock.time(), 30))
+        self.assertEqual(self.controller.base['source'], 'signal')
+        engine.finish('round')
+        self.assertEqual(self.controller.base['source'], 'finish')
+        self.clear(); self.controller.step(); self.clock.advance(.3); self.controller.step()
+        engine = self.module.SignalEngine()
+        count = len(self.colors())
+        for mono in (0, 30, 60):
+            self.assertTrue(engine.tick('round', self.clock.time(), mono))
+        self.assertEqual(len(self.colors()), count + 3)
+        self.assertTrue(engine.applied['round']['confirmed'])
+
+    def test_settings_finish_cannot_clear_and_non_rgb_routes_still_work(self):
+        engine = self.module.SignalEngine()
+        self.module._engine = engine
+        engine.tick('round', self.clock.time(), 0)
+        self.grant(); self.at(.5)
+        writes = len(self.colors())
+        self.module.save_settings('round', dict(usage='nightlight'))
+        self.assertTrue(self.controller.lease)
+        self.assertEqual(self.controller.base['source'], 'finish')
+        self.module.get_light('round')
+        self.module.play_tone('round', 10, 100)
+        self.module.stop_sound('round')
+        self.assertEqual(len(self.colors()), writes)
+        self.module.set_light('plug', '112233', 90)
+        self.assertEqual(self.sent[-1][1], 'plug')
+
+    def test_feed_freshness_and_quiet_ticks_update_overridden_base_without_sound_replay(self):
+        settings = Version33Test.seed(self)
+        self.now = self.clock.wall
+        feed = Version33Test.feed(self, settings['round'])
+        self.module._atomic_json(self.module.FEED_FILE, feed)
+        engine = self.module.SignalEngine()
+        self.grant(ttl_s=60)
+        engine.tick('round', self.now, 0)
+        self.assertEqual(self.controller.base['rgb'], '18C2B0')
+        self.assertEqual(self.controller.base['bri'], 20)
+        with patch.object(self.module, 'quiet_hours', return_value=True):
+            engine.tick('round', self.now + 2, 2)
+        self.assertEqual(self.controller.base['bri'], 5)
+        engine.tick('round', self.now + 121, 4)
+        self.assertEqual(self.controller.base['rgb'], '8FA3B0')
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.module._engine_settings('round')['sound_generation'], {'ppm': 1, 'pma': 1})
+
+    def test_startup_pure_desk_resolution_supersedes_checkpoint_without_engine(self):
+        self.grant()
+        settings = Version33Test.seed(self)
+        self.now = self.clock.wall
+        self.module._atomic_json(self.module.FEED_FILE, Version33Test.feed(self, settings['round']))
+        restarted = self.module.RoundOverlay(clock=self.clock)
+        self.module._overlay = restarted
+        restarted.initialize()
+        self.assertEqual(restarted.base['source'], 'signal')
+        self.assertEqual(restarted.base['rgb'], '18C2B0')
+        self.assertIsNone(self.module._engine)
+        self.assertEqual(self.sent, [])
+
+    def test_checkpoint_exact_schema_rejects_bad_types_and_lit_black(self):
+        saved = self.controller.candidate(self.controller.base, self.controller.fallback, True)
+        for change in (lambda v: v.update(extra=1), lambda v: v.update(version=True),
+                       lambda v: v['base'].update(rgb=123456), lambda v: v['base'].update(source=[]),
+                       lambda v: v['base'].update(rgb='000000', bri=5),
+                       lambda v: v['base'].update(generation=True), lambda v: v['fallback'].update(source='signal_test')):
+            value = json.loads(json.dumps(saved)); change(value)
+            self.controller.checkpoint.write_text(json.dumps(value))
+            with self.assertRaises(ValueError):
+                self.controller.read_checkpoint()
+
+    def test_http_validation_ranges_security_conflicts_and_no_hub_lock(self):
+        c = self.controller
+        fields = dict(hub='round', boot_id=c.boot_id, if_revision=0, lease_id='x', pattern='blink', rgb='B00000', bri=25, period_ms=1000, ttl_s=15)
+        for key, values in dict(bri=['0', '101', '01', '+1', 'true', '1.0', ' 1'], period_ms=['999', '1050', '5001'], ttl_s=['4', '61'], rgb=['000000', 'ABC'], lease_id=['x/' * 40], pattern=['steady'], if_revision=['00', '-1', str(self.module.UINT53+1)]).items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    head, reply = self.http('POST', urlencode({**fields, key:value}), 'X-Nightlight: 1\r\n')
+                    self.assertIn(b'400 Bad Request', head)
+        self.assertIn(b'403 Forbidden', self.http('POST', urlencode(fields))[0])
+        self.assertIn(b'403 Forbidden', self.http('POST', urlencode(fields), 'X-Nightlight: 1\r\nX-Nightlight: 1\r\n')[0])
+        for header in ('Origin: http://example.invalid\r\n', 'Sec-Fetch-Site: cross-site\r\n'):
+            self.assertIn(b'403 Forbidden', self.http('GET', headers=header)[0])
+        with patch.dict(self.module._locks, {'round': object()}):
+            head, reply = self.http('POST', urlencode(fields), 'X-Nightlight: 1\r\n')
+        self.assertIn(b'200 OK', head)
+        self.assertIn(b'409 Conflict', self.http('POST', urlencode(fields), 'X-Nightlight: 1\r\n')[0])
+        self.assertIn(b'400 Bad Request', self.http('GET', 'hub=round&' + 'x'*2048)[0])
+        self.assertEqual(self.sent, [])
+
+    def test_busy_colour_flock_and_hub_retry_keep_heartbeat_fresh(self):
+        self.grant()
+        path = Path(self.tmp.name, 'last-color-round.json.lock')
+        with path.open('a') as handle:
+            self.module.fcntl.flock(handle, self.module.fcntl.LOCK_EX | self.module.fcntl.LOCK_NB)
+            self.at(0)
+        self.assertEqual(self.sent, [])
+        self.controller.step()
+        self.assertEqual(len(self.colors()), 1)
+        self.assertEqual(self.controller.heartbeat, self.clock.monotonic())
+
+
+    def test_post_rename_directory_fsync_fault_is_accepted_but_not_healthy(self):
+        self.grant()
+        original = self.module.os.fsync
+        count = 0
+        def fail_directory(fd):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError()
+            return original(fd)
+        with patch.object(self.module.os, 'fsync', side_effect=fail_directory):
+            with self.assertRaises(self.module.BaseStateError) as caught:
+                self.module.set_light('round', '112233', 20)
+        self.assertTrue(caught.exception.accepted)
+        self.assertEqual(self.controller.base['rgb'], '112233')
+        self.assertFalse(self.controller.storage_ok)
+
+    def test_cache_error_and_message_id_failure_keep_cleanup_pending(self):
+        self.grant(); self.at(0); self.clear()
+        with patch.object(self.module, '_next_id', side_effect=self.module.MessageIdStateError()):
+            self.at(.5)
+        self.assertEqual(self.controller.last_error, 'msgid_state')
+        self.assertTrue(self.controller.restore_pending)
+        atomic = self.module._atomic_json
+        def fail_cache(path, value):
+            if path.name == 'last-color-round.json':
+                raise BlockingIOError('private')
+            return atomic(path, value)
+        with patch.object(self.module, '_atomic_json', side_effect=fail_cache):
+            self.at(1.5)
+        self.assertEqual(self.controller.last_error, 'base_state')
+        self.assertEqual(self.grant()[0], 503)
+        self.at(3.5); self.at(3.8)
+        self.assertEqual(self.light['rgb'], 'ABCDEF')
+        self.assertTrue(self.controller.restore_pending)
+
+    def test_busy_normal_handler_does_not_stale_loop_heartbeat(self):
+        self.grant()
+        held, release = threading.Event(), threading.Event()
+        def hold():
+            with self.module._locks['round']:
+                held.set()
+                release.wait(3)
+        worker = threading.Thread(target=hold)
+        worker.start()
+        self.assertTrue(held.wait(1))
+        try:
+            self.clock.advance(11)
+            self.controller.step()
+            self.assertEqual(self.sent, [])
+            self.assertEqual(self.controller.heartbeat, self.clock.monotonic())
+            self.controller.thread = Mock()
+            self.controller.thread.is_alive.return_value = True
+            with patch.object(self.controller, 'exit_action') as exit_action:
+                self.assertTrue(self.controller.supervise_once())
+                exit_action.assert_not_called()
+        finally:
+            self.controller.thread = None
+            release.set()
+            worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+
+
+class OverlayThreadTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.module = load(state_directory=self.tmp.name)
+        self.changed = threading.Condition()
+        self.sent, self.failures, self.concurrent = [], [], 0
+        self.max_concurrent = 0
+        self.exited = threading.Event()
+        self.before_ack = None
+        self.module._raw_transport = self.transport
+        self.lifecycle = self.module.start_overlay(bootstrap=dict(rgb='ABCDEF', bri=40), exit_action=self.exit)
+        self.addCleanup(self.lifecycle.close)
+
+    def exit(self, status):
+        self.failures.append(status)
+        self.exited.set()
+
+    def transport(self, hub, command, params, message_id, before_send):
+        before_send()
+        with self.changed:
+            self.concurrent += 1
+            self.max_concurrent = max(self.max_concurrent, self.concurrent)
+            self.sent.append((time.monotonic(), hub, command, params))
+            self.changed.notify_all()
+        if self.before_ack:
+            self.before_ack(hub)
+        with self.changed:
+            self.concurrent -= 1
+        return ['ok']
+
+    def grant(self):
+        c = self.lifecycle
+        return c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision), lease_id='smoke', rgb='B00000', bri=25, period_ms=1000, ttl_s=15))
+
+    def wait_count(self, count):
+        with self.changed:
+            self.assertTrue(self.changed.wait_for(lambda: len(self.sent) >= count, timeout=6))
+
+    def test_production_thread_order_spacing_pair_and_bounded_join(self):
+        started = time.monotonic()
+        self.assertEqual(self.grant()[0], 200)
+        self.wait_count(2)
+        c = self.lifecycle
+        self.assertEqual(c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision)), clear=True)[0], 200)
+        self.wait_count(4)
+        # Observe completion after the final ACK/checkpoint, not just dispatch.
+        deadline = time.monotonic() + 2
+        while c.snapshot()['restore_pending'] and time.monotonic() < deadline:
+            c.wake.set()
+            threading.Event().wait(.01)
+        self.assertFalse(c.snapshot()['restore_pending'])
+        c.close()
+        self.assertFalse(c.thread.is_alive())
+        self.assertFalse(c.supervisor.is_alive())
+        self.assertEqual(self.failures, [])
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(self.max_concurrent, 1)
+        colors = [(p[0] & 0xFFFFFF, p[0] >> 24) for _, _, _, p in self.sent]
+        self.assertEqual([x[0] for x in colors], [0xB00000, 0xB00000, 0xABCDEF, 0xABCDEF])
+        self.assertEqual(colors[1][1], 0)
+        for left, right in zip(self.sent[:2], self.sent[1:3]):
+            self.assertGreaterEqual(right[0] - left[0], .35)
+            self.assertLessEqual(right[0] - left[0], 2)
+        self.assertGreaterEqual(self.sent[3][0] - self.sent[2][0], .25)
+
+    def test_clear_during_admitted_on_late_ack_and_other_hubs(self):
+        entered, release = threading.Event(), threading.Event()
+        def block(hub):
+            if hub == 'round':
+                entered.set()
+                self.assertTrue(release.wait(4))
+        self.before_ack = block
+        self.grant()
+        self.assertTrue(entered.wait(2))
+        try:
+            c = self.lifecycle
+            self.assertEqual(c.mutate(dict(boot_id=c.boot_id, if_revision=str(c.revision)), clear=True)[0], 200)
+            self.module.call('plug', 'set_sound_playing', ['off'], attempts=1)
+            self.assertEqual(self.sent[-1][1], 'plug')
+            self.assertFalse(c.snapshot()['overlay']['active'])
+        finally:
+            self.before_ack = None
+            release.set()
+        self.wait_count(4)
+        self.assertEqual(self.sent[0][3][0] & 0xFFFFFF, 0xB00000)
+        self.assertEqual(self.sent[2][3][0] & 0xFFFFFF, 0xABCDEF)
+        self.assertEqual(self.failures, [])
+
+    def test_unexpected_loop_failure_exits_and_next_start_has_no_lease(self):
+        self.grant(); self.wait_count(1)
+        with patch.object(self.module, '_raw_transport', side_effect=RuntimeError('private')), patch('sys.stderr', new_callable=io.StringIO) as log:
+            self.lifecycle.wake.set()
+            self.assertTrue(self.exited.wait(2))
+        self.assertEqual(self.failures, [1])
+        self.assertEqual(log.getvalue(), 'aqara-nightlight: overlay step failed\n')
+        self.lifecycle.close()
+        clock = OverlayClock()
+        clock.wall = time.time()
+        restarted = self.module.RoundOverlay(clock=clock)
+        self.module._overlay = restarted
+        with patch.object(self.module, '_engine_settings', side_effect=ValueError()):
+            restarted.initialize()
+        self.assertIsNone(restarted.lease)
+        self.assertTrue(restarted.restore_pending)
+        self.assertNotEqual(restarted.boot_id, self.lifecycle.boot_id)
+        clock.advance(.5); restarted.step(); clock.advance(.3); restarted.step()
+        self.assertFalse(restarted.restore_pending)
+
+
+if __name__ == '__main__':
     unittest.main()

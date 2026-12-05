@@ -150,18 +150,18 @@ def assert_http_contract(case, raw, service, handler=None):
                          (status, content_type, allow), f"{service} {method} {path}, headers={headers}")
 
 
-def header_accesses(handler, guard):
+def header_accesses(handler, guard, *dependencies):
     """Pin all header access forms, including .get(), subscripts and aliases."""
     reads = set()
-    for tree in (handler, guard):
+    for tree in (handler, guard, *dependencies):
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
             if not ((isinstance(node, ast.Attribute) and node.attr == "headers")
-                    or (tree is guard and isinstance(node, ast.Name) and node.id == "headers")):
+                    or (tree is not handler and isinstance(node, ast.Name) and node.id == "headers")):
                 continue
             parent = parents.get(node)
             if (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
-                    and parent.func.id == "allowed_request"):
+                    and parent.func.id in {"allowed_request", "overlay_query"}):
                 continue
             if isinstance(parent, ast.Subscript) and isinstance(parent.slice, ast.Constant):
                 reads.add(("subscript", parent.slice.value))
@@ -528,6 +528,34 @@ class Outcomes(Requests):
 
 
 class MemoryHandlerTests(Outcomes, unittest.TestCase):
+    def test_overlay_uses_real_guard_restores_pair_and_joins_lifecycle(self):
+        from urllib.parse import urlencode
+        status, initial = self.json_request("nachtlicht", "/overlay?hub=round")
+        self.assertEqual(status, 200)
+        self.assertFalse(initial["overlay"]["active"])
+        self.assertEqual(list(self.fake.device_calls), [])
+        query = urlencode(dict(hub="round", boot_id=initial["boot_id"], if_revision=initial["revision"],
+                               lease_id="harness", pattern="blink", rgb="B00000", bri=25, period_ms=1000, ttl_s=15))
+        status, result = self.json_request("nachtlicht", "/overlay?" + query, "POST", headers=[("X-Nightlight", "1")])
+        self.assertEqual(status, 200)
+        wait_for_worker(self, self.fake, lambda: self.fake.lights["round"]["rgb"] == "B00000", "real overlay did not dispatch")
+        count = len(self.fake.device_calls)
+        status, result = self.json_request("nachtlicht", "/set?hub=round&rgb=112233&bri=40", "POST", headers=[("X-Nightlight", "1")])
+        self.assertTrue(result["deferred"])
+        self.assertEqual(result["versuche"], 0)
+        # No fake dispatcher owns arbitration: production call remains intact.
+        self.assertEqual(self.fake.n.call.__name__, "call")
+        state = self.json_request("nachtlicht", "/overlay?hub=round")[1]
+        query = urlencode(dict(hub="round", boot_id=state["boot_id"], if_revision=state["revision"]))
+        self.assertEqual(self.json_request("nachtlicht", "/overlay?" + query, "DELETE", headers=[("X-Nightlight", "1")])[0], 200)
+        wait_for_worker(self, self.fake, lambda: len(self.fake.device_calls) >= count + 2, "restore pair missing")
+        self.assertEqual(self.fake.lights["round"]["rgb"], "112233")
+        lifecycle = self.fake.overlay
+        lifecycle.close()
+        self.assertFalse(lifecycle.thread.is_alive())
+        self.assertFalse(lifecycle.supervisor.is_alive())
+        self.assertIsNone(self.fake.failure)
+
     def setUp(self):
         self.fake = lights.LightsFake()
         self.addCleanup(self.fake.close)
@@ -602,7 +630,7 @@ class SafetyAndContractTests(unittest.TestCase):
                           {"Host", "Origin", "Sec-Fetch-Site", "If-None-Match", "X-Farbspiel", "X-Farbspiel-Op",
                            "Content-Length", "Content-Type", "Transfer-Encoding"}),
             "nachtlicht": ({"/set", "/get", "/tone", "/stop", "/presets", "/preset", "/apply", "/config",
-                            "/settings", "/signal", "/seen", "/signal-test", "/desk", "/desk-test"},
+                            "/settings", "/signal", "/seen", "/signal-test", "/desk", "/desk-test", "/overlay"},
                            {"Host", "Origin", "Sec-Fetch-Site", "X-Nightlight", "X-Nightlight-Mode", "Accept",
                             "Content-Length", "Content-Type", "Transfer-Encoding"}),
         }
@@ -613,9 +641,11 @@ class SafetyAndContractTests(unittest.TestCase):
             routes = {node.value for node in ast.walk(handler) if isinstance(node, ast.Constant)
                       and isinstance(node.value, str) and node.value.startswith("/")}
             self.assertEqual(routes, expected[service][0])
-            self.assertEqual(header_accesses(handler, guard), {("get_all", key) for key in expected[service][1]})
+            dependencies = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "overlay_query"]
+            self.assertEqual(header_accesses(handler, guard, *dependencies), {("get_all", key) for key in expected[service][1]})
             methods = {name[3:] for name in vars(real) if name.startswith("do_")}
-            self.assertEqual(methods, {"GET", "POST", "OPTIONS"})
+            self.assertEqual(methods, {"GET", "POST", "OPTIONS"} | (
+                {"DELETE", "HEAD", "PUT", "PATCH"} if service == "nachtlicht" else set()))
             for method in methods:
                 self.assertIs(getattr(fake.handlers[service], "do_" + method), getattr(real, "do_" + method))
             dispatch = "handle_api" if service == "farbspiel" else "_handle"

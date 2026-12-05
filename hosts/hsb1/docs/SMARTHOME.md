@@ -1010,3 +1010,61 @@ bash -c 'source /run/agenix/hsb1-mqtt-client-env && echo $MQTT_HOST'
 **Maintainer**: Markus Barta  
 **Server**: hsb1 (192.168.1.101)  
 **133+ Zigbee Devices** | **11 Docker Containers** | **HomeKit Bridge** | **Babycam Kiosk**
+
+### Round overlay API and offline fake (OPS-858)
+
+`GET /overlay?hub=round` returns JSON priority/base/output/loop status without
+device I/O. POST and DELETE are query-only, with exactly one
+`X-Nightlight: 1`, empty body, no Transfer-Encoding and either absent
+Content-Length or one literal `0`. Existing peer/Host/Origin/fetch-site guards
+apply. Only this route supports GET/POST/DELETE; HEAD/PUT/PATCH return 405
+with `Allow: GET, POST, DELETE` (HEAD has no body). `HEAD /` stays 501 and
+OPTIONS stays 403. NDJSON Accept never changes the overlay JSON response.
+
+POST requires exactly `hub=round`, `boot_id` (32 lowercase hex),
+`if_revision` (canonical uint53 decimal), `lease_id` (1–64 letters, digits,
+`.`/`_`/`:`/`-`), `pattern=blink`, nonblack six-hex `rgb`, integer `bri=1..100`,
+`period_ms=1000..5000` in 100 ms increments and `ttl_s=5..60`. DELETE requires
+only hub/boot/revision. Duplicate, unknown, blank, malformed or noncanonical
+parameters and target length over 2048 are refused with 400 `invalid_overlay`.
+Both mutations increment revision, even a clear when already inactive.
+Expiry increments it once; restart changes boot. Old CAS values return 409
+`overlay_conflict` plus current full status; clients GET/reconcile after
+ambiguous delivery rather than blindly retrying. No request replay cache exists.
+
+Successful status always includes `ok,hub,boot_id,revision,overlay,base,output,
+restore_pending,restore_fallback,loop,last_error`. Inactive overlay is exactly
+`{active:false}`. Active status adds owner `call`, lease ID, blink pattern,
+RGB, requested/effective brightness, period, remaining milliseconds and phase.
+Output identifies the last actual base/visual generation, RGB, brightness and
+ACK confirmation, which never transfers to a newer base. Unavailable controller,
+startup cleanup or dead loop refuses grants with 503 `overlay_unhealthy`;
+invalid/checkpoint storage uses 503 `base_state`. Logical CAS clear remains
+available during faults. No reply claims physical arrival.
+
+During priority, ordinary set/apply returns HTTP 200 `ok:true` plus
+`accepted:true,confirmed:false,deferred:true,defer_reason,base_generation,base,
+overlay`; held-back primary has `reply:null,versuche:0`. If a real primary ACK
+preceded a held-back echo, its reply/attempt count is preserved. Streamed
+acceptance emits only actual progress and one final frame. The page displays
+base controls, saved priority/restoration messages and a basis preview for
+suppressed Desk frames. Raw readback remains approximate. See the
+[recovery and rollback runbook](RUNBOOK.md#leased-round-call-overlay-ops-858).
+
+The CI `LightsFake` now replaces `_raw_transport`, below the real `call`
+guard. Production and fake invoke the same before-dispatch admission callback
+immediately before actual/simulated send. The harness explicitly starts and
+closes/joins `start_overlay(bootstrap=...)` while `serve()` stays blocked and
+its Desk engine stays stopped. Its declared initial round light seeds RAM via
+an internal Python argument; this injection has no HTTP/environment switch.
+Startup and idle `/overlay` reads produce no fake device-call records. Existing
+scenario queues, progress/errors, request/device records, credential-environment
+refusal and datagram/non-loopback/DNS audit guards remain active. New safe
+recorded query fields are only the value-free lease/CAS protocol fields.
+
+Run T117 `--local-only` with Bash 5 for Python guard/lease/fencing/recovery and
+threaded smoke tests, CJS UI tests and Nix parse checks, with no NixOS build.
+The separate `test_hsb1_lights_fake.py` gate remains required, including its
+`HSB1_LIGHTS_REQUIRE_LOOPBACK=1` authorized CI run. Full scoped/flake evaluation,
+concrete cross-family review, the independently owned bridge tests and physical
+commissioning remain later gates; no deployment follows from offline success.

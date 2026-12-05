@@ -20,6 +20,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -34,7 +35,8 @@ from zoneinfo import ZoneInfo
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
+from urllib.request import Request, urlopen
 
 from miio import DeviceError
 from miio.miioprotocol import MiIOProtocol
@@ -124,6 +126,38 @@ _tone_lock = threading.Lock()
 _signal_tests = {}
 _engine = None
 _request_progress = threading.local()
+_rgb_context = threading.local()
+_overlay = None
+
+
+@contextmanager
+def rgb_context(**metadata):
+    previous = getattr(_rgb_context, "value", {})
+    _rgb_context.value = metadata
+    try:
+        yield
+    finally:
+        _rgb_context.value = previous
+
+
+class BaseStateError(RuntimeError):
+    def __init__(self, accepted=False):
+        self.accepted = accepted
+
+
+class DeferredRGB:
+    """Internal acceptance, never a device ACK or a fabricated attempt."""
+    def __init__(self, reason, attempts=0):
+        self.reason, self.attempts = reason, attempts
+
+
+class DispatchCancelled(Exception):
+    def __init__(self, result):
+        self.result = result
+
+
+class ColorBusyError(RuntimeError):
+    pass
 
 
 class HubUnavailableError(RuntimeError):
@@ -186,12 +220,54 @@ def _connect(name):
     return protocol
 
 
+def _raw_transport(name, cmd, params, message_id, before_send):
+    """The only replaceable device boundary; guard runs after discovery too.
+
+    Resolve existing module seams at call time for standalone and legacy tests.
+    Fake transports must call before_send immediately before simulated send.
+    """
+    if name not in _dev:
+        _dev[name] = _connect(name)
+    protocol = _dev[name]
+    before_send()
+    return protocol.send(cmd, params if params is not None else [], retry_count=0,
+                         extra_parameters={"id": message_id})
+
+
 def call(name, cmd, params=None, attempts=ATTEMPTS):
     """Serialize per hub, allocate a fresh ID per attempt and re-handshake on loss."""
     if name not in HUBS:
         raise ValueError("Unbekannter Hub (plug, round oder kg)")
     with _locks[name]:
+        controller = _overlay if name == "round" and cmd == "set_rgb" else None
+        context = getattr(_rgb_context, "value", {})
+        plan = context.get("plan")
+        identity = None
+        if controller and not plan:
+            identity = controller.record(params[0], context)
+        started = 0
+
+        def guard():
+            if controller:
+                if plan:
+                    controller.beat()
+                held = controller.admit(plan, identity, params[0], dispatch=False)
+                if held:
+                    raise DispatchCancelled(DeferredRGB(held, started))
+
+        def before_send():
+            if controller:
+                if plan:
+                    controller.beat()
+                held = controller.admit(plan, identity, params[0], dispatch=True)
+                if held:
+                    raise DispatchCancelled(DeferredRGB(held, started))
+
         for attempt in range(1, attempts + 1):
+            try:
+                guard()
+            except DispatchCancelled as error:
+                return error.result
             progress = getattr(_request_progress, "callback", None)
             if progress and attempts == ATTEMPTS:
                 progress(attempt)
@@ -202,17 +278,28 @@ def call(name, cmd, params=None, attempts=ATTEMPTS):
             except (OSError, ValueError):
                 raise MessageIdStateError() from None
             try:
-                if name not in _dev:
-                    _dev[name] = _connect(name)
-                protocol = _dev[name]
-                # python-miio wraps its internal counter at 9999. Override the
-                # actual request id through its supported extra_parameters API.
-                return protocol.send(cmd, params if params is not None else [], retry_count=0,
-                                     extra_parameters={"id": message_id}), attempt
+                if controller and plan:
+                    controller.beat()
+                started += 1
+                transport = controller.transport if controller and controller.transport else _raw_transport
+                reply = transport(name, cmd, params, message_id, before_send)
+                if controller:
+                    controller.ack(plan, identity, params[0], True)
+                return reply, attempt
+            except DispatchCancelled as error:
+                return error.result
             except DeviceError:
                 # A protocol error is a device verdict, not a lost packet.
+                if controller:
+                    controller.ack(plan, identity, params[0], False)
                 raise
-            except Exception:
+            except Exception as error:
+                if controller:
+                    controller.ack(plan, identity, params[0], False)
+                if controller and plan and not isinstance(error, OSError):
+                    # Preserve normal callers' legacy transport handling. The
+                    # supervised loop must fail fast on programming failures.
+                    raise
                 _dev.pop(name, None)
                 if attempt < attempts:
                     time.sleep(0.15 * attempt)
@@ -240,20 +327,33 @@ def set_light(name, rgb, bri):
         raise ValueError("Farbe muss RRGGBB sein")
     with _color_transaction(name) as path:
         if rgb == "000000" and bri > 0:
-            rgb = _resume_color(name, path)
+            rgb = (_overlay.resume() if name == "round" and _overlay else None) or _resume_color(name, path)
         val = (bri << 24) | int(rgb, 16)
-        reply, attempts = call(name, "set_rgb", [val])
+        primary = call(name, "set_rgb", [val])
+        deferred = primary if isinstance(primary, DeferredRGB) else None
+        reply, attempts = (None, deferred.attempts) if deferred else primary
         # Only an acknowledged non-black command changes the recovery colour.
         # A black/off readback or failed command must never erase it.
-        if rgb != "000000":
+        if not deferred and rgb != "000000":
             _atomic_json(path, rgb)
-        time.sleep(0.3)
-        try:
-            call(name, "set_rgb", [val], attempts=1)
-        except Exception:
-            pass
-    return {"ok": True, "hub": name, "cmd": "set_rgb", "sent": f"0x{val:08x}",
+        if not deferred:
+            time.sleep(0.3)
+            try:
+                echo = call(name, "set_rgb", [val], attempts=1)
+                if isinstance(echo, DeferredRGB):
+                    deferred = echo
+            except BaseStateError:
+                raise
+            except Exception:
+                pass
+    result = {"ok": True, "hub": name, "cmd": "set_rgb", "sent": f"0x{val:08x}",
             "brightness": bri, **effective, "rgb": rgb.upper(), "reply": reply, "versuche": attempts}
+    if deferred:
+        snapshot = _overlay.snapshot()
+        result.update(accepted=True, confirmed=False, deferred=True, defer_reason=deferred.reason,
+                      base_generation=snapshot["base"]["generation"],
+                      base=snapshot["base"], overlay=snapshot["overlay"])
+    return result
 
 
 def get_light(name):
@@ -395,7 +495,7 @@ def _atomic_json(path, value):
 
 
 @contextmanager
-def _color_transaction(hub):
+def _color_transaction(hub, *, nonblocking=False):
     if hub not in HUBS:
         raise ValueError("Unbekannter Hub")
     # Select constant basenames; hub/query text never becomes path data.
@@ -405,7 +505,12 @@ def _color_transaction(hub):
     # and HTTP writers; the RLock keeps the first ACK and echo together.
     lock_path = path.with_name(path.name + ".lock")
     with _locks[hub], open(lock_path, "a", encoding="ascii") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
+        except BlockingIOError:
+            if nonblocking:
+                raise ColorBusyError() from None
+            raise
         yield path
 
 
@@ -421,6 +526,487 @@ def _resume_color(hub, path):
     if not isinstance(rgb, str) or re.fullmatch(r"[0-9A-F]{6}", rgb) is None or rgb == "000000":
         raise ValueError("Ungültige gespeicherte Farbe")
     return rgb
+
+
+UINT53 = 2 ** 53 - 1
+BASE_SOURCES = frozenset(("external", "signal", "signal_test", "finish", "bootstrap"))
+
+
+class RoundOverlay:
+    """Lease arbiter. Lock order: hub/colour -> state, never the reverse.
+
+    step() is synchronous for deterministic tests. Only its lifecycle owns a
+    blink thread; normal writers still run on their original caller threads.
+    """
+    def __init__(self, *, clock=time, transport=None, exit_action=os._exit):
+        self.clock, self.transport, self.exit_action = clock, transport, exit_action
+        self.lock = threading.RLock()
+        self.wake, self.stopping = threading.Event(), threading.Event()
+        self.boot_id, self.revision, self.visual = uuid.uuid4().hex, 0, 0
+        self.base = self.fallback = self.lease = self.output = None
+        self.transient_until = None
+        self.last_rgb = self.last_overlay = -math.inf
+        self.restore_pending = self.restore_fallback = self.startup_pending = False
+        self.restore_due, self.retry_due = 0, 0
+        self.echo = None
+        self.frame = None
+        self.failures = 0
+        self.storage_ok, self.healthy = True, True
+        self.last_error = None
+        self.heartbeat = self.clock.monotonic()
+        self.thread = self.supervisor = None
+        self.checkpoint = STATE_DIRECTORY / "base-round.json"
+
+    def beat(self):
+        self.heartbeat = self.clock.monotonic()
+
+    def alive(self):
+        return self.thread is None or self.thread.is_alive()
+
+    def live(self):
+        return (not self.stopping.is_set() and self.healthy and self.alive()
+                and self.clock.monotonic() - self.heartbeat <= 10)
+
+    @staticmethod
+    def valid_base(base, *, fallback=False):
+        keys = {"rgb", "bri", "resume_rgb", "source"} | (set() if fallback else {"generation"})
+        return (isinstance(base, dict) and set(base) == keys
+                and isinstance(base.get("rgb"), str) and isinstance(base.get("resume_rgb"), str)
+                and isinstance(base.get("source"), str)
+                and re.fullmatch(r"[0-9A-F]{6}", str(base.get("rgb"))) is not None
+                and type(base.get("bri")) is int and 0 <= base["bri"] <= 50
+                and (base["rgb"] != "000000" or base["bri"] == 0)
+                and re.fullmatch(r"[0-9A-F]{6}", str(base.get("resume_rgb"))) is not None
+                and base["resume_rgb"] != "000000" and base.get("source") in BASE_SOURCES
+                and (not fallback or base["source"] != "signal_test")
+                and (fallback or type(base.get("generation")) is int and 0 <= base["generation"] <= UINT53))
+
+    def read_checkpoint(self):
+        with self.checkpoint.open(encoding="utf-8") as handle:
+            value = json.load(handle)
+        if (not isinstance(value, dict)
+                or set(value) != {"version", "written_at", "recovery_pending", "base", "fallback"}
+                or type(value["version"]) is not int or value["version"] != 1
+                or type(value["written_at"]) is not int or not 0 <= value["written_at"] <= UINT53
+                or type(value["recovery_pending"]) is not bool
+                or not self.valid_base(value["base"])
+                or not self.valid_base(value["fallback"], fallback=True)):
+            raise ValueError()
+        return value
+
+    def candidate(self, base, fallback, pending):
+        return dict(version=1, written_at=int(self.clock.time()), recovery_pending=pending,
+                    base=dict(base), fallback=dict(fallback))
+
+    def persist(self, candidate):
+        """Re-read uncertain commits, preserving corrupt/ambiguous evidence."""
+        try:
+            self.read_checkpoint()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, UnicodeError):
+            self.storage_ok, self.last_error = False, "base_state"
+            self.remove()
+            raise BaseStateError() from None
+        try:
+            _atomic_json(self.checkpoint, candidate)
+        except (OSError, ValueError):
+            try:
+                present = self.read_checkpoint()
+            except (OSError, ValueError, UnicodeError):
+                present = None
+            accepted = present == candidate
+            self.storage_ok = False
+            self.last_error = "base_state"
+            self.remove()
+            raise BaseStateError(accepted) from None
+
+    def increment(self):
+        if self.revision == UINT53:
+            self.last_error, self.healthy = "overlay_unhealthy", False
+            return False
+        self.revision += 1
+        return True
+
+    def remove(self):
+        if self.lease:
+            self.lease = None
+            if self.visual < UINT53:
+                self.visual += 1
+            else:
+                self.healthy, self.last_error = False, "overlay_unhealthy"
+            self.increment()
+            self.restore_pending = True
+            self.echo = None
+            self.restore_due = max(self.clock.monotonic(), self.last_overlay + .5)
+            self.retry_due = 0
+            self.failures = 0
+            self.wake.set()
+
+    def expire(self):
+        if self.lease and not self.live():
+            self.last_error = self.last_error or "overlay_unhealthy"
+        if self.lease and (self.clock.monotonic() >= self.lease["expires"] or not self.live()):
+            self.remove()
+
+    def record(self, value, context):
+        with self.lock:
+            self.expire()
+            rgb, bri = f"{value & 0xFFFFFF:06X}", value >> 24
+            source = context.get("source", "external")
+            resume = rgb if rgb != "000000" else (self.base or {}).get("resume_rgb", "8FA3B0")
+            fields = dict(rgb=rgb, bri=bri, resume_rgb=resume, source=source)
+            old = self.base
+            if old and all(old[key] == fields[key] for key in fields):
+                self.transient_until = context.get("until") if source == "signal_test" else None
+                return old["generation"]
+            generation = old["generation"] + 1 if old else 1
+            base = dict(generation=generation, **fields)
+            if not self.valid_base(base):
+                self.storage_ok = False
+                self.last_error = "base_state"
+                self.remove()
+                raise BaseStateError()
+            fallback = self.fallback if source == "signal_test" else fields
+            if fallback is None:
+                fallback = dict(rgb="8FA3B0", bri=5, resume_rgb="8FA3B0", source="bootstrap")
+            # Also checkpoint ordinary *sent* writes while recovery is pending.
+            if self.lease or self.restore_pending:
+                if not self.storage_ok:
+                    raise BaseStateError()
+                try:
+                    self.persist(self.candidate(base, fallback, True))
+                except BaseStateError as error:
+                    if error.accepted:
+                        self.base, self.fallback = base, dict(fallback)
+                        self.transient_until = context.get("until")
+                    raise
+            self.base, self.fallback = base, dict(fallback)
+            self.transient_until = context.get("until") if source == "signal_test" else None
+            self.wake.set()
+            return generation
+
+    def resume(self):
+        with self.lock:
+            self.expire()
+            return self.base["resume_rgb"] if self.base and (self.lease or self.restore_pending) else None
+
+    def phase(self, now):
+        return int((now - self.lease["origin"]) / (self.lease["period_ms"] / 2000)) % 2
+
+    def effective(self):
+        return min(self.lease["bri"], max_brightness("round"), 5 if quiet_hours(self.clock.time()) else 25)
+
+    def admit(self, plan, identity, value, *, dispatch):
+        with self.lock:
+            self.expire()
+            now = self.clock.monotonic()
+            if plan:
+                if plan["boot"] != self.boot_id or plan["visual"] != self.visual:
+                    return "stale"
+                if plan["source"] == "overlay":
+                    if (not self.lease or not self.live() or plan["phase"] != self.phase(now)
+                            or value != (((0 if plan["phase"] else self.effective()) << 24) | int(self.lease["rgb"], 16))
+                            or now < self.last_rgb + .5):
+                        return "stale"
+                elif (self.lease or not self.restore_pending or not self.base
+                      or plan["generation"] != self.base["generation"]
+                      or now < self.restore_due or now < self.last_overlay + .5):
+                    return "stale"
+            else:
+                if self.lease:
+                    return "overlay"
+                if self.restore_pending and (now < self.last_overlay + .5 or now < self.restore_due):
+                    return "restore_spacing"
+            if dispatch:
+                self.last_rgb = now
+                if plan and plan["source"] == "overlay":
+                    self.last_overlay = now
+                self.output = dict(source=plan["source"] if plan else "base",
+                                   generation=plan["generation"] if plan else identity,
+                                   rgb=f"{value & 0xFFFFFF:06X}", bri=value >> 24, confirmed=False)
+            return None
+
+    def ack(self, plan, identity, value, confirmed):
+        with self.lock:
+            generation = plan["generation"] if plan else identity
+            source = plan["source"] if plan else "base"
+            if self.output and (self.output["source"], self.output["generation"], self.output["rgb"], self.output["bri"]) == (
+                    source, generation, f"{value & 0xFFFFFF:06X}", value >> 24):
+                self.output["confirmed"] = confirmed
+
+    def snapshot(self):
+        with self.lock:
+            self.expire()
+            now = self.clock.monotonic()
+            overlay = {"active": False}
+            if self.lease:
+                overlay = dict(active=True, owner="call", lease_id=self.lease["lease_id"], pattern="blink",
+                               rgb=self.lease["rgb"], requested_bri=self.lease["bri"], effective_bri=self.effective(),
+                               period_ms=self.lease["period_ms"], remaining_ms=max(0, math.ceil((self.lease["expires"] - now) * 1000)),
+                               phase="off" if self.phase(now) else "on")
+            return dict(ok=True, hub="round", boot_id=self.boot_id, revision=self.revision, overlay=overlay,
+                        base=copy.deepcopy(self.base), output=copy.deepcopy(self.output),
+                        restore_pending=self.restore_pending and not bool(self.lease), restore_fallback=self.restore_fallback,
+                        loop=dict(alive=self.alive(), healthy=self.live(), heartbeat_age_ms=max(0, int((now - self.heartbeat) * 1000))),
+                        last_error=self.last_error)
+
+    def mutate(self, query, clear=False):
+        with self.lock:
+            self.expire()
+            status, code = 200, None
+            if query["boot_id"] != self.boot_id or int(query["if_revision"]) != self.revision:
+                status, code = 409, "overlay_conflict"
+            elif self.revision == UINT53 or self.visual >= UINT53:
+                self.last_error, self.healthy = "overlay_unhealthy", False
+                status, code = 503, "overlay_unhealthy"
+            elif clear:
+                if self.lease:
+                    self.remove()
+                else:
+                    self.increment()
+            elif not self.storage_ok or not self.base:
+                status, code = 503, "base_state"
+            elif not self.live() or self.startup_pending:
+                status, code = 503, "overlay_unhealthy"
+            else:
+                changed = not self.lease or any(self.lease[k] != query[k] for k in ("lease_id", "rgb", "bri", "period_ms"))
+                try:
+                    self.persist(self.candidate(self.base, self.fallback, True))
+                except BaseStateError:
+                    status, code = 503, "base_state"
+                else:
+                    now = self.clock.monotonic()
+                    if changed:
+                        self.visual += 1
+                        self.frame, self.echo, self.failures, self.retry_due = None, None, 0, 0
+                    origin = now if changed else self.lease["origin"]
+                    self.lease = {k: query[k] for k in ("lease_id", "rgb", "bri", "period_ms")}
+                    self.lease.update(origin=origin, expires=now + query["ttl_s"])
+                    self.restore_pending = True
+                    self.increment()
+                    self.wake.set()
+            result = self.snapshot()
+            if code:
+                result.update(ok=False, code=code, error="Rufsignal nicht verfügbar" if status == 503 else "Rufsignal geändert")
+            return status, result
+
+    def initialize(self, bootstrap=None):
+        """Explicit startup only; perform settings/read I/O outside state/hub locks."""
+        try:
+            saved = self.read_checkpoint()
+        except FileNotFoundError:
+            saved = None
+        except (OSError, ValueError, UnicodeError):
+            self.storage_ok, self.last_error = False, "base_state"
+            saved = None
+        pending = (saved and saved["recovery_pending"]
+                   and 0 <= self.clock.time() - saved["written_at"] <= 7200)
+        seed, fallback = None, None
+        if pending:
+            seed, fallback = saved["base"], saved["fallback"]
+            if seed["source"] == "signal_test":
+                if seed["generation"] == UINT53:
+                    self.storage_ok, self.last_error = False, "base_state"
+                    return
+                seed = dict(generation=seed["generation"] + 1, **fallback)
+                self.restore_fallback = True
+            try:
+                settings = _engine_settings("round")
+                if settings["usage"] == "desk":
+                    signal = resolve_signal(settings, read_feed(self.clock.time()), self.clock.time())
+                    rule = signal["rule"]
+                    if not _valid_rule(rule, signal["key"]):
+                        raise ValueError()
+                    rgb, bri = rule["rgb"], light_brightness("round", rule["bri"])["bri"]
+                    seed = dict(generation=seed["generation"] + 1, rgb=rgb, bri=bri,
+                                resume_rgb=rgb if rgb != "000000" else seed["resume_rgb"], source="signal")
+                    if not self.valid_base(seed):
+                        raise ValueError()
+                    fallback = {k: v for k, v in seed.items() if k != "generation"}
+            except Exception:
+                # Validated checkpoint immediately wins over a stalled producer.
+                seed = dict(seed) if self.valid_base(seed) else dict(saved["base"])
+            with self.lock:
+                if self.base is None:
+                    self.base, self.fallback = dict(seed), dict(fallback)
+                self.restore_pending = self.startup_pending = True
+                self.restore_due = self.clock.monotonic() + .5
+                try:
+                    self.persist(self.candidate(self.base, self.fallback, True))
+                except BaseStateError:
+                    pass
+            return
+        # Corrupt files are preserved, with neither readback adoption nor paint.
+        if not self.storage_ok:
+            return
+        try:
+            resume = _resume_color("round", STATE_DIRECTORY / "last-color-round.json")
+        except Exception:
+            resume = "8FA3B0"
+        try:
+            if bootstrap is None:
+                response, _ = call("round", "get_prop", ["rgb", "illumination"], attempts=1)
+                seed = dict(rgb=f"{response[0] & 0xFFFFFF:06X}", bri=response[0] >> 24)
+            else:
+                seed = dict(rgb=bootstrap["rgb"], bri=bootstrap["bri"])
+            seed.update(generation=0, source="bootstrap", resume_rgb=resume if seed["rgb"] == "000000" else seed["rgb"])
+            if not self.valid_base(seed) or seed["rgb"] == "B00000":
+                raise ValueError()
+        except Exception:
+            seed = dict(generation=0, rgb="8FA3B0", bri=5, resume_rgb=resume, source="bootstrap")
+        with self.lock:
+            if self.base is None:  # A normal writer may have won during discovery.
+                self.base = seed
+                self.fallback = {k: v for k, v in seed.items() if k != "generation"}
+
+    def select_fallback(self, now):
+        if self.base["source"] != "signal_test" or self.transient_until is not None and now < self.transient_until:
+            return
+        candidate = dict(generation=self.base["generation"] + 1, **self.fallback)
+        if not self.valid_base(candidate):
+            self.storage_ok, self.last_error = False, "base_state"
+            raise BaseStateError()
+        if self.storage_ok:
+            try:
+                self.persist(self.candidate(candidate, self.fallback, True))
+            except BaseStateError:
+                # A validated RAM fallback remains available for physical cleanup.
+                pass
+        self.base, self.transient_until, self.restore_fallback = candidate, None, True
+
+    def step(self):
+        self.beat()
+        with self.lock:
+            self.expire()
+            now = self.clock.monotonic()
+            if self.lease:
+                phase = self.phase(now)
+                bri = 0 if phase else self.effective()
+                frame = (self.visual, int((now - self.lease["origin"]) / (self.lease["period_ms"] / 2000)), bri)
+                if now < self.retry_due or now < self.last_rgb + .5 or frame == self.frame:
+                    return
+                rgb, generation, source = self.lease["rgb"], self.visual, "overlay"
+            elif self.restore_pending and self.base:
+                self.select_fallback(now)
+                if self.echo and self.echo[0] != self.base["generation"]:
+                    self.echo, self.retry_due = None, 0
+                if now < max(self.restore_due, self.last_overlay + .5, self.retry_due):
+                    return
+                if self.echo and now < self.echo[1]:
+                    return
+                rgb, bri, generation, source = self.base["rgb"], self.base["bri"], self.base["generation"], "base"
+                phase, frame = None, None
+            else:
+                return
+            plan = dict(boot=self.boot_id, visual=self.visual, source=source, generation=generation, phase=phase)
+        self.beat()
+        if not _locks["round"].acquire(timeout=.1):
+            self.beat()
+            return
+        try:
+            try:
+                with _color_transaction("round", nonblocking=True) as path:
+                    self.beat()
+                    with rgb_context(plan=plan):
+                        result = call("round", "set_rgb", [(bri << 24) | int(rgb, 16)], attempts=1)
+                    self.beat()
+                    if isinstance(result, DeferredRGB):
+                        return
+                    # Overlay and deferred intents can never pollute this cache.
+                    if source == "base" and rgb != "000000":
+                        _atomic_json(path, rgb)
+            except ColorBusyError:
+                return
+            except (HubUnavailableError, DeviceError, MessageIdStateError, OSError) as error:
+                with self.lock:
+                    self.last_error = ("base_state" if isinstance(error, OSError) else
+                                       "msgid_state" if isinstance(error, MessageIdStateError) else
+                                       "device_error" if isinstance(error, DeviceError) else "hub_unavailable")
+                    if self.last_error == "base_state":
+                        self.storage_ok = False
+                        self.remove()
+                    self.failures += 1
+                    self.retry_due = self.clock.monotonic() + min(5, 2 ** min(self.failures - 1, 3))
+                    self.echo = None
+                return
+        finally:
+            _locks["round"].release()
+            self.beat()
+        with self.lock:
+            self.expire()
+            if plan["visual"] != self.visual:
+                return
+            self.failures, self.retry_due = 0, 0
+            if self.storage_ok:
+                self.last_error = None
+            if source == "overlay":
+                self.frame = frame
+            elif not self.lease and self.base["generation"] == generation:
+                if self.echo is None:
+                    self.echo = (generation, self.clock.monotonic() + .3)
+                else:
+                    if not self.storage_ok:
+                        self.echo = None
+                        self.retry_due = self.clock.monotonic() + 5
+                        return
+                    try:
+                        self.persist(self.candidate(self.base, self.fallback, False))
+                    except BaseStateError:
+                        self.echo = None
+                        self.retry_due = self.clock.monotonic() + 5
+                        return
+                    self.restore_pending = self.startup_pending = False
+                    self.echo = None
+
+    def run(self):
+        while not self.stopping.is_set():
+            self.wake.clear()
+            try:
+                self.step()
+            except Exception:
+                print("aqara-nightlight: overlay step failed", file=sys.stderr, flush=True)
+                with self.lock:
+                    self.healthy, self.last_error = False, "overlay_unhealthy"
+                    self.remove()
+                return
+            self.beat()
+            self.wake.wait(.1)
+
+    def supervise_once(self):
+        # Deliberately no state/hub lock: even a wedged lock must fail fast.
+        if not self.stopping.is_set() and (not self.thread.is_alive() or self.clock.monotonic() - self.heartbeat > 10):
+            self.healthy = False
+            self.exit_action(1)
+            return False
+        return True
+
+    def supervise(self):
+        while not self.stopping.wait(.1):
+            if not self.supervise_once():
+                return
+
+    def start(self):
+        self.thread = threading.Thread(target=self.run, name="round-overlay", daemon=True)
+        self.supervisor = threading.Thread(target=self.supervise, name="round-overlay-supervisor", daemon=True)
+        self.thread.start()
+        self.supervisor.start()
+
+    def close(self):
+        self.stopping.set()  # Disarm first, before either join.
+        self.wake.set()
+        if self.supervisor:
+            self.supervisor.join(timeout=1)
+        if self.thread:
+            self.thread.join(timeout=4)
+
+
+def start_overlay(*, bootstrap=None, clock=time, transport=None, exit_action=os._exit):
+    global _overlay
+    _overlay = RoundOverlay(clock=clock, transport=transport, exit_action=exit_action)
+    _overlay.initialize(bootstrap)
+    _overlay.start()
+    return _overlay
 
 
 def _read_presets():
@@ -1103,9 +1689,16 @@ def test_signal(hub, query):
         raise RuleValidationError()
     if quiet_hours():
         rule.update(mode="steady", bri=5 if rule["bri"] else 0)
-    result = set_light(hub, rule["rgb"], rule["bri"])
+    provisional = time.monotonic() + 10
+    with rgb_context(source="signal_test", until=provisional):
+        result = set_light(hub, rule["rgb"], rule["bri"])
     with _page_lock:
         _signal_tests[hub] = (time.monotonic() + 10, key, rule)
+        deadline = _signal_tests[hub][0]
+    if hub == "round" and _overlay:
+        with _overlay.lock:
+            if _overlay.base and _overlay.base["source"] == "signal_test" and _overlay.transient_until == provisional:
+                _overlay.transient_until = deadline
     return {**result, "seconds": 10}
 
 
@@ -1150,10 +1743,13 @@ class SignalEngine:
             if not _valid_rule(old[1], old[0]):
                 raise RuleValidationError()
             effective = light_brightness(hub, old[1]["bri"])
-            call(hub, "set_rgb", [(effective["bri"] << 24) | int(old[1]["rgb"], 16)], attempts=1)
+            with rgb_context(source="finish"):
+                result = call(hub, "set_rgb", [(effective["bri"] << 24) | int(old[1]["rgb"], 16)], attempts=1)
             self.previous.pop(hub, None)
             self.applied[hub] = {"key": old[0], "rgb": old[1]["rgb"], **effective,
-                                 "at": time.time(), "confirmed": True}
+                                 "at": time.time(), "confirmed": not isinstance(result, DeferredRGB)}
+            if isinstance(result, DeferredRGB):
+                self.applied[hub]["overridden"] = True
             return effective
         return {}
 
@@ -1218,7 +1814,9 @@ class SignalEngine:
                                  "mode": rule["mode"], "rgb2": rule["rgb2"], "takt": rule["takt"],
                                  "rgb1": rule["rgb"], "rule_bri": rule_bri,
                                  "colors": colors, "confirmed": False}
-            call(hub, "set_rgb", [(bri << 24) | int(rgb, 16)], attempts=1)
+            transient = bool(test and monotonic < test[0])
+            with rgb_context(source="signal_test" if transient else "signal", until=test[0] if transient else None):
+                result = call(hub, "set_rgb", [(bri << 24) | int(rgb, 16)], attempts=1)
             self.previous[hub] = (key, rule)
             self.phase[hub] = phase
             self.cycles[hub] = colors
@@ -1226,7 +1824,9 @@ class SignalEngine:
             self.applied[hub] = {"key": key, "rgb": rgb, **effective, "at": now,
                                  "mode": rule["mode"], "rgb2": rule["rgb2"], "takt": rule["takt"],
                                  "rgb1": rule["rgb"], "rule_bri": rule_bri,
-                                 "colors": colors, "confirmed": True}
+                                 "colors": colors, "confirmed": not isinstance(result, DeferredRGB)}
+            if isinstance(result, DeferredRGB):
+                self.applied[hub]["overridden"] = True
             participating = signal.get("desks", [])
             if colors:
                 participating = [participating[phase % len(participating)]]
@@ -1276,6 +1876,9 @@ class SignalEngine:
 
 def error_response(error):
     # Fixed messages only, including DeviceError and unexpected library failures.
+    if isinstance(error, BaseStateError):
+        return {"ok": False, "code": "base_state", "accepted": error.accepted,
+                "error": "Gespeicherte Basis nicht verfügbar; Server prüfen"}
     if isinstance(error, DeskKeyError):
         return {"ok": False, "code": "desk_key_refused", "error":
                 "Dieser Schlüssel darf mehr als Zählungen lesen oder seine Berechtigung konnte nicht geprüft werden. Bitte im Desk einen „Desk signal“-Schlüssel erstellen.",
@@ -1330,6 +1933,44 @@ def allowed_request(headers):
     return headers.get_all("Origin", []) in ([], [f"http://{hosts[0].lower()}"])
 
 
+def overlay_query(target, headers, method):
+    """Strict, query-only protocol. Never consume a malformed request body."""
+    url = urlparse(target)
+    lengths = headers.get_all("Content-Length", [])
+    if (len(target) > 2048 or headers.get_all("Transfer-Encoding", [])
+            or lengths not in ([], ["0"]) or url.fragment
+            or re.search(r"%(?![0-9A-Fa-f]{2})", url.query)):
+        raise ValueError()
+    pairs = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True, encoding="utf-8", errors="strict")
+    query = dict(pairs)
+    required = {"hub"}
+    if method != "GET":
+        required |= {"boot_id", "if_revision"}
+    if method == "POST":
+        required |= {"lease_id", "pattern", "rgb", "bri", "period_ms", "ttl_s"}
+    if len(pairs) != len(query) or set(query) != required or any(not v for v in query.values()) or query["hub"] != "round":
+        raise ValueError()
+    if method == "GET":
+        return query
+    if (not re.fullmatch(r"[0-9a-f]{32}", query["boot_id"])
+            or not re.fullmatch(r"0|[1-9][0-9]{0,15}", query["if_revision"])
+            or int(query["if_revision"]) > UINT53):
+        raise ValueError()
+    if method == "POST":
+        if (not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", query["lease_id"])
+                or query["pattern"] != "blink" or not re.fullmatch(r"[0-9a-fA-F]{6}", query["rgb"])
+                or query["rgb"] == "000000"):
+            raise ValueError()
+        for key, low, high in (("bri", 1, 100), ("period_ms", 1000, 5000), ("ttl_s", 5, 60)):
+            if not re.fullmatch(r"[1-9][0-9]{0,3}", query[key]) or not low <= int(query[key]) <= high:
+                raise ValueError()
+            query[key] = int(query[key])
+        if query["period_ms"] % 100:
+            raise ValueError()
+        query["rgb"] = query["rgb"].upper()
+    return query
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -1340,6 +1981,24 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         self._handle()
 
+    def do_DELETE(self):
+        self._overlay_method()
+
+    def do_HEAD(self):
+        self._overlay_method()
+
+    def do_PUT(self):
+        self._overlay_method()
+
+    def do_PATCH(self):
+        self._overlay_method()
+
+    def _overlay_method(self):
+        if urlparse(self.path).path == "/overlay":
+            self._handle()
+        else:
+            self.send_error(501, "Unsupported method")
+
     def do_OPTIONS(self):
         # Never approve a cross-origin preflight for the required custom header.
         self.send_error(403)
@@ -1349,6 +2008,9 @@ class H(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         url = urlparse(self.path)
+        if url.path == "/overlay":
+            self._handle_overlay()
+            return
         if url.path in ACTING_ENDPOINTS:
             # Images, navigations and simple cross-origin requests cannot add
             # this header. Reject duplicates as well as missing/wrong values.
@@ -1444,6 +2106,27 @@ class H(BaseHTTPRequestHandler):
             _request_progress.callback = None
         self._reply(json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8", status=status)
 
+    def _handle_overlay(self):
+        if self.command not in ("GET", "POST", "DELETE"):
+            self._reply(b"", "application/json; charset=utf-8", status=405, allow="GET, POST, DELETE")
+            return
+        if self.command != "GET" and self.headers.get_all("X-Nightlight", []) != ["1"]:
+            self.send_error(403)
+            return
+        try:
+            query = overlay_query(self.path, self.headers, self.command)
+        except (ValueError, UnicodeError):
+            self.close_connection = True
+            status, result = 400, {"ok": False, "code": "invalid_overlay", "error": "Ungültige Rufsignal-Anfrage"}
+        else:
+            if _overlay is None:
+                status, result = 503, {"ok": False, "code": "overlay_unhealthy", "error": "Rufsignal nicht verfügbar"}
+            elif self.command == "GET":
+                status, result = 200, _overlay.snapshot()
+            else:
+                status, result = _overlay.mutate(query, clear=self.command == "DELETE")
+        self._reply(json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8", status=status)
+
     def _progress(self, attempt):
         try:
             self.wfile.write(json.dumps({"progress": attempt, "attempts": ATTEMPTS}).encode() + b"\n")
@@ -1470,7 +2153,8 @@ class H(BaseHTTPRequestHandler):
                                  "form-action 'none'; frame-ancestors 'none'")
                 self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -1502,6 +2186,8 @@ def serve():
     port = int(os.environ.get("AQARA_PORT", "8765"))
     with ExitStack() as stack:
         servers = [stack.enter_context(Server((address, port), H)) for address in addresses]
+        lifecycle = start_overlay()
+        stack.callback(lifecycle.close)
         _engine = SignalEngine()
         _engine.start()
         stack.callback(_engine.stop.set)
@@ -1509,6 +2195,16 @@ def serve():
             threading.Thread(target=server.serve_forever, daemon=True).start()
         print(f"aqara-nightlight: UI/API listening on {','.join(addresses)}:{port}", flush=True)
         servers[-1].serve_forever()
+
+
+def forward_round(rgb, bri):
+    request = Request("http://127.0.0.1:8765/set?" + urlencode(dict(hub="round", rgb=rgb, bri=bri)),
+                      data=b"", method="POST", headers={"X-Nightlight": "1"})
+    with urlopen(request, timeout=20) as response:
+        result = json.load(response)
+    if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+        raise ValueError()
+    return result
 
 
 def main(args):
@@ -1524,7 +2220,7 @@ def main(args):
         return 0
     try:
         if args[0] == "set" and len(args) == 4:
-            result = set_light(args[1], args[2], args[3])
+            result = forward_round(args[2], args[3]) if args[1] == "round" else set_light(args[1], args[2], args[3])
         elif args[0] == "get" and len(args) == 2:
             result = get_light(args[1])
         elif args[0] == "tone" and len(args) in (3, 4):
@@ -1538,7 +2234,7 @@ def main(args):
         print(json.dumps(error_response(error), ensure_ascii=False), flush=True)
         return 1
     print(json.dumps(result, ensure_ascii=False), flush=True)
-    return 0
+    return 0 if result.get("ok") else 1
 
 
 if __name__ == "__main__":
