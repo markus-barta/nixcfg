@@ -1,66 +1,36 @@
 #!/usr/bin/env bash
 # T60-justfile-ssh-fallbacks.sh
 # Verifies that justfile remote routing cannot fall back to dead MagicDNS or
-# a retired former-employer host.
-# Related PPM issue: NIX-342
+# a retired former-employer host, and that the retired OpenClaw tooling stays
+# gone (OPS-860: OpenClaw/Merlin/Nimue retired 2026-12-05).
+# Related PPM issues: NIX-342, OPS-860
 
 set -euo pipefail
+
+command -v just >/dev/null || {
+  echo "T60 needs just in PATH (CI: nix-shell -p bash python3 just)" >&2
+  exit 2
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 JUSTFILE="$REPO_ROOT/justfile"
-RUNBOOK="$REPO_ROOT/hosts/hsb0/docs/OPENCLAW-RUNBOOK.md"
 WORKSPACE="$REPO_ROOT/nixcfg+agents.code-workspace"
 
-python3 - "$JUSTFILE" "$RUNBOOK" "$WORKSPACE" <<'PY'
+python3 - "$JUSTFILE" "$WORKSPACE" <<'PY'
 import pathlib
 import re
 import sys
+from pathlib import Path
 
 justfile_path = pathlib.Path(sys.argv[1])
-runbook_path = pathlib.Path(sys.argv[2])
-workspace_path = pathlib.Path(sys.argv[3])
 justfile = justfile_path.read_text(encoding="utf-8")
-runbook = runbook_path.read_text(encoding="utf-8")
-workspace = workspace_path.read_text(encoding="utf-8")
-
-start_marker = "\n_oc-run host cmd:\n"
-end_marker = "\n# Helper: resolve container name for a given host target"
-container_start = "\n_oc-container host:\n"
-container_end = "\n# Helper: resolve compose dir for a given host target"
-compose_start = "\n_oc-compose-dir host:\n"
-compose_end = "\n# Rebuild container from scratch"
-
-if (
-    justfile.count(start_marker) != 1
-    or justfile.count(end_marker) != 1
-    or justfile.count(container_start) != 1
-    or justfile.count(container_end) != 1
-    or justfile.count(compose_start) != 1
-    or justfile.count(compose_end) != 1
-):
-    raise SystemExit("cannot uniquely locate the OpenClaw routing helpers")
-
-route = justfile.split(start_marker, 1)[1].split(end_marker, 1)[0]
-container = justfile.split(container_start, 1)[1].split(container_end, 1)[0]
-compose = justfile.split(compose_start, 1)[1].split(compose_end, 1)[0]
+workspace = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
 
 dead_magicdns = sorted(set(re.findall(r"[A-Za-z0-9.-]+\.ts\.barta\.cm", justfile)))
 if dead_magicdns:
     raise SystemExit(
         "justfile still contains dead MagicDNS routes: " + ", ".join(dead_magicdns)
-    )
-
-hsb0_fallback = re.compile(
-    r"if ping -c1 -W3 hsb0\.lan &>/dev/null; then\s+"
-    r'ssh mba@hsb0\.lan "\{\{ cmd \}\}"\s+'
-    r"else\s+"
-    r'ssh mba@100\.64\.0\.6 "\{\{ cmd \}\}"\s+'
-    r"fi"
-)
-if len(hsb0_fallback.findall(route)) != 1:
-    raise SystemExit(
-        "hsb0 routing must use hsb0.lan first and tailnet IP 100.64.0.6 exactly once"
     )
 
 retired_markers = [
@@ -70,30 +40,53 @@ retired_markers = [
 ]
 if retired_markers:
     raise SystemExit(
-        "OpenClaw recipes still expose retired miniserver-bp routing: "
-        + ", ".join(retired_markers)
+        "justfile still exposes retired miniserver-bp routing: " + ", ".join(retired_markers)
     )
 
-if "Error: unknown host '${_target}'. Use: hsb0" not in route:
-    raise SystemExit("unknown _oc-run targets do not fail closed with the supported host")
+# OPS-860: the OpenClaw recipes (oc-*, _oc-*, merlin/nimue-*, group openclaw) are gone.
+# The recipe list comes from `just --dump` itself, so every header form just accepts (quiet @,
+# dependencies, parameters, private _, any identifier) is covered without a hand-written parser.
+import json
+import subprocess
+import tempfile
 
-for helper_name, helper in (("_oc-container", container), ("_oc-compose-dir", compose)):
-    if "Error: unsupported local host (${_hostname}) — specify host: hsb0" not in helper:
-        raise SystemExit(f"{helper_name} does not reject unsupported local hosts")
-    if "Error: unknown host '${_target}'. Use: hsb0" not in helper:
-        raise SystemExit(f"{helper_name} does not reject unknown explicit hosts")
+RETIRED = re.compile(r"(?i)^_?(oc|merlin|nimue)[-_]")
 
-if "../../miniserver-bp/docs/OPENCLAW-RUNBOOK.md" in runbook:
-    raise SystemExit("the hsb0 runbook still links the retired miniserver-bp runbook")
 
-workflow = runbook.split("\n## Workspace Git Workflow", 1)[1].split(
-    "\n## FleetCom Observability", 1
-)[0]
-if "Percy" in workflow or "oc-workspace-percy" in workflow:
-    raise SystemExit("the active hsb0 workspace workflow still advertises retired Percy state")
+def openclaw_recipes(path):
+    out = subprocess.run(
+        ["just", "--justfile", str(path), "--dump", "--dump-format", "json"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    recipes = json.loads(out)["recipes"]
+    return sorted(
+        name for name, recipe in recipes.items()
+        if RETIRED.match(name) or "openclaw" in json.dumps(recipe).lower()
+    )
 
-if "percy-workspace" in workspace or "oc-workspace-percy" in workspace:
-    raise SystemExit("the editor workspace still opens the retired Percy repository")
 
-print("justfile_ssh_fallbacks=passed hsb0_tailnet_ip=100.64.0.6 retired_msbp_route=absent")
+with tempfile.TemporaryDirectory() as scratch:
+    for body, expected in (
+        ("@oc-rebuild:\n    echo retired\n", True),
+        ("oc-rebuild_helper: dep\n    echo x\ndep:\n    echo y\n", True),
+        ("oc_rebuild host='':\n    echo x\n", True),
+        ("[group('openclaw')]\nquiet:\n    echo x\n", True),
+        ("Nimue-Pull:\n    echo x\n", True),
+        ("ocr-scan:\n    echo x\noccupancy-report:\n    echo y\n", False),
+        ("other-recipe:\n    echo oc-free\n", False),
+    ):
+        fixture = Path(scratch) / "justfile"
+        fixture.write_text(body, encoding="utf-8")
+        if bool(openclaw_recipes(fixture)) != expected:
+            raise SystemExit("T60 self-check failed for fixture " + repr(body))
+
+found = openclaw_recipes(justfile_path)
+if found or "openclaw" in justfile.lower():
+    raise SystemExit("justfile still carries retired OpenClaw recipes (OPS-860): " + ", ".join(found))
+
+for marker in ("percy-workspace", "oc-workspace-"):
+    if marker in workspace:
+        raise SystemExit("the editor workspace still opens a retired agent repository: " + marker)
+
+print("justfile_ssh_fallbacks=passed dead_magicdns=absent retired_msbp_route=absent openclaw_recipes=absent")
 PY

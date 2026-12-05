@@ -18,8 +18,6 @@
 # Incident-history comments carried over from the retired yml (OPS-127).
 #
 # Dropped (now supplied by the composeStack module):
-#   openclaw-gateway.dns = ['127.0.0.1', '1.1.1.1']
-#   openclaw-gateway.dns_search = ['lan']
 #   pharos-beacon.dns = ['127.0.0.1', '1.1.1.1']
 #   pharos-beacon.dns_search = ['lan']
 #   x-host-dns (anchor)
@@ -83,67 +81,6 @@
       ];
       labels = [
         "traefik.enable=false"
-        "com.centurylinklabs.watchtower.enable=false"
-      ];
-    };
-    openclaw-gateway = {
-      # Disabled 2026-09-09 to free RAM; unused for now. Reactivate by removing
-      # the `profiles` line (or activating profile `openclaw`) and switching.
-      profiles = [ "openclaw" ];
-      build = "./openclaw-gateway";
-      container_name = "openclaw-gateway";
-      restart = "unless-stopped";
-      network_mode = "host";
-      volumes = [
-        # Shared OpenClaw state (all agents live under here)
-        "/var/lib/openclaw-gateway/data:/home/node/.openclaw:rw"
-        # Git-managed config (read-only source, copied to data volume at boot)
-        "./openclaw-gateway/openclaw.json:/home/node/.openclaw-config/openclaw.json:ro"
-        # SHARED secrets (both agents use these)
-        "/run/agenix/hsb0-elevenlabs-api-key:/run/secrets/elevenlabs-api-key:ro"
-        "/run/agenix/hsb0-groq-api-key:/run/secrets/groq-api-key:ro"
-        "/run/agenix/hsb0-uptime-kuma-api-key:/run/secrets/uptime-kuma-api-key:ro"
-        "/run/agenix/hsb0-openclaw-gateway-token:/run/secrets/gateway-token:ro"
-        # FleetCom operator-token + pubkey mounts removed (FLEET-198): FleetCom
-        # decommissioned. The entrypoint's FLEET-52 pre-seed now no-ops (guarded);
-        # entrypoint block + fleetcom-pubkey.pem cleanup tracked in FLEET-200.
-        "/run/agenix/hsb0-openclaw-openrouter-key:/run/secrets/openrouter-key:ro"
-        "/run/agenix/hsb0-openclaw-brave-key:/run/secrets/brave-key:ro"
-        "/run/agenix/hsb0-openclaw-hass-token:/run/secrets/hass-token:ro"
-        "/run/agenix/hsb0-openclaw-opus-gateway:/home/node/.openclaw/credentials/opus-gateway.env:ro"
-        # PPM API key (pm.barta.cm) — shared by Merlin + Nimue (NIX-80).
-        "/run/agenix/hsb0-ppm-api-key:/run/secrets/ppm-api-key:ro"
-        # MERLIN-specific secrets
-        "/run/agenix/hsb0-openclaw-telegram-token:/run/secrets/telegram-token-merlin:ro"
-        "/run/agenix/hsb0-openclaw-github-pat:/run/secrets/github-pat-merlin:ro"
-        "/run/agenix/hsb0-gogcli-keyring-password:/run/secrets/gogcli-keyring-password:ro"
-        "/run/agenix/hsb0-merlin-ssh-key:/run/secrets/merlin-ssh-key:ro"
-        "./openclaw-gateway/ssh_config:/home/node/.ssh/config:ro"
-        # NIMUE-specific secrets
-        "/run/agenix/hsb0-nimue-telegram-token:/run/secrets/telegram-token-nimue:ro"
-        "/run/agenix/hsb0-nimue-github-pat:/run/secrets/github-pat-nimue:ro"
-        "/run/agenix/hsb0-nimue-gogcli-keyring-password:/run/secrets/gogcli-keyring-password-nimue:ro"
-        "/run/agenix/hsb0-nimue-gogcli-credentials:/run/secrets/nimue-gogcli-credentials:ro"
-        "/run/agenix/hsb0-nimue-icloud-password:/run/secrets/icloud-password-nimue:ro"
-        # TODO: Uncomment when Azure AD app (Merlin-AI-hsb0-cal) is created
-        # - /run/agenix/hsb0-openclaw-m365-cal-client-id:/run/secrets/m365-cal-client-id:ro
-        # - /run/agenix/hsb0-openclaw-m365-cal-tenant-id:/run/secrets/m365-cal-tenant-id:ro
-        # - /run/agenix/hsb0-openclaw-m365-cal-client-secret:/run/secrets/m365-cal-client-secret:ro
-        # Per-agent external tool configs (isolated paths, NOT shared)
-        "/var/lib/openclaw-gateway/merlin-vdirsyncer:/home/node/.config/merlin/vdirsyncer:rw"
-        "/var/lib/openclaw-gateway/merlin-khal:/home/node/.config/merlin/khal:rw"
-        "/var/lib/openclaw-gateway/merlin-gogcli:/home/node/.config/merlin/gogcli:rw"
-        "/var/lib/openclaw-gateway/nimue-vdirsyncer:/home/node/.config/nimue/vdirsyncer:rw"
-        "/var/lib/openclaw-gateway/nimue-khal:/home/node/.config/nimue/khal:rw"
-        "/var/lib/openclaw-gateway/nimue-gogcli:/home/node/.config/nimue/gogcli:rw"
-      ];
-      # GOG_ACCOUNT and GOG_KEYRING_BACKEND are intentionally NOT here —
-      # they differ per agent and are injected by entrypoint.sh per-agent.
-      # bind=lan (0.0.0.0) means gateway listens on loopback + LAN + tailnet.
-      # CLI inside container defaults to ws://127.0.0.1 — no URL override needed,
-      # no TLS fingerprint issues. Browser uses https://100.64.0.6:18789.
-      user = "node";
-      labels = [
         "com.centurylinklabs.watchtower.enable=false"
       ];
     };

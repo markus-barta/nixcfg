@@ -218,7 +218,7 @@ jobs:
 
       - name: Verify justfile SSH fallbacks avoid dead routes (NIX-342)
         if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T60-justfile-ssh-fallbacks.sh
+        run: nix-shell -p bash python3 just --run "bash tests/T60-justfile-ssh-fallbacks.sh"
 
       - name: Verify classic Paimos workstation surface is retired (NIX-584)
         if: steps.pin.outputs.pin_only != 'true'

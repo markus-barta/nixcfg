@@ -1819,40 +1819,15 @@ bluetoothctl remove 20:73:00:04:21:4F
 
 ---
 
-## OpenClaw AI Assistant (Merlin) -- MIGRATED
+## OpenClaw AI Assistant (Merlin) — retired
 
-Merlin migrated to **hsb0** (Docker) on 2026-02-14. All config, secrets, and packages removed from hsb1.
+Retired 2026-12-05 (OPS-860; operator: "retired and safe to archive and delete"). The
+container, its config, the `oc-*` recipes, the port 18789 opening, 18 secrets and hsb1's `merlin`
+user were removed; the data under `/var/lib/openclaw-*` is archived and deleted on hsb0 (see OPS-860).
+`hsb0-openclaw-hass-token` stays: agents use it in place on hsb0 for Home Assistant (decision A,
+2026-11-28; PPM runbooks host-hsb0 and host-hsb1).
 
-- **New location**: hsb0 Docker container `openclaw-merlin`
-- **Runbook**: See [hsb0 RUNBOOK](../../hsb0/docs/RUNBOOK.md#-merlin-openclaw-ai-assistant)
-- **Migration tracking**: moved to PPM (`pm.barta.cm`)
-
-> **On-host state** (`~/.openclaw/`) kept as backup. Safe to delete after 2026-03-14.
-
----
-
-## Merlin SSH Access (from hsb0)
-
-Merlin (openclaw-gateway on hsb0) has SSH access to this host as the `merlin` user for direct HA/Node-RED management.
-
-| Property | Value                                                                |
-| -------- | -------------------------------------------------------------------- |
-| User     | `merlin` (uid=1002)                                                  |
-| Groups   | `wheel` (passwordless sudo) + `docker`                               |
-| Auth     | SSH key only (`hsb0-merlin-ssh-key.age`)                             |
-| Revoke   | Remove `users.users.merlin` block from `configuration.nix` + rebuild |
-
-**⚠️ Important:** `/home/mba` is `0700` — Merlin must use `sudo` for any path under it:
-
-```bash
-# From openclaw-gateway container on hsb0:
-docker exec openclaw-gateway ssh hsb1.lan "sudo docker restart homeassistant"
-docker exec openclaw-gateway ssh hsb1.lan "sudo nano /home/mba/docker/mounts/homeassistant/configuration.yaml"
-```
-
-See full operational details: [OPENCLAW-RUNBOOK.md](../../hsb0/docs/OPENCLAW-RUNBOOK.md#merlin-ssh-access-to-hsb1)
-
----
+The `merlin` user (SSH from the gateway, wheel + docker) no longer exists on this host.
 
 ## Related Documentation
 

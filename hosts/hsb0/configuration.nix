@@ -1161,7 +1161,6 @@ assert joeSet.pusher != null && joeSet.executor != null;
         3000 # AdGuard Home web interface
         3001 # Uptime Kuma web interface
         8501 # NCPS binary cache proxy
-        18789 # OpenClaw Gateway (Merlin + Nimue AI agents)
         4002 # IB Gateway paper API (bound to Tailscale IP only in compose)
         80 # HTTP (for future use)
         443 # HTTPS (for future use)
@@ -1288,12 +1287,6 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # container ("bad permissions") — private keys must not be world-readable.
   };
 
-  # Uptime Kuma API key for Merlin (read monitors, create incidents)
-  age.secrets.hsb0-uptime-kuma-api-key = {
-    file = secretPath "hsb0-uptime-kuma-api-key.age";
-    mode = "444";
-  };
-
   age.secrets.hsb0-speedtest-tracker-app-key = {
     file = secretPath "hsb0-speedtest-tracker-app-key.age";
     mode = "400";
@@ -1301,131 +1294,14 @@ assert joeSet.pusher != null && joeSet.executor != null;
     group = "root";
   };
 
-  # ============================================================================
-  # OpenClaw Merlin - AI assistant via Telegram
-  # ============================================================================
-  # Runs in Docker via docker-compose (hosts/hsb0/docker/docker-compose.yml).
-  # Secrets mounted as files in container (mode 444 for node user access).
-  # Data persisted at /var/lib/openclaw-merlin/
-
-  age.secrets.hsb0-elevenlabs-api-key = {
-    file = secretPath "hsb0-elevenlabs-api-key.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-groq-api-key = {
-    file = secretPath "hsb0-groq-api-key.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-openclaw-gateway-token = {
-    file = secretPath "hsb0-openclaw-gateway-token.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-openclaw-telegram-token = {
-    file = secretPath "hsb0-openclaw-telegram-token.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-openclaw-openrouter-key = {
-    file = secretPath "hsb0-openclaw-openrouter-key.age";
-    mode = "444";
-  };
+  # Home Assistant long-lived token of the HA owner account (admin). The OpenClaw
+  # gateway that introduced it is retired (OPS-860, 2026-12-05); agents use the token in place
+  # on hsb0 (node script against HA on hsb1, operator decision A 2026-11-28, PPM runbooks
+  # host-hsb0/host-hsb1). The name is kept so those routes keep working.
   age.secrets.hsb0-openclaw-hass-token = {
     file = secretPath "hsb0-openclaw-hass-token.age";
     mode = "444";
   };
-  age.secrets.hsb0-openclaw-brave-key = {
-    file = secretPath "hsb0-openclaw-brave-key.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-openclaw-icloud-password = {
-    file = secretPath "hsb0-openclaw-icloud-password.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-openclaw-opus-gateway = {
-    file = secretPath "hsb0-openclaw-opus-gateway.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-gogcli-keyring-password = {
-    file = secretPath "hsb0-gogcli-keyring-password.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-openclaw-github-pat = {
-    file = secretPath "hsb0-openclaw-github-pat.age";
-    mode = "444";
-  };
-
-  # Merlin SSH key for accessing hsb1 (home automation host)
-  age.secrets.hsb0-merlin-ssh-key = {
-    file = secretPath "hsb0-merlin-ssh-key.age";
-    mode = "444"; # Readable by container (node user, uid 1000)
-  };
-
-  # Nimue agent secrets (second agent in openclaw-gateway)
-  age.secrets.hsb0-nimue-telegram-token = {
-    file = secretPath "hsb0-nimue-telegram-token.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-nimue-github-pat = {
-    file = secretPath "hsb0-nimue-github-pat.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-nimue-icloud-password = {
-    file = secretPath "hsb0-nimue-icloud-password.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-nimue-gogcli-keyring-password = {
-    file = secretPath "hsb0-nimue-gogcli-keyring-password.age";
-    mode = "444";
-  };
-  age.secrets.hsb0-nimue-gogcli-credentials = {
-    file = secretPath "hsb0-nimue-gogcli-credentials.age";
-    mode = "444";
-  };
-
-  # M365 calendar (read-only) - Azure AD app: Merlin-AI-hsb0-cal
-  # TODO: Uncomment when Azure AD app is created and .age files exist
-  # age.secrets.hsb0-openclaw-m365-cal-client-id = {
-  #   file = ../../secrets/hsb0-openclaw-m365-cal-client-id.age;
-  #   mode = "444";
-  # };
-  # age.secrets.hsb0-openclaw-m365-cal-tenant-id = {
-  #   file = ../../secrets/hsb0-openclaw-m365-cal-tenant-id.age;
-  #   mode = "444";
-  # };
-  # age.secrets.hsb0-openclaw-m365-cal-client-secret = {
-  #   file = ../../secrets/hsb0-openclaw-m365-cal-client-secret.age;
-  #   mode = "444";
-  # };
-
-  # OpenClaw Gateway data directories — multi-agent (Merlin + Nimue).
-  # openclaw.json is git-managed (see docker/openclaw-gateway/openclaw.json).
-  # The entrypoint script deploys it on every container start (with timestamped backup).
-  system.activationScripts.openclaw-gateway = ''
-    # One-time migration: move old Merlin data to new unified path
-    if [ -d /var/lib/openclaw-merlin ] && [ ! -d /var/lib/openclaw-gateway ]; then
-      echo "[migration] Moving /var/lib/openclaw-merlin -> /var/lib/openclaw-gateway/data"
-      mkdir -p /var/lib/openclaw-gateway
-      mv /var/lib/openclaw-merlin/data /var/lib/openclaw-gateway/data
-      mv /var/lib/openclaw-merlin/vdirsyncer /var/lib/openclaw-gateway/merlin-vdirsyncer
-      mv /var/lib/openclaw-merlin/khal /var/lib/openclaw-gateway/merlin-khal
-      mv /var/lib/openclaw-merlin/gogcli /var/lib/openclaw-gateway/merlin-gogcli
-    fi
-
-    mkdir -p /var/lib/openclaw-gateway/data/workspace-merlin
-    mkdir -p /var/lib/openclaw-gateway/data/workspace-nimue
-    mkdir -p /var/lib/openclaw-gateway/data/agents/merlin/agent
-    mkdir -p /var/lib/openclaw-gateway/data/agents/merlin/sessions
-    mkdir -p /var/lib/openclaw-gateway/data/agents/nimue/agent
-    mkdir -p /var/lib/openclaw-gateway/data/agents/nimue/sessions
-    mkdir -p /var/lib/openclaw-gateway/data/media/inbound
-    mkdir -p /var/lib/openclaw-gateway/data/media/outbound
-    mkdir -p /var/lib/openclaw-gateway/merlin-vdirsyncer
-    mkdir -p /var/lib/openclaw-gateway/merlin-khal
-    mkdir -p /var/lib/openclaw-gateway/merlin-gogcli
-    mkdir -p /var/lib/openclaw-gateway/nimue-vdirsyncer
-    mkdir -p /var/lib/openclaw-gateway/nimue-khal
-    mkdir -p /var/lib/openclaw-gateway/nimue-gogcli
-    chown -R 1000:1000 /var/lib/openclaw-gateway/
-  '';
 
   # ============================================================================
   # IB Gateway (paper) — enabled on default compose (see IB-GATEWAY.md)
@@ -1881,16 +1757,5 @@ assert joeSet.pusher != null && joeSet.executor != null;
     owner = "mba";
     group = "users";
     mode = "0400";
-  };
-
-  # PPM (Personal Project Management) API key for Merlin/Nimue at pm.barta.cm.
-  # Mounted into openclaw-gateway via docker-compose.yml; entrypoint.sh exports
-  # as PPMAPIKEY (variable name matches the inspr.secrets.agents convention:
-  # ~/Secrets/age/decrypted/agents/PPMAPIKEY.env on workstations).
-  # mode = "444" matches sibling container-mounted secrets so node user (uid
-  # 1000) inside openclaw-gateway can read it.
-  age.secrets.hsb0-ppm-api-key = {
-    file = secretPath "hsb0-ppm-api-key.age";
-    mode = "444";
   };
 }

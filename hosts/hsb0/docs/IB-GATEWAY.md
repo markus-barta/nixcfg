@@ -172,7 +172,7 @@ the restart behavior is unchanged, and a second rejection halts regardless.
 The declared destination is managed email plus Amy's existing Grok chat. The
 `email-agent-bus` adapter uses the existing `docker-smtp-1` relay for mail and
 Aeon's inbox (OPS-232 / NIX-584) for chat. Classic Paimos machine-notifier is
-retired. It does not start the parked OpenClaw container. The message identifies
+retired, and so is OpenClaw (OPS-860). The message identifies
 the automatic paper monitor and asks Amy to SendToUser only; it never requests a
 trade, restart, or account change.
 

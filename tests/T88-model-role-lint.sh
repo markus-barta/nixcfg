@@ -5,7 +5,7 @@
 # role and resolve it with `paimos model resolve`; concrete model ids live only
 # in the Paimos registry (PAI-1048). inspr-modules ships the lint; this runs it
 # over the surfaces nixcfg carries itself. Runtime configuration (pi-local.nix,
-# codex-doctor.sh, openclaw.json, the justfile) is deliberately NOT linted: a
+# codex-doctor.sh, the justfile) is deliberately NOT linted: a
 # tool default is not a routing decision. A hit is fixed by rewriting to a role
 # (AGENTS-DOMAIN-DEV.md § model choice by role), never by an exemption.
 #

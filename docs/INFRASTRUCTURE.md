@@ -68,15 +68,15 @@ On `csb0`, Traefik config was historically managed via local files (`~/docker/tr
 
 ### NixOS Servers
 
-| Host     | Role                                | IP            | SSH Command                    | Criticality |
-| -------- | ----------------------------------- | ------------- | ------------------------------ | ----------- |
-| **hsb0** | DNS/DHCP + Merlin (OpenClaw Docker) | 192.168.1.99  | `ssh mba@hsb0.lan`             | 🔴 HIGH     |
-| **hsb1** | Home Automation                     | 192.168.1.101 | `ssh mba@hsb1.lan`             | 🟡 MEDIUM   |
-| **hsb3** | Spare Pi 3B (ex-raspi02)            | 192.168.1.97  | `ssh mba@hsb3` / `100.64.0.5`  | 🟢 LOW      |
-| **hsb8** | Parents' Server (offsite)           | 192.168.1.100 | `ssh mba@hsb8.lan`             | 🟡 MEDIUM   |
-| **hsb9** | Parents-in-law Server (offsite)     | 192.168.1.200 | `ssh mba@hsb9.lan`             | 🟡 MEDIUM   |
-| **csb0** | Cloud Smart Home                    | 89.58.63.96   | `ssh mba@cs0.barta.cm -p 2222` | 🔴 HIGH     |
-| **csb1** | Cloud Apps (Docmost/Paperless/PPM)  | 152.53.64.166 | `ssh mba@cs1.barta.cm -p 2222` | 🟡 MEDIUM   |
+| Host     | Role                                 | IP            | SSH Command                    | Criticality |
+| -------- | ------------------------------------ | ------------- | ------------------------------ | ----------- |
+| **hsb0** | DNS/DHCP (OpenClaw retired, OPS-860) | 192.168.1.99  | `ssh mba@hsb0.lan`             | 🔴 HIGH     |
+| **hsb1** | Home Automation                      | 192.168.1.101 | `ssh mba@hsb1.lan`             | 🟡 MEDIUM   |
+| **hsb3** | Spare Pi 3B (ex-raspi02)             | 192.168.1.97  | `ssh mba@hsb3` / `100.64.0.5`  | 🟢 LOW      |
+| **hsb8** | Parents' Server (offsite)            | 192.168.1.100 | `ssh mba@hsb8.lan`             | 🟡 MEDIUM   |
+| **hsb9** | Parents-in-law Server (offsite)      | 192.168.1.200 | `ssh mba@hsb9.lan`             | 🟡 MEDIUM   |
+| **csb0** | Cloud Smart Home                     | 89.58.63.96   | `ssh mba@cs0.barta.cm -p 2222` | 🔴 HIGH     |
+| **csb1** | Cloud Apps (Docmost/Paperless/PPM)   | 152.53.64.166 | `ssh mba@cs1.barta.cm -p 2222` | 🟡 MEDIUM   |
 
 ### NixOS Desktops
 
@@ -171,7 +171,6 @@ copy the address). `*.ts.barta.cm` names are dead — see the MagicDNS note abov
 | -------------------------- | ------------------------------------------- |
 | hsb0 → all home hosts      | DNS resolution fails, DHCP renewals fail    |
 | hsb0 NCPS → all home hosts | Slower rebuilds (WAN speed), no LAN caching |
-| hsb0 Merlin → hsb1         | Merlin loses SSH access to HA/Node-RED      |
 | csb0 backup → csb0 + csb1  | Cleanup jobs only run on csb0               |
 
 ---
