@@ -723,7 +723,7 @@ in
       apprise = "http://127.0.0.1:8001/";
       fritz-tripwire = "http://127.0.0.1:9000/";
       nachtlicht = "http://127.0.0.1:8765/";
-      farbspiel = "http://127.0.0.1:8766/"; # OPS-890: pinned lightycon v2 page/health probe
+      farbspiel = "http://127.0.0.1:8766/";
     };
     units = [
       "babycam-watchdog.timer" # NIX-151 — the babycam's guardian
