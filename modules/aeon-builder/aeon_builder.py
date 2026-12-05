@@ -1989,7 +1989,8 @@ def cmd_ci_vm_ready(cfg, args):
         for vm in vms:
             if vm["name"].startswith("aeon-") and vm["status"] != "Stopped":
                 if vm["name"] == "aeon-base":
-                    fix = "run `aeon-builder rebuild-base`"
+                    fix = ("if colima-ci is running, run `ci-vm disable` and wait for shutdown first; "
+                           "then run `aeon-builder rebuild-base`")
                 elif vm["name"].startswith("aeon-job-") or vm["name"] == "aeon-probe":
                     fix = "run `aeon-builder off` and wait for success"
                 else:

@@ -1702,8 +1702,12 @@ AEON_SLOW_READINESS
         echo 'ok slow readiness retry: demand scan still gets its full API budget and starts queued work'
       fi
     fi
+    # Slow readiness may already have booted ci. Require a new start from a
+    # stopped VM so that the release check cannot pass on that earlier boot.
+    echo stopped >"$case_dir/vm"
+    starts_before=$(calls 'colima start')
     run_tick
-    started || fail 'fully off pool did not release interlock'
+    [[ "$(calls 'colima start')" == "$((starts_before + 1))" && "$(<"$case_dir/vm")" == running ]] || fail 'fully off pool did not release interlock'
   done
 done
 echo 'ok two-way dispatcher interlock: name-specific hints for Running/Broken instances; inventory retries once, retaining idle always-on ci on a transient failure and failing closed on persistent failure'

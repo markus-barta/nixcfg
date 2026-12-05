@@ -4177,7 +4177,8 @@ class CiVmInterlockTests(unittest.TestCase):
     def test_inventory_recovery_hint_depends_on_name_not_status(self):
         with patch.object(ab, "State", return_value=self.state), \
                 patch.object(ab, "controller_pid", return_value=None), patch.object(ab.subprocess, "run") as probe:
-            for name, hint in (("aeon-base", "run `aeon-builder rebuild-base`"),
+            for name, hint in (("aeon-base", "if colima-ci is running, run `ci-vm disable` and wait for shutdown first; "
+                               "then run `aeon-builder rebuild-base`"),
                                ("aeon-job-1", "run `aeon-builder off`"),
                                ("aeon-probe", "run `aeon-builder off`"),
                                ("aeon-other", "inspect the instance by hand")):
