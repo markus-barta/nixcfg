@@ -44,10 +44,11 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 366db0d (PIXD-110 #109: load timeouts keep their label, a timed-out preview reads "not
-  # confirmed", the change count leaves kept saved values out; PIXD-90 #108: test and doc only);
+  # pixdcon main fc05d90 (PIXD-95 item 1 #112: API overlay writes are ordered against scene choices
+  # and durable before the send; PIXD-156: a pending choice no longer clears an overlay stored while
+  # away; PIXD-155 #111: a settings state that names no preview ends "previewing" on the page);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-366db0d@sha256:d6b23700ddd23309b514e3292d0f33e19424352a0947713f84537160d247ec8e";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-fc05d90@sha256:6f983af3d31dc33fca9915b0ff19f53b1683c9c96ebd34de7385934f24eef658";
 in
 {
   services = {
