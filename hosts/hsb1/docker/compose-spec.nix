@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main ed2d370 (PIXD-91 #98: a scene choice whose save crosses a reconnect, a new command or a
-  # drive switch never deletes a newer overlay; plus test-only #96 #97); multi-arch image built by CI;
-  # updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-ed2d370@sha256:6140fe331acf66aa8770c6ac5e6d0224c16d21bd252b121e00358654fc33e227";
+  # pixdcon main 2f15f2c (PIXD-95 #99: a suppression retired while config.json is invalid leaves the file once
+  # it is valid; #100: a late Revert or page end cannot undo a newer settings preview); multi-arch image
+  # built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2f15f2c@sha256:84800b32632bd25ed43abd60be3c1638347b3cb57fc6c8b94ac99ce15a930bb3";
 in
 {
   services = {
