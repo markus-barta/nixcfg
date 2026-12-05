@@ -440,7 +440,10 @@ in
       # OPS-182/183 — exact patch, one minor per reviewed stage (headscale enforces the order).
       # >= 0.27 keeps the previous DERP map when the scheduled refresh fails (#2741), so the
       # OPS-180 derp.paths fallback is gone; tests/T43 fails loudly if it ever comes back.
-      image = "headscale/headscale:0.29.3";
+      # OPS-859: 0.29.8 sends every peer its own capability version (#3724). With 0.29.3 a
+      # tailscale >= 1.106 client picked the post-quantum handshake for older peers too and
+      # mixed pairs carried no data (headscale#3805; the 2026-12-05 00:00-00:25 tailnet split).
+      image = "headscale/headscale:0.29.8";
       container_name = "headscale";
       restart = "unless-stopped";
       read_only = true;

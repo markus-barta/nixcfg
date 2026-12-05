@@ -582,7 +582,7 @@ docker logs headscale --tail 50
 
 ### Upgrades (staged, OPS-182 / OPS-183)
 
-One minor per reviewed stage at its latest patch (0.25.1 → 0.26.1 → 0.27.1 → 0.28.0 → 0.29.3);
+One minor per reviewed stage at its latest patch (0.25.1 → 0.26.1 → 0.27.1 → 0.28.0 → 0.29.3 → 0.29.8 (OPS-859));
 the image tag is pinned in `docker/compose-spec.nix` (in the closure → `just switch` recreates
 the container). The SQLite volume migrates forward only — never run an older image against a
 migrated database; roll back by restoring the pre-stage backup together with the old tag.
