@@ -178,7 +178,10 @@ For v3→v2 rollback, set `v3Enabled = false;` and switch through the normal rev
 operator procedure. Farbspiel restarts on v2 with only the MQTT credential and
 no v3 staging. The original v2 `settings.json` stays untouched. Library edits
 made under v3 do not flow back to v2 and are unavailable after rollback unless
-exported (gate LOW L-a). Preserve v3 state for recovery. The earlier v2 rollout
+exported (gate LOW L-a). Preserve v3 state for recovery. If v3 later goes back
+to an OLDER lightycon pin after it has run, reset the pendant recovery journal
+`/var/lib/farbspiel/v3/pendant-recovery/recovery.json` to exactly `{}` once
+before starting it (lightycon docs/library-integration.md). The earlier v2 rollout
 and rollback blocks below remain applicable to their original migration.
 
 Before a rollout, require two consecutive dual-version reader releases and a
@@ -424,7 +427,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/67f4502a0c5cd2be72379f2cd438dfba4decb20d/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/2b9c6c003042396a25aab2fbd2beb8984f2bd978/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;

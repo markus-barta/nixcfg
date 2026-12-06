@@ -122,8 +122,8 @@ let
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "67f4502a0c5cd2be72379f2cd438dfba4decb20d";
-assert source.outputHash == "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=";
+assert source.rev == "2b9c6c003042396a25aab2fbd2beb8984f2bd978";
+assert source.outputHash == "sha256-BSTTGq6khGGcWNzbzbuTXEwtQFT938B5tZBqYZAAOB8=";
 assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
