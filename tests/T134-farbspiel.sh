@@ -355,6 +355,7 @@ fi
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" "$mode" <<'PY'
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -385,8 +386,12 @@ def verify(result, v3_enabled=False):
         prestart_commands = [prestart_commands]
     assert len(prestart_commands) == 1
     assert all(command.startswith("/nix/store/") and not command.startswith("+") for command in prestart_commands)
-    assert result["haSecret"] == dict(path="/run/agenix/hsb1-lightycon-ha-token",
-                                      owner="root", mode="0400", fileName="hsb1-lightycon-ha-token.age")
+    ha_secret = dict(result["haSecret"])
+    ha_file = ha_secret.pop("fileName")
+    assert ha_secret == dict(path="/run/agenix/hsb1-lightycon-ha-token", owner="root", mode="0400")
+    # secretPath copies each secret into its own store path "<hash>-<name>" (flake.nix);
+    # fixtures pass the bare name.
+    assert re.fullmatch(r"(?:[0-9a-df-np-sv-z]{32}-)?hsb1-lightycon-ha-token\.age", ha_file), ha_file
     required = {"service/farbspiel.py", "service/library.py", "service/house.py", "service/lights.py",
                 "service/layout_overlay.py", "service/v3_runtime.py", "service/library_v3.py", "service/api_v3.py",
                 "docs/ha-integration-profiles.json"}
