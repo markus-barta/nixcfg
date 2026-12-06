@@ -1,5 +1,5 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
-# OPS-890: pin producer + page + checked scene together; contract v3 enabled.
+# OPS-890: pin producer + page + checked scene together; contract v3 wired, off.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -160,6 +160,17 @@ let
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
   v3DevicesFile = "${inputs.nixcfg-secrets}/lightycon-v3-devices.json";
   v3Config =
+    # These settings make /var/lib/private/farbspiel the canonical state root
+    # and /run/farbspiel-v3 a real directory (RuntimeDirectoryPreserve=no).
+    # Keep this on the forced config derivation path, including the off variant.
+    assert lib.assertMsg
+      (
+        config.systemd.services.farbspiel.serviceConfig.DynamicUser
+        && config.systemd.services.farbspiel.serviceConfig.StateDirectory == "farbspiel"
+        && config.systemd.services.farbspiel.serviceConfig.RuntimeDirectory == "farbspiel-v3"
+        && (config.systemd.services.farbspiel.serviceConfig.RuntimeDirectoryPreserve or "no") == "no"
+      )
+      "farbspiel v3 canonical paths require DynamicUser, StateDirectory=farbspiel, RuntimeDirectory=farbspiel-v3 and RuntimeDirectoryPreserve=no";
     pkgs.runCommand "farbspiel-v3-config.json"
       {
         nativeBuildInputs = [ pkgs.python3 ];
@@ -203,7 +214,7 @@ let
                            physical_outputs=topics, listed_only=False, house_enabled=True,
                            credential_file="/run/farbspiel-v3/mqtt",
                            options={"pendant_topics": topics,
-                                    "pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"})
+                                    "pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"})
             config = {"lights": [
                 pendant,
                 row("wz-hue-area", "hue", listed_only=True),
@@ -220,24 +231,29 @@ let
             ]}
             assert "options" not in config["lights"][1]
             # Prove parser AND every real adapter constructor at the pinned source.
-            # Only absolute custody paths change; preserve the generated rows.
+            # Model systemd's DynamicUser state alias and real RuntimeDirectory.
+            # Change ONLY the root prefix; never normalize away a bad symlink path.
             # Synthetic copies mirror preStart; HA/Sky authority stays absent.
             with tempfile.TemporaryDirectory(prefix="farbspiel-config-") as temporary:
                 root = Path(temporary).resolve()
                 root.chmod(0o700)
-                state, runtime, credentials = (root / name for name in ("state", "runtime", "credentials"))
-                for directory in (state, runtime, credentials):
-                    directory.mkdir(mode=0o700)
+                private_state = root / "var/lib/private/farbspiel"
+                runtime = root / "run/farbspiel-v3"
+                credentials = root / "run/credentials/farbspiel.service"
+                for directory in (private_state, runtime, credentials):
+                    directory.mkdir(mode=0o700, parents=True)
+                state_alias = root / "var/lib/farbspiel"
+                state_alias.symlink_to(private_state, target_is_directory=True)
+                state = state_alias.resolve() / "v3"
+                state.mkdir(mode=0o700)
+                assert state_alias.is_symlink() and runtime.resolve() == runtime
                 def proof_paths(value):
                     if isinstance(value, dict):
                         return {key: proof_paths(item) for key, item in value.items()}
                     if isinstance(value, list):
                         return [proof_paths(item) for item in value]
-                    if isinstance(value, str):
-                        for prefix, directory in (("/run/farbspiel-v3/", runtime),
-                                                  ("/var/lib/farbspiel/v3/", state)):
-                            if value.startswith(prefix):
-                                return str(directory / value.removeprefix(prefix))
+                    if isinstance(value, str) and value.startswith("/"):
+                        return str(root) + value
                     return value
                 checked = proof_paths(deepcopy(config))
                 mqtt_source = credentials / "mqtt"
@@ -278,6 +294,22 @@ let
                     finally:
                         rt.close()
                     assert rt.closed and rt.shutdown_errors == 0
+                    # The old value still reaches the SAME valid file through
+                    # systemd's alias; its spelling alone must be refused.
+                    old_path = "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"
+                    old_recovery = Path(proof_paths(old_path))
+                    assert old_recovery.is_file() and old_recovery.resolve() == recovery
+                    assert old_recovery != recovery
+                    noncanonical = deepcopy(config)
+                    noncanonical["lights"][0]["options"]["pendant_recovery_file"] = old_path
+                    private_config.write_text(json.dumps(proof_paths(noncanonical)))
+                    try:
+                        v3_runtime.load_config(environment)
+                    except v3_runtime.ConfigurationError:
+                        pass
+                    else:
+                        raise AssertionError("noncanonical recovery path accepted")
+                    private_config.write_text(json.dumps(checked))
                     for operation in (connect, connect_ex, create_connection, getaddrinfo, start):
                         operation.assert_not_called()
                 # Guard the proof: unsafe config permissions must be refused.
@@ -358,7 +390,7 @@ let
         assert config["lights"][2]["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert config["lights"][0]["credential_file"] == "/run/farbspiel-v3/mqtt"
         assert "endpoint" not in config["lights"][0]
-        assert config["lights"][0]["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"
+        assert config["lights"][0]["options"]["pendant_recovery_file"] == "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"
         assert "pendant_recovery_profile" not in config["lights"][0]["options"]
         assert config["lights"][3]["credential_file"] == "/run/farbspiel-v3/sky-key"
         assert "options" not in config["lights"][1]

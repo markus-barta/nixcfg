@@ -141,7 +141,16 @@ assert haSecret.path == "/run/credstore/hsb1-lightycon-ha-token" && haSecret.sym
 assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
 assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
 assert service.serviceConfig.RuntimeDirectoryMode == "0700";
+assert (service.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
 assert service.serviceConfig.DynamicUser;
+# Force the production config's layout guard and verify the journal spelling
+# independently of the selected v2/v3 variant. The old path belongs only in
+# the proof's explicit negative case, never in a generated config row.
+assert pkgs.lib.hasInfix
+  ''"pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"''
+  system.config.system.build.farbspielV3Config.buildCommand;
+assert
+  !(pkgs.lib.hasInfix ''"pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"'' system.config.system.build.farbspielV3Config.buildCommand);
 assert builtins.length preStartCommands == 1;
 assert builtins.all (
   command: pkgs.lib.hasPrefix "/nix/store/" command && !(pkgs.lib.hasPrefix "+" command)

@@ -34,6 +34,16 @@ or evaluation.
 
 ### V3 wired, off until the flip (OPS-890)
 
+On 2026-12-06 at 21:52, hsb1 generation 480 crash-looped with
+`startup failed; check service configuration` after enabling v3 and was rolled
+back. The journal path used `/var/lib/farbspiel`, which DynamicUser makes a
+symlink to `/var/lib/private/farbspiel`; the pinned parser requires canonical
+paths. The earlier construction proof replaced that layout with plain temporary
+directories and missed the failure. The corrected config uses the private
+canonical prefix, asserts the unit's directory settings, and proves both
+successful construction and refusal of the old spelling with a symlinked state
+fixture. V3 remains disabled pending the existing rollout gates.
+
 The v3 Python modules and HA recovery-profile data are packaged at the same pin.
 `FARBSPIEL_V3_CONFIG_FILE` names `/run/farbspiel-v3/runtime.json`; its immutable
 store source is generated at build time from the house rows and non-secret
@@ -57,7 +67,7 @@ endpoint does not traverse Docker DNAT. Canvas remains house-disabled pending
 LIGHTY's fallback test; direct panel geometry and pairing remain uncommissioned.
 Pendant has no endpoint override: the adapter uses loopback MQTT on port 1883.
 Its `credential_file` is `/run/farbspiel-v3/mqtt`; its private persistent journal
-is `/var/lib/farbspiel/v3/pendant-recovery/recovery.json`. No recovery profile is
+is `/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json`. No recovery profile is
 declared.
 Sky has only a direct route and remains house-disabled, with absolute
 `credential_file` `/run/farbspiel-v3/sky-key`; its non-loopback endpoint requires
@@ -66,7 +76,10 @@ Listed-only Hue needs no `bridge_mac`/`bridge_id`. The config derivation loads
 the generated inventory and constructs/closes the real pinned Runtime with
 synthetic MQTT/recovery files and no HA/Sky authority. Both missing authorities
 produce route state `needs-secret`; Sky remains direct. The proof rewrites only
-absolute runtime/state paths into temporary directories, forbids Runtime.start,
+the root prefix of every absolute config path into a temporary host layout:
+`var/lib/farbspiel` is a symlink to `var/lib/private/farbspiel` (`0700`), while
+`run/farbspiel-v3` is a real directory (`0700`). The old journal spelling must
+fail even though it reaches the same valid file. The proof forbids Runtime.start,
 DNS and network connections, and fails the build if construction fails. It does
 not certify pairing or physical device behavior.
 
@@ -88,13 +101,20 @@ The same optional staging exists for a future `sky-key` credential. A missing HA
 token or Sky key leaves that route at `needs-secret`; MQTT remains mandatory.
 Config is staged as `runtime.json` in the same service-owned `0700`
 RuntimeDirectory, `/run/farbspiel-v3`; systemd removes these files at stop.
+With the unit's default `RuntimeDirectoryPreserve=no`, RuntimeDirectory stays
+under `/run` without a private-directory alias, so the config's MQTT, HA and Sky
+paths under it are canonical. DynamicUser with
+`StateDirectory=farbspiel` makes `/var/lib/private/farbspiel` the canonical state
+root; the config derivation asserts those settings and
+`RuntimeDirectory=farbspiel-v3` with preservation off before generating paths
+([systemd 262 directory semantics](https://www.freedesktop.org/software/systemd/man/262/systemd.exec.html)).
 With v3 off, staging is skipped and only MQTT is loaded. V3 persistent state
 uses the canonical `v3` subdirectory of the existing StateDirectory. After
 creating that directory, the same unprivileged hook creates its own service-owned
 `0700` directory, `v3/pendant-recovery`, only if absent. Inside it, the hook creates
 `recovery.json` once with exactly `{}` (two bytes), mode `0600`, using noclobber
 creation. The full journal path is
-`/var/lib/farbspiel/v3/pendant-recovery/recovery.json`; never provision it under
+`/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json`; never provision it under
 `v3/lights/pendant`, which the runtime owns with its binding metadata.
 Existing journals, including uncertain commands, are never overwritten on
 restart. The hook also seeds `v3/settings.json` from
@@ -127,21 +147,26 @@ import pwd
 import stat
 try:
     service_uid = pwd.getpwnam("farbspiel").pw_uid
-    runtime = Path("/run/farbspiel-v3").lstat()
+    runtime_path = Path("/run/farbspiel-v3")
+    assert runtime_path.resolve() == runtime_path
+    runtime = runtime_path.lstat()
     assert stat.S_ISDIR(runtime.st_mode)
     assert runtime.st_uid == service_uid and stat.S_IMODE(runtime.st_mode) == 0o700
-    recovery_directory = Path("/var/lib/farbspiel/v3/pendant-recovery").lstat()
+    recovery_path = Path("/var/lib/private/farbspiel/v3/pendant-recovery")
+    assert recovery_path.resolve() == recovery_path
+    recovery_directory = recovery_path.lstat()
     assert stat.S_ISDIR(recovery_directory.st_mode)
     assert recovery_directory.st_uid == service_uid
     assert stat.S_IMODE(recovery_directory.st_mode) == 0o700
     files = (
         ("/run/farbspiel-v3/mqtt", True),
-        ("/var/lib/farbspiel/v3/pendant-recovery/recovery.json", True),
-        ("/var/lib/farbspiel/v3/settings.json", True),
+        ("/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json", True),
+        ("/var/lib/private/farbspiel/v3/settings.json", True),
         ("/run/farbspiel-v3/ha-authority", False),
         ("/run/farbspiel-v3/sky-key", False),
     )
     for path, required in files:
+        assert Path(path).resolve() == Path(path)
         try:
             metadata = Path(path).lstat()
         except FileNotFoundError:
@@ -150,7 +175,7 @@ try:
         assert stat.S_ISREG(metadata.st_mode)
         assert metadata.st_uid == service_uid
         assert stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1
-        if path == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json":
+        if path == "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json":
             assert metadata.st_size > 0
 except Exception:
     raise SystemExit("Farbspiel v3 custody check: refused") from None
@@ -181,7 +206,7 @@ no v3 staging. The original v2 `settings.json` stays untouched. Library edits
 made under v3 do not flow back to v2 and are unavailable after rollback unless
 exported (gate LOW L-a). Preserve v3 state for recovery. If v3 later goes back
 to an OLDER lightycon pin after it has run, reset the pendant recovery journal
-`/var/lib/farbspiel/v3/pendant-recovery/recovery.json` to exactly `{}` once
+`/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json` to exactly `{}` once
 before starting it (lightycon docs/library-integration.md). The earlier v2 rollout
 and rollback blocks below remain applicable to their original migration.
 
@@ -406,7 +431,9 @@ the enabled production switch. The disabled variant requires only MQTT and no
 v3 flag; the enabled variant adds the flag and HA credential. CI also builds the
 checked production scene, producer and page, and checks the packaged sibling
 import, complete v3 import closure and real pinned Runtime construction/close for
-the five-row config without HA/Sky credentials. Scoped CI generates synthetic
+the five-row config without HA/Sky credentials, with the DynamicUser state
+symlink and a real RuntimeDirectory. Both build and local proofs reject the old
+noncanonical journal path. Scoped CI generates synthetic
 private bindings from the pinned example (Sky port corrected to 4343), without
 literal device identifiers in this repository. For the offline Runtime proof,
 set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
