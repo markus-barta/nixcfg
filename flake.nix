@@ -77,18 +77,18 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=32d7947159cd069961caf8858c46aef6496a88b7";
       flake = false;
     };
-    # HNET pin 108: v261206040625.0.0 (sequence 179; hausnetz main 9085d903 = merge of release PR #610). Since 107:
-    # the Lights card laid out anew (HNET-782) and scheduled scans that stay off (HNET-797); hidden: play settings on
-    # contract v2 with a dual reader that ships dark on today's v1.1 status (HNET-783), start-up catch-up scan follows the
-    # settings (HNET-796), acceptance self-test guards (HNET-795), runner placement (HNET-789). Not host-inert:
-    # internal/hostcaps/capabilities.json changes only the note of the existing Farbspiel client (adds HNET-783), so the
-    # capability manifest changes; reviewed by MAC-LEAD. No nix, flake or Go module change. No hsb0 config change
-    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD (OPS-892). Rollback: previous generation (pin 107; safe while hsb1 serves Lights v1.1);
-    # a re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65
+    # HNET pin 109: v261206075328.0.0 (sequence 180; hausnetz main 78bd1895 = merge of release PR #612). Since 108:
+    # no visible change; hidden: a durable site-save transaction (HNET-791): a synced intent and a receipt in a new
+    # bounded control file <data>/site-save-control.json (hausnetz.site-save.v1, at most 512 KiB); an unwritable journal
+    # pauses site saves visibly, never startup or reads. Not host-inert: internal/hostcaps/capabilities.json changes only
+    # the --data note (names the new file), so the capability manifest changes; reviewed by MAC-LEAD. No nix, flake or
+    # Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before;
+    # hostCheck = enforce since HNET-735 step 2). Release 2 of 2 with the Lights v2 dual reader. Manual switch by
+    # MAC-LEAD (OPS-894). Rollback: previous generation (pin 108 ignores the control file and keeps the dual reader); a
+    # re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65
     # also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9085d903f37f97c806dd07232b87dbd6832bee1b";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=78bd1895a66aff624c51dbf733b9ae80c985785a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
