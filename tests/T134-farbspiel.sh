@@ -432,7 +432,7 @@ assert re.search(r"if sceneOnly then\s+system.config.system.build.farbspielScene
 workflow = (repo / ".github/workflows/check.yml").read_text()
 assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
 print("T134: pinned v2 siblings/page/scene, three hash, bundle flags/checker and CI wiring verified")
-print("T134: v3 package closure, config staging, root HA credential and enabled production switch verified statically")
+print("T134: v3 package closure, config staging, root HA credential and the single production v3 switch verified statically")
 PY
 
 nix-instantiate --parse "${repo}/hosts/hsb1/farbspiel.nix" >/dev/null
