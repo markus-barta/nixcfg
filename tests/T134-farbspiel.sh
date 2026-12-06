@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# OPS-805/OPS-890: legacy fixtures, production v2 and disabled v3 wiring checks.
+# OPS-805/OPS-890: legacy fixtures, explicit v2/v3 variants and production v3 checks.
 # Local Python/page/fake tests intentionally retain the v1.1 fixture files;
-# they do not prove upstream v2 behaviour. CI evaluates the production module.
+# they do not prove upstream v2/v3 behaviour. CI evaluates both module variants.
 set -euo pipefail
 
 if [ "${BASH_VERSINFO[0]}" -lt 5 ]; then
@@ -133,8 +133,10 @@ assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "priva
 assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
 assert 'docs/v3-runtime.example.json' not in packaging, "no production example rows"
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
-assert packaging.count("v3Enabled = false;") == 1, "one disabled production switch"
-assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue commissioning absent with v3 off or on"
+v3_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$", packaging, re.M)
+assert len(v3_bindings) == 1, "one production switch"
+assert v3_bindings[0] == "true", "production v3 is enabled"
+assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue streaming remains uncommissioned"
 environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
 assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*\+\+ lib.optionals v3Enabled \[ "ha-token:\$\{config.age.secrets.hsb1-lightycon-ha-token.path\}" \];', packaging), "v3 credential only through the same switch"
@@ -343,7 +345,7 @@ assert re.search(r"if sceneOnly then\s+system.config.system.build.farbspielScene
 workflow = (repo / ".github/workflows/check.yml").read_text()
 assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
 print("T134: pinned v2 siblings/page/scene, three hash, bundle flags/checker and CI wiring verified")
-print("T134: v3 package closure, config staging, root HA credential and disabled switch verified statically")
+print("T134: v3 package closure, config staging, root HA credential and enabled production switch verified statically")
 PY
 
 nix-instantiate --parse "${repo}/hosts/hsb1/farbspiel.nix" >/dev/null
@@ -376,7 +378,7 @@ def evaluate(arguments):
         raise SystemExit(result.returncode)
     return json.loads(result.stdout)
 
-def verify(result, v3_enabled=False):
+def verify(result, *, v3_enabled):
     service = result["service"]
     unit = service["serviceConfig"]
     assert result["unitName"] == "farbspiel.service"
@@ -435,6 +437,7 @@ def verify(result, v3_enabled=False):
     assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in environment, "Hue commissioning absent with v3 off or on"
     assert "LIGHTYCON_HUE_STREAM_COMMISSIONED=" not in result["unit"]
     assert "FARBSPIEL_MQTT_HOST" not in environment
+    assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in environment
     expected_environment = {
         "PYTHONUNBUFFERED": "1",
         "FARBSPIEL_ALLOWED_HOSTS": "127.0.0.1,192.168.1.101,100.64.0.7,localhost,hsb1,hsb1.lan",
@@ -469,15 +472,20 @@ def verify(result, v3_enabled=False):
     assert result["http"] == "http://127.0.0.1:8766/"
 
 source = os.environ.get("FARBSPIEL_TEST_NIXPKGS")
-arguments = '{ nixpkgs = builtins.toPath ' + json.dumps(source) + '; }' if source else '{}'
-result = evaluate(["--impure", "--expr", "import ./tests/farbspiel-eval.nix " + arguments])
-verify(result)
-enabled_arguments = '{ v3Enabled = true; ' + ('nixpkgs = builtins.toPath ' + json.dumps(source) + '; ' if source else '') + '}'
-enabled = evaluate(["--impure", "--expr", "import ./tests/farbspiel-eval.nix " + enabled_arguments])
+def evaluate_variant(v3_enabled):
+    arguments = '{ v3Enabled = ' + ('true' if v3_enabled else 'false') + '; '
+    if source:
+        arguments += 'nixpkgs = builtins.toPath ' + json.dumps(source) + '; '
+    arguments += '}'
+    return evaluate(["--impure", "--expr", "import ./tests/farbspiel-eval.nix " + arguments])
+
+disabled = evaluate_variant(False)
+verify(disabled, v3_enabled=False)
+enabled = evaluate_variant(True)
 verify(enabled, v3_enabled=True)
-assert enabled["service"]["environment"] == dict(result["service"]["environment"], FARBSPIEL_V3_ENABLED="1")
-print("T134: test-only one-binding switch adds both flag and HA credential; production off requires MQTT only")
-print("T134: scoped NixOS unit, credential, firewall, import and status checks passed; paho-mqtt " + result["pahoVersion"])
+assert enabled["service"]["environment"] == dict(disabled["service"]["environment"], FARBSPIEL_V3_ENABLED="1")
+print("T134: explicit off/on variants verified; off requires MQTT only, on adds both flag and HA credential")
+print("T134: scoped NixOS unit, credential, firewall, import and status checks passed; paho-mqtt " + enabled["pahoVersion"])
 if sys.argv[2] == "--module-only":
     print("T134: full hsb1 flake evaluation explicitly omitted (--module-only); required before release")
 else:
@@ -501,8 +509,8 @@ else:
       http = system.config.services.hostdash.status.httpProbes.farbspiel;
     }'''
     full = evaluate([str(repo) + "#nixosConfigurations.hsb1", "--apply", projection])
-    verify(full)
-    assert (result["service"]["environment"]["FARBSPIEL_SCENE_FILE"]
+    verify(full, v3_enabled=True)
+    assert (enabled["service"]["environment"]["FARBSPIEL_SCENE_FILE"]
             == full["service"]["environment"]["FARBSPIEL_SCENE_FILE"]), "scoped and hsb1 scene derivations differ"
     print("T134: full hsb1 flake evaluation and matching scoped scene passed (no build)")
 PY

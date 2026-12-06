@@ -22,7 +22,8 @@ ssh mba@hsb1.lan
 
 OPS-890 packages producer, page, scene source and bundle checker from the public
 lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
-beside its entry point. `FARBSPIEL_V3_ENABLED` stays unset; this is contract v2.
+beside its entry point. Production enables contract v3 with the single
+`v3Enabled = true;` binding, which sets `FARBSPIEL_V3_ENABLED=1`.
 The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
 and credential path. The unit sets no explicit broker host: the producer uses
 the credential file's loopback host on port 1883. V2 refuses the host's LAN
@@ -30,7 +31,7 @@ address that v1.1 also accepted; Docker DNATs it to a bridge destination blocked
 by the unit's egress allow-list. Credentials are never read during packaging
 or evaluation.
 
-### V3 wiring, still off (OPS-890)
+### V3 on (OPS-890)
 
 The v3 Python modules and HA recovery-profile data are packaged at the same pin.
 `FARBSPIEL_V3_CONFIG_FILE` names `/run/farbspiel-v3/runtime.json`; its immutable
@@ -78,7 +79,7 @@ file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in it
 own directory. Later starts never overwrite the v3 snapshot; v2's file stays
 untouched for rollback. With v3 off, no v3 directory or snapshot is created.
 
-After a future authorized v3 switch with existing v2 settings, run this metadata
+After the authorized v3 switch with existing v2 settings, run this metadata
 check from workstation bash/zsh. Both files must exist, belong to the service
 owner, have mode `0600` and one link. It prints no file contents or values:
 
@@ -105,12 +106,25 @@ PY
 `LIGHTYCON_LIBSSL` and `LIGHTYCON_LIBCRYPTO` point to `libssl.so.3` and
 `libcrypto.so.3` from the same Nix OpenSSL library output.
 
-The future switch is flipping the single `v3Enabled = false;` binding to `true`
-in `hosts/hsb1/farbspiel.nix`, **after HNET-PLAN's signal**, inventory review and
-the existing rollout/commissioning gates. It adds both `FARBSPIEL_V3_ENABLED=1`
-and the HA `LoadCredential`; both stay absent here. Applying this wiring changes
-the unit and restarts Farbspiel once, still on v2. No host activation is
-authorized by this change.
+Applying `v3Enabled = true;` in `hosts/hsb1/farbspiel.nix` changes the unit and
+restarts Farbspiel into v3. It adds both `FARBSPIEL_V3_ENABLED=1` and the HA
+`LoadCredential`, stages the HA authority and seeds v3 settings once as described
+above. Require **HNET-PLAN's signal**, inventory review and the existing
+rollout/commissioning gates before the operator switches. No host activation is
+performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
+unset; Hue streaming is not commissioned.
+
+For the operator's HA-route check of the living-room Canvas via HA, use
+`<farbspielProducer>/bin/lightycon-ha-route-check` and the pinned lightycon README
+operations reference and custody/restoration instructions below. The operator
+selects only that Canvas explicitly; this change performs no device check.
+
+For v3→v2 rollback, set `v3Enabled = false;` and switch through the normal reviewed
+operator procedure. Farbspiel restarts on v2 with only the MQTT credential and
+no v3 staging. The original v2 `settings.json` stays untouched. Library edits
+made under v3 do not flow back to v2 and are unavailable after rollback unless
+exported (gate LOW L-a). Preserve v3 state for recovery. The earlier v2 rollout
+and rollback blocks below remain applicable to their original migration.
 
 Before a rollout, require two consecutive dual-version reader releases and a
 protected pre-rollout state backup (contract v2 §§7,9). No deployment is implied
@@ -328,7 +342,9 @@ listeners, systemd IP filters, and HTTP peer/Host/Origin checks provide the boun
 Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5. Its local
 producer/page tests and `tests/fakes/hsb1_lights.py` retain v1.1 fixtures; they
 do not certify upstream v2 behaviour. Scoped/full evaluation checks the actual
-v2 unit, pin, environment, state directory and disabled v3 switch. CI also builds the
+pin, environment, state directory and explicit v2/v3 variants, independently of
+the enabled production switch. The disabled variant requires only MQTT and no
+v3 flag; the enabled variant adds the flag and HA credential. CI also builds the
 checked production scene, producer and page, and checks the packaged sibling
 import, complete v3 import closure and actual pinned-parser acceptance of the
 five-row config. Scoped CI generates synthetic private bindings from the pinned
@@ -362,7 +378,8 @@ The wrapper supplies neither credentials nor config/state paths and starts no
 unit. The check takes the runtime lock and changes one explicitly selected light;
 it must finish with restoration inspected before restarting v3. Keep the
 upstream transient unit's eight-minute stop timeout for guarded cleanup. This
-packaging change grants no permission to run that check or enable v3.
+change performs no live check; the operator runs it separately against the
+living-room Canvas via HA.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.
 
 ## Aqara Nightlight (OPS-496)

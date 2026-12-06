@@ -9,6 +9,18 @@
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
+  productionModule = builtins.readFile ../hosts/hsb1/farbspiel.nix;
+  v3BindingLines = builtins.filter (
+    line: builtins.match "[[:blank:]]*v3Enabled = (true|false);" line != null
+  ) (pkgs.lib.splitString "\n" productionModule);
+  # Always select the requested variant, independently of production's switch.
+  variantModule =
+    assert builtins.length v3BindingLines == 1;
+    builtins.toFile "farbspiel-v3-${if v3Enabled then "on" else "off"}.nix" (
+      builtins.replaceStrings v3BindingLines [
+        "  v3Enabled = ${pkgs.lib.boolToString v3Enabled};"
+      ] productionModule
+    );
   host = import ../hosts/hsb1/configuration.nix {
     inherit pkgs;
     inherit (pkgs) lib;
@@ -41,17 +53,7 @@ let
     system = "x86_64-linux";
     specialArgs.inputs.nixcfg-secrets = testDevices;
     modules = [
-      # Exercise the future one-binding switch without changing production.
-      (
-        if v3Enabled then
-          builtins.toFile "farbspiel-v3-on.nix" (
-            builtins.replaceStrings [ "v3Enabled = false;" ] [ "v3Enabled = true;" ] (
-              builtins.readFile ../hosts/hsb1/farbspiel.nix
-            )
-          )
-        else
-          ../hosts/hsb1/farbspiel.nix
-      )
+      variantModule
       (
         { lib, ... }:
         {
@@ -119,7 +121,7 @@ let
 in
 assert source.rev == "67f4502a0c5cd2be72379f2cd438dfba4decb20d";
 assert source.outputHash == "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=";
-assert pkgs.lib.hasInfix "v3Enabled = false;" (builtins.readFile ../hosts/hsb1/farbspiel.nix);
+assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
 assert !(service.environment ? FARBSPIEL_MQTT_HOST);

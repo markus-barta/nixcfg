@@ -1,5 +1,5 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
-# OPS-890: pin producer + page + checked scene together; contract v2, v3 OFF.
+# OPS-890: pin producer + page + checked scene together; contract v3 enabled.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -113,7 +113,7 @@
 }:
 let
   # One switch for the runtime flag and its v3-only startup credential.
-  v3Enabled = false;
+  v3Enabled = true;
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
