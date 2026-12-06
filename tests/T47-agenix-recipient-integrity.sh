@@ -159,8 +159,12 @@ for name in files:
             failures.append(f"{name}: unparseable recipient key {key.split()[0] if key.split() else key!r}")
             continue
         declared.add(tag)
-    with open(os.path.join(secrets_dir, name), "rb") as handle:
-        header = handle.read(16384).decode("utf-8", "replace")
+    # Read only the age header, stopping at its MAC line; never ingest payload
+    # bytes into Python just to compare classic recipient tags (OPS-903).
+    header = subprocess.run(
+        ["grep", "-a", "-m", "1", "-B", "16384", "^--- ", os.path.join(secrets_dir, name)],
+        capture_output=True, text=True, errors="replace", check=True,
+    ).stdout
     actual = {tag for _, tag in STANZA.findall(header)}
     if not actual:
         failures.append(f"{name}: no age recipient stanzas found (not an age file?)")

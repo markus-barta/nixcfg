@@ -14,6 +14,9 @@ SECRETS_PQ_NIX="$SECRETS_DIR/secrets-pq.nix" # OPS-845: hybrid-only rules
 CSB1_CONFIG="$REPO_ROOT/hosts/csb1/configuration.nix"
 CSB1_COMPOSE="$REPO_ROOT/hosts/csb1/docker/compose-spec.nix"
 
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+  -s "$REPO_ROOT/tests" -p test_secret_declarations.py
+
 need_line() {
   local expected="$1"
   local file="$2"
@@ -32,14 +35,13 @@ forbid_text() {
   fi
 }
 
-need_line '  "pharos-beacon-hsb0-env.age".publicKeys = markus ++ hsb0;' "$SECRETS_NIX"
-# OPS-845: hsb1's beacon token is hybrid-only (hsb1 + recovery host csb1); T47 checks its recipients.
-need_line '  "pharos-beacon-hsb1-env.age".publicKeys = [' "$SECRETS_PQ_NIX"
-need_line '    pq.hsb1' "$SECRETS_PQ_NIX"
-need_line '  "pharos-beacon-hsb8-env.age".publicKeys = markus ++ hsb8;' "$SECRETS_NIX"
-need_line '  "pharos-beacon-hsb9-env.age".publicKeys = markus ++ hsb9;' "$SECRETS_NIX"
-need_line '  "pharos-beacon-csb0-env.age".publicKeys = markus ++ csb0;' "$SECRETS_NIX"
-need_line '  "pharos-beacon-csb1-env.age".publicKeys = markus ++ csb1;' "$SECRETS_NIX"
+# OPS-903: exact consumer + recovery host; csb1 is listed only once for itself.
+for host in hsb0 hsb1 hsb8 hsb9 csb0; do
+  python3 "$REPO_ROOT/tests/lib/secret_declarations.py" "$SECRETS_DIR" \
+    "pharos-beacon-${host}-env.age" "pq.${host}" pq.csb1
+done
+python3 "$REPO_ROOT/tests/lib/secret_declarations.py" "$SECRETS_DIR" \
+  pharos-beacon-csb1-env.age pq.csb1
 need_line '  age.secrets.pharos-beacon-csb1-env = {' "$CSB1_CONFIG"
 need_line '    path = "/run/agenix/pharos-beacon-csb1-env";' "$CSB1_CONFIG"
 need_line '        "/run/agenix/pharos-beacon-csb1-env"' "$CSB1_COMPOSE"
@@ -84,7 +86,7 @@ forbid_text 'csb1-pharos-registration-env' "$CSB1_CONFIG"
 forbid_text 'csb1-pharos-registration-env' "$CSB1_COMPOSE"
 
 if grep -Eq 'PHAROS_REGISTRATION_TOKEN=|Bearer |BEGIN |PRIVATE KEY|pharos_[0-9A-Fa-f]{16,}' \
-  "$SECRETS_NIX" "$CSB1_CONFIG" "$CSB1_COMPOSE"; then
+  "$SECRETS_NIX" "$SECRETS_PQ_NIX" "$CSB1_CONFIG" "$CSB1_COMPOSE"; then
   echo "Pharos auth bootstrap wiring contains a forbidden secret-shaped literal" >&2
   exit 1
 fi

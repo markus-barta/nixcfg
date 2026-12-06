@@ -13,6 +13,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests/lib"))
+from secret_declarations import require_hybrid_declaration
+
 # OPS-846: agenix files + rules live in the private nixcfg-secrets input.
 SECRETS_DIR = Path(subprocess.run(
     ["bash", str(ROOT / "tests/lib/secrets-dir.sh"), str(ROOT)],
@@ -116,11 +119,13 @@ class Contract(unittest.TestCase):
         self.assertNotIn("ConditionPathExists", module)
         self.assertNotIn("builtins.readFile cfg.usersSecretFile", module)
 
-    def test_plain_recipients_and_ci(self):
+    def test_recipients_and_ci(self):
         declarations = (SECRETS_DIR / "secrets.nix").read_text()
+        hybrid_declarations = (SECRETS_DIR / "secrets-pq.nix").read_text()
         for host in ("hsb0", "hsb8"):
-            self.assertIn(f'"{host}-adguard-users.age".publicKeys = markus ++ {host};', declarations)
+            require_hybrid_declaration(SECRETS_DIR, f"{host}-adguard-users.age", f"pq.{host}", "pq.csb1")
             self.assertNotIn(f'pathExists ./{host}-adguard-users.age', declarations)
+            self.assertNotIn(f'pathExists ./{host}-adguard-users.age', hybrid_declarations)
         self.assertRegex(declarations, r'"adguard-admin-password.age"\.publicKeys = markus;')
         for directory in ("hosts", "modules"):
             for path in (ROOT / directory).rglob("*.nix"):
