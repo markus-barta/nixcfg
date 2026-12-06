@@ -131,6 +131,14 @@ assert '--add-flags "$out/scripts/ha-route-check.py"' in packaging
 assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "tool stays outside service imports"
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
+layout_guard = re.search(r'assertions = \[\s*\{\s*assertion =(.*?);\s*message = "farbspiel v3 canonical paths require', packaging, re.S)
+assert layout_guard and all(condition in layout_guard[1] for condition in (
+    'config.systemd.services.farbspiel.serviceConfig.DynamicUser',
+    'config.systemd.services.farbspiel.serviceConfig.StateDirectory == "farbspiel"',
+    'config.systemd.services.farbspiel.serviceConfig.RuntimeDirectory == "farbspiel-v3"',
+    '(config.systemd.services.farbspiel.serviceConfig.RuntimeDirectoryPreserve or "no") == "no"',
+)), "canonical path guard is a module assertion"
+assert not re.search(r'v3Config =\s*(?:#[^\n]*\n\s*)*assert ', packaging), "no assert inside v3Config (infinite recursion, gen 480 follow-up)"
 assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
 assert 'v3_runtime.Runtime(loaded, producer=farbspiel)' in packaging and 'rt.close()' in packaging, "real pinned Runtime construction proof"
 assert not re.search(r'\b(?:rt|runtime)\.start\(', packaging), "proof never starts runtime"
@@ -138,7 +146,7 @@ assert 'docs/v3-runtime.example.json' not in packaging, "no production example r
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
 v3_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$", packaging, re.M)
 assert len(v3_bindings) == 1, "one production switch"
-assert v3_bindings[0] == "false", "production v3 stays off until the flip PR"
+assert v3_bindings[0] == "true", "production v3 is enabled"
 assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue streaming remains uncommissioned"
 environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
@@ -182,10 +190,11 @@ launcher = re.search(r'launcher = pkgs.writeShellScript "farbspiel-start" \'\'(.
 assert launcher, "conditional launcher"
 with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     scratch = Path(temporary).resolve()
-    state, staging, credentials = (scratch / name for name in ("state", "runtime", "credentials"))
-    state.mkdir(mode=0o700)
-    staging.mkdir(mode=0o700)
-    credentials.mkdir(mode=0o700)
+    state = scratch / "var/lib/private/farbspiel"
+    staging = scratch / "run/farbspiel-v3"
+    credentials = scratch / "run/credentials/farbspiel.service"
+    for directory in (state, staging, credentials):
+        directory.mkdir(mode=0o700, parents=True)
     def unchanged_metadata(path):
         metadata = path.stat()
         # Reads may update atime; they must not alter content or custody.
@@ -196,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     legacy.write_bytes(b'{"storage_version": 2, "synthetic": "v2 favourites and scenes"}\n')
     legacy.chmod(0o600)
     legacy_bytes, legacy_metadata = legacy.read_bytes(), unchanged_metadata(legacy)
-    alias = scratch / "state-alias"
+    alias = scratch / "var/lib/farbspiel"
     alias.symlink_to(state, target_is_directory=True)
     generated = scratch / "config.json"
     result = scratch / "result.json"
@@ -384,7 +393,7 @@ assert reviewed_profile("nanoleaf") is not None
         assert pendant["id"] == "pendant" and pendant["name"] == "ensis-pendant"
         assert pendant["house_enabled"] is True and pendant["listed_only"] is False
         assert pendant["credential_file"] == "/run/farbspiel-v3/mqtt" and "endpoint" not in pendant
-        assert pendant["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"
+        assert pendant["options"]["pendant_recovery_file"] == "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"
         assert "pendant_recovery_profile" not in pendant["options"]
         assert pendant["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
         # All runtime pendant bindings match the unchanged unit's v2 environment.
@@ -401,17 +410,41 @@ assert reviewed_profile("nanoleaf") is not None
         assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
         assert all(not row["house_enabled"] for row in rows[1:])
+        # Audit EVERY absolute config value, including any added nested routes.
+        def absolute_paths(value):
+            if isinstance(value, dict):
+                for item in value.values():
+                    yield from absolute_paths(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from absolute_paths(item)
+            elif isinstance(value, str) and value.startswith("/"):
+                yield value
+        assert sorted(absolute_paths(rows)) == sorted((
+            "/run/farbspiel-v3/mqtt", "/run/farbspiel-v3/ha-authority",
+            "/run/farbspiel-v3/sky-key",
+            "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json",
+        )), "complete canonical config path inventory"
         # Regression guards: the parser accepts these missing fields, but the
         # actual adapter constructors must refuse them and fail the config build.
         generator = textwrap.dedent(build[1])
         for field in ('credential_file="/run/farbspiel-v3/mqtt",',
-                      '"pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"',
+                      '"pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"',
                       'credential_file="/run/farbspiel-v3/sky-key"'):
             assert generator.count(field) == 1
             refused = subprocess.run(generate, input=generator.replace(field, "", 1),
                                      text=True, capture_output=True)
             assert refused.returncode != 0 and not refused.stdout
             assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
+        # Execute the same production proof with only the generated path
+        # regressed. Root-prefix-only rewriting must retain the bad symlink.
+        canonical_field = '"pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"'
+        old_field = '"pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"'
+        assert generator.count(canonical_field) == 1
+        refused = subprocess.run(generate, input=generator.replace(canonical_field, old_field, 1),
+                                 text=True, capture_output=True)
+        assert refused.returncode != 0 and not refused.stdout
+        assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
         # Missing real bindings must refuse with a value-free diagnostic.
         private = json.loads(bindings.read_text())
         private["ez-wz-wled-column"]["mac"] = None
@@ -419,7 +452,7 @@ assert reviewed_profile("nanoleaf") is not None
         refused = subprocess.run(generate, input=textwrap.dedent(build[1]), text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: real pinned Runtime constructs/closes five generated rows; missing HA/Sky authority is needs-secret, no network or Runtime.start")
+    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
 
@@ -477,6 +510,7 @@ def verify(result, *, v3_enabled):
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []))
     assert unit["RuntimeDirectory"] == "farbspiel-v3" and unit["RuntimeDirectoryMode"] == "0700"
+    assert unit.get("RuntimeDirectoryPreserve", "no") == "no", "no DynamicUser runtime alias"
     prestart_commands = unit["ExecStartPre"]
     if isinstance(prestart_commands, str):
         prestart_commands = [prestart_commands]

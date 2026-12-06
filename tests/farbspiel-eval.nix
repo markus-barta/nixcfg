@@ -141,7 +141,20 @@ assert haSecret.path == "/run/credstore/hsb1-lightycon-ha-token" && haSecret.sym
 assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
 assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
 assert service.serviceConfig.RuntimeDirectoryMode == "0700";
+assert (service.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
 assert service.serviceConfig.DynamicUser;
+# The layout guard is a module assertion (an assert inside v3Config recursed
+# through serviceConfig, gen-480 follow-up; T134 checks it statically). Check
+# its four conditions directly (StateDirectory, RuntimeDirectory, Preserve and
+# DynamicUser are asserted above): filtering config.assertions by message would
+# force every module's message, including ones only valid when they fail.
+# Verify the journal spelling independently of the selected v2/v3 variant. The
+# old path belongs only in the proof's explicit negative case, never in a row.
+assert pkgs.lib.hasInfix
+  ''"pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"''
+  system.config.system.build.farbspielV3Config.buildCommand;
+assert
+  !(pkgs.lib.hasInfix ''"pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"'' system.config.system.build.farbspielV3Config.buildCommand);
 assert builtins.length preStartCommands == 1;
 assert builtins.all (
   command: pkgs.lib.hasPrefix "/nix/store/" command && !(pkgs.lib.hasPrefix "+" command)
