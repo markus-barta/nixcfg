@@ -1,5 +1,5 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
-# OPS-890: pin producer + page + checked scene together; contract v2, v3 OFF.
+# OPS-890: pin producer + page + checked scene together; contract v3 enabled.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -117,8 +117,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "67f4502a0c5cd2be72379f2cd438dfba4decb20d";
-    hash = "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=";
+    rev = "2b9c6c003042396a25aab2fbd2beb8984f2bd978";
+    hash = "sha256-BSTTGq6khGGcWNzbzbuTXEwtQFT938B5tZBqYZAAOB8=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -170,12 +170,14 @@ let
         from copy import deepcopy
         import json
         from pathlib import Path
+        import shutil
         import sys
         import tempfile
+        from unittest.mock import patch
 
         source, devices_file, destination = map(Path, sys.argv[1:])
         sys.path.insert(0, str(source))
-        from service import v3_runtime
+        from service import farbspiel, v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
 
         def generate():
@@ -199,7 +201,9 @@ let
             pendant = dict(id="pendant", name="ensis-pendant", kind="pendant", route="direct",
                            devices=[{"z2m": topic.split("/", 1)[1]} for topic in topics],
                            physical_outputs=topics, listed_only=False, house_enabled=True,
-                           options={"pendant_topics": topics})
+                           credential_file="/run/farbspiel-v3/mqtt",
+                           options={"pendant_topics": topics,
+                                    "pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"})
             config = {"lights": [
                 pendant,
                 row("wz-hue-area", "hue", listed_only=True),
@@ -210,22 +214,42 @@ let
                      "ha": {"entities": canvas["ha_entities"], "reviewed": reviewed_profile("nanoleaf") is not None,
                             "profile": "nanoleaf", "user": "lightycon"}},
                 ]),
-                row("vr-sky", "lametric-sky", listed_only=False, endpoint=sky["direct_endpoint"]),
+                row("vr-sky", "lametric-sky", listed_only=False, endpoint=sky["direct_endpoint"],
+                    credential_file="/run/farbspiel-v3/sky-key"),
                 row("ez-wz-wled-column", "wled", listed_only=True),
             ]}
-            assert "credential_file" not in config["lights"][3]
             assert "options" not in config["lights"][1]
-            # Prove the generated inventory loads through the actual pinned
-            # parser. Only custody paths change to private synthetic directories;
-            # no transport adapter is constructed, credential read or network opened.
+            # Prove parser AND every real adapter constructor at the pinned source.
+            # Only absolute custody paths change; preserve the generated rows.
+            # Synthetic copies mirror preStart; HA/Sky authority stays absent.
             with tempfile.TemporaryDirectory(prefix="farbspiel-config-") as temporary:
                 root = Path(temporary).resolve()
                 root.chmod(0o700)
-                state = root / "state"
-                state.mkdir(mode=0o700)
-                checked = deepcopy(config)
-                checked["lights"][2]["routes"][1]["credential_file"] = str(root / "absent-ha-token")
-                private_config = root / "runtime.json"
+                state, runtime, credentials = (root / name for name in ("state", "runtime", "credentials"))
+                for directory in (state, runtime, credentials):
+                    directory.mkdir(mode=0o700)
+                def proof_paths(value):
+                    if isinstance(value, dict):
+                        return {key: proof_paths(item) for key, item in value.items()}
+                    if isinstance(value, list):
+                        return [proof_paths(item) for item in value]
+                    if isinstance(value, str):
+                        for prefix, directory in (("/run/farbspiel-v3/", runtime),
+                                                  ("/var/lib/farbspiel/v3/", state)):
+                            if value.startswith(prefix):
+                                return str(directory / value.removeprefix(prefix))
+                    return value
+                checked = proof_paths(deepcopy(config))
+                mqtt_source = credentials / "mqtt"
+                mqtt_source.write_bytes(b"MQTT_HOST=127.0.0.1\nMQTT_USER=synthetic\nMQTT_PASS=synthetic\n")
+                mqtt_source.chmod(0o400)
+                shutil.copyfile(mqtt_source, runtime / "mqtt")
+                (runtime / "mqtt").chmod(0o600)
+                recovery = state / "pendant-recovery/recovery.json"
+                recovery.parent.mkdir(mode=0o700)
+                recovery.write_bytes(b"{}")
+                recovery.chmod(0o600)
+                private_config = runtime / "runtime.json"
                 private_config.write_text(json.dumps(checked))
                 private_config.chmod(0o600)
                 environment = {v3_runtime.SWITCH: "1", v3_runtime.CONFIG: str(private_config),
@@ -235,9 +259,27 @@ let
                     "pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"]
                 hue, sky_row = loaded.lights[1], loaded.lights[3]
                 assert not hue.options and hue.public.adapter.listed_only
-                assert sky_row.credential is None and not sky_row.public.adapter.house_enabled
+                assert sky_row.credential.path == runtime / "sky-key" and not sky_row.public.adapter.house_enabled
                 assert [route.route for route in sky_row.routes] == ["direct"]
                 assert loaded.lights[2].endpoint.origin() == "http://127.0.0.1:8123"
+                assert not (runtime / "ha-authority").exists() and not (runtime / "sky-key").exists()
+                with patch("socket.socket.connect", side_effect=AssertionError("offline proof connected")) as connect, \
+                     patch("socket.socket.connect_ex", side_effect=AssertionError("offline proof connected")) as connect_ex, \
+                     patch("socket.create_connection", side_effect=AssertionError("offline proof connected")) as create_connection, \
+                     patch("socket.getaddrinfo", side_effect=AssertionError("offline proof resolved a host")) as getaddrinfo, \
+                     patch.object(v3_runtime.Runtime, "start", side_effect=AssertionError("offline proof started runtime")) as start:
+                    rt = v3_runtime.Runtime(loaded, producer=farbspiel)
+                    try:
+                        assert type(rt.registry.get("pendant").adapter).__name__ == "PendantAdapter"
+                        assert type(rt.registry.get("vr-sky").adapter).__name__ == "LaMetricSkyAdapter"
+                        assert type(rt.registry.get("wz-canvas").adapter).__name__ == "HomeAssistantAdapter"
+                        for identity in ("wz-canvas", "vr-sky"):
+                            assert rt.registry.get(identity).adapter.truth().state == "needs-secret"
+                    finally:
+                        rt.close()
+                    assert rt.closed and rt.shutdown_errors == 0
+                    for operation in (connect, connect_ex, create_connection, getaddrinfo, start):
+                        operation.assert_not_called()
                 # Guard the proof: unsafe config permissions must be refused.
                 private_config.chmod(0o444)
                 try:
@@ -314,7 +356,11 @@ let
         assert config["lights"][0]["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
         assert [row["id"] for row in config["lights"]] == ["pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"]
         assert config["lights"][2]["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
-        assert "credential_file" not in config["lights"][3]
+        assert config["lights"][0]["credential_file"] == "/run/farbspiel-v3/mqtt"
+        assert "endpoint" not in config["lights"][0]
+        assert config["lights"][0]["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"
+        assert "pendant_recovery_profile" not in config["lights"][0]["options"]
+        assert config["lights"][3]["credential_file"] == "/run/farbspiel-v3/sky-key"
         assert "options" not in config["lights"][1]
         PY
       '';
@@ -399,10 +445,25 @@ in
     preStart = ''
       set -eu
       if [ "''${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then
-        ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"
+        ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/mqtt" "$RUNTIME_DIRECTORY/mqtt"
+        if [ -f "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" ]; then
+          ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"
+        fi
+        # No Sky credential is declared until OPS-883; stage only if supplied.
+        if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then
+          ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"
+        fi
         ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/runtime.json"
         v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"
         ${pkgs.coreutils}/bin/mkdir -p -m 0700 "$v3StateDirectory"
+        # Keep recovery separate from the runtime-owned lights/pendant binding.
+        if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then
+          ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/pendant-recovery"
+        fi
+        # Persistent uncertain-command journal: commission once, never replace.
+        if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then
+          ( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery/recovery.json" )
+        fi
         # Seed the v3 library once; preserve v2's file for rollback.
         if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then
           ${pkgs.coreutils}/bin/install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"
@@ -414,7 +475,8 @@ in
       LoadCredential = [
         "mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"
       ]
-      ++ lib.optionals v3Enabled [ "ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}" ];
+      # Identifier lookup inherits from systemd/credstore; absence is non-fatal.
+      ++ lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ];
       ExecStart = "${launcher}";
       Restart = "on-failure";
       RestartSec = 5;

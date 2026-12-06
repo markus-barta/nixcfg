@@ -9,6 +9,18 @@
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
+  productionModule = builtins.readFile ../hosts/hsb1/farbspiel.nix;
+  v3BindingLines = builtins.filter (
+    line: builtins.match "[[:blank:]]*v3Enabled = (true|false);" line != null
+  ) (pkgs.lib.splitString "\n" productionModule);
+  # Always select the requested variant, independently of production's switch.
+  variantModule =
+    assert builtins.length v3BindingLines == 1;
+    builtins.toFile "farbspiel-v3-${if v3Enabled then "on" else "off"}.nix" (
+      builtins.replaceStrings v3BindingLines [
+        "  v3Enabled = ${pkgs.lib.boolToString v3Enabled};"
+      ] productionModule
+    );
   host = import ../hosts/hsb1/configuration.nix {
     inherit pkgs;
     inherit (pkgs) lib;
@@ -31,7 +43,10 @@ let
             "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
             "wz-canvas": {"mac": rows[2]["devices"][0]["mac"],
                           "direct_endpoint": rows[1]["endpoint"], "ha_entities": ["light.synthetic_canvas"]},
-            "vr-sky": {"mac": rows[3]["devices"][0]["mac"], "direct_endpoint": rows[3]["endpoint"]},
+            # The example's port 80 passes load_config but Sky's real transport
+            # requires 4343 off-loopback. Keep the synthetic example address.
+            "vr-sky": {"mac": rows[3]["devices"][0]["mac"],
+                       "direct_endpoint": dict(rows[3]["endpoint"], port=4343)},
             "ez-wz-wled-column": {"mac": rows[4]["devices"][0]["mac"]},
         }
         Path(sys.argv[2]).write_text(json.dumps(devices))
@@ -41,17 +56,7 @@ let
     system = "x86_64-linux";
     specialArgs.inputs.nixcfg-secrets = testDevices;
     modules = [
-      # Exercise the future one-binding switch without changing production.
-      (
-        if v3Enabled then
-          builtins.toFile "farbspiel-v3-on.nix" (
-            builtins.replaceStrings [ "v3Enabled = false;" ] [ "v3Enabled = true;" ] (
-              builtins.readFile ../hosts/hsb1/farbspiel.nix
-            )
-          )
-        else
-          ../hosts/hsb1/farbspiel.nix
-      )
+      variantModule
       (
         { lib, ... }:
         {
@@ -62,7 +67,7 @@ let
           };
           options.age.secrets.hsb1-lightycon-ha-token.path = lib.mkOption {
             type = lib.types.str;
-            default = "/run/agenix/hsb1-lightycon-ha-token";
+            default = host.age.secrets.hsb1-lightycon-ha-token.path;
           };
         }
       )
@@ -117,9 +122,9 @@ let
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "67f4502a0c5cd2be72379f2cd438dfba4decb20d";
-assert source.outputHash == "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=";
-assert pkgs.lib.hasInfix "v3Enabled = false;" (builtins.readFile ../hosts/hsb1/farbspiel.nix);
+assert source.rev == "2b9c6c003042396a25aab2fbd2beb8984f2bd978";
+assert source.outputHash == "sha256-BSTTGq6khGGcWNzbzbuTXEwtQFT938B5tZBqYZAAOB8=";
+assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
 assert !(service.environment ? FARBSPIEL_MQTT_HOST);
@@ -130,8 +135,9 @@ assert service.serviceConfig.StateDirectory == "farbspiel";
 assert service.serviceConfig.StateDirectoryMode == "0700";
 assert
   service.serviceConfig.LoadCredential == [ "mqtt:/run/agenix/hsb1-mqtt-client-env" ]
-  ++ pkgs.lib.optionals v3Enabled [ "ha-token:/run/agenix/hsb1-lightycon-ha-token" ];
+  ++ pkgs.lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ];
 assert haSecret.owner == "root" && haSecret.mode == "0400";
+assert haSecret.path == "/run/credstore/hsb1-lightycon-ha-token" && haSecret.symlink;
 assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
 assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
 assert service.serviceConfig.RuntimeDirectoryMode == "0700";
@@ -142,7 +148,23 @@ assert builtins.all (
 ) preStartCommands;
 assert pkgs.lib.hasInfix "set -eu" service.preStart;
 assert pkgs.lib.hasInfix
-  ''install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
+  ''install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
+  service.preStart;
+assert pkgs.lib.hasInfix ''if [ -f "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" ]; then''
+  service.preStart;
+assert pkgs.lib.hasInfix ''install -m 0600 "$CREDENTIALS_DIRECTORY/mqtt" "$RUNTIME_DIRECTORY/mqtt"''
+  service.preStart;
+assert pkgs.lib.hasInfix ''if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then'' service.preStart;
+assert pkgs.lib.hasInfix
+  ''install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"''
+  service.preStart;
+assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then''
+  service.preStart;
+assert pkgs.lib.hasInfix ''mkdir -m 0700 "$v3StateDirectory/pendant-recovery"'' service.preStart;
+assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then''
+  service.preStart;
+assert pkgs.lib.hasInfix
+  ''( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery/recovery.json" )''
   service.preStart;
 assert pkgs.lib.hasInfix ''"$RUNTIME_DIRECTORY/runtime.json"'' service.preStart;
 assert pkgs.lib.hasInfix
@@ -179,7 +201,12 @@ else
     operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
     v3Config = "${system.config.system.build.farbspielV3Config}";
     haSecret = {
-      inherit (haSecret) path owner mode;
+      inherit (haSecret)
+        path
+        owner
+        mode
+        symlink
+        ;
       fileName = builtins.baseNameOf haSecret.file;
     };
     unit = system.config.systemd.units."farbspiel.service".text;
