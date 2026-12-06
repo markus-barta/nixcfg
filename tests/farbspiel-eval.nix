@@ -71,6 +71,8 @@ let
     FARBSPIEL_PAGE_FILE = "${system.config.system.build.farbspielPage}";
     FARBSPIEL_SCENE_FILE = "${system.config.system.build.farbspielScene}";
     FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";
+    LIGHTYCON_LIBSSL = "${pkgs.lib.getLib pkgs.openssl}/lib/libssl.so.3";
+    LIGHTYCON_LIBCRYPTO = "${pkgs.lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
   };
   expectedRuntimeFiles = [
     "service/farbspiel.py"
@@ -96,6 +98,7 @@ let
     "docs/ha-integration-profiles.json"
   ];
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
+  preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
 assert source.rev == "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
 assert source.outputHash == "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
@@ -115,6 +118,16 @@ assert haSecret.owner == "root" && haSecret.mode == "0400";
 assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
 assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
 assert service.serviceConfig.RuntimeDirectoryMode == "0700";
+assert service.serviceConfig.DynamicUser;
+assert builtins.length preStartCommands == 1;
+assert builtins.all (
+  command: pkgs.lib.hasPrefix "/nix/store/" command && !(pkgs.lib.hasPrefix "+" command)
+) preStartCommands;
+assert pkgs.lib.hasInfix "set -eu" service.preStart;
+assert pkgs.lib.hasInfix
+  ''install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
+  service.preStart;
+assert pkgs.lib.hasInfix ''"$RUNTIME_DIRECTORY/runtime.json"'' service.preStart;
 assert system.config.system.build.farbspielProducer.runtimeFiles == expectedRuntimeFiles;
 assert system.config.system.build.farbspielV3Config.src.rev == source.rev;
 if sceneOnly then

@@ -197,7 +197,7 @@ let
                 row("wz-canvas", "nanoleaf", listed_only=False, route="ha", routes=[
                     {"route": "direct", "endpoint": canvas["direct_endpoint"]},
                     {"route": "ha", "endpoint": {"address": "127.0.0.1", "port": 8123, "tls": False},
-                     "credential_file": "/run/farbspiel-v3/ha-token",
+                     "credential_file": "/run/farbspiel-v3/ha-authority",
                      "ha": {"entities": canvas["ha_entities"], "reviewed": reviewed_profile("nanoleaf") is not None,
                             "profile": "nanoleaf", "user": "lightycon"}},
                 ]),
@@ -288,7 +288,7 @@ let
         assert config["lights"][0]["house_enabled"] is True
         assert config["lights"][0]["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
         assert [row["id"] for row in config["lights"]] == ["pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"]
-        assert config["lights"][2]["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-token"
+        assert config["lights"][2]["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert "credential_file" not in config["lights"][3]
         assert "options" not in config["lights"][1]
         PY
@@ -364,13 +364,17 @@ in
       FARBSPIEL_PAGE_FILE = "${page}";
       FARBSPIEL_SCENE_FILE = "${scene}";
       FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";
+      LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";
+      LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
     };
-    # PrivateFile refuses store/credential modes (0444/0400). Stage 0600 copies
-    # under the service UID only in the enabled branch; never read them in v2.
+    # preStart becomes an unprivileged ExecStartPre (no '+' prefix). Upstream
+    # refuses root-owned credential ACLs: stage 0600 copies under the service UID
+    # in the same private RuntimeDirectory, only when v3 is enabled.
     preStart = ''
+      set -eu
       if [ "''${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then
-        ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} /run/farbspiel-v3/runtime.json
-        ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" /run/farbspiel-v3/ha-token
+        ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"
+        ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/runtime.json"
       fi
     '';
     serviceConfig = {

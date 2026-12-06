@@ -129,6 +129,10 @@ assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifa
 environment = re.search(r"^    environment = \{(.*?)^    \};", packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 must stay disabled"
 assert 'FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";' in environment[1]
+assert 'LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";' in environment[1]
+assert 'LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";' in environment[1]
+assert '"credential_file": "/run/farbspiel-v3/ha-authority"' in packaging
+assert '"/run/farbspiel-v3/ha-token"' not in packaging, "no obsolete HA custody path"
 assert '"ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}"' in packaging
 assert '"mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"' in packaging
 secret = re.search(r"age\.secrets\.hsb1-lightycon-ha-token = \{(.*?)\};", config, re.S)
@@ -140,8 +144,11 @@ assert "hsb1-lightycon-lametric-sky-key" not in config + packaging, "unused Sky 
 assert 'RuntimeDirectory = "farbspiel-v3";' in packaging and 'RuntimeDirectoryMode = "0700";' in packaging
 prestart = re.search(r"^    preStart = ''(.*?)^    '';", packaging, re.M | re.S)
 assert prestart and 'if [ "\'\'${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then' in prestart[1]
-assert '/bin/install -m 0600 ${v3Config} /run/farbspiel-v3/runtime.json' in prestart[1]
-assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" /run/farbspiel-v3/ha-token' in prestart[1]
+assert 'set -eu' in prestart[1], "missing credential copy must fail closed"
+assert '/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/runtime.json"' in prestart[1]
+assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in prestart[1]
+assert not re.search(r"\b(?:ExecStartPre|PermissionsStartOnly|User)\s*=", packaging), "use the service's default unprivileged preStart"
+assert '/run/farbspiel-v3' not in prestart[1], "one systemd runtime directory for both copies"
 assert 'bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"' in packaging, "canonical separate v3 state"
 
 # Exercise the actual shell branches with synthetic files and a Python probe;
@@ -166,11 +173,11 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
         script = re.sub(r"\$\{pkgs.coreutils\}/bin/(install|mkdir|readlink)",
                         lambda match: shlex.quote(shutil.which(match[1])), script)
         return (script.replace("${v3Config}", shlex.quote(str(generated)))
-                .replace("/run/farbspiel-v3", str(staging))
                 .replace("${pythonEnv}/bin/python3", shlex.quote(sys.executable))
                 .replace("${producer}/service/farbspiel.py", shlex.quote(str(probe))))
     process_environment = dict(os.environ, FARBSPIEL_STATE_DIRECTORY=str(alias),
                                STATE_DIRECTORY=str(alias), CREDENTIALS_DIRECTORY=str(credentials),
+                               RUNTIME_DIRECTORY=str(staging),
                                FARBSPIEL_TEST_RESULT=str(result))
     process_environment.pop("FARBSPIEL_V3_ENABLED", None)
     for flag in (None, "0", "1"):
@@ -178,7 +185,12 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
             process_environment["FARBSPIEL_V3_ENABLED"] = flag
         if flag == "1":
             generated.write_text('{"lights": []}\n')
+            refused = subprocess.run(["bash", "-c", render(prestart[1])], env=process_environment,
+                                     capture_output=True, text=True)
+            assert refused.returncode != 0, "enabled startup must refuse a missing HA token"
+            assert list(staging.iterdir()) == [] and not (state / "v3").exists()
             (credentials / "ha-token").write_text("synthetic-test-authority\n")
+            (credentials / "ha-token").chmod(0o400)
         for script in (prestart[1], launcher[1]):
             subprocess.run(["bash", "-eu", "-c", render(script)], env=process_environment, check=True)
         if flag != "1":
@@ -187,10 +199,16 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
         else:
             assert json.loads(result.read_text()) == str(state / "v3"), "v3 state is separate and canonical"
             assert (state / "v3").stat().st_mode & 0o777 == 0o700
+            assert list((state / "v3").iterdir()) == [], "no runtime config or authority in state"
             assert (staging / "runtime.json").read_bytes() == generated.read_bytes()
-            assert (staging / "ha-token").read_bytes() == (credentials / "ha-token").read_bytes()
-            assert all((staging / name).stat().st_mode & 0o777 == 0o600 for name in ("runtime.json", "ha-token"))
-print("T134: disabled startup preserves v2; enabled synthetic staging and separate state verified")
+            assert (staging / "ha-authority").read_bytes() == (credentials / "ha-token").read_bytes()
+            for name in ("runtime.json", "ha-authority"):
+                metadata = (staging / name).stat()
+                assert metadata.st_mode & 0o777 == 0o600
+                assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
+            assert staging.stat().st_mode & 0o777 == 0o700 and staging.stat().st_uid == os.getuid()
+            assert (credentials / "ha-token").stat().st_mode & 0o777 == 0o400
+print("T134: off preserves v2; enabled staging has private custody, refuses missing token and keeps authority out of state")
 
 # Run the actual config derivation's Python with the actual scoped-CI fixture.
 # The Linux producer build always runs this proof as a config dependency.
@@ -221,6 +239,7 @@ if source:
         assert hue["listed_only"] and "options" not in hue
         assert canvas["route"] == "ha" and [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
         assert canvas["routes"][1]["endpoint"] == dict(address="127.0.0.1", port=8123, tls=False)
+        assert canvas["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
         assert canvas["routes"][1]["ha"]["reviewed"] is True
         assert sky["route"] == "direct" and "credential_file" not in sky and "ha" not in sky
@@ -285,6 +304,11 @@ def verify(result):
     assert unit["LoadCredential"] == ["mqtt:/run/agenix/hsb1-mqtt-client-env",
                                       "ha-token:/run/agenix/hsb1-lightycon-ha-token"]
     assert unit["RuntimeDirectory"] == "farbspiel-v3" and unit["RuntimeDirectoryMode"] == "0700"
+    prestart_commands = unit["ExecStartPre"]
+    if isinstance(prestart_commands, str):
+        prestart_commands = [prestart_commands]
+    assert len(prestart_commands) == 1
+    assert all(command.startswith("/nix/store/") and not command.startswith("+") for command in prestart_commands)
     assert result["haSecret"] == dict(path="/run/agenix/hsb1-lightycon-ha-token",
                                       owner="root", mode="0400", fileName="hsb1-lightycon-ha-token.age")
     required = {"service/farbspiel.py", "service/library.py", "service/house.py", "service/lights.py",
@@ -297,7 +321,9 @@ def verify(result):
     assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
     assert result["v3Config"].endswith("-farbspiel-v3-config.json")
     assert result["v3Config"] in service["preStart"]
-    assert '"$CREDENTIALS_DIRECTORY/ha-token"' in service["preStart"]
+    assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in service["preStart"]
+    assert '"$RUNTIME_DIRECTORY/runtime.json"' in service["preStart"]
+    assert 'set -eu' in service["preStart"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"
@@ -328,6 +354,11 @@ def verify(result):
     for key, value in expected_environment.items():
         assert environment[key] == value, key
     import re
+    ssl, crypto = (environment[key] for key in ("LIGHTYCON_LIBSSL", "LIGHTYCON_LIBCRYPTO"))
+    assert re.fullmatch(r"/nix/store/[0-9a-z]{32}-[^/]+/lib/libssl\.so\.3", ssl)
+    assert crypto == str(Path(ssl).with_name("libcrypto.so.3")), "same OpenSSL library output"
+    for key in ("LIGHTYCON_LIBSSL", "LIGHTYCON_LIBCRYPTO"):
+        assert key + "=" + environment[key] in result["unit"]
     for key, name in (("FARBSPIEL_PAGE_FILE", "farbspiel-page.html"),
                       ("FARBSPIEL_SCENE_FILE", "farbspiel-scene.js")):
         assert re.fullmatch(r"/nix/store/[0-9a-z]{32}-" + re.escape(name), environment[key]), key
@@ -339,6 +370,8 @@ def verify(result):
     assert all(peer in result["unit"] for peer in allowed)
     assert "LoadCredential=mqtt:/run/agenix/hsb1-mqtt-client-env" in result["unit"]
     assert "LoadCredential=ha-token:/run/agenix/hsb1-lightycon-ha-token" in result["unit"]
+    assert "RuntimeDirectory=farbspiel-v3" in result["unit"] and "RuntimeDirectoryMode=0700" in result["unit"]
+    assert all("ExecStartPre=" + command in result["unit"] for command in prestart_commands)
     assert result["pahoVersion"].split(".")[0] == "2", "review callback API on Paho major change"
     assert result["imported"] and result["monitored"]
     assert result["http"] == "http://127.0.0.1:8766/"

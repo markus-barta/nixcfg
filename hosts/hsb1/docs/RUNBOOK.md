@@ -60,12 +60,22 @@ the config derivation tests both together by loading its generated inventory.
 This proves configuration acceptance, not pairing or physical device behavior.
 
 The existing HA token is loaded as systemd credential `ha-token` from the
-root-owned `0400` agenix file. Upstream selects the token through JSON
-`credential_file`; it does not prescribe a systemd credential name. Only when
-v3 is enabled does startup copy config and token into the service-owned `0700`
-runtime directory as `0600` files, as upstream requires. Its persistent state
-uses the canonical `v3` subdirectory of the existing StateDirectory; v2 retains
+root-owned `0400` agenix file. Systemd's root-owned credential ACLs do not meet
+upstream custody checks. Only when v3 is enabled, `ExecStartPre` runs as the
+service user (no `+` prefix) and copies the token with `install -m 0600` to
+`$RUNTIME_DIRECTORY/ha-authority`; JSON `credential_file` names
+`/run/farbspiel-v3/ha-authority`. A missing token fails startup. Config is staged
+as `runtime.json` in the same service-owned `0700` RuntimeDirectory,
+`/run/farbspiel-v3`; systemd removes it at stop. Neither file goes in the state
+directory. With v3 off, both copies are skipped. After a future authorized v3
+switch, check metadata only with
+`sudo stat -c 'owner=%U:%G mode=%a links=%h' /run/farbspiel-v3/ha-authority`:
+expect the service owner, mode `600` and one link; never display contents. While
+off, the copied file is absent. V3 persistent state uses the canonical `v3`
+subdirectory of the existing StateDirectory; v2 retains
 `/var/lib/farbspiel/settings.json`. The HA token's PQC re-wrap is OPS-897.
+`LIGHTYCON_LIBSSL` and `LIGHTYCON_LIBCRYPTO` point to `libssl.so.3` and
+`libcrypto.so.3` from the same Nix OpenSSL library output.
 
 The future switch is the one-line environment addition
 `FARBSPIEL_V3_ENABLED = "1";`, **after HNET-PLAN's signal**, inventory review and
