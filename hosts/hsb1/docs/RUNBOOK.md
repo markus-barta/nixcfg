@@ -22,9 +22,8 @@ ssh mba@hsb1.lan
 
 OPS-890 packages producer, page, scene source and bundle checker from the public
 lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
-beside its entry point. Contract v3 is fully wired but stays OFF behind the
-single `v3Enabled = false;` binding; the flip PR sets it to `true`, which sets
-`FARBSPIEL_V3_ENABLED=1`.
+beside its entry point. Production enables contract v3 with the single
+`v3Enabled = true;` binding, which sets `FARBSPIEL_V3_ENABLED=1`.
 The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
 and credential path. The unit sets no explicit broker host: the producer uses
 the credential file's loopback host on port 1883. V2 refuses the host's LAN
@@ -32,7 +31,7 @@ address that v1.1 also accepted; Docker DNATs it to a bridge destination blocked
 by the unit's egress allow-list. Credentials are never read during packaging
 or evaluation.
 
-### V3 wired, off until the flip (OPS-890)
+### V3 on (OPS-890)
 
 The v3 Python modules and HA recovery-profile data are packaged at the same pin.
 `FARBSPIEL_V3_CONFIG_FILE` names `/run/farbspiel-v3/runtime.json`; its immutable
@@ -418,7 +417,7 @@ host activation remains a separate operator action. The v2 page retains the
 the producer, library, scene and disabled-v3 service settings retain v2 behaviour.
 
 The v3 package includes Hue's lazy `hue_stream.py` and `hue_dtls.py` imports,
-using the existing absolute OpenSSL 3 library paths. Production v3 is still off;
+using the existing absolute OpenSSL 3 library paths. Production v3 is enabled;
 `LIGHTYCON_HUE_STREAM_COMMISSIONED` stays absent with either value of the v3
 switch. Packaging the transport does not commission Hue streaming.
 
