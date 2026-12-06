@@ -354,6 +354,11 @@ if [ "$mode" = "--local-only" ]; then
   exit 0
 fi
 
+# OPS-897: the lightycon HA token is hybrid-only (pq.hsb1 + csb1 recovery), no classic rule.
+secrets_dir=$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")
+python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" \
+  hsb1-lightycon-ha-token.age pq.hsb1 pq.csb1
+
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" "$mode" <<'PY'
 import json
 import os
