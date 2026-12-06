@@ -29,6 +29,10 @@ SECRETS_DECLARATIONS="$SECRETS_DIR/secrets.nix"
 PROVIDER_AGENIX_ARTIFACT="$SECRETS_DIR/csb1-hetzner-cloud-provider-env.age"
 AGENIX_CATALOG="$REPO_ROOT/hosts/csb1/docker/janus/catalog/agenix-catalog.json"
 
+# OPS-903: csb1 is both consumer and recovery host; no classic rekey rule.
+python3 "$REPO_ROOT/tests/lib/secret_declarations.py" "$SECRETS_DIR" \
+  csb1-hetzner-cloud-provider-env.age pq.csb1
+
 bash -n "$PROD_IMPORT"
 bash -n "$PROD_RENDER"
 bash -n "$NONPROD_RENDER"
@@ -183,6 +187,7 @@ for path in [
     agenix_catalog_path,
     prod_retirements_path,
     prod_render_path,
+    secrets_declarations_path.with_name("secrets-pq.nix"),
 ]:
     text = path.read_text(encoding="utf-8")
     if re.search(r"Bearer |BEGIN |PRIVATE KEY|pharos_[0-9A-Fa-f]{16,}", text):
@@ -479,7 +484,6 @@ provider_import_text = provider_import_path.read_text(encoding="utf-8")
 provider_render_text = provider_render_path.read_text(encoding="utf-8")
 prod_runtime_text = prod_runtime_path.read_text(encoding="utf-8")
 csb1_config_text = csb1_config_path.read_text(encoding="utf-8")
-secrets_declarations_text = secrets_declarations_path.read_text(encoding="utf-8")
 agenix_catalog = json.loads(agenix_catalog_path.read_text(encoding="utf-8"))
 provider_output = "/run/janus/env/pharos/providers/hetzner-cloud.env"
 agenix_source = "/run/agenix/csb1-hetzner-cloud-provider-env"
@@ -544,9 +548,6 @@ for fragment in [
 ]:
     if fragment not in csb1_config_text:
         raise SystemExit(f"csb1 Hetzner agenix declaration missing {fragment}")
-if '"csb1-hetzner-cloud-provider-env.age".publicKeys = markus ++ csb1;' not in secrets_declarations_text:
-    raise SystemExit("missing Hetzner agenix recipient declaration")
-
 catalog_by_id = {entry["id"]: entry for entry in agenix_catalog}
 catalog_provider = catalog_by_id.get("csb1-hetzner-cloud-provider-env")
 if not catalog_provider:

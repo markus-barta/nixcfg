@@ -124,9 +124,11 @@ for field, (name, filename, target) in zip(("app", "webhook"), pairs):
 # OPS-846: the rules live in the private nixcfg-secrets input.
 secrets_dir = Path(subprocess.run(["bash", str(repo / "tests/lib/secrets-dir.sh"), str(repo)],
                                   check=True, capture_output=True, text=True).stdout.strip())
-source = (secrets_dir / "secrets.nix").read_text()
+sys.path.insert(0, str(repo / "tests/lib"))
+from secret_declarations import require_hybrid_declaration
+
 for name, _, _ in pairs:
-    assert f'"{name}.age".publicKeys = markus ++ csb1;' in source
+    require_hybrid_declaration(secrets_dir, f"{name}.age", "pq.csb1")
 configuration = (repo / "hosts/csb1/configuration.nix").read_text()
 triggers = configuration.split("extraRestartTriggers = [", 1)[1].split("];", 1)[0]
 for name, _, _ in pairs:
