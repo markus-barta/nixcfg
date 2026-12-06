@@ -145,7 +145,7 @@ assert 'docs/v3-runtime.example.json' not in packaging, "no production example r
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
 v3_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$", packaging, re.M)
 assert len(v3_bindings) == 1, "one production switch"
-assert v3_bindings[0] == "false", "production v3 stays off until the flip PR"
+assert v3_bindings[0] == "true", "production v3 is enabled"
 assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue streaming remains uncommissioned"
 environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
