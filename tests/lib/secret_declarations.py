@@ -13,7 +13,11 @@ def _rule_file(secrets_dir: Path, filename: str) -> Path:
     """One of the two fixed rule files of a secrets directory."""
     if filename not in _RULE_FILES:
         raise AssertionError(f"unexpected rule file {filename!r}")
-    return secrets_dir / filename
+    root = os.path.realpath(secrets_dir)
+    candidate = os.path.realpath(os.path.join(root, filename))
+    if not candidate.startswith(root + os.sep) or not os.path.isfile(candidate):
+        raise AssertionError(f"{filename} is missing or resolves outside the secrets directory")
+    return Path(candidate)
 
 
 def _locked_secrets_dir() -> Path:
