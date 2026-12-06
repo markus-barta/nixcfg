@@ -103,8 +103,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "2b9c6c003042396a25aab2fbd2beb8984f2bd978";' in packaging, "producer revision"
-assert 'hash = "sha256-BSTTGq6khGGcWNzbzbuTXEwtQFT938B5tZBqYZAAOB8=";' in packaging, "producer hash"
+assert 'rev = "f881d03c88ba2e052edf67498814bf4d49fee301";' in packaging, "producer revision"
+assert 'hash = "sha256-hJr09iL13xM84HkMB/s6nJhzy04N5ghaeOiuA1OkzEY=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -140,7 +140,7 @@ assert layout_guard and all(condition in layout_guard[1] for condition in (
 )), "canonical path guard is a module assertion"
 assert not re.search(r'v3Config =\s*(?:#[^\n]*\n\s*)*assert ', packaging), "no assert inside v3Config (infinite recursion, gen 480 follow-up)"
 assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
-assert 'v3_runtime.Runtime(loaded, producer=farbspiel)' in packaging and 'rt.close()' in packaging, "real pinned Runtime construction proof"
+assert 'v3_runtime.Runtime(loaded, producer=farbspiel, allowed_hosts=boundary_options["hosts"])' in packaging and 'rt.close()' in packaging, "real pinned Runtime construction proof"
 assert not re.search(r'\b(?:rt|runtime)\.start\(', packaging), "proof never starts runtime"
 assert 'docs/v3-runtime.example.json' not in packaging, "no production example rows"
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
@@ -148,7 +148,11 @@ v3_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$", packaging, re.M)
 assert len(v3_bindings) == 1, "one production switch"
 assert v3_bindings[0] == "false", "production v3 stays off until the flip PR"
 assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue streaming remains uncommissioned"
-environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
+boundary = re.search(r'^  boundaryEnvironment = \{(.*?)^  \};', packaging, re.M | re.S)
+assert boundary, "shared production boundary environment"
+boundary_environment = dict(re.findall(r'(FARBSPIEL_[A-Z_]+) = "([^"\n]+)";', boundary[1]))
+assert set(boundary_environment) == {"FARBSPIEL_LISTEN_ADDRESSES", "FARBSPIEL_PORT", "FARBSPIEL_ALLOWED_HOSTS", "FARBSPIEL_ALLOWED_NETWORKS"}
+environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*boundaryEnvironment\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
 assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*(?:#[^\n]*\n\s*)*\+\+ lib.optionals v3Enabled \[ "hsb1-lightycon-ha-token" \];', packaging), "optional v3 credential by identifier through the same switch"
 assert 'FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";' in environment[1]
@@ -386,7 +390,20 @@ assert reviewed_profile("nanoleaf") is not None
         subprocess.run([sys.executable, "-", str(source / "docs/v3-runtime.example.json"), str(bindings)],
                        input=textwrap.dedent(fixture[1]), text=True, check=True)
         generate = [sys.executable, "-", str(source), str(bindings), str(generated)]
-        subprocess.run(generate, input=textwrap.dedent(build[1]), text=True, check=True)
+        # Render the same non-secret attrset Nix supplies to the build proof.
+        generator = textwrap.dedent(build[1]).replace("${builtins.toJSON boundaryEnvironment}", json.dumps(boundary_environment))
+        subprocess.run(generate, input=generator, text=True, check=True)
+        old_source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE")
+        if old_source:
+            # The input is synthetic. Expose only the assertion internally so
+            # the negative control cannot pass because of an unrelated failure.
+            diagnostic = 'raise SystemExit("farbspiel: private v3 bindings or generated configuration invalid") from None'
+            assert generator.count(diagnostic) == 1
+            refused = subprocess.run([sys.executable, "-", str(Path(old_source).resolve()), str(bindings), str(scratch / "old.json")],
+                                     input=generator.replace(diagnostic, "raise"), text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout
+            assert "AssertionError: LAN boundary refused" in refused.stderr, "old source must fail at the production LAN boundary"
+            print("T134: old-source negative control refused the production LAN reader at rt.api._boundary")
         rows = json.loads(generated.read_text())["lights"]
         assert len(rows) == 5
         pendant, hue, canvas, sky, wled = rows
@@ -427,7 +444,6 @@ assert reviewed_profile("nanoleaf") is not None
         )), "complete canonical config path inventory"
         # Regression guards: the parser accepts these missing fields, but the
         # actual adapter constructors must refuse them and fail the config build.
-        generator = textwrap.dedent(build[1])
         for field in ('credential_file="/run/farbspiel-v3/mqtt",',
                       '"pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"',
                       'credential_file="/run/farbspiel-v3/sky-key"'):
@@ -449,10 +465,10 @@ assert reviewed_profile("nanoleaf") is not None
         private = json.loads(bindings.read_text())
         private["ez-wz-wled-column"]["mac"] = None
         bindings.write_text(json.dumps(private))
-        refused = subprocess.run(generate, input=textwrap.dedent(build[1]), text=True, capture_output=True)
+        refused = subprocess.run(generate, input=generator, text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
+    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback allowed, foreign Host/peer refused; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
 
@@ -504,8 +520,8 @@ def verify(result, *, v3_enabled):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "2b9c6c003042396a25aab2fbd2beb8984f2bd978",
-        "outputHash": "sha256-BSTTGq6khGGcWNzbzbuTXEwtQFT938B5tZBqYZAAOB8=",
+        "rev": "f881d03c88ba2e052edf67498814bf4d49fee301",
+        "outputHash": "sha256-hJr09iL13xM84HkMB/s6nJhzy04N5ghaeOiuA1OkzEY=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []))
