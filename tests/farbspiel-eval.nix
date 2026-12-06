@@ -100,6 +100,8 @@ let
     "service/adapters/ha_recovery.py"
     "service/adapters/home_assistant.py"
     "service/adapters/hue.py"
+    "service/adapters/hue_dtls.py"
+    "service/adapters/hue_stream.py"
     "service/adapters/lametric_sky.py"
     "service/adapters/lametric_sky_ha.py"
     "service/adapters/nanoleaf.py"
@@ -115,10 +117,11 @@ let
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "565e7e16111dfe7efc40a1a997de727c3eba4e9b";
-assert source.outputHash == "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=";
+assert source.rev == "67f4502a0c5cd2be72379f2cd438dfba4decb20d";
+assert source.outputHash == "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=";
 assert pkgs.lib.hasInfix "v3Enabled = false;" (builtins.readFile ../hosts/hsb1/farbspiel.nix);
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
+assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
 assert !(service.environment ? FARBSPIEL_MQTT_HOST);
 assert builtins.all (name: service.environment.${name} == expectedEnvironment.${name}) (
   builtins.attrNames expectedEnvironment
