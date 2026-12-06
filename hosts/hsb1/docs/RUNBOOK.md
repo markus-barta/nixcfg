@@ -20,12 +20,137 @@ ssh mba@hsb1.lan
 
 ## Farbspiel (OPS-805)
 
+OPS-890 packages producer, page, scene source and bundle checker from the public
+lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
+beside its entry point. `FARBSPIEL_V3_ENABLED` stays unset; this is contract v2.
+The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
+and credential path. It explicitly selects the existing local broker at
+`192.168.1.101:1883`; credentials are never read during packaging or evaluation.
+
+Before a rollout, require two consecutive dual-version reader releases and a
+protected pre-rollout state backup (contract v2 §§7,9). No deployment is implied
+by this pin. The unchanged `StateDirectory=farbspiel` keeps
+`/var/lib/farbspiel/settings.json`: valid v1.1 settings import in place without
+playback or a startup rewrite. Before the first format-changing save, the
+producer preserves the original bytes as create-only `settings-v1.json`.
+The migration backup does not replace the protected pre-rollout backup.
+
+Run these blocks from **bash or zsh on the operator's workstation**; SSH runs
+the entire fail-fast body under root's bash on hsb1. On the host itself, start
+`bash` first (the login shell is fish). Each body is grouped in `{ ... }` so
+bash parses it fully before any command runs; commands that might read stdin
+use `</dev/null` to protect the script input.
+
+Before the separately authorized rollout switch, stop the service for a
+consistent copy. DynamicUser's real state directory is
+`/var/lib/private/farbspiel`; keep the protected
+`settings-pre-v2-<UTC>-<random>.json` backup outside it, in
+`/root/farbspiel-backups` (root:root 0700), with owner root:root and mode 0600.
+systemd re-chowns a DynamicUser StateDirectory, and the service can unlink
+files there; an in-directory copy is not protected.
+Record the printed backup path and pre-rollout system path in the switch record.
+The backup block leaves the service stopped until the switch; if the rollout
+is abandoned, start it with `sudo systemctl start farbspiel.service </dev/null`.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
+{
+  umask 077
+  state=/var/lib/private/farbspiel
+  test -s "$state/settings.json"
+  install -d -m 0700 -o root -g root /root/farbspiel-backups
+  systemctl stop farbspiel.service </dev/null
+  backup=$(mktemp "/root/farbspiel-backups/settings-pre-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+  install -m 0600 -o root -g root -- "$state/settings.json" "$backup"
+  stat -c '%a %U:%G %n' "$backup"
+  readlink -f /run/current-system
+}
+SH
+```
+
+After the authorized forward switch, explicitly start and check the service,
+then record the new system path. The retried HTTP check allows startup time.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
+{
+  systemctl start farbspiel.service </dev/null
+  systemctl is-active --quiet farbspiel.service </dev/null
+  curl --fail --silent --show-error --max-time 10 --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8766/api/status </dev/null
+  readlink -f /run/current-system
+}
+SH
+```
+
+Rollback requires both the recorded pre-rollout system and compatible v1.1 state.
+After any v2 save, v1.1 rejects the v2 settings and falls back to defaults;
+its next save overwrites the v2 file, losing the library and favourites.
+If no v2 save has happened yet, `settings.json` is still v1.1: no restore is
+needed. The rollback block decides from the presence of `settings-v1.json`.
+
+Set `pre=RECORDED_SYSTEM_PATH` to the exact pre-rollout path recorded above.
+If `settings-v1.json` is missing or unusable, set `restore_override=""` to the
+protected backup path; otherwise leave the override empty. The block validates
+the executable system path and any selected restore file before stopping the
+service. It preserves current state as a separate root:root 0600 copy in
+`/root/farbspiel-backups`, restores v1.1 state with the current settings file's
+numeric owner/group and mode 0600, then explicitly sets the system profile and
+activates that recorded system. Retain both backups and the preserved v2 copy.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
+{
+  pre=RECORDED_SYSTEM_PATH
+  restore_override=""
+  test -x "$pre/bin/switch-to-configuration"
+  umask 077
+  state=/var/lib/private/farbspiel
+  test -s "$state/settings.json"
+  owner=$(stat -c %u "$state/settings.json")
+  group=$(stat -c %g "$state/settings.json")
+  restore=""
+  if test -n "$restore_override"; then
+    test -s "$restore_override"
+    restore=$restore_override
+  elif test -e "$state/settings-v1.json"; then
+    restore="$state/settings-v1.json"
+    test -s "$restore"
+  else
+    printf 'No v2 save happened; settings.json is still v1.1; no restore needed.\n'
+  fi
+  install -d -m 0700 -o root -g root /root/farbspiel-backups
+  systemctl stop farbspiel.service </dev/null
+  saved=$(mktemp "/root/farbspiel-backups/settings-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+  install -m 0600 -o root -g root -- "$state/settings.json" "$saved"
+  printf 'Preserved current state: %s\n' "$saved"
+  if test -n "$restore"; then
+    install -m 0600 -o "$owner" -g "$group" -- "$restore" "$state/settings.json"
+  fi
+  nix-env --profile /nix/var/nix/profiles/system --set "$pre" </dev/null
+  "$pre/bin/switch-to-configuration" switch </dev/null
+  systemctl start farbspiel.service </dev/null
+  systemctl is-active --quiet farbspiel.service </dev/null
+  curl --fail --silent --show-error --max-time 10 --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8766/api/status </dev/null
+}
+SH
+```
+
+`sudo` covers the entire fail-fast shell; a failed copy or restore stops before
+the generation switch. The explicit `start` also covers a unit that stayed stopped
+during activation. Check the status response as well as the unit's active state.
+**Do not re-run the rollback block after it succeeded.** If the final check
+fails, inspect on hsb1 with `sudo systemctl status farbspiel.service --no-pager </dev/null`
+and `sudo journalctl -u farbspiel.service --no-pager </dev/null` before taking further action.
+
 `farbspiel.service` serves the dining-room pendant colour controller on
 <http://192.168.1.101:8766/> (also loopback and `100.64.0.7`). It never starts
 play on boot, MQTT reconnect or a bridge state update. Settings and `last_end`
 persist atomically by the worker after MQTT handoffs in
 `/var/lib/farbspiel/settings.json`; damaged state uses defaults and logs a fixed
-message. A failed write keeps the live settings.
+message. Settings/play acknowledgments remain asynchronous; library, favourite
+and chosen-slot writes acknowledge only after durable persistence and discard
+their transaction on failure. The default end look uses the chosen favourite
+(initially 370 mired); foreign bare-ON correction retains 427 mired.
 
 `FARBSPIEL_SCENE_FILE` points to the immutable Nix-built three.js module, served
 at `/scene.js` with a SHA-256 ETag, same-origin resource policy and
@@ -79,11 +204,14 @@ receipts within the shared deadline.
 The host firewall remains disabled; concrete
 listeners, systemd IP filters, and HTTP peer/Host/Origin checks provide the boundary.
 
-Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5.
-Scoped/full evaluation performs no build; real loopback smoke is explicitly
-skipped where the sandbox denies bind. CI requires loopback and the separately
-owned page. Normal reviewed host activation is a separate operator action;
-this change does not replace or stop any existing private process on a host.
+Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5. Its local
+producer/page tests and `tests/fakes/hsb1_lights.py` retain v1.1 fixtures; they
+do not certify upstream v2 behaviour. Scoped/full evaluation checks the actual
+v2 unit, pin, environment, state directory and v3 absence. CI also builds the
+checked production scene, producer and page, and checks the packaged sibling
+import. Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
+smoke is explicitly skipped where the sandbox denies bind. Normal reviewed
+host activation remains a separate operator action.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.
 
 ## Aqara Nightlight (OPS-496)
