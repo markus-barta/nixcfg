@@ -337,9 +337,14 @@ parser proof, set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
 that exact pin when running T134; otherwise local-only reports the proof skipped.
 Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
 smoke is explicitly skipped where the sandbox denies bind. Normal reviewed
-host activation remains a separate operator action. The pin's v2 page now calls
-itself **lightycon** and uses the updated German playback labels (OPS-931);
+host activation remains a separate operator action. The v2 page retains the
+**lightycon** title and updated German playback labels (OPS-931);
 the producer, library, scene and disabled-v3 service settings retain v2 behaviour.
+
+The v3 package includes Hue's lazy `hue_stream.py` and `hue_dtls.py` imports,
+using the existing absolute OpenSSL 3 library paths. V3 remains disabled, and
+`LIGHTYCON_HUE_STREAM_COMMISSIONED` stays absent with either value of the v3
+switch. Packaging the transport does not commission Hue streaming.
 
 The producer also ships `service/ha_route_check.py` and its upstream
 `scripts/ha-route-check.py` entry point, separate from the service's imports.
@@ -347,7 +352,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/565e7e16111dfe7efc40a1a997de727c3eba4e9b/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/67f4502a0c5cd2be72379f2cd438dfba4decb20d/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;

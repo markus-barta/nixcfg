@@ -102,8 +102,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "565e7e16111dfe7efc40a1a997de727c3eba4e9b";' in packaging, "producer revision"
-assert 'hash = "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=";' in packaging, "producer hash"
+assert 'rev = "67f4502a0c5cd2be72379f2cd438dfba4decb20d";' in packaging, "producer revision"
+assert 'hash = "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -112,6 +112,7 @@ v3_files = {
     "service/adapters/__init__.py", "service/adapters/base.py",
     "service/adapters/ha_profiles.py", "service/adapters/ha_recovery.py",
     "service/adapters/home_assistant.py", "service/adapters/hue.py",
+    "service/adapters/hue_dtls.py", "service/adapters/hue_stream.py",
     "service/adapters/lametric_sky.py", "service/adapters/lametric_sky_ha.py",
     "service/adapters/nanoleaf.py", "service/adapters/pendant.py",
     "service/adapters/wled.py", "service/adapters/wled_io.py",
@@ -133,6 +134,7 @@ assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser p
 assert 'docs/v3-runtime.example.json' not in packaging, "no production example rows"
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
 assert packaging.count("v3Enabled = false;") == 1, "one disabled production switch"
+assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue commissioning absent with v3 off or on"
 environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
 assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*\+\+ lib.optionals v3Enabled \[ "ha-token:\$\{config.age.secrets.hsb1-lightycon-ha-token.path\}" \];', packaging), "v3 credential only through the same switch"
@@ -268,7 +270,7 @@ if source:
             shutil.copyfile(source / name, target)
         probe = '''import importlib, json, sys
 importlib.import_module("service.farbspiel")
-assert "service.v3_runtime" not in sys.modules
+assert not any(name.startswith("service.") and name != "service.farbspiel" for name in sys.modules), "v2 imports no v3 modules"
 assert "service.ha_route_check" not in sys.modules
 for path in json.loads(sys.argv[1]):
     if path.endswith(".py"):
@@ -287,7 +289,7 @@ assert reviewed_profile("nanoleaf") is not None
                                  capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout)["verdict"] == "refused"
-        # This is the intended v2-visible rename at the new pin (OPS-931).
+        # Preserve the already-live v2 page relabel (OPS-931).
         production_page = (source / "service/farbspiel-page.html").read_text()
         assert "<title>lightycon</title>" in production_page and "<h1>lightycon</h1>" in production_page
     print("T134: isolated pinned runtime imports/profile, separate HA tool CLI and v2 lightycon title verified")
@@ -375,8 +377,8 @@ def verify(result, v3_enabled=False):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "565e7e16111dfe7efc40a1a997de727c3eba4e9b",
-        "outputHash": "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=",
+        "rev": "67f4502a0c5cd2be72379f2cd438dfba4decb20d",
+        "outputHash": "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["ha-token:/run/agenix/hsb1-lightycon-ha-token"] if v3_enabled else []))
@@ -396,7 +398,7 @@ def verify(result, v3_enabled=False):
                 "service/layout_overlay.py", "service/v3_runtime.py", "service/library_v3.py", "service/api_v3.py",
                 "docs/ha-integration-profiles.json"}
     required.update("service/adapters/" + name + ".py" for name in (
-        "__init__", "base", "ha_profiles", "ha_recovery", "home_assistant", "hue", "lametric_sky",
+        "__init__", "base", "ha_profiles", "ha_recovery", "home_assistant", "hue", "hue_dtls", "hue_stream", "lametric_sky",
         "lametric_sky_ha", "nanoleaf", "pendant", "wled", "wled_io"))
     assert set(result["producerFiles"]) == required, "production runtime closure"
     assert set(result["operatorFiles"]) == {"service/ha_route_check.py", "scripts/ha-route-check.py"}
@@ -425,6 +427,8 @@ def verify(result, v3_enabled=False):
     assert environment["FARBSPIEL_LISTEN_ADDRESSES"] == "127.0.0.1,192.168.1.101,100.64.0.7"
     assert environment["FARBSPIEL_PORT"] == "8766"
     assert environment.get("FARBSPIEL_V3_ENABLED") == ("1" if v3_enabled else None)
+    assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in environment, "Hue commissioning absent with v3 off or on"
+    assert "LIGHTYCON_HUE_STREAM_COMMISSIONED=" not in result["unit"]
     assert "FARBSPIEL_MQTT_HOST" not in environment
     expected_environment = {
         "PYTHONUNBUFFERED": "1",

@@ -117,8 +117,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "565e7e16111dfe7efc40a1a997de727c3eba4e9b";
-    hash = "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=";
+    rev = "67f4502a0c5cd2be72379f2cd438dfba4decb20d";
+    hash = "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -136,6 +136,8 @@ let
     "service/adapters/ha_recovery.py"
     "service/adapters/home_assistant.py"
     "service/adapters/hue.py"
+    "service/adapters/hue_dtls.py"
+    "service/adapters/hue_stream.py"
     "service/adapters/lametric_sky.py"
     "service/adapters/lametric_sky_ha.py"
     "service/adapters/nanoleaf.py"
