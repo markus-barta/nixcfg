@@ -77,16 +77,18 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=32d7947159cd069961caf8858c46aef6496a88b7";
       flake = false;
     };
-    # HNET pin 107: v261205094526.0.0 (sequence 178; hausnetz main 0afabee5 = merge of release PR #602). Since 106:
-    # scenes from Farbspiel's catalogue on the Control page (HNET-777, contract v1.1) and the Control group QA (HNET-755,
-    # HNET-766). Not host-inert: internal/hostcaps/capabilities.json changes only the note of the existing Farbspiel
-    # client (answer limit 16 -> 128 KiB; same host, same transport), so the capability manifest changes; reviewed by
-    # MAC-LEAD. No nix, flake or Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
-    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-869).
-    # Rollback: previous generation (pin 106); a re-pin below 104 must drop lights.farbspielLabel first, below 99 also
-    # lights.farbspiel and allowedHosts, below 65 also homeAssistant.
+    # HNET pin 108: v261206040625.0.0 (sequence 179; hausnetz main 9085d903 = merge of release PR #610). Since 107:
+    # the Lights card laid out anew (HNET-782) and scheduled scans that stay off (HNET-797); hidden: play settings on
+    # contract v2 with a dual reader that ships dark on today's v1.1 status (HNET-783), start-up catch-up scan follows the
+    # settings (HNET-796), acceptance self-test guards (HNET-795), runner placement (HNET-789). Not host-inert:
+    # internal/hostcaps/capabilities.json changes only the note of the existing Farbspiel client (adds HNET-783), so the
+    # capability manifest changes; reviewed by MAC-LEAD. No nix, flake or Go module change. No hsb0 config change
+    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD (OPS-892). Rollback: previous generation (pin 107; safe while hsb1 serves Lights v1.1);
+    # a re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65
+    # also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0afabee5d70abb6b9f1dc0b512190807f8fca384";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9085d903f37f97c806dd07232b87dbd6832bee1b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
