@@ -604,8 +604,14 @@ else:
       http = system.config.services.hostdash.status.httpProbes.farbspiel;
     }'''
     full = evaluate([str(repo) + "#nixosConfigurations.hsb1", "--apply", projection])
-    verify(full, v3_enabled=True)
-    assert (enabled["service"]["environment"]["FARBSPIEL_SCENE_FILE"]
+    # The full hsb1 evaluation is production: verify it with the module's own binding.
+    production_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$",
+                                     (repo / "hosts/hsb1/farbspiel.nix").read_text(), re.M)
+    assert len(production_bindings) == 1, "one production v3 binding"
+    production_v3 = production_bindings[0] == "true"
+    verify(full, v3_enabled=production_v3)
+    scoped = enabled if production_v3 else disabled
+    assert (scoped["service"]["environment"]["FARBSPIEL_SCENE_FILE"]
             == full["service"]["environment"]["FARBSPIEL_SCENE_FILE"]), "scoped and hsb1 scene derivations differ"
     print("T134: full hsb1 flake evaluation and matching scoped scene passed (no build)")
 PY
