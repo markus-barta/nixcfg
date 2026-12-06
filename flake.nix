@@ -77,17 +77,19 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=937090eed170cfd8c280fc54491b2a5964333c05";
       flake = false;
     };
-    # HNET pin 110: v261206140254.0.0 (sequence 181; hausnetz main df3b86f7 = merge of release PR #616). Since 109:
-    # visible "More play settings" (HNET-783 announces the v2 play settings live since hsb1's v2 producer; HNET-794:
-    # Custom beside its field, units in the value fields, one aligned value column); hidden: the acceptance self-test
-    # harness kills its child process groups (HNET-798), one AGENTS.md checklist line (HNET-800). Host-inert: web/src,
-    # scripts, tests and docs only; cd-prepare from pin 109 exits 0 with 0 host paths and an unchanged capability
-    # manifest. No nix, flake or Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
-    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Deployed by hausnetz-cd (OPS-705; OPS-938).
-    # Rollback: previous generation (pin 109); the floor stays pin 108 (v2 dual reader). A re-pin below 104 must drop
+    # HNET pin 111: v261206180206.0.0 (sequence 182; hausnetz main 468de35f = merge of release PR #619). Since 110:
+    # no visible change; hidden: a third, exact reader for lightycon contract v3 next to the v1.1/v2 dual reader, with
+    # per-version press envelopes and the Lights admin shown only on v3 (HNET-786). On v1.1/v2 the card stays as in 110
+    # apart from D's wording ("lightycon page"). Not host-inert: internal/lights, internal/server and
+    # internal/hostcaps/capabilities.json (farbspiel.note gains the v3 reader, farbspiel.target the v3 house, detail and
+    # library routes; no new outbound host, port, listener, credential, environment variable or persisted write path),
+    # so the capability manifest changes; reviewed by MAC-LEAD. No nix, flake or Go module change. No hsb0 config change
+    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Release 1 of 2 with the v3 reader. Manual switch by MAC-LEAD (OPS-944). Rollback: previous generation (pin 110);
+    # the floor stays pin 108 (v2 dual reader) while hsb1 serves lightycon v2. A re-pin below 104 must drop
     # lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=df3b86f75a61cab1504e9f89c09c64558d706e00";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=468de35f1a43ffef3296adbda627960014a9adc8";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
