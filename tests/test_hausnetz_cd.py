@@ -5173,7 +5173,23 @@ class TestCD(unittest.TestCase):
 
     def test_data_guard_before_failure_no_ack_retryable(self):
         self.f.scenario["data_read_fail"] = "before-layout"
-        self.f.executor["backup_ack_timeout"] = 0.8
+        # Expire the backup wait only after the controller's infra decision
+        # exists. A 0.8s real timeout could leave the executor reservation in
+        # place when that decision arrived late, making the final retry manual.
+        entrypoint = self.f.executor_path.read_text()
+        self.f.executor_path.write_text(entrypoint.replace("execute.main()", '''
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+if json.loads((Path(common.STATE_ROOT).parent / "scenario.json").read_text()).get("data_read_fail"):
+    decision = Path(common.STATE_ROOT) / ("acceptance-" + sys.argv[-1])
+    ack_timeout = json.loads(Path(execute.CONFIG_FILE).read_text())["backup_ack_timeout"]
+    execute.time = SimpleNamespace(
+        time=time.time, sleep=lambda _: time.sleep(0.01),
+        monotonic=lambda: ack_timeout + 1 if decision.is_file() else 0)
+execute.main()
+'''))
         self.f.tick("live")
         result = self.f.terminal()
         self.assertEqual(result["status"], "acceptance_infra_unavailable")
@@ -5186,14 +5202,17 @@ class TestCD(unittest.TestCase):
         self.assertNotIn("disabled", self.f.state())
         self.assertFalse(ledger(self.f.orchestrator, "attempted", self.f.key).exists())
         self.assertFalse(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
+        reservation = Path(self.f.executor["state_dir"]) / "attempted" / (self.f.new + ".json")
+        self.assertFalse(reservation.exists())
         self.assertEqual(len(self.f.events("alarm")), 1)
         state = self.f.state()
         state["evaluated"]["at"] = 0
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
         self.f.tick()
         self.assertEqual(len(self.f.events("alarm")), 1)  # one alarm per outage
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        self.assertFalse(reservation.exists())
         self.f.scenario.pop("data_read_fail")
-        self.f.executor["backup_ack_timeout"] = 30
         state = self.f.state()
         state["evaluated"]["at"] = 0
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
