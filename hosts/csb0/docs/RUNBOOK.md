@@ -9,6 +9,14 @@
 
 ---
 
+## Hybrid age identity (OPS-841 / OPS-898)
+
+Activation creates this host's ML-KEM-768 + X25519 identity at
+`/etc/age/pq-identity.txt` (root:root, 0400), public recipient at
+`/etc/age/pq-recipient.txt` (0444), and validated agenix copy at
+`/run/age-pq/identity.txt`. Future hybrid files also name csb1's recipient for
+recovery. No secret uses this identity yet; keep its private file on this host.
+
 ## Quick Connect
 
 ```bash

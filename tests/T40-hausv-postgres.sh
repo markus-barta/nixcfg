@@ -11,7 +11,7 @@ backup="${repo}/hosts/csb1/docker/restic-cron/hetzner/run_backup.sh"
 drill="${repo}/hosts/csb1/scripts/hausv-postgres-restore-drill.sh"
 runbook="${repo}/hosts/csb1/docs/RUNBOOK.md"
 # OPS-846: agenix files + rules live in the private nixcfg-secrets input.
-secrets="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")/secrets.nix"
+secrets_dir="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")"
 
 nix-instantiate --parse "${host}" >/dev/null
 nix-instantiate --parse "${compose}" >/dev/null
@@ -61,9 +61,10 @@ fi
 grep -Fq 'age.secrets.csb1-hausv-postgres-admin-password' "${host}"
 grep -Fq 'age.secrets.csb1-hausv-postgres-app-password' "${host}"
 grep -Fq 'age.secrets.csb1-hausv-postgres-backup-password' "${host}"
-grep -Fq '"csb1-hausv-postgres-admin-password.age".publicKeys = markus ++ csb1;' "${secrets}"
-grep -Fq '"csb1-hausv-postgres-app-password.age".publicKeys = markus ++ csb1;' "${secrets}"
-grep -Fq '"csb1-hausv-postgres-backup-password.age".publicKeys = markus ++ csb1;' "${secrets}"
+for role in admin app backup; do
+  python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" \
+    "csb1-hausv-postgres-${role}-password.age" pq.csb1
+done
 
 grep -Fq 'NOSUPERUSER' "${init_backup_role}"
 grep -Fq 'BYPASSRLS' "${init_backup_role}"

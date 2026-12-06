@@ -10,7 +10,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 checks="${repo}/modules/shared/fleet-alerts/tailnet-watch-checks.py"
 # OPS-846: agenix files + rules live in the private nixcfg-secrets input.
-secrets="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")/secrets-pq.nix" # OPS-845: hybrid-only
+secrets_dir="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_tailnet_watch_checks.py' -v
@@ -35,8 +35,9 @@ done
 grep -Fq 'age.secrets.csb1-watchtower-env.path' "${repo}/hosts/csb1/tailnet-watch.nix"
 grep -Fq 'age.secrets.hsb1-tailnet-watch-env.path' "${repo}/hosts/hsb1/tailnet-watch.nix"
 grep -Fq 'secretPath "hsb1-tailnet-watch-env.age"' "${repo}/hosts/hsb1/tailnet-watch.nix"
-# OPS-845: hybrid-only (hsb1 + recovery host csb1) in secrets-pq.nix; T47 checks the recipients.
-grep -Fq '"hsb1-tailnet-watch-env.age".publicKeys = [' "${secrets}"
+# OPS-903: require the complete hybrid recipient set and exclude classic rekey.
+python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" \
+  hsb1-tailnet-watch-env.age pq.hsb1 pq.csb1
 
 # Check-file contract
 grep -Fq '@TAILSCALE_BIN@' "${checks}"

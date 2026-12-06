@@ -8,7 +8,11 @@ fixture_repo="$fixture_root/nixcfg-secrets" # OPS-846: flat layout, secrets.nix 
 
 cleanup() {
   chmod -R u+w "$fixture_root"
-  rm -rf -- "$fixture_root"
+  # Keep fixtures when trash is unavailable or blocked; never recursively delete.
+  if command -v trash >/dev/null 2>&1 && trash "$fixture_root"; then
+    return
+  fi
+  printf 'T62: retained temporary fixtures at %s\n' "$fixture_root" >&2
 }
 trap cleanup EXIT
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# OPS-841: post-quantum hybrid age identity for agenix (pilot on hsb1).
+# OPS-841 / OPS-898: post-quantum hybrid age identity for agenix (phase C0).
 #
-# 1. Evaluation: hsb1 adds /etc/age/pq-identity.txt to age.identityPaths next
+# 1. Evaluation: all six enrolled hosts add /run/age-pq/identity.txt next
 #    to the SSH host keys, agenixInstall runs after the identity script, agenix
-#    decrypts with age >= 1.3, and a host without the module keeps its paths.
+#    decrypts with age >= 1.3. All active NixOS hosts now use the module.
 # 2. Behaviour: the generated activation snippet runs in a scratch root and
 #    must create a 0400 hybrid identity plus an age1pq1 recipient, keep the same
 #    identity on a second run, round-trip a throwaway value, set aside empty or
@@ -15,38 +15,37 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 flake="${T135_FLAKE:-$repo}"
 ev() { nix eval --json "${flake}#nixosConfigurations.$1.config.$2"; }
 
-paths="$(ev hsb1 age.identityPaths)"
-deps="$(ev hsb1 system.activationScripts.agenixInstall.deps)"
-agebin="$(nix eval --raw "${flake}#nixosConfigurations.hsb1.config.age.ageBin")"
-script="$(nix eval --raw "${flake}#nixosConfigurations.hsb1.config.system.activationScripts.pqAgeIdentity.text")"
-# hsb9: a host without the module and without private inputs (CI shard safe).
-other="$(ev hsb9 age.identityPaths)"
+for host in hsb1 csb1 hsb0 hsb8 hsb9 csb0; do
+  paths="$(ev "$host" age.identityPaths)"
+  deps="$(ev "$host" system.activationScripts.agenixInstall.deps)"
+  agebin="$(nix eval --raw "${flake}#nixosConfigurations.$host.config.age.ageBin")"
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "$paths" "$deps" "$agebin" "$other" <<'PY'
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$host" "$paths" "$deps" "$agebin" <<'PY'
 import json, re, sys
-paths, deps, agebin, other = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3], json.loads(sys.argv[4])
+host, paths, deps, agebin = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
 fail = []
 if paths[-1:] != ["/run/age-pq/identity.txt"]:
-    fail.append(f"hsb1 identityPaths must end with the validated runtime copy: {paths}")
+    fail.append(f"{host} identityPaths must end with the validated runtime copy: {paths}")
 if any(p.startswith("/etc/age/") for p in paths):
     fail.append(f"agenix must never read the stored identity directly: {paths}")
 if not any(p.startswith("/etc/ssh/ssh_host_") for p in paths):
-    fail.append(f"hsb1 identityPaths lost the SSH host keys: {paths}")
+    fail.append(f"{host} identityPaths lost the SSH host keys: {paths}")
 if "pqAgeIdentity" not in deps:
     fail.append(f"agenixInstall must depend on pqAgeIdentity: {deps}")
 m = re.search(r"-age-(\d+)\.(\d+)\.(\d+)/bin/age$", agebin)
 if not m or tuple(map(int, m.groups())) < (1, 3, 0):
     fail.append(f"agenix must decrypt with age >= 1.3: {agebin}")
-if any("pq-identity" in p for p in other):
-    fail.append(f"hsb9 must not get the pilot identity: {other}")
-if any("age-pq" in p for p in other):
-    fail.append(f"hsb9 must not get the pilot identity: {other}")
 for f in fail:
-    print("FAIL", f)
+    print("FAIL", host, f)
 if fail:
     sys.exit(1)
-print("ok eval: identityPaths", paths, "| agenixInstall deps", deps, "|", agebin.rsplit("/", 3)[-3])
+print("ok eval:", host, "identityPaths", paths, "| agenixInstall deps", deps, "|", agebin.rsplit("/", 3)[-3])
 PY
+done
+
+# The shared module's activation behaviour is exercised once, using the pilot.
+agebin="$(nix eval --raw "${flake}#nixosConfigurations.hsb1.config.age.ageBin")"
+script="$(nix eval --raw "${flake}#nixosConfigurations.hsb1.config.system.activationScripts.pqAgeIdentity.text")"
 
 # Linux (CI): realise hsb1's own age. Elsewhere pass T135_AGE_BIN_DIR (an age >= 1.3 bin dir).
 if [ -n "${T135_AGE_BIN_DIR:-}" ]; then

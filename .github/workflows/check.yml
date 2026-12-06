@@ -257,6 +257,11 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 nginx nodejs --run "bash tests/T127-hsb9-media.sh"
 
+      # OPS-898: T135 now covers hsb0 and reuses the locked hausnetz source T38 stored.
+      - name: Verify post-quantum age identities through phase C0 (OPS-841 / OPS-898)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T135-pq-age-identity.sh
+
       - name: Verify night-levels retired-host loop (OPS-595)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/night-levels-loop-test.sh
@@ -343,10 +348,6 @@ jobs:
       - name: Verify hsb1 Aqara nightlight retries and network boundary (OPS-496)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T117-aqara-nightlight.sh
-
-      - name: Verify the post-quantum age identity pilot (OPS-841)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: bash tests/T135-pq-age-identity.sh
 
       - name: Verify Farbspiel MQTT, timing and network boundary (OPS-805)
         if: steps.pin.outputs.pin_only != 'true'
