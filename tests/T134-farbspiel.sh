@@ -31,6 +31,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -131,6 +132,8 @@ assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "tool 
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
 assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
+assert 'v3_runtime.Runtime(loaded, producer=farbspiel)' in packaging and 'rt.close()' in packaging, "real pinned Runtime construction proof"
+assert not re.search(r'\b(?:rt|runtime)\.start\(', packaging), "proof never starts runtime"
 assert 'docs/v3-runtime.example.json' not in packaging, "no production example rows"
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
 v3_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$", packaging, re.M)
@@ -139,31 +142,37 @@ assert v3_bindings[0] == "true", "production v3 is enabled"
 assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue streaming remains uncommissioned"
 environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
-assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*\+\+ lib.optionals v3Enabled \[ "ha-token:\$\{config.age.secrets.hsb1-lightycon-ha-token.path\}" \];', packaging), "v3 credential only through the same switch"
+assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*(?:#[^\n]*\n\s*)*\+\+ lib.optionals v3Enabled \[ "hsb1-lightycon-ha-token" \];', packaging), "optional v3 credential by identifier through the same switch"
 assert 'FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";' in environment[1]
 assert 'LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";' in environment[1]
 assert 'LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";' in environment[1]
 assert '"credential_file": "/run/farbspiel-v3/ha-authority"' in packaging
 assert '"/run/farbspiel-v3/ha-token"' not in packaging, "no obsolete HA custody path"
-assert '"ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}"' in packaging
+assert '"ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}"' not in packaging
 assert '"mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"' in packaging
 secret = re.search(r"age\.secrets\.hsb1-lightycon-ha-token = \{(.*?)\};", config, re.S)
 assert secret and all(item in secret[1] for item in (
     'file = secretPath "hsb1-lightycon-ha-token.age";',
-    'path = "/run/agenix/hsb1-lightycon-ha-token";', 'owner = "root";', 'mode = "0400";',
+    'path = "/run/credstore/hsb1-lightycon-ha-token";', 'symlink = true;', 'owner = "root";', 'mode = "0400";',
 )), "HA agenix declaration"
 assert "hsb1-lightycon-lametric-sky-key" not in config + packaging, "unused Sky slot"
 assert 'RuntimeDirectory = "farbspiel-v3";' in packaging and 'RuntimeDirectoryMode = "0700";' in packaging
 prestart = re.search(r"^    preStart = ''(.*?)^    '';", packaging, re.M | re.S)
 assert prestart and 'if [ "\'\'${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then' in prestart[1]
-assert 'set -eu' in prestart[1], "missing credential copy must fail closed"
+assert 'set -eu' in prestart[1], "mandatory MQTT copy must fail closed"
 assert '/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/runtime.json"' in prestart[1]
-assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in prestart[1]
+assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/mqtt" "$RUNTIME_DIRECTORY/mqtt"' in prestart[1]
+assert 'if [ -f "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" ]; then' in prestart[1]
+assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in prestart[1]
+assert 'if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then' in prestart[1]
+assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"' in prestart[1]
 assert not re.search(r"\b(?:ExecStartPre|PermissionsStartOnly|User)\s*=", packaging), "use the service's default unprivileged preStart"
-assert '/run/farbspiel-v3' not in prestart[1], "one systemd runtime directory for both copies"
+assert '/run/farbspiel-v3' not in prestart[1], "one systemd runtime directory for staged files"
 assert 'bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"' in packaging, "canonical separate v3 state"
 assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in prestart[1]
 assert 'install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"' in prestart[1]
+assert 'if [ ! -e "$v3StateDirectory/pendant-recovery.json" ]; then' in prestart[1]
+assert "( umask 077; set -C; printf '{}' > \"$v3StateDirectory/pendant-recovery.json\" )" in prestart[1]
 
 # Exercise the actual shell branches with synthetic files and a Python probe;
 # never start the producer, read real credentials or open a network connection.
@@ -204,6 +213,13 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
                                RUNTIME_DIRECTORY=str(staging),
                                FARBSPIEL_TEST_RESULT=str(result))
     process_environment.pop("FARBSPIEL_V3_ENABLED", None)
+    def run_start(environment):
+        for script in (prestart[1], launcher[1]):
+            subprocess.run(["bash", "-eu", "-c", render(script)], env=environment, check=True)
+    def private_file(path):
+        metadata = path.lstat()
+        assert stat.S_ISREG(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o600
+        assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
     for flag in (None, "0", "1"):
         if flag is not None:
             process_environment["FARBSPIEL_V3_ENABLED"] = flag
@@ -211,12 +227,11 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
             generated.write_text('{"lights": []}\n')
             refused = subprocess.run(["bash", "-c", render(prestart[1])], env=process_environment,
                                      capture_output=True, text=True)
-            assert refused.returncode != 0, "enabled startup must refuse a missing HA token"
+            assert refused.returncode != 0, "enabled startup must refuse missing MQTT"
             assert list(staging.iterdir()) == [] and not (state / "v3").exists()
-            (credentials / "ha-token").write_text("synthetic-test-authority\n")
-            (credentials / "ha-token").chmod(0o400)
-        for script in (prestart[1], launcher[1]):
-            subprocess.run(["bash", "-eu", "-c", render(script)], env=process_environment, check=True)
+            (credentials / "mqtt").write_text("MQTT_HOST=127.0.0.1\nMQTT_USER=synthetic\nMQTT_PASS=synthetic\n")
+            (credentials / "mqtt").chmod(0o400)
+        run_start(process_environment)
         if flag != "1":
             assert list(staging.iterdir()) == [] and not (state / "v3").exists(), "off must not stage files or touch v3 state"
             assert json.loads(result.read_text()) == str(alias), "off preserves systemd's v2 environment"
@@ -224,27 +239,64 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
             assert json.loads(result.read_text()) == str(state / "v3"), "v3 state is separate and canonical"
             assert (state / "v3").stat().st_mode & 0o777 == 0o700
             snapshot = state / "v3/settings.json"
-            assert list((state / "v3").iterdir()) == [snapshot], "only the settings snapshot belongs in v3 state"
+            recovery = state / "v3/pendant-recovery.json"
+            assert set((state / "v3").iterdir()) == {snapshot, recovery}
+            assert recovery.read_bytes() == b"{}", "commission recovery exactly once with the empty object"
+            private_file(recovery)
             assert snapshot.read_bytes() == legacy_bytes, "seed the exact v2 bytes when absent"
             metadata = snapshot.stat()
             assert metadata.st_mode & 0o777 == 0o600
             assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
             assert snapshot.stat().st_ino != legacy.stat().st_ino, "copy, never link the v2 source"
             assert (staging / "runtime.json").read_bytes() == generated.read_bytes()
-            assert (staging / "ha-authority").read_bytes() == (credentials / "ha-token").read_bytes()
-            for name in ("runtime.json", "ha-authority"):
-                metadata = (staging / name).stat()
-                assert metadata.st_mode & 0o777 == 0o600
-                assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
+            assert (staging / "mqtt").read_bytes() == (credentials / "mqtt").read_bytes()
+            assert (staging / "mqtt").stat().st_ino != (credentials / "mqtt").stat().st_ino
+            assert not (staging / "ha-authority").exists() and not (staging / "sky-key").exists()
+            for name in ("runtime.json", "mqtt"):
+                private_file(staging / name)
             assert staging.stat().st_mode & 0o777 == 0o700 and staging.stat().st_uid == os.getuid()
-            assert (credentials / "ha-token").stat().st_mode & 0o777 == 0o400
+            assert (credentials / "mqtt").stat().st_mode & 0o777 == 0o400
             snapshot.write_bytes(b'{"storage_version": 3, "synthetic": "new v3 scene"}\n')
             saved_bytes, saved_metadata = snapshot.read_bytes(), unchanged_metadata(snapshot)
+            # With an untouched empty journal, restart must not even replace its inode.
+            recovery_metadata = unchanged_metadata(recovery)
             subprocess.run(["bash", "-eu", "-c", render(prestart[1])], env=process_environment, check=True)
+            assert recovery.read_bytes() == b"{}" and unchanged_metadata(recovery) == recovery_metadata
             assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata, "restart never overwrites existing v3 settings"
+            recovery.write_bytes(b'{"synthetic": "uncertain pendant command"}')
+            recovery_bytes, recovery_metadata = recovery.read_bytes(), unchanged_metadata(recovery)
+            # Model systemd removing/recreating the runtime dir on each restart;
+            # exercise absent, HA-only, Sky-only and both optional authorities.
+            for have_ha, have_sky in ((False, False), (True, False), (False, True), (True, True)):
+                label = str(int(have_ha)) + str(int(have_sky))
+                restarted_runtime, restarted_credentials = (scratch / (name + label) for name in ("runtime-", "credentials-"))
+                restarted_runtime.mkdir(mode=0o700)
+                restarted_credentials.mkdir(mode=0o700)
+                shutil.copyfile(credentials / "mqtt", restarted_credentials / "mqtt")
+                (restarted_credentials / "mqtt").chmod(0o400)
+                for present, name in ((have_ha, "hsb1-lightycon-ha-token"), (have_sky, "sky-key")):
+                    if present:
+                        (restarted_credentials / name).write_bytes(b"synthetic-test-authority\n")
+                        (restarted_credentials / name).chmod(0o400)
+                restarted_environment = dict(process_environment, RUNTIME_DIRECTORY=str(restarted_runtime),
+                                             CREDENTIALS_DIRECTORY=str(restarted_credentials))
+                run_start(restarted_environment)
+                for present, name, target in ((True, "mqtt", "mqtt"),
+                                               (have_ha, "hsb1-lightycon-ha-token", "ha-authority"),
+                                               (have_sky, "sky-key", "sky-key")):
+                    copied = restarted_runtime / target
+                    assert copied.exists() == present
+                    if present:
+                        private_file(copied)
+                        assert copied.read_bytes() == (restarted_credentials / name).read_bytes()
+                        assert copied.stat().st_ino != (restarted_credentials / name).stat().st_ino
+                        assert (restarted_credentials / name).stat().st_mode & 0o777 == 0o400
+                assert recovery.read_bytes() == recovery_bytes and unchanged_metadata(recovery) == recovery_metadata, "restart preserves uncertain-command journal"
+                assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata
             process_environment.pop("FARBSPIEL_V3_ENABLED")
             subprocess.run(["bash", "-eu", "-c", render(prestart[1])], env=process_environment, check=True)
             assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata, "off never touches existing v3 settings"
+            assert recovery.read_bytes() == recovery_bytes and unchanged_metadata(recovery) == recovery_metadata
         assert legacy.read_bytes() == legacy_bytes and unchanged_metadata(legacy) == legacy_metadata, "v2 source stays untouched"
     empty_state = scratch / "empty-state"
     empty_state.mkdir(mode=0o700)
@@ -252,8 +304,10 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
                              STATE_DIRECTORY=str(empty_state), FARBSPIEL_V3_ENABLED="1")
     for script in (prestart[1], launcher[1]):
         subprocess.run(["bash", "-eu", "-c", render(script)], env=empty_environment, check=True)
-    assert list((empty_state / "v3").iterdir()) == [], "no snapshot is invented when the v2 source is absent"
-print("T134: off preserves v2; on refuses missing token, stages private custody and seeds v3 settings once without overwrite")
+    assert list((empty_state / "v3").iterdir()) == [empty_state / "v3/pendant-recovery.json"], "only recovery is commissioned when the v2 source is absent"
+    assert (empty_state / "v3/pendant-recovery.json").read_bytes() == b"{}"
+    private_file(empty_state / "v3/pendant-recovery.json")
+print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
 
 # Run the actual config derivation's Python with the actual scoped-CI fixture.
 # The Linux producer build always runs this proof as a config dependency.
@@ -311,6 +365,9 @@ assert reviewed_profile("nanoleaf") is not None
         pendant, hue, canvas, sky, wled = rows
         assert pendant["id"] == "pendant" and pendant["name"] == "ensis-pendant"
         assert pendant["house_enabled"] is True and pendant["listed_only"] is False
+        assert pendant["credential_file"] == "/run/farbspiel-v3/mqtt" and "endpoint" not in pendant
+        assert pendant["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery.json"
+        assert "pendant_recovery_profile" not in pendant["options"]
         assert pendant["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
         # All runtime pendant bindings match the unchanged unit's v2 environment.
         for lamp, topic, ref in zip(("UP", "DOWN"), pendant["options"]["pendant_topics"], pendant["devices"]):
@@ -322,9 +379,21 @@ assert reviewed_profile("nanoleaf") is not None
         assert canvas["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
         assert canvas["routes"][1]["ha"]["reviewed"] is True
-        assert sky["route"] == "direct" and "credential_file" not in sky and "ha" not in sky
+        assert sky["route"] == "direct" and sky["credential_file"] == "/run/farbspiel-v3/sky-key" and "ha" not in sky
+        assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
         assert all(not row["house_enabled"] for row in rows[1:])
+        # Regression guards: the parser accepts these missing fields, but the
+        # actual adapter constructors must refuse them and fail the config build.
+        generator = textwrap.dedent(build[1])
+        for field in ('credential_file="/run/farbspiel-v3/mqtt",',
+                      '"pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery.json"',
+                      'credential_file="/run/farbspiel-v3/sky-key"'):
+            assert generator.count(field) == 1
+            refused = subprocess.run(generate, input=generator.replace(field, "", 1),
+                                     text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout
+            assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
         # Missing real bindings must refuse with a value-free diagnostic.
         private = json.loads(bindings.read_text())
         private["ez-wz-wled-column"]["mac"] = None
@@ -332,7 +401,7 @@ assert reviewed_profile("nanoleaf") is not None
         refused = subprocess.run(generate, input=textwrap.dedent(build[1]), text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: actual pinned parser loads five generated rows, Sky without credential and Hue without bridge options")
+    print("T134: real pinned Runtime constructs/closes five generated rows; missing HA/Sky authority is needs-secret, no network or Runtime.start")
 else:
     print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
 
@@ -388,7 +457,7 @@ def verify(result, *, v3_enabled):
         "outputHash": "sha256-yB4otZsr1JqXO9p/+eb+zBK52eni9C+vPX6+r2iqXbQ=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
-                                      (["ha-token:/run/agenix/hsb1-lightycon-ha-token"] if v3_enabled else []))
+                                      (["hsb1-lightycon-ha-token"] if v3_enabled else []))
     assert unit["RuntimeDirectory"] == "farbspiel-v3" and unit["RuntimeDirectoryMode"] == "0700"
     prestart_commands = unit["ExecStartPre"]
     if isinstance(prestart_commands, str):
@@ -397,7 +466,7 @@ def verify(result, *, v3_enabled):
     assert all(command.startswith("/nix/store/") and not command.startswith("+") for command in prestart_commands)
     ha_secret = dict(result["haSecret"])
     ha_file = ha_secret.pop("fileName")
-    assert ha_secret == dict(path="/run/agenix/hsb1-lightycon-ha-token", owner="root", mode="0400")
+    assert ha_secret == dict(path="/run/credstore/hsb1-lightycon-ha-token", owner="root", mode="0400", symlink=True)
     # secretPath copies each secret into its own store path "<hash>-<name>" (flake.nix);
     # fixtures pass the bare name.
     assert re.fullmatch(r"(?:[0-9a-df-np-sv-z]{32}-)?hsb1-lightycon-ha-token\.age", ha_file), ha_file
@@ -412,7 +481,12 @@ def verify(result, *, v3_enabled):
     assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
     assert result["v3Config"].endswith("-farbspiel-v3-config.json")
     assert result["v3Config"] in service["preStart"]
-    assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in service["preStart"]
+    assert 'if [ -f "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" ]; then' in service["preStart"]
+    assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in service["preStart"]
+    assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/mqtt" "$RUNTIME_DIRECTORY/mqtt"' in service["preStart"]
+    assert 'if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then' in service["preStart"]
+    assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"' in service["preStart"]
+    assert 'if [ ! -e "$v3StateDirectory/pendant-recovery.json" ]; then' in service["preStart"]
     assert '"$RUNTIME_DIRECTORY/runtime.json"' in service["preStart"]
     assert 'set -eu' in service["preStart"]
     assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in service["preStart"]
@@ -463,7 +537,7 @@ def verify(result, *, v3_enabled):
     assert "IPAddressDeny=any" in result["unit"]
     assert all(peer in result["unit"] for peer in allowed)
     assert "LoadCredential=mqtt:/run/agenix/hsb1-mqtt-client-env" in result["unit"]
-    assert ("LoadCredential=ha-token:/run/agenix/hsb1-lightycon-ha-token" in result["unit"]) == v3_enabled
+    assert ("LoadCredential=hsb1-lightycon-ha-token\n" in result["unit"]) == v3_enabled
     assert ("FARBSPIEL_V3_ENABLED=1" in result["unit"]) == v3_enabled
     assert "RuntimeDirectory=farbspiel-v3" in result["unit"] and "RuntimeDirectoryMode=0700" in result["unit"]
     assert all("ExecStartPre=" + command in result["unit"] for command in prestart_commands)
@@ -497,7 +571,7 @@ else:
       operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
       v3Config = toString system.config.system.build.farbspielV3Config;
       haSecret = {
-        inherit (system.config.age.secrets.hsb1-lightycon-ha-token) path owner mode;
+        inherit (system.config.age.secrets.hsb1-lightycon-ha-token) path owner mode symlink;
         fileName = builtins.baseNameOf system.config.age.secrets.hsb1-lightycon-ha-token.file;
       };
       unit = system.config.systemd.units."farbspiel.service".text;

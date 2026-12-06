@@ -43,7 +43,10 @@ let
             "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
             "wz-canvas": {"mac": rows[2]["devices"][0]["mac"],
                           "direct_endpoint": rows[1]["endpoint"], "ha_entities": ["light.synthetic_canvas"]},
-            "vr-sky": {"mac": rows[3]["devices"][0]["mac"], "direct_endpoint": rows[3]["endpoint"]},
+            # The example's port 80 passes load_config but Sky's real transport
+            # requires 4343 off-loopback. Keep the synthetic example address.
+            "vr-sky": {"mac": rows[3]["devices"][0]["mac"],
+                       "direct_endpoint": dict(rows[3]["endpoint"], port=4343)},
             "ez-wz-wled-column": {"mac": rows[4]["devices"][0]["mac"]},
         }
         Path(sys.argv[2]).write_text(json.dumps(devices))
@@ -64,7 +67,7 @@ let
           };
           options.age.secrets.hsb1-lightycon-ha-token.path = lib.mkOption {
             type = lib.types.str;
-            default = "/run/agenix/hsb1-lightycon-ha-token";
+            default = host.age.secrets.hsb1-lightycon-ha-token.path;
           };
         }
       )
@@ -132,8 +135,9 @@ assert service.serviceConfig.StateDirectory == "farbspiel";
 assert service.serviceConfig.StateDirectoryMode == "0700";
 assert
   service.serviceConfig.LoadCredential == [ "mqtt:/run/agenix/hsb1-mqtt-client-env" ]
-  ++ pkgs.lib.optionals v3Enabled [ "ha-token:/run/agenix/hsb1-lightycon-ha-token" ];
+  ++ pkgs.lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ];
 assert haSecret.owner == "root" && haSecret.mode == "0400";
+assert haSecret.path == "/run/credstore/hsb1-lightycon-ha-token" && haSecret.symlink;
 assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
 assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
 assert service.serviceConfig.RuntimeDirectoryMode == "0700";
@@ -144,7 +148,20 @@ assert builtins.all (
 ) preStartCommands;
 assert pkgs.lib.hasInfix "set -eu" service.preStart;
 assert pkgs.lib.hasInfix
-  ''install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
+  ''install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
+  service.preStart;
+assert pkgs.lib.hasInfix ''if [ -f "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" ]; then''
+  service.preStart;
+assert pkgs.lib.hasInfix ''install -m 0600 "$CREDENTIALS_DIRECTORY/mqtt" "$RUNTIME_DIRECTORY/mqtt"''
+  service.preStart;
+assert pkgs.lib.hasInfix ''if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then'' service.preStart;
+assert pkgs.lib.hasInfix
+  ''install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"''
+  service.preStart;
+assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery.json" ]; then''
+  service.preStart;
+assert pkgs.lib.hasInfix
+  ''( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery.json" )''
   service.preStart;
 assert pkgs.lib.hasInfix ''"$RUNTIME_DIRECTORY/runtime.json"'' service.preStart;
 assert pkgs.lib.hasInfix
@@ -181,7 +198,12 @@ else
     operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
     v3Config = "${system.config.system.build.farbspielV3Config}";
     haSecret = {
-      inherit (haSecret) path owner mode;
+      inherit (haSecret)
+        path
+        owner
+        mode
+        symlink
+        ;
       fileName = builtins.baseNameOf haSecret.file;
     };
     unit = system.config.systemd.units."farbspiel.service".text;

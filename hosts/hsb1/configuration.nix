@@ -1045,7 +1045,10 @@ in
   # OPS-890: v3 HA authority; PQC recipient re-wrap is tracked by OPS-897.
   age.secrets.hsb1-lightycon-ha-token = {
     file = secretPath "hsb1-lightycon-ha-token.age";
-    path = "/run/agenix/hsb1-lightycon-ha-token";
+    # systemd LoadCredential by identifier: absent authority must not stop MQTT.
+    # Keep agenix's generation symlink; systemd follows this named-file lookup.
+    path = "/run/credstore/hsb1-lightycon-ha-token";
+    symlink = true;
     mode = "0400";
     owner = "root";
   };
