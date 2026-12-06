@@ -436,7 +436,6 @@ def verify(result, v3_enabled=False):
     }
     for key, value in expected_environment.items():
         assert environment[key] == value, key
-    import re
     ssl, crypto = (environment[key] for key in ("LIGHTYCON_LIBSSL", "LIGHTYCON_LIBCRYPTO"))
     assert re.fullmatch(r"/nix/store/[0-9a-z]{32}-[^/]+/lib/libssl\.so\.3", ssl)
     assert crypto == str(Path(ssl).with_name("libcrypto.so.3")), "same OpenSSL library output"
