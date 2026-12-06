@@ -46,10 +46,16 @@ if [ -e "${secrets_dir}/secrets-pq.nix" ]; then
   fi
 fi
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" "${declarations}" "${pq_declarations}" "${age_dir}" "${secrets_dir}" <<'PY'
+# The declarations travel as file descriptors, not argv: hybrid recipients are ~2 KB each, and
+# the JSON exceeds Linux's 128 KiB per-argument limit (OPS-903 pin: "Argument list too long").
+PYTHONDONTWRITEBYTECODE=1 python3 - "${repo}" <(printf '%s' "${declarations}") <(printf '%s' "${pq_declarations}") "${age_dir}" "${secrets_dir}" <<'PY'
 import base64, glob, hashlib, json, os, re, subprocess, sys
 
-repo, declarations, pq_declarations, age_dir = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
+repo, age_dir = sys.argv[1], sys.argv[4]
+with open(sys.argv[2], encoding="utf-8") as handle:
+    declarations = json.load(handle)
+with open(sys.argv[3], encoding="utf-8") as handle:
+    pq_declarations = json.load(handle)
 secrets_dir = sys.argv[5]
 failures = []
 for name in sorted(set(declarations) & set(pq_declarations)):
@@ -159,8 +165,12 @@ for name in files:
             failures.append(f"{name}: unparseable recipient key {key.split()[0] if key.split() else key!r}")
             continue
         declared.add(tag)
-    with open(os.path.join(secrets_dir, name), "rb") as handle:
-        header = handle.read(16384).decode("utf-8", "replace")
+    # Read only the age header, stopping at its MAC line; never ingest payload
+    # bytes into Python just to compare classic recipient tags (OPS-903).
+    header = subprocess.run(
+        ["grep", "-a", "-m", "1", "-B", "16384", "^--- ", os.path.join(secrets_dir, name)],
+        capture_output=True, text=True, errors="replace", check=True,
+    ).stdout
     actual = {tag for _, tag in STANZA.findall(header)}
     if not actual:
         failures.append(f"{name}: no age recipient stanzas found (not an age file?)")

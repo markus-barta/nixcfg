@@ -9,7 +9,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # OPS-846: agenix files + rules live in the private nixcfg-secrets input.
 SECRETS_DIR=$(bash "$REPO_ROOT/tests/lib/secrets-dir.sh" "$REPO_ROOT")
-SECRETS_NIX="$SECRETS_DIR/secrets.nix"
 SECRET_FILE="$SECRETS_DIR/hsb0-speedtest-tracker-app-key.age"
 HSB0_CONFIG="$REPO_ROOT/hosts/hsb0/configuration.nix"
 HSB0_COMPOSE="$REPO_ROOT/hosts/hsb0/docker/compose-spec.nix"
@@ -23,7 +22,8 @@ need_line() {
   fi
 }
 
-need_line '  "hsb0-speedtest-tracker-app-key.age".publicKeys = markus ++ hsb0;' "$SECRETS_NIX"
+python3 "$REPO_ROOT/tests/lib/secret_declarations.py" "$SECRETS_DIR" \
+  hsb0-speedtest-tracker-app-key.age pq.hsb0 pq.csb1
 need_line '  age.secrets.hsb0-speedtest-tracker-app-key = {' "$HSB0_CONFIG"
 need_line '    file = secretPath "hsb0-speedtest-tracker-app-key.age";' "$HSB0_CONFIG"
 need_line '    mode = "400";' "$HSB0_CONFIG"

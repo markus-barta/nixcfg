@@ -11,7 +11,7 @@ csb0checks="${repo}/hosts/csb0/ops-alerts-checks.py"
 csb1mod="${repo}/hosts/csb1/peer-watch.nix"
 csb1checks="${repo}/hosts/csb1/peer-watch-checks.py"
 # OPS-846: agenix files + rules live in the private nixcfg-secrets input.
-secrets="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")/secrets.nix"
+secrets_dir="$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")"
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_fleet_alerts_engine.py' -v
@@ -39,7 +39,8 @@ grep -Fq './ops-alerts.nix' "${repo}/hosts/csb0/configuration.nix"
 grep -Fq 'fleet-alerts/heartbeat.nix' "${repo}/hosts/csb0/configuration.nix"
 grep -Fq './peer-watch.nix' "${repo}/hosts/csb1/configuration.nix"
 grep -Fq 'fleet-alerts/heartbeat.nix' "${repo}/hosts/csb1/configuration.nix"
-grep -Fq '"csb0-ops-alerts-env.age".publicKeys' "${secrets}"
+python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" \
+  csb0-ops-alerts-env.age pq.csb0 pq.csb1
 grep -Fq 'config.age.secrets.csb0-ops-alerts-env.path' "${csb0mod}"
 
 # All three HA instances must stay watched. Dropping one silently is how a host
