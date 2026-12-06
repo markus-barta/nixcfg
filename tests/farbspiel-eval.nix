@@ -144,14 +144,10 @@ assert service.serviceConfig.RuntimeDirectoryMode == "0700";
 assert (service.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
 assert service.serviceConfig.DynamicUser;
 # The layout guard is a module assertion (an assert inside v3Config recursed
-# through serviceConfig, gen-480 follow-up): exactly one, and it must hold.
-assert
-  let
-    guards = builtins.filter (
-      a: pkgs.lib.hasPrefix "farbspiel v3 canonical paths require" a.message
-    ) system.config.assertions;
-  in
-  builtins.length guards == 1 && (builtins.head guards).assertion;
+# through serviceConfig, gen-480 follow-up; T134 checks it statically). Check
+# its four conditions directly (StateDirectory, RuntimeDirectory, Preserve and
+# DynamicUser are asserted above): filtering config.assertions by message would
+# force every module's message, including ones only valid when they fail.
 # Verify the journal spelling independently of the selected v2/v3 variant. The
 # old path belongs only in the proof's explicit negative case, never in a row.
 assert pkgs.lib.hasInfix
