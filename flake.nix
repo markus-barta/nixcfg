@@ -74,7 +74,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=32d7947159cd069961caf8858c46aef6496a88b7";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=6dbb0f73d2bba0dd06d1437bc6475d6e4af283b2";
       flake = false;
     };
     # HNET pin 109: v261206075328.0.0 (sequence 180; hausnetz main 78bd1895 = merge of release PR #612). Since 108:
