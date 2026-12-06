@@ -57,6 +57,7 @@ in
     ../../modules/kernel-cve-guard.nix
     ../../modules/hostdash-status.nix # OPS-746 — runtime status for the local board
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ./hardware-configuration.nix
     ../../modules/uzumaki
@@ -389,6 +390,11 @@ in
     "d /srv/media/fernsehaufnahmen/.trash 0750 10429 101 -"
     "d /srv/media/fernsehaufnahmen/.thumbs 0750 10429 101 -"
   ];
+
+  # OPS-841 (PQC phase C0): this host's own ML-KEM-768 + X25519 age identity.
+  # Hybrid files for this host also name csb1's recipient for recovery.
+  # No secret uses it yet.
+  services.pqAgeIdentity.enable = true;
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb9-env = {

@@ -74,6 +74,7 @@ in
     ../../modules/hostdash-status.nix # OPS-775 — same-origin board evidence
     ../../modules/adguard-users-secret.nix # OPS-372 — runtime-only admin verifier
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
@@ -739,6 +740,11 @@ in
   #   location = "home";
   #   deviceType = "server";
   # };
+
+  # OPS-841 (PQC phase C0): this host's own ML-KEM-768 + X25519 age identity.
+  # Hybrid files for this host also name csb1's recipient for recovery.
+  # No secret uses it yet.
+  services.pqAgeIdentity.enable = true;
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb8-env = {

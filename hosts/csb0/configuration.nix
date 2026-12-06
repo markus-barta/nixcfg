@@ -28,6 +28,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     ../../modules/kernel-cve-guard.nix
     ../../modules/hostdash-status.nix # OPS-775 — same-origin board evidence
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
     ./push-relay.nix # OPS-528: independent, ciphertext-gated Compose project
@@ -393,6 +394,11 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   # See: modules/shared/theme-palettes.nix for color definitions
   #
   # Note: Zellij, fish functions, and stasysmo come from modules/uzumaki
+
+  # OPS-841 (PQC phase C0): this host's own ML-KEM-768 + X25519 age identity.
+  # Hybrid files for this host also name csb1's recipient for recovery.
+  # No secret uses it yet.
+  services.pqAgeIdentity.enable = true;
 
   # ============================================================================
   # NIXFLEET AGENT - Disabled (decommissioned, replaced by FleetCom DSC26-52)
