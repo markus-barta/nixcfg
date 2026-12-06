@@ -77,18 +77,17 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=24b5ed9e8eca73568d71f8787481a0e4a72987df";
       flake = false;
     };
-    # HNET pin 109: v261206075328.0.0 (sequence 180; hausnetz main 78bd1895 = merge of release PR #612). Since 108:
-    # no visible change; hidden: a durable site-save transaction (HNET-791): a synced intent and a receipt in a new
-    # bounded control file <data>/site-save-control.json (hausnetz.site-save.v1, at most 512 KiB); an unwritable journal
-    # pauses site saves visibly, never startup or reads. Not host-inert: internal/hostcaps/capabilities.json changes only
-    # the --data note (names the new file), so the capability manifest changes; reviewed by MAC-LEAD. No nix, flake or
-    # Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before;
-    # hostCheck = enforce since HNET-735 step 2). Release 2 of 2 with the Lights v2 dual reader. Manual switch by
-    # MAC-LEAD (OPS-894). Rollback: previous generation (pin 108 ignores the control file and keeps the dual reader); a
-    # re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65
-    # also homeAssistant.
+    # HNET pin 110: v261206140254.0.0 (sequence 181; hausnetz main df3b86f7 = merge of release PR #616). Since 109:
+    # visible "More play settings" (HNET-783 announces the v2 play settings live since hsb1's v2 producer; HNET-794:
+    # Custom beside its field, units in the value fields, one aligned value column); hidden: the acceptance self-test
+    # harness kills its child process groups (HNET-798), one AGENTS.md checklist line (HNET-800). Host-inert: web/src,
+    # scripts, tests and docs only; cd-prepare from pin 109 exits 0 with 0 host paths and an unchanged capability
+    # manifest. No nix, flake or Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
+    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Deployed by hausnetz-cd (OPS-705; OPS-938).
+    # Rollback: previous generation (pin 109); the floor stays pin 108 (v2 dual reader). A re-pin below 104 must drop
+    # lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=78bd1895a66aff624c51dbf733b9ae80c985785a";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=df3b86f75a61cab1504e9f89c09c64558d706e00";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
