@@ -337,7 +337,27 @@ parser proof, set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
 that exact pin when running T134; otherwise local-only reports the proof skipped.
 Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
 smoke is explicitly skipped where the sandbox denies bind. Normal reviewed
-host activation remains a separate operator action.
+host activation remains a separate operator action. The pin's v2 page now calls
+itself **lightycon** and uses the updated German playback labels (OPS-931);
+the producer, library, scene and disabled-v3 service settings retain v2 behaviour.
+
+The producer also ships `service/ha_route_check.py` and its upstream
+`scripts/ha-route-check.py` entry point, separate from the service's imports.
+Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
+the wrapper selects the packaged Python and OpenSSL libraries from any working
+directory. `--help` performs no check or device I/O. To run a real check, follow
+the pinned producer's
+[operations instructions](https://github.com/markus-barta/lightycon/blob/565e7e16111dfe7efc40a1a997de727c3eba4e9b/README.md#one-shot-ha-route-check):
+stop v3 first, use its service UID, existing private config and canonical v3 state,
+and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
+(directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;
+an operator check needs its own credential delivery and runtime-directory custody.
+Config remains private, service-owned 0600, and state remains service-owned 0700.
+The wrapper supplies neither credentials nor config/state paths and starts no
+unit. The check takes the runtime lock and changes one explicitly selected light;
+it must finish with restoration inspected before restarting v3. Keep the
+upstream transient unit's eight-minute stop timeout for guarded cleanup. This
+packaging change grants no permission to run that check or enable v3.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.
 
 ## Aqara Nightlight (OPS-496)

@@ -117,8 +117,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
-    hash = "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
+    rev = "565e7e16111dfe7efc40a1a997de727c3eba4e9b";
+    hash = "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -149,6 +149,11 @@ let
     "service/library.py"
   ]
   ++ v3RuntimeFiles;
+  # Standalone operations entry point; the service never imports this tool.
+  operatorFiles = [
+    "service/ha_route_check.py"
+    "scripts/ha-route-check.py"
+  ];
   # Non-secret identities/bindings belong only in the private flake input.
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
   v3DevicesFile = "${inputs.nixcfg-secrets}/lightycon-v3-devices.json";
@@ -252,33 +257,49 @@ let
   producer =
     pkgs.runCommand "farbspiel-producer"
       {
-        nativeBuildInputs = [ pythonEnv ];
+        nativeBuildInputs = [
+          pythonEnv
+          pkgs.makeWrapper
+        ];
         v3ConfigFile = v3Config;
         passthru = {
           src = lightycon;
-          inherit runtimeFiles;
+          inherit runtimeFiles operatorFiles;
         };
       }
       ''
         install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"
         install -m444 ${lightycon}/service/library.py "$out/service/library.py"
-        for file in ${lib.escapeShellArgs v3RuntimeFiles}; do
+        for file in ${lib.escapeShellArgs (v3RuntimeFiles ++ operatorFiles)}; do
           install -Dm444 "${lightycon}/$file" "$out/$file"
         done
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-ha-route-check" \
+          --add-flags "$out/scripts/ha-route-check.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
         PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$out" python3 - <<'PY'
         import importlib
         import json
         import os
         from pathlib import Path
+        import subprocess
         import sys
         root = Path(os.environ["out"])
         expected = set(${builtins.toJSON runtimeFiles})
-        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected
+        operator_files = set(${builtins.toJSON operatorFiles})
+        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check"}
         importlib.import_module("service.farbspiel")
         assert "service.v3_runtime" not in sys.modules
         for path in sorted(expected):
             if path.endswith(".py"):
                 importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
+        assert "service.ha_route_check" not in sys.modules
+        command = [str(root / "bin/lightycon-ha-route-check")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
         from service import v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
         assert not v3_runtime.enabled({})

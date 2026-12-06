@@ -108,11 +108,15 @@ let
     "service/adapters/wled_io.py"
     "docs/ha-integration-profiles.json"
   ];
+  expectedOperatorFiles = [
+    "service/ha_route_check.py"
+    "scripts/ha-route-check.py"
+  ];
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
-assert source.outputHash == "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
+assert source.rev == "565e7e16111dfe7efc40a1a997de727c3eba4e9b";
+assert source.outputHash == "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=";
 assert pkgs.lib.hasInfix "v3Enabled = false;" (builtins.readFile ../hosts/hsb1/farbspiel.nix);
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? FARBSPIEL_MQTT_HOST);
@@ -145,6 +149,7 @@ assert pkgs.lib.hasInfix
   ''install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"''
   service.preStart;
 assert system.config.system.build.farbspielProducer.runtimeFiles == expectedRuntimeFiles;
+assert system.config.system.build.farbspielProducer.operatorFiles == expectedOperatorFiles;
 assert system.config.system.build.farbspielV3Config.src.rev == source.rev;
 if sceneOnly then
   system.config.system.build.farbspielScene
@@ -168,6 +173,7 @@ else
         ;
     };
     producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
+    operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
     v3Config = "${system.config.system.build.farbspielV3Config}";
     haSecret = {
       inherit (haSecret) path owner mode;

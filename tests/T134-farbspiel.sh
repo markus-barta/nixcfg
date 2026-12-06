@@ -102,8 +102,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";' in packaging, "producer revision"
-assert 'hash = "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";' in packaging, "producer hash"
+assert 'rev = "565e7e16111dfe7efc40a1a997de727c3eba4e9b";' in packaging, "producer revision"
+assert 'hash = "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -119,8 +119,14 @@ v3_files = {
 }
 files = re.search(r"v3RuntimeFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == v3_files, "v3 runtime closure"
-assert 'for file in ${lib.escapeShellArgs v3RuntimeFiles}; do' in packaging
+operator_files = {"service/ha_route_check.py", "scripts/ha-route-check.py"}
+files = re.search(r"operatorFiles = \[(.*?)\];", packaging, re.S)
+assert files and set(re.findall(r'"([^"]+)"', files[1])) == operator_files, "standalone operations tool"
+assert 'for file in ${lib.escapeShellArgs (v3RuntimeFiles ++ operatorFiles)}; do' in packaging
 assert 'install -Dm444 "${lightycon}/$file" "$out/$file"' in packaging
+assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-ha-route-check"' in packaging
+assert '--add-flags "$out/scripts/ha-route-check.py"' in packaging
+assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "tool stays outside service imports"
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
 assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
@@ -250,6 +256,41 @@ print("T134: off preserves v2; on refuses missing token, stages private custody 
 source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE")
 if source:
     source = Path(source).resolve()
+    # Isolate the shipped file set: imports must not be rescued by the checkout.
+    # Optional adapters import lazily in production, so check each shipped module.
+    with tempfile.TemporaryDirectory(prefix="farbspiel-package-") as temporary:
+        scratch = Path(temporary).resolve()
+        packaged = scratch / "producer"
+        runtime_files = v3_files | {"service/farbspiel.py", "service/library.py"}
+        for name in runtime_files | operator_files:
+            target = packaged / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / name, target)
+        probe = '''import importlib, json, sys
+importlib.import_module("service.farbspiel")
+assert "service.v3_runtime" not in sys.modules
+assert "service.ha_route_check" not in sys.modules
+for path in json.loads(sys.argv[1]):
+    if path.endswith(".py"):
+        importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
+assert "service.ha_route_check" not in sys.modules
+from service.adapters.ha_profiles import reviewed_profile
+assert reviewed_profile("nanoleaf") is not None
+'''
+        package_environment = dict(os.environ, PYTHONPATH=str(packaged), PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable, "-c", probe, json.dumps(sorted(runtime_files))],
+                       cwd=scratch, env=package_environment, check=True)
+        command = [sys.executable, str(packaged / "scripts/ha-route-check.py")]
+        subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
+                       check=True, capture_output=True)
+        refused = subprocess.run(command, cwd=scratch, env=package_environment,
+                                 capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
+        # This is the intended v2-visible rename at the new pin (OPS-931).
+        production_page = (source / "service/farbspiel-page.html").read_text()
+        assert "<title>lightycon</title>" in production_page and "<h1>lightycon</h1>" in production_page
+    print("T134: isolated pinned runtime imports/profile, separate HA tool CLI and v2 lightycon title verified")
     build = re.search(r"python3 - \$\{lightycon\} .*? <<'PY'\n(.*?)^[ \t]+PY$", packaging, re.M | re.S)
     fixture_text = (repo / "tests/farbspiel-eval.nix").read_text()
     fixture = re.search(r"python3 - \$\{source\}/docs/v3-runtime.example.json .*? <<'PY'\n(.*?)^[ \t]+PY$", fixture_text, re.M | re.S)
@@ -333,8 +374,8 @@ def verify(result, v3_enabled=False):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "3c4b79d07fc85dbba247c902ec3668d01d08bdf3",
-        "outputHash": "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=",
+        "rev": "565e7e16111dfe7efc40a1a997de727c3eba4e9b",
+        "outputHash": "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["ha-token:/run/agenix/hsb1-lightycon-ha-token"] if v3_enabled else []))
@@ -353,6 +394,7 @@ def verify(result, v3_enabled=False):
         "__init__", "base", "ha_profiles", "ha_recovery", "home_assistant", "hue", "lametric_sky",
         "lametric_sky_ha", "nanoleaf", "pendant", "wled", "wled_io"))
     assert set(result["producerFiles"]) == required, "production runtime closure"
+    assert set(result["operatorFiles"]) == {"service/ha_route_check.py", "scripts/ha-route-check.py"}
     assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
     assert result["v3Config"].endswith("-farbspiel-v3-config.json")
     assert result["v3Config"] in service["preStart"]
@@ -431,6 +473,7 @@ else:
       service = { inherit (system.config.systemd.services.farbspiel)
         serviceConfig environment wants after wantedBy preStart; };
       producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
+      operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
       v3Config = toString system.config.system.build.farbspielV3Config;
       haSecret = {
         inherit (system.config.age.secrets.hsb1-lightycon-ha-token) path owner mode;
