@@ -455,7 +455,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/2b9c6c003042396a25aab2fbd2beb8984f2bd978/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/f881d03c88ba2e052edf67498814bf4d49fee301/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;

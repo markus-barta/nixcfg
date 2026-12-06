@@ -38,16 +38,18 @@ let
         import json
         from pathlib import Path
         import sys
-        rows = json.loads(Path(sys.argv[1]).read_text())["lights"]
+        # Example ordering changes independently of the host inventory.
+        rows = {row["id"]: row for row in json.loads(Path(sys.argv[1]).read_text())["lights"]}
+        panels, sky, strip = (rows[name] for name in ("panels", "sky", "strip"))
         devices = {
-            "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
-            "wz-canvas": {"mac": rows[2]["devices"][0]["mac"],
-                          "direct_endpoint": rows[1]["endpoint"], "ha_entities": ["light.synthetic_canvas"]},
+            "wz-hue-area": {"mac": rows["panels-listed"]["devices"][0]["mac"]},
+            "wz-canvas": {"mac": panels["devices"][0]["mac"],
+                          "direct_endpoint": panels["endpoint"], "ha_entities": ["light.synthetic_canvas"]},
             # The example's port 80 passes load_config but Sky's real transport
             # requires 4343 off-loopback. Keep the synthetic example address.
-            "vr-sky": {"mac": rows[3]["devices"][0]["mac"],
-                       "direct_endpoint": dict(rows[3]["endpoint"], port=4343)},
-            "ez-wz-wled-column": {"mac": rows[4]["devices"][0]["mac"]},
+            "vr-sky": {"mac": sky["devices"][0]["mac"],
+                       "direct_endpoint": dict(sky["endpoint"], port=4343)},
+            "ez-wz-wled-column": {"mac": strip["devices"][0]["mac"]},
         }
         Path(sys.argv[2]).write_text(json.dumps(devices))
         PY
@@ -122,8 +124,8 @@ let
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "2b9c6c003042396a25aab2fbd2beb8984f2bd978";
-assert source.outputHash == "sha256-BSTTGq6khGGcWNzbzbuTXEwtQFT938B5tZBqYZAAOB8=";
+assert source.rev == "f881d03c88ba2e052edf67498814bf4d49fee301";
+assert source.outputHash == "sha256-hJr09iL13xM84HkMB/s6nJhzy04N5ghaeOiuA1OkzEY=";
 assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
