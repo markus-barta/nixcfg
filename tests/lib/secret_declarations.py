@@ -29,7 +29,12 @@ def _locked_secrets_dir() -> Path:
         capture_output=True,
         text=True,
     ).stdout.strip()
-    return Path(out)
+    if not out or not os.path.isabs(out):
+        raise AssertionError("secrets-dir.sh returned no absolute directory")
+    locked = Path(out)
+    if not locked.is_dir() or not all((locked / name).is_file() for name in _RULE_FILES):
+        raise AssertionError("pinned secrets input lacks its rule files")
+    return locked
 
 
 def _rules(path: Path) -> str:
