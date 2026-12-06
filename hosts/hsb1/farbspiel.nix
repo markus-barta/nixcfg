@@ -160,17 +160,6 @@ let
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
   v3DevicesFile = "${inputs.nixcfg-secrets}/lightycon-v3-devices.json";
   v3Config =
-    # These settings make /var/lib/private/farbspiel the canonical state root
-    # and /run/farbspiel-v3 a real directory (RuntimeDirectoryPreserve=no).
-    # Keep this on the forced config derivation path, including the off variant.
-    assert lib.assertMsg
-      (
-        config.systemd.services.farbspiel.serviceConfig.DynamicUser
-        && config.systemd.services.farbspiel.serviceConfig.StateDirectory == "farbspiel"
-        && config.systemd.services.farbspiel.serviceConfig.RuntimeDirectory == "farbspiel-v3"
-        && (config.systemd.services.farbspiel.serviceConfig.RuntimeDirectoryPreserve or "no") == "no"
-      )
-      "farbspiel v3 canonical paths require DynamicUser, StateDirectory=farbspiel, RuntimeDirectory=farbspiel-v3 and RuntimeDirectoryPreserve=no";
     pkgs.runCommand "farbspiel-v3-config.json"
       {
         nativeBuildInputs = [ pkgs.python3 ];
@@ -434,6 +423,20 @@ let
       '';
 in
 {
+  # OPS-890 incident 2026-12-06 (gen 480): the generated v3 config uses canonical paths
+  # under /var/lib/private/farbspiel (DynamicUser's real state root) and a real
+  # /run/farbspiel-v3. A module assertion (not an `assert` inside v3Config, which
+  # serviceConfig/preStart depend on: infinite recursion) keeps the unit consistent.
+  assertions = [
+    {
+      assertion =
+        config.systemd.services.farbspiel.serviceConfig.DynamicUser
+        && config.systemd.services.farbspiel.serviceConfig.StateDirectory == "farbspiel"
+        && config.systemd.services.farbspiel.serviceConfig.RuntimeDirectory == "farbspiel-v3"
+        && (config.systemd.services.farbspiel.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
+      message = "farbspiel v3 canonical paths require DynamicUser, StateDirectory=farbspiel, RuntimeDirectory=farbspiel-v3 and RuntimeDirectoryPreserve=no";
+    }
+  ];
   # CI builds this asset alone, without building any host system.
   system.build.farbspielScene = scene;
   system.build.farbspielProducer = producer;

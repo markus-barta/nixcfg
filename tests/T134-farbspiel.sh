@@ -131,13 +131,14 @@ assert '--add-flags "$out/scripts/ha-route-check.py"' in packaging
 assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "tool stays outside service imports"
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
-layout_guard = re.search(r'v3Config =\s*(?:#[^\n]*\n\s*)*assert lib\.assertMsg\s*\((.*?)\)\s*"farbspiel v3 canonical paths require[^\n]*;\s*pkgs\.runCommand', packaging, re.S)
+layout_guard = re.search(r'assertions = \[\s*\{\s*assertion =(.*?);\s*message = "farbspiel v3 canonical paths require', packaging, re.S)
 assert layout_guard and all(condition in layout_guard[1] for condition in (
     'config.systemd.services.farbspiel.serviceConfig.DynamicUser',
     'config.systemd.services.farbspiel.serviceConfig.StateDirectory == "farbspiel"',
     'config.systemd.services.farbspiel.serviceConfig.RuntimeDirectory == "farbspiel-v3"',
     '(config.systemd.services.farbspiel.serviceConfig.RuntimeDirectoryPreserve or "no") == "no"',
-)), "canonical path guard is forced before constructing the config derivation"
+)), "canonical path guard is a module assertion"
+assert not re.search(r'v3Config =\s*(?:#[^\n]*\n\s*)*assert ', packaging), "no assert inside v3Config (infinite recursion, gen 480 follow-up)"
 assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
 assert 'v3_runtime.Runtime(loaded, producer=farbspiel)' in packaging and 'rt.close()' in packaging, "real pinned Runtime construction proof"
 assert not re.search(r'\b(?:rt|runtime)\.start\(', packaging), "proof never starts runtime"
