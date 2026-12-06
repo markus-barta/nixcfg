@@ -114,11 +114,18 @@
 let
   # One switch for the runtime flag and its v3-only startup credential.
   v3Enabled = false;
+  # One source for the service boundary and its offline construction proof.
+  boundaryEnvironment = {
+    FARBSPIEL_LISTEN_ADDRESSES = "127.0.0.1,192.168.1.101,100.64.0.7";
+    FARBSPIEL_PORT = "8766";
+    FARBSPIEL_ALLOWED_HOSTS = "127.0.0.1,192.168.1.101,100.64.0.7,localhost,hsb1,hsb1.lan";
+    FARBSPIEL_ALLOWED_NETWORKS = "127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10";
+  };
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "2b9c6c003042396a25aab2fbd2beb8984f2bd978";
-    hash = "sha256-BSTTGq6khGGcWNzbzbuTXEwtQFT938B5tZBqYZAAOB8=";
+    rev = "f881d03c88ba2e052edf67498814bf4d49fee301";
+    hash = "sha256-hJr09iL13xM84HkMB/s6nJhzy04N5ghaeOiuA1OkzEY=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -181,6 +188,8 @@ let
         from service.adapters.ha_profiles import reviewed_profile
 
         def generate():
+            boundary_environment = ${builtins.toJSON boundaryEnvironment}
+            boundary_options = farbspiel.runtime_options(boundary_environment)
             devices = json.loads(devices_file.read_text())
             assert set(devices) == {"wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}
             # Missing real bindings fail closed; never invent device identities.
@@ -235,6 +244,15 @@ let
                 state_alias.symlink_to(private_state, target_is_directory=True)
                 state = state_alias.resolve() / "v3"
                 state.mkdir(mode=0o700)
+                # V1.1 seed with a fractional Unix timestamp (OPS-948).
+                # Construction must import it without saving or starting devices.
+                seed = {"settings": {"program": "forest", "round": 72, "brightness": 47,
+                                     "offset": 90, "duration": 30, "end": "warm"},
+                        "last_end": {"at": 1700000000.123456, "reason": "timer", "look": "warm"}}
+                snapshot = state / "settings.json"
+                snapshot.write_text(json.dumps(seed))
+                snapshot.chmod(0o600)
+                seed_bytes = snapshot.read_bytes()
                 assert state_alias.is_symlink() and runtime.resolve() == runtime
                 def proof_paths(value):
                     if isinstance(value, dict):
@@ -268,13 +286,30 @@ let
                 assert [route.route for route in sky_row.routes] == ["direct"]
                 assert loaded.lights[2].endpoint.origin() == "http://127.0.0.1:8123"
                 assert not (runtime / "ha-authority").exists() and not (runtime / "sky-key").exists()
-                with patch("socket.socket.connect", side_effect=AssertionError("offline proof connected")) as connect, \
+                # Match _serve's producer setup; the Runtime itself wires the
+                # allowed_peer/allowed_request callback, without a test adapter.
+                with patch.multiple(farbspiel, ALLOWED_HOSTS=boundary_options["hosts"],
+                                    NETWORKS=boundary_options["networks"]), \
+                     patch.object(v3_runtime.LOGGER, "warning") as warning, \
+                     patch("socket.socket.connect", side_effect=AssertionError("offline proof connected")) as connect, \
                      patch("socket.socket.connect_ex", side_effect=AssertionError("offline proof connected")) as connect_ex, \
                      patch("socket.create_connection", side_effect=AssertionError("offline proof connected")) as create_connection, \
                      patch("socket.getaddrinfo", side_effect=AssertionError("offline proof resolved a host")) as getaddrinfo, \
                      patch.object(v3_runtime.Runtime, "start", side_effect=AssertionError("offline proof started runtime")) as start:
-                    rt = v3_runtime.Runtime(loaded, producer=farbspiel)
+                    rt = v3_runtime.Runtime(loaded, producer=farbspiel, allowed_hosts=boundary_options["hosts"])
                     try:
+                        def boundary(peer, host):
+                            return rt.api._boundary({"peer": peer, "headers": [("Host", host)], "method": "GET"})
+                        assert boundary("192.168.1.50", "hsb1.lan:8766"), "LAN boundary refused"
+                        assert boundary("192.168.1.50", "evil.example") is False, "foreign Host accepted"
+                        assert boundary("198.51.100.50", "hsb1.lan:8766") is False, "foreign peer accepted"
+                        assert boundary("127.0.0.1", "127.0.0.1:8766"), "loopback boundary refused"
+                        assert not rt.library.invalid, "v1.1 seed import refused"
+                        restored = rt.library.runtime()["pendant"]
+                        assert restored["settings"] == dict(seed["settings"], light="pendant", end="default",
+                                                           transition=100, plays="pingpong", direction="forward")
+                        assert restored["last_end"] == dict(seed["last_end"], look="default")
+                        assert rt.library.store.legacy == {1: seed_bytes}
                         assert type(rt.registry.get("pendant").adapter).__name__ == "PendantAdapter"
                         assert type(rt.registry.get("vr-sky").adapter).__name__ == "LaMetricSkyAdapter"
                         assert type(rt.registry.get("wz-canvas").adapter).__name__ == "HomeAssistantAdapter"
@@ -283,6 +318,8 @@ let
                     finally:
                         rt.close()
                     assert rt.closed and rt.shutdown_errors == 0
+                    assert not any("saved state invalid" in call.args[0] for call in warning.call_args_list)
+                    assert snapshot.read_bytes() == seed_bytes and not (state / "settings-v1.json").exists()
                     # The old value still reaches the SAME valid file through
                     # systemd's alias; its spelling alone must be refused.
                     old_path = "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"
@@ -457,10 +494,6 @@ in
     startLimitIntervalSec = 0;
     environment = {
       PYTHONUNBUFFERED = "1";
-      FARBSPIEL_LISTEN_ADDRESSES = "127.0.0.1,192.168.1.101,100.64.0.7";
-      FARBSPIEL_PORT = "8766";
-      FARBSPIEL_ALLOWED_HOSTS = "127.0.0.1,192.168.1.101,100.64.0.7,localhost,hsb1,hsb1.lan";
-      FARBSPIEL_ALLOWED_NETWORKS = "127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10";
       FARBSPIEL_TOPIC_UP = "z2m/ez/light/ensis-up";
       FARBSPIEL_TOPIC_DOWN = "z2m/ez/light/ensis-down";
       # No explicit broker host: v2 uses the credential file's loopback host,
@@ -473,6 +506,7 @@ in
       LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";
       LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
     }
+    // boundaryEnvironment
     // lib.optionalAttrs v3Enabled { FARBSPIEL_V3_ENABLED = "1"; };
     # preStart becomes an unprivileged ExecStartPre (no '+' prefix). Upstream
     # refuses root-owned credential ACLs: stage 0600 copies under the service UID
