@@ -24,8 +24,10 @@ OPS-890 packages producer, page, scene source and bundle checker from the public
 lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
 beside its entry point. `FARBSPIEL_V3_ENABLED` stays unset; this is contract v2.
 The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
-and credential path. It explicitly selects the existing local broker at
-`192.168.1.101:1883`; credentials are never read during packaging or evaluation.
+and credential path. The unit sets no explicit broker host: the producer uses
+the credential file's loopback host on port 1883, as v1.1 does. Credentials are
+never read during packaging or evaluation. Do not set the host's LAN address:
+Docker DNATs it to a bridge destination blocked by the unit's egress allow-list.
 
 Before a rollout, require two consecutive dual-version reader releases and a
 protected pre-rollout state backup (contract v2 §§7,9). No deployment is implied
@@ -138,8 +140,10 @@ SH
 `sudo` covers the entire fail-fast shell; a failed copy or restore stops before
 the generation switch. The explicit `start` also covers a unit that stayed stopped
 during activation. Check the status response as well as the unit's active state.
-**Do not re-run the rollback block after it succeeded.** If the final check
-fails, inspect on hsb1 with `sudo systemctl status farbspiel.service --no-pager </dev/null`
+**Do not re-run the rollback block after it succeeded.** If SSH drops during the
+switch, reconnect and start and check the service by hand using the post-switch
+block above. If the final check fails, inspect on hsb1 with
+`sudo systemctl status farbspiel.service --no-pager </dev/null`
 and `sudo journalctl -u farbspiel.service --no-pager </dev/null` before taking further action.
 
 `farbspiel.service` serves the dining-room pendant colour controller on
@@ -169,9 +173,11 @@ Inspect with `systemctl status farbspiel.service`, `journalctl -u farbspiel.serv
 and `curl --fail http://127.0.0.1:8766/api/status`. Never print the credentials:
 systemd loads the existing agenix MQTT env file as credential `mqtt` at the
 fixed path `/run/credentials/farbspiel.service/mqtt`, parsed without executing
-it. The broker must be loopback, `localhost` or `192.168.1.101`; a bad credential
-configuration logs a fixed message without values. Confirm the host is allowed
-without printing it before deployment.
+it. The unit leaves `FARBSPIEL_MQTT_HOST` unset, so the producer uses the
+credential file's `MQTT_HOST` (default `127.0.0.1`), accepted only if it is a
+loopback address or `localhost`, as in v1.1. A bad credential configuration logs
+a fixed message without values. Confirm the host is allowed without printing
+it before deployment.
 After credential rotation, restart `farbspiel.service` during the approved host
 activation: `LoadCredential` takes its copy only when the service starts.
 

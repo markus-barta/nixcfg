@@ -146,9 +146,9 @@ in
       FARBSPIEL_ALLOWED_NETWORKS = "127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10";
       FARBSPIEL_TOPIC_UP = "z2m/ez/light/ensis-up";
       FARBSPIEL_TOPIC_DOWN = "z2m/ez/light/ensis-down";
-      # The existing local LAN broker is also permitted by the IP filter.
-      # v2 accepts a non-loopback credential host only with an explicit host.
-      FARBSPIEL_MQTT_HOST = "192.168.1.101";
+      # No explicit broker host: v2 uses the credential file's loopback host,
+      # as v1.1 does. Do not use the host's LAN address: Docker DNATs it to
+      # the bridge, which the unit's egress allow-list blocks.
       FARBSPIEL_STATE_DIRECTORY = "/var/lib/farbspiel";
       FARBSPIEL_PAGE_FILE = "${page}";
       FARBSPIEL_SCENE_FILE = "${scene}";
