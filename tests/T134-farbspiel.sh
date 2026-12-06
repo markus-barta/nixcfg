@@ -164,13 +164,13 @@ def verify(result):
     assert environment["FARBSPIEL_LISTEN_ADDRESSES"] == "127.0.0.1,192.168.1.101,100.64.0.7"
     assert environment["FARBSPIEL_PORT"] == "8766"
     assert "FARBSPIEL_V3_ENABLED" not in environment
+    assert "FARBSPIEL_MQTT_HOST" not in environment
     expected_environment = {
         "PYTHONUNBUFFERED": "1",
         "FARBSPIEL_ALLOWED_HOSTS": "127.0.0.1,192.168.1.101,100.64.0.7,localhost,hsb1,hsb1.lan",
         "FARBSPIEL_ALLOWED_NETWORKS": "127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10",
         "FARBSPIEL_TOPIC_UP": "z2m/ez/light/ensis-up",
         "FARBSPIEL_TOPIC_DOWN": "z2m/ez/light/ensis-down",
-        "FARBSPIEL_MQTT_HOST": "192.168.1.101",
         "FARBSPIEL_STATE_DIRECTORY": "/var/lib/farbspiel",
     }
     for key, value in expected_environment.items():

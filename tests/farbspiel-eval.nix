@@ -39,7 +39,6 @@ let
     FARBSPIEL_ALLOWED_NETWORKS = "127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10";
     FARBSPIEL_TOPIC_UP = "z2m/ez/light/ensis-up";
     FARBSPIEL_TOPIC_DOWN = "z2m/ez/light/ensis-down";
-    FARBSPIEL_MQTT_HOST = "192.168.1.101";
     FARBSPIEL_STATE_DIRECTORY = "/var/lib/farbspiel";
     FARBSPIEL_PAGE_FILE = "${system.config.system.build.farbspielPage}";
     FARBSPIEL_SCENE_FILE = "${system.config.system.build.farbspielScene}";
@@ -48,6 +47,7 @@ in
 assert source.rev == "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
 assert source.outputHash == "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
 assert !(service.environment ? FARBSPIEL_V3_ENABLED);
+assert !(service.environment ? FARBSPIEL_MQTT_HOST);
 assert builtins.all (name: service.environment.${name} == expectedEnvironment.${name}) (
   builtins.attrNames expectedEnvironment
 );
