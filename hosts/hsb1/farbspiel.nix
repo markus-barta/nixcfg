@@ -113,7 +113,7 @@
 }:
 let
   # One switch for the runtime flag and its v3-only startup credential.
-  v3Enabled = true;
+  v3Enabled = false;
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
