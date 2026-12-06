@@ -22,7 +22,8 @@ ssh mba@hsb1.lan
 
 OPS-890 packages producer, page, scene source and bundle checker from the public
 lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
-beside its entry point. `FARBSPIEL_V3_ENABLED` stays unset; this is contract v2.
+beside its entry point. Production enables contract v3 with the single
+`v3Enabled = true;` binding, which sets `FARBSPIEL_V3_ENABLED=1`.
 The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
 and credential path. The unit sets no explicit broker host: the producer uses
 the credential file's loopback host on port 1883. V2 refuses the host's LAN
@@ -30,7 +31,7 @@ address that v1.1 also accepted; Docker DNATs it to a bridge destination blocked
 by the unit's egress allow-list. Credentials are never read during packaging
 or evaluation.
 
-### V3 wiring, still off (OPS-890)
+### V3 on (OPS-890)
 
 The v3 Python modules and HA recovery-profile data are packaged at the same pin.
 `FARBSPIEL_V3_CONFIG_FILE` names `/run/farbspiel-v3/runtime.json`; its immutable
@@ -53,34 +54,70 @@ profile `nanoleaf` and reviewed only when the pinned profile is reviewed. HA use
 `http://127.0.0.1:8123`, TLS false; it runs with host networking, so this loopback
 endpoint does not traverse Docker DNAT. Canvas remains house-disabled pending
 LIGHTY's fallback test; direct panel geometry and pairing remain uncommissioned.
-Sky has only a direct route and remains house-disabled, with no credential path
-or secret declaration until OPS-883. The real pinned parser accepts it without
-`credential_file` and accepts listed-only Hue without `bridge_mac`/`bridge_id`;
-the config derivation tests both together by loading its generated inventory.
-This proves configuration acceptance, not pairing or physical device behavior.
+Pendant has no endpoint override: the adapter uses loopback MQTT on port 1883.
+Its `credential_file` is `/run/farbspiel-v3/mqtt`; its private persistent journal
+is `/var/lib/farbspiel/v3/pendant-recovery/recovery.json`. No recovery profile is
+declared.
+Sky has only a direct route and remains house-disabled, with absolute
+`credential_file` `/run/farbspiel-v3/sky-key`; its non-loopback endpoint requires
+port 4343. No Sky secret or LoadCredential is declared until OPS-883.
+Listed-only Hue needs no `bridge_mac`/`bridge_id`. The config derivation loads
+the generated inventory and constructs/closes the real pinned Runtime with
+synthetic MQTT/recovery files and no HA/Sky authority. Both missing authorities
+produce route state `needs-secret`; Sky remains direct. The proof rewrites only
+absolute runtime/state paths into temporary directories, forbids Runtime.start,
+DNS and network connections, and fails the build if construction fails. It does
+not certify pairing or physical device behavior.
 
-Only when the Nix binding `v3Enabled` is true, the existing HA token is loaded
-as systemd credential `ha-token` from the root-owned `0400` agenix file.
-Its agenix declaration stays unconditional for deployment and the OPS-897 PQC
-re-wrap; a missing token does not gate v2 startup. Systemd's root-owned credential
-ACLs do not meet upstream custody checks. Only when v3 is enabled, `ExecStartPre` runs as the
-service user (no `+` prefix) and copies the token with `install -m 0600` to
-`$RUNTIME_DIRECTORY/ha-authority`; JSON `credential_file` names
-`/run/farbspiel-v3/ha-authority`. A missing token fails startup. Config is staged
-as `runtime.json` in the same service-owned `0700` RuntimeDirectory,
-`/run/farbspiel-v3`; systemd removes it at stop. Neither file goes in the state
-directory. With v3 off, both copies are skipped and the HA credential is not
-loaded. V3 persistent state uses the canonical `v3` subdirectory of the existing
-StateDirectory. After creating that directory, the same unprivileged pre-start
-hook seeds `v3/settings.json` from `/var/lib/farbspiel/settings.json` with mode
+Only when the Nix binding `v3Enabled` is true, systemd loads the existing HA token
+by identifier: `LoadCredential=hsb1-lightycon-ha-token`, with no absolute path.
+The agenix declaration stays unconditional for deployment and the OPS-897 PQC
+path. Its new on-host path is `/run/credstore/hsb1-lightycon-ha-token`, an agenix
+generation symlink whose target is root-owned `0400`. Named-file credential
+lookup follows this symlink; a missing identifier is non-fatal on hsb1's systemd
+262 ([credential semantics](https://www.freedesktop.org/software/systemd/man/262/systemd.exec.html#LoadCredential=)).
+Only absence is optional; malformed/unreadable files or activation failures
+still need operator recovery.
+
+Systemd's root-owned credential ACLs do not meet upstream custody checks. With
+v3 enabled, `ExecStartPre` runs as the service user (no `+` prefix), copies MQTT
+with `install -m 0600` to `$RUNTIME_DIRECTORY/mqtt`, and copies the HA token to
+`$RUNTIME_DIRECTORY/ha-authority` only if supplied in `$CREDENTIALS_DIRECTORY`.
+The same optional staging exists for a future `sky-key` credential. A missing HA
+token or Sky key leaves that route at `needs-secret`; MQTT remains mandatory.
+Config is staged as `runtime.json` in the same service-owned `0700`
+RuntimeDirectory, `/run/farbspiel-v3`; systemd removes these files at stop.
+With v3 off, staging is skipped and only MQTT is loaded. V3 persistent state
+uses the canonical `v3` subdirectory of the existing StateDirectory. After
+creating that directory, the same unprivileged hook creates its own service-owned
+`0700` directory, `v3/pendant-recovery`, only if absent. Inside it, the hook creates
+`recovery.json` once with exactly `{}` (two bytes), mode `0600`, using noclobber
+creation. The full journal path is
+`/var/lib/farbspiel/v3/pendant-recovery/recovery.json`; never provision it under
+`v3/lights/pendant`, which the runtime owns with its binding metadata.
+Existing journals, including uncertain commands, are never overwritten on
+restart. The hook also seeds `v3/settings.json` from
+`/var/lib/farbspiel/settings.json` with mode
 `0600`, only if the destination does not exist and the v2 source is a regular
 file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in its
 own directory. Later starts never overwrite the v3 snapshot; v2's file stays
 untouched for rollback. With v3 off, no v3 directory or snapshot is created.
 
-After a future authorized v3 switch with existing v2 settings, run this metadata
-check from workstation bash/zsh. Both files must exist, belong to the service
-owner, have mode `0600` and one link. It prints no file contents or values:
+Before the v3 switch, after the PQC token deployment, run this value-free check
+from workstation bash/zsh against agenix's stable generation view. It must
+succeed and report `root 400 1` for the dereferenced file. This path exists before
+the credstore alias is deployed and remains valid afterward. The check reads no
+credential contents. Keep the rollout held if it fails:
+
+```bash
+ssh mba@hsb1.lan 'sudo test -s /run/agenix/hsb1-lightycon-ha-token && sudo stat -Lc "%U %a %h" /run/agenix/hsb1-lightycon-ha-token'
+```
+
+After the authorized v3 switch with existing v2 settings, run this metadata
+check from workstation bash/zsh. MQTT, recovery and settings must exist; HA/Sky
+are checked if present. Each file must belong to the service, have mode `0600`
+and one link; recovery must be non-empty. Its own directory must be service-owned
+`0700`. The check uses stat metadata only, never file contents:
 
 ```bash
 ssh mba@hsb1.lan 'sudo python3 -' <<'PY'
@@ -89,13 +126,31 @@ import pwd
 import stat
 try:
     service_uid = pwd.getpwnam("farbspiel").pw_uid
-    runtime = Path("/run/farbspiel-v3").stat()
+    runtime = Path("/run/farbspiel-v3").lstat()
+    assert stat.S_ISDIR(runtime.st_mode)
     assert runtime.st_uid == service_uid and stat.S_IMODE(runtime.st_mode) == 0o700
-    for path in ("/run/farbspiel-v3/ha-authority", "/var/lib/farbspiel/v3/settings.json"):
-        metadata = Path(path).lstat()
+    recovery_directory = Path("/var/lib/farbspiel/v3/pendant-recovery").lstat()
+    assert stat.S_ISDIR(recovery_directory.st_mode)
+    assert recovery_directory.st_uid == service_uid
+    assert stat.S_IMODE(recovery_directory.st_mode) == 0o700
+    files = (
+        ("/run/farbspiel-v3/mqtt", True),
+        ("/var/lib/farbspiel/v3/pendant-recovery/recovery.json", True),
+        ("/var/lib/farbspiel/v3/settings.json", True),
+        ("/run/farbspiel-v3/ha-authority", False),
+        ("/run/farbspiel-v3/sky-key", False),
+    )
+    for path, required in files:
+        try:
+            metadata = Path(path).lstat()
+        except FileNotFoundError:
+            assert not required
+            continue
         assert stat.S_ISREG(metadata.st_mode)
         assert metadata.st_uid == service_uid
         assert stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1
+        if path == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json":
+            assert metadata.st_size > 0
 except Exception:
     raise SystemExit("Farbspiel v3 custody check: refused") from None
 print("Farbspiel v3 custody check: confirmed")
@@ -105,12 +160,26 @@ PY
 `LIGHTYCON_LIBSSL` and `LIGHTYCON_LIBCRYPTO` point to `libssl.so.3` and
 `libcrypto.so.3` from the same Nix OpenSSL library output.
 
-The future switch is flipping the single `v3Enabled = false;` binding to `true`
-in `hosts/hsb1/farbspiel.nix`, **after HNET-PLAN's signal**, inventory review and
-the existing rollout/commissioning gates. It adds both `FARBSPIEL_V3_ENABLED=1`
-and the HA `LoadCredential`; both stay absent here. Applying this wiring changes
-the unit and restarts Farbspiel once, still on v2. No host activation is
-authorized by this change.
+Applying `v3Enabled = true;` in `hosts/hsb1/farbspiel.nix` changes the unit and
+restarts Farbspiel into v3. It adds both `FARBSPIEL_V3_ENABLED=1` and the HA
+identifier `LoadCredential`, stages MQTT and any supplied HA/Sky authority, and
+commissions recovery/seeds v3 settings once as described above. The agenix
+activation updates the HA credential symlink path. Require **HNET-PLAN's signal**, inventory review and the existing
+rollout/commissioning gates before the operator switches. No host activation is
+performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
+unset; Hue streaming is not commissioned.
+
+For the operator's HA-route check of the living-room Canvas via HA, use
+`<farbspielProducer>/bin/lightycon-ha-route-check` and the pinned lightycon README
+operations reference and custody/restoration instructions below. The operator
+selects only that Canvas explicitly; this change performs no device check.
+
+For v3→v2 rollback, set `v3Enabled = false;` and switch through the normal reviewed
+operator procedure. Farbspiel restarts on v2 with only the MQTT credential and
+no v3 staging. The original v2 `settings.json` stays untouched. Library edits
+made under v3 do not flow back to v2 and are unavailable after rollback unless
+exported (gate LOW L-a). Preserve v3 state for recovery. The earlier v2 rollout
+and rollback blocks below remain applicable to their original migration.
 
 Before a rollout, require two consecutive dual-version reader releases and a
 protected pre-rollout state backup (contract v2 §§7,9). No deployment is implied
@@ -328,12 +397,15 @@ listeners, systemd IP filters, and HTTP peer/Host/Origin checks provide the boun
 Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5. Its local
 producer/page tests and `tests/fakes/hsb1_lights.py` retain v1.1 fixtures; they
 do not certify upstream v2 behaviour. Scoped/full evaluation checks the actual
-v2 unit, pin, environment, state directory and disabled v3 switch. CI also builds the
+pin, environment, state directory and explicit v2/v3 variants, independently of
+the enabled production switch. The disabled variant requires only MQTT and no
+v3 flag; the enabled variant adds the flag and HA credential. CI also builds the
 checked production scene, producer and page, and checks the packaged sibling
-import, complete v3 import closure and actual pinned-parser acceptance of the
-five-row config. Scoped CI generates synthetic private bindings from the pinned
-example, without literal device identifiers in this repository. For an offline
-parser proof, set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
+import, complete v3 import closure and real pinned Runtime construction/close for
+the five-row config without HA/Sky credentials. Scoped CI generates synthetic
+private bindings from the pinned example (Sky port corrected to 4343), without
+literal device identifiers in this repository. For the offline Runtime proof,
+set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
 that exact pin when running T134; otherwise local-only reports the proof skipped.
 Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
 smoke is explicitly skipped where the sandbox denies bind. Normal reviewed
@@ -342,7 +414,7 @@ host activation remains a separate operator action. The v2 page retains the
 the producer, library, scene and disabled-v3 service settings retain v2 behaviour.
 
 The v3 package includes Hue's lazy `hue_stream.py` and `hue_dtls.py` imports,
-using the existing absolute OpenSSL 3 library paths. V3 remains disabled, and
+using the existing absolute OpenSSL 3 library paths. Production v3 is enabled;
 `LIGHTYCON_HUE_STREAM_COMMISSIONED` stays absent with either value of the v3
 switch. Packaging the transport does not commission Hue streaming.
 
@@ -362,7 +434,8 @@ The wrapper supplies neither credentials nor config/state paths and starts no
 unit. The check takes the runtime lock and changes one explicitly selected light;
 it must finish with restoration inspected before restarting v3. Keep the
 upstream transient unit's eight-minute stop timeout for guarded cleanup. This
-packaging change grants no permission to run that check or enable v3.
+change performs no live check; the operator runs it separately against the
+living-room Canvas via HA.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.
 
 ## Aqara Nightlight (OPS-496)
