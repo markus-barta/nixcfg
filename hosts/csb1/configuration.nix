@@ -1201,7 +1201,8 @@ in
     };
   };
 
-  # AEON-73: finish before HAUSV's 01:10 dump and Restic's 01:30 backup.
+  # AEON-73: the ~778 MB dump now exceeds 3 minutes; start at 00:50 with a
+  # 900-second timeout to finish by 01:05, before HAUSV's 01:10 dump and Restic's 01:30 backup.
   systemd.services.aeon-postgres-backup-snapshot = {
     description = "Publish a consistent Aeon PostgreSQL recovery point";
     requires = [ "docker.service" ];
@@ -1212,7 +1213,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStart = aeonPostgresBackupSnapshot;
-      TimeoutStartSec = "180";
+      TimeoutStartSec = "900";
     };
   };
 
@@ -1220,7 +1221,7 @@ in
     description = "Dump Aeon PostgreSQL before the daily restic backup";
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*-*-* 01:05:00";
+      OnCalendar = "*-*-* 00:50:00";
       Persistent = true;
       Unit = "aeon-postgres-backup-snapshot.service";
     };

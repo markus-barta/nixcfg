@@ -99,7 +99,7 @@ in
     };
   };
 
-  # After the 01:05–01:20 backup snapshots, before the Saturday 05:07 compose
+  # After the 00:50–01:20 backup snapshots, before the Saturday 05:07 compose
   # update (it waits for the same lock anyway). No Persistent catch-up: a missed
   # day waits for the next 04:30 instead of running right after a boot or switch.
   systemd.timers.docker-image-gc = {
