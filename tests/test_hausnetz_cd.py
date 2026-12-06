@@ -363,6 +363,33 @@ class TestCD(unittest.TestCase):
         self.f.stop()
         self.temporary.cleanup()
 
+    def configure_executor(self, setup):
+        entrypoint = self.f.executor_path.read_text()
+        self.assertEqual(entrypoint.count("execute.main()"), 1)
+        self.f.executor_path.write_text(entrypoint.replace("execute.main()", setup + "\nexecute.main()"))
+
+    def expire_backup_wait_after_decision(self):
+        # A real short timeout can finish before the controller's rejection,
+        # leaving a reservation behind. Keep the wall-clock budget generous
+        # for preflight; expire only the executor's ack wait after the decision.
+        self.configure_executor('''
+import json
+import time
+from pathlib import Path
+from types import FunctionType, SimpleNamespace
+decision = Path(common.STATE_ROOT) / ("acceptance-" + sys.argv[-1])
+ack_timeout = json.loads(Path(execute.CONFIG_FILE).read_text())["backup_ack_timeout"]
+ack_clock = SimpleNamespace(
+    time=time.time, sleep=lambda _: time.sleep(0.01),
+    monotonic=lambda: ack_timeout + 1 if decision.is_file() else 0)
+original = execute.execute
+# Only execute()'s ack loop sees this clock. health(), await_acceptance(),
+# and common helpers retain their original globals and real clocks.
+execute.execute = FunctionType(original.__code__, dict(original.__globals__, time=ack_clock),
+                               original.__name__, original.__defaults__, original.__closure__)
+execute.execute.__kwdefaults__ = original.__kwdefaults__
+''')
+
     def test_production_entrypoints_reject_config_override(self):
         positional = [self.f.new, self.f.new_hnet, "dry-run", self.f.new_version,
                       self.f.manifest_sha, self.f.old, "f" * 32]
@@ -3358,7 +3385,25 @@ class TestCD(unittest.TestCase):
         self.acceptance_bad(acceptance_output='{"schema":"hausnetz.acceptance.v1","ok":true,"invalid":NaN}')
 
     def test_acceptance_missing_rolls_back(self):
+        # This case exercises a missing checker, not host scheduling. A slow
+        # fixture command could exhaust the 4s old-health deadline before the
+        # switch and return manual/old_health_failed instead of testing rollback.
+        self.configure_executor('''
+from types import FunctionType, SimpleNamespace
+real_health = execute.health
+def logical_health(config, proof):
+    elapsed = 0
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
+    health = FunctionType(real_health.__code__, dict(real_health.__globals__, time=clock))
+    return health(config, proof)
+execute.health = logical_health
+''')
         self.acceptance_bad(acceptance_missing=True)
+        self.assertEqual(self.f.terminal()["reason"], "acceptance_failed_or_timeout")
+        self.assertEqual(len(self.f.events("acceptance")), 1)
 
     def test_acceptance_unset_refuses_before_switch(self):
         self.f.orchestrator["acceptance_command"] = []
@@ -5173,23 +5218,7 @@ class TestCD(unittest.TestCase):
 
     def test_data_guard_before_failure_no_ack_retryable(self):
         self.f.scenario["data_read_fail"] = "before-layout"
-        # Expire the backup wait only after the controller's infra decision
-        # exists. A 0.8s real timeout could leave the executor reservation in
-        # place when that decision arrived late, making the final retry manual.
-        entrypoint = self.f.executor_path.read_text()
-        self.f.executor_path.write_text(entrypoint.replace("execute.main()", '''
-import json
-import time
-from pathlib import Path
-from types import SimpleNamespace
-if json.loads((Path(common.STATE_ROOT).parent / "scenario.json").read_text()).get("data_read_fail"):
-    decision = Path(common.STATE_ROOT) / ("acceptance-" + sys.argv[-1])
-    ack_timeout = json.loads(Path(execute.CONFIG_FILE).read_text())["backup_ack_timeout"]
-    execute.time = SimpleNamespace(
-        time=time.time, sleep=lambda _: time.sleep(0.01),
-        monotonic=lambda: ack_timeout + 1 if decision.is_file() else 0)
-execute.main()
-'''))
+        self.expire_backup_wait_after_decision()
         self.f.tick("live")
         result = self.f.terminal()
         self.assertEqual(result["status"], "acceptance_infra_unavailable")
@@ -5218,6 +5247,7 @@ execute.main()
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
         self.f.tick()
         self.assertEqual(self.f.terminal()["status"], "succeeded")
+        self.assertTrue(reservation.exists())
 
     def test_data_guard_after_failure_rolls_back(self):
         self.f.scenario["data_read_fail"] = "after-site"
@@ -5341,13 +5371,14 @@ execute.main()
 
     def test_backup_ready_preflight_can_fail_after_startup(self):
         self.f.scenario["acceptance_preflight_busy"] = [False, True]
-        self.f.executor["backup_ack_timeout"] = 0.8
+        self.expire_backup_wait_after_decision()
         self.f.tick("live")
         self.assertEqual(len(self.f.events("acceptance-preflight")), 2)
         self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
         self.assertFalse(self.f.events("switch"))
         self.assertFalse(self.f.events("acceptance"))
         self.assertFalse(list(Path(self.f.executor["state_dir"]).glob("ack-[0-9a-f]*")))
+        self.assertFalse((Path(self.f.executor["state_dir"]) / "attempted" / (self.f.new + ".json")).exists())
 
     def test_guest_url_preflight_refuses_before_attended_ack_and_retries(self):
         self.attended_setup()
@@ -5371,7 +5402,7 @@ execute.main()
 
     def test_guest_url_second_preflight_refuses_before_backup_ack_and_switch(self):
         self.f.scenario["guest_url_unreachable"] = [False, True]
-        self.f.executor["backup_ack_timeout"] = 0.8
+        self.expire_backup_wait_after_decision()
         self.f.tick("live")
         self.assertEqual(len(self.f.events("acceptance-preflight")), 2)
         self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
@@ -5379,6 +5410,7 @@ execute.main()
         self.assertFalse(self.f.events("acceptance"))
         self.assertFalse(self.f.state()["failed"])
         self.assertFalse(list(Path(self.f.executor["state_dir"]).glob("ack-[0-9a-f]*")))
+        self.assertFalse((Path(self.f.executor["state_dir"]) / "attempted" / (self.f.new + ".json")).exists())
 
     def test_copy_export_deadline_guards(self):
         from orchestrate import copy_export
