@@ -4,32 +4,81 @@
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
 # directory (create-only); it supplements, never replaces, the protected backup.
-# Before switching, follow hosts/hsb1/docs/RUNBOOK.md's Farbspiel backup commands:
-# stop, then keep a dated 0600 settings-pre-v2-<UTC>-<random>.json beside
-# settings.json in DynamicUser's real /var/lib/private/farbspiel directory.
-# Record that backup path and the pre-rollout system path. Rollback commands
-# below run only on hsb1, for an immediate rollback without intervening switches.
-# Use the recorded protected backup as restore if settings-v1.json is unusable.
-# sudo bash -euo pipefail <<'SH'
-# umask 077
-# state=/var/lib/private/farbspiel
-# systemctl stop farbspiel.service
-# saved=$(mktemp "$state/settings-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
-# cp --preserve=mode,ownership -- "$state/settings.json" "$saved"
-# chmod 0600 "$saved"
-# printf 'Preserved current state: %s\n' "$saved"
-# restore="$state/settings-v1.json"
-# test -f "$restore"
-# install -m 0600 -o "$(stat -c %u "$saved")" -g "$(stat -c %g "$saved")" -- "$restore" "$state/settings.json"
-# nixos-rebuild switch --rollback
-# systemctl start farbspiel.service
-# systemctl is-active --quiet farbspiel.service
-# systemctl status farbspiel.service --no-pager
-# curl --fail --max-time 10 http://127.0.0.1:8766/api/status
+# Run from workstation bash or zsh; on hsb1 itself start bash first (login: fish).
+# The bodies are grouped so bash parses them fully before running any command.
+# Mirror of hosts/hsb1/docs/RUNBOOK.md: backup, post-switch check, rollback.
+# Backups stay root:root 0600 in /root/farbspiel-backups (root:root 0700):
+# systemd re-chowns a DynamicUser StateDirectory, and its service can unlink files.
+# Backup leaves the service stopped until the switch; start it if abandoning rollout.
+# Record the printed protected backup path and pre-rollout system path.
+# Backup before the separately authorized rollout switch:
+# ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
+# {
+#   umask 077
+#   state=/var/lib/private/farbspiel
+#   test -s "$state/settings.json"
+#   install -d -m 0700 -o root -g root /root/farbspiel-backups
+#   systemctl stop farbspiel.service </dev/null
+#   backup=$(mktemp "/root/farbspiel-backups/settings-pre-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+#   install -m 0600 -o root -g root -- "$state/settings.json" "$backup"
+#   stat -c '%a %U:%G %n' "$backup"
+#   readlink -f /run/current-system
+# }
 # SH
-# Without restoring after a v2 save, v1.1 falls back to defaults; its next save
-# overwrites the v2 file, losing the library and favourites. No v2 save yet:
-# settings.json is still v1.1; omit restore/test/install, no restore is needed.
+# After the authorized forward switch:
+# ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
+# {
+#   systemctl start farbspiel.service </dev/null
+#   systemctl is-active --quiet farbspiel.service </dev/null
+#   curl --fail --silent --show-error --max-time 10 --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8766/api/status </dev/null
+#   readlink -f /run/current-system
+# }
+# SH
+# Set pre to that recorded system path; use restore_override for a protected
+# backup if settings-v1.json is missing or unusable. Otherwise leave it empty.
+# The block selects the restore itself and keeps the current settings owner/group.
+# Retain both backups and the preserved v2 copy.
+# ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
+# {
+#   pre=RECORDED_SYSTEM_PATH
+#   restore_override=""
+#   test -x "$pre/bin/switch-to-configuration"
+#   umask 077
+#   state=/var/lib/private/farbspiel
+#   test -s "$state/settings.json"
+#   owner=$(stat -c %u "$state/settings.json")
+#   group=$(stat -c %g "$state/settings.json")
+#   restore=""
+#   if test -n "$restore_override"; then
+#     test -s "$restore_override"
+#     restore=$restore_override
+#   elif test -e "$state/settings-v1.json"; then
+#     restore="$state/settings-v1.json"
+#     test -s "$restore"
+#   else
+#     printf 'No v2 save happened; settings.json is still v1.1; no restore needed.\n'
+#   fi
+#   install -d -m 0700 -o root -g root /root/farbspiel-backups
+#   systemctl stop farbspiel.service </dev/null
+#   saved=$(mktemp "/root/farbspiel-backups/settings-v2-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+#   install -m 0600 -o root -g root -- "$state/settings.json" "$saved"
+#   printf 'Preserved current state: %s\n' "$saved"
+#   if test -n "$restore"; then
+#     install -m 0600 -o "$owner" -g "$group" -- "$restore" "$state/settings.json"
+#   fi
+#   nix-env --profile /nix/var/nix/profiles/system --set "$pre" </dev/null
+#   "$pre/bin/switch-to-configuration" switch </dev/null
+#   systemctl start farbspiel.service </dev/null
+#   systemctl is-active --quiet farbspiel.service </dev/null
+#   curl --fail --silent --show-error --max-time 10 --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8766/api/status </dev/null
+# }
+# SH
+# After any v2 save, v1.1 rejects the v2 settings and falls back to defaults;
+# its next save overwrites the v2 file, losing the library and favourites.
+# Without a v2 save, settings.json is still v1.1; the block skips the restore.
+# Do not re-run the rollback block after it succeeded. If the check fails, inspect
+# on hsb1 with sudo systemctl status farbspiel.service --no-pager </dev/null and
+# sudo journalctl -u farbspiel.service --no-pager </dev/null before further action.
 { config, pkgs, ... }:
 let
   lightycon = pkgs.fetchFromGitHub {
