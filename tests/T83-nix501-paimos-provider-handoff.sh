@@ -129,10 +129,10 @@ jq -e '
 
 # OPS-846: the rules live in the private nixcfg-secrets input.
 secrets_dir=$(bash "$repo_root/tests/lib/secrets-dir.sh" "$repo_root")
-recipients=$(nix eval --impure --json --expr \
-  "(import $secrets_dir/secrets.nix).\"csb1-aithema-paimos-conversation-key.age\".publicKeys")
-jq -e 'length == 3 and all(.[]; startswith("ssh-ed25519 "))' \
-  <<<"$recipients" >/dev/null
+# OPS-903: hybrid-only (ML-KEM-768 + X25519) for csb1, its only consumer and the
+# recovery host; the classic three-recipient rule is gone.
+python3 "$repo_root/tests/lib/secret_declarations.py" "$secrets_dir" \
+  csb1-aithema-paimos-conversation-key.age pq.csb1
 
 grep -Fq 'age.secrets.csb1-aithema-paimos-conversation-key =' "$host_config"
 grep -Fq 'lib.mkIf (sharedFlow.active && sharedFlow.aithema.paimosHarness.enable)' "$host_config"
