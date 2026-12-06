@@ -44,11 +44,15 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main fc05d90 (PIXD-95 item 1 #112: API overlay writes are ordered against scene choices
-  # and durable before the send; PIXD-156: a pending choice no longer clears an overlay stored while
-  # away; PIXD-155 #111: a settings state that names no preview ends "previewing" on the page);
+  # pixdcon main c213310 (housekeeping sweep: PIXD-165 #113 a removed scene's preview no longer stops
+  # the controller; PIXD-157 #114 the home scenes' MQTT self-heal keeps one handler per topic; PIXD-158
+  # #115 frame admin changes answer after clients.json is written; PIXD-161 #118 photo downloads stop
+  # at the size limit; PIXD-159 #116 a newer frame-setting edit survives an older failed save; PIXD-162
+  # #119 boiler history survives a scene reload; PIXD-164 #120 page session ids are bounded; PIXD-163
+  # #121 a scene file that never loads no longer holds startup; PIXD-168 #122 pairing and removal
+  # outcomes are visible whatever display is selected);
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-fc05d90@sha256:6f983af3d31dc33fca9915b0ff19f53b1683c9c96ebd34de7385934f24eef658";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-c213310@sha256:930c5d8f8bb81513f3f7d856c4d4260cc034c54f2f72f14b67ec75017d605d6f";
 in
 {
   services = {
