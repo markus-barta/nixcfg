@@ -120,6 +120,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ./lg-devmode-renew.nix # OPS-309 — daily webOS Developer Mode renewal
     ./fritz-guest-uplink.nix # OPS-401 — transit uplink for the 7530's guest network (wallboxes)
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/ib-gateway-session # HOSTD-58 — paper Gateway session supervisor
     ../../modules/paper-desk-executor # OPS-266 — tailnet paper desk executor
     ../../modules/joe-results-producer # JOED-39 — paper-only Results producer
@@ -1749,6 +1750,11 @@ assert joeSet.pusher != null && joeSet.executor != null;
   #   location = "home";
   #   deviceType = "server";
   # };
+
+  # OPS-841 (PQC phase C0): this host's own ML-KEM-768 + X25519 age identity.
+  # Hybrid files for this host also name csb1's recipient for recovery.
+  # No secret uses it yet.
+  services.pqAgeIdentity.enable = true;
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
   age.secrets.pharos-beacon-hsb0-env = {
