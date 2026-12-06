@@ -81,8 +81,8 @@
 # Do not re-run the rollback block after it succeeded. If the check fails, inspect
 # on hsb1 with sudo systemctl status farbspiel.service --no-pager </dev/null and
 # sudo journalctl -u farbspiel.service --no-pager </dev/null before further action.
-# Value-free root check before deployment (does not execute the credential file):
-# sudo python3 - <<'PY'
+# Value-free root check from workstation bash/zsh (does not execute the credential file):
+# ssh mba@hsb1.lan 'sudo python3 -' <<'PY'
 # import ipaddress
 # from pathlib import Path
 # import shlex
@@ -112,6 +112,8 @@
   ...
 }:
 let
+  # One switch for the runtime flag and its v3-only startup credential.
+  v3Enabled = false;
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
@@ -366,7 +368,8 @@ in
       FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";
       LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";
       LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
-    };
+    }
+    // lib.optionalAttrs v3Enabled { FARBSPIEL_V3_ENABLED = "1"; };
     # preStart becomes an unprivileged ExecStartPre (no '+' prefix). Upstream
     # refuses root-owned credential ACLs: stage 0600 copies under the service UID
     # in the same private RuntimeDirectory, only when v3 is enabled.
@@ -375,14 +378,20 @@ in
       if [ "''${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then
         ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"
         ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/runtime.json"
+        v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"
+        ${pkgs.coreutils}/bin/mkdir -p -m 0700 "$v3StateDirectory"
+        # Seed the v3 library once; preserve v2's file for rollback.
+        if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then
+          ${pkgs.coreutils}/bin/install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"
+        fi
       fi
     '';
     serviceConfig = {
       Type = "simple";
       LoadCredential = [
         "mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"
-        "ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}"
-      ];
+      ]
+      ++ lib.optionals v3Enabled [ "ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}" ];
       ExecStart = "${launcher}";
       Restart = "on-failure";
       RestartSec = 5;

@@ -5,6 +5,7 @@
   producerOnly ? false,
   pageOnly ? false,
   v3ConfigOnly ? false,
+  v3Enabled ? false,
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
@@ -40,7 +41,17 @@ let
     system = "x86_64-linux";
     specialArgs.inputs.nixcfg-secrets = testDevices;
     modules = [
-      ../hosts/hsb1/farbspiel.nix
+      # Exercise the future one-binding switch without changing production.
+      (
+        if v3Enabled then
+          builtins.toFile "farbspiel-v3-on.nix" (
+            builtins.replaceStrings [ "v3Enabled = false;" ] [ "v3Enabled = true;" ] (
+              builtins.readFile ../hosts/hsb1/farbspiel.nix
+            )
+          )
+        else
+          ../hosts/hsb1/farbspiel.nix
+      )
       (
         { lib, ... }:
         {
@@ -102,7 +113,8 @@ let
 in
 assert source.rev == "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
 assert source.outputHash == "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
-assert !(service.environment ? FARBSPIEL_V3_ENABLED);
+assert pkgs.lib.hasInfix "v3Enabled = false;" (builtins.readFile ../hosts/hsb1/farbspiel.nix);
+assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? FARBSPIEL_MQTT_HOST);
 assert builtins.all (name: service.environment.${name} == expectedEnvironment.${name}) (
   builtins.attrNames expectedEnvironment
@@ -110,10 +122,8 @@ assert builtins.all (name: service.environment.${name} == expectedEnvironment.${
 assert service.serviceConfig.StateDirectory == "farbspiel";
 assert service.serviceConfig.StateDirectoryMode == "0700";
 assert
-  service.serviceConfig.LoadCredential == [
-    "mqtt:/run/agenix/hsb1-mqtt-client-env"
-    "ha-token:/run/agenix/hsb1-lightycon-ha-token"
-  ];
+  service.serviceConfig.LoadCredential == [ "mqtt:/run/agenix/hsb1-mqtt-client-env" ]
+  ++ pkgs.lib.optionals v3Enabled [ "ha-token:/run/agenix/hsb1-lightycon-ha-token" ];
 assert haSecret.owner == "root" && haSecret.mode == "0400";
 assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
 assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
@@ -128,6 +138,12 @@ assert pkgs.lib.hasInfix
   ''install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
   service.preStart;
 assert pkgs.lib.hasInfix ''"$RUNTIME_DIRECTORY/runtime.json"'' service.preStart;
+assert pkgs.lib.hasInfix
+  ''if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then''
+  service.preStart;
+assert pkgs.lib.hasInfix
+  ''install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"''
+  service.preStart;
 assert system.config.system.build.farbspielProducer.runtimeFiles == expectedRuntimeFiles;
 assert system.config.system.build.farbspielV3Config.src.rev == source.rev;
 if sceneOnly then

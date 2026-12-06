@@ -59,30 +59,58 @@ or secret declaration until OPS-883. The real pinned parser accepts it without
 the config derivation tests both together by loading its generated inventory.
 This proves configuration acceptance, not pairing or physical device behavior.
 
-The existing HA token is loaded as systemd credential `ha-token` from the
-root-owned `0400` agenix file. Systemd's root-owned credential ACLs do not meet
-upstream custody checks. Only when v3 is enabled, `ExecStartPre` runs as the
+Only when the Nix binding `v3Enabled` is true, the existing HA token is loaded
+as systemd credential `ha-token` from the root-owned `0400` agenix file.
+Its agenix declaration stays unconditional for deployment and the OPS-897 PQC
+re-wrap; a missing token does not gate v2 startup. Systemd's root-owned credential
+ACLs do not meet upstream custody checks. Only when v3 is enabled, `ExecStartPre` runs as the
 service user (no `+` prefix) and copies the token with `install -m 0600` to
 `$RUNTIME_DIRECTORY/ha-authority`; JSON `credential_file` names
 `/run/farbspiel-v3/ha-authority`. A missing token fails startup. Config is staged
 as `runtime.json` in the same service-owned `0700` RuntimeDirectory,
 `/run/farbspiel-v3`; systemd removes it at stop. Neither file goes in the state
-directory. With v3 off, both copies are skipped. After a future authorized v3
-switch, check metadata only with
-`sudo stat -c 'owner=%U:%G mode=%a links=%h' /run/farbspiel-v3/ha-authority`:
-expect the service owner, mode `600` and one link; never display contents. While
-off, the copied file is absent. V3 persistent state uses the canonical `v3`
-subdirectory of the existing StateDirectory; v2 retains
-`/var/lib/farbspiel/settings.json`. The HA token's PQC re-wrap is OPS-897.
+directory. With v3 off, both copies are skipped and the HA credential is not
+loaded. V3 persistent state uses the canonical `v3` subdirectory of the existing
+StateDirectory. After creating that directory, the same unprivileged pre-start
+hook seeds `v3/settings.json` from `/var/lib/farbspiel/settings.json` with mode
+`0600`, only if the destination does not exist and the v2 source is a regular
+file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in its
+own directory. Later starts never overwrite the v3 snapshot; v2's file stays
+untouched for rollback. With v3 off, no v3 directory or snapshot is created.
+
+After a future authorized v3 switch with existing v2 settings, run this metadata
+check from workstation bash/zsh. Both files must exist, belong to the service
+owner, have mode `0600` and one link. It prints no file contents or values:
+
+```bash
+ssh mba@hsb1.lan 'sudo python3 -' <<'PY'
+from pathlib import Path
+import pwd
+import stat
+try:
+    service_uid = pwd.getpwnam("farbspiel").pw_uid
+    runtime = Path("/run/farbspiel-v3").stat()
+    assert runtime.st_uid == service_uid and stat.S_IMODE(runtime.st_mode) == 0o700
+    for path in ("/run/farbspiel-v3/ha-authority", "/var/lib/farbspiel/v3/settings.json"):
+        metadata = Path(path).lstat()
+        assert stat.S_ISREG(metadata.st_mode)
+        assert metadata.st_uid == service_uid
+        assert stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1
+except Exception:
+    raise SystemExit("Farbspiel v3 custody check: refused") from None
+print("Farbspiel v3 custody check: confirmed")
+PY
+```
+
 `LIGHTYCON_LIBSSL` and `LIGHTYCON_LIBCRYPTO` point to `libssl.so.3` and
 `libcrypto.so.3` from the same Nix OpenSSL library output.
 
-The future switch is the one-line environment addition
-`FARBSPIEL_V3_ENABLED = "1";`, **after HNET-PLAN's signal**, inventory review and
-the existing rollout/commissioning gates. It stays absent here. Applying this
-wiring changes the unit and restarts Farbspiel once, still on v2; the loaded HA
-credential also becomes a startup prerequisite. No host activation is authorized
-by this change.
+The future switch is flipping the single `v3Enabled = false;` binding to `true`
+in `hosts/hsb1/farbspiel.nix`, **after HNET-PLAN's signal**, inventory review and
+the existing rollout/commissioning gates. It adds both `FARBSPIEL_V3_ENABLED=1`
+and the HA `LoadCredential`; both stay absent here. Applying this wiring changes
+the unit and restarts Farbspiel once, still on v2. No host activation is
+authorized by this change.
 
 Before a rollout, require two consecutive dual-version reader releases and a
 protected pre-rollout state backup (contract v2 §§7,9). No deployment is implied
@@ -234,13 +262,14 @@ it. The unit leaves `FARBSPIEL_MQTT_HOST` unset, so the producer uses the
 credential file's `MQTT_HOST` (default `127.0.0.1`), accepted only if it is a
 loopback address or `localhost`. V2 refuses the host LAN address that v1.1
 also accepted. A bad credential configuration logs a fixed message without
-values. Before deployment, run this root check on hsb1; it parses only the host
-field without executing the credential file, prints no values and exits nonzero
+values. Before deployment, run this root check from workstation bash/zsh; SSH
+executes Python directly on hsb1. It parses only the host field without executing
+the credential file, prints no values and exits nonzero
 on refusal. This conservative check also refuses inline comments on the host
 field. An absent host field uses the same loopback default as the producer.
 
 ```bash
-sudo python3 - <<'PY'
+ssh mba@hsb1.lan 'sudo python3 -' <<'PY'
 import ipaddress
 from pathlib import Path
 import shlex

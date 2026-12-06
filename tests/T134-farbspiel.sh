@@ -126,8 +126,10 @@ assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "priva
 assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
 assert 'docs/v3-runtime.example.json' not in packaging, "no production example rows"
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
-environment = re.search(r"^    environment = \{(.*?)^    \};", packaging, re.M | re.S)
-assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 must stay disabled"
+assert packaging.count("v3Enabled = false;") == 1, "one disabled production switch"
+environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
+assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
+assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*\+\+ lib.optionals v3Enabled \[ "ha-token:\$\{config.age.secrets.hsb1-lightycon-ha-token.path\}" \];', packaging), "v3 credential only through the same switch"
 assert 'FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";' in environment[1]
 assert 'LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";' in environment[1]
 assert 'LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";' in environment[1]
@@ -150,6 +152,8 @@ assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTO
 assert not re.search(r"\b(?:ExecStartPre|PermissionsStartOnly|User)\s*=", packaging), "use the service's default unprivileged preStart"
 assert '/run/farbspiel-v3' not in prestart[1], "one systemd runtime directory for both copies"
 assert 'bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"' in packaging, "canonical separate v3 state"
+assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in prestart[1]
+assert 'install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"' in prestart[1]
 
 # Exercise the actual shell branches with synthetic files and a Python probe;
 # never start the producer, read real credentials or open a network connection.
@@ -161,6 +165,16 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     state.mkdir(mode=0o700)
     staging.mkdir(mode=0o700)
     credentials.mkdir(mode=0o700)
+    def unchanged_metadata(path):
+        metadata = path.stat()
+        # Reads may update atime; they must not alter content or custody.
+        return tuple(getattr(metadata, name) for name in (
+            "st_dev", "st_ino", "st_mode", "st_uid", "st_gid", "st_size",
+            "st_nlink", "st_mtime_ns", "st_ctime_ns"))
+    legacy = state / "settings.json"
+    legacy.write_bytes(b'{"storage_version": 2, "synthetic": "v2 favourites and scenes"}\n')
+    legacy.chmod(0o600)
+    legacy_bytes, legacy_metadata = legacy.read_bytes(), unchanged_metadata(legacy)
     alias = scratch / "state-alias"
     alias.symlink_to(state, target_is_directory=True)
     generated = scratch / "config.json"
@@ -199,7 +213,13 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
         else:
             assert json.loads(result.read_text()) == str(state / "v3"), "v3 state is separate and canonical"
             assert (state / "v3").stat().st_mode & 0o777 == 0o700
-            assert list((state / "v3").iterdir()) == [], "no runtime config or authority in state"
+            snapshot = state / "v3/settings.json"
+            assert list((state / "v3").iterdir()) == [snapshot], "only the settings snapshot belongs in v3 state"
+            assert snapshot.read_bytes() == legacy_bytes, "seed the exact v2 bytes when absent"
+            metadata = snapshot.stat()
+            assert metadata.st_mode & 0o777 == 0o600
+            assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
+            assert snapshot.stat().st_ino != legacy.stat().st_ino, "copy, never link the v2 source"
             assert (staging / "runtime.json").read_bytes() == generated.read_bytes()
             assert (staging / "ha-authority").read_bytes() == (credentials / "ha-token").read_bytes()
             for name in ("runtime.json", "ha-authority"):
@@ -208,7 +228,22 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
                 assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
             assert staging.stat().st_mode & 0o777 == 0o700 and staging.stat().st_uid == os.getuid()
             assert (credentials / "ha-token").stat().st_mode & 0o777 == 0o400
-print("T134: off preserves v2; enabled staging has private custody, refuses missing token and keeps authority out of state")
+            snapshot.write_bytes(b'{"storage_version": 3, "synthetic": "new v3 scene"}\n')
+            saved_bytes, saved_metadata = snapshot.read_bytes(), unchanged_metadata(snapshot)
+            subprocess.run(["bash", "-eu", "-c", render(prestart[1])], env=process_environment, check=True)
+            assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata, "restart never overwrites existing v3 settings"
+            process_environment.pop("FARBSPIEL_V3_ENABLED")
+            subprocess.run(["bash", "-eu", "-c", render(prestart[1])], env=process_environment, check=True)
+            assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata, "off never touches existing v3 settings"
+        assert legacy.read_bytes() == legacy_bytes and unchanged_metadata(legacy) == legacy_metadata, "v2 source stays untouched"
+    empty_state = scratch / "empty-state"
+    empty_state.mkdir(mode=0o700)
+    empty_environment = dict(process_environment, FARBSPIEL_STATE_DIRECTORY=str(empty_state),
+                             STATE_DIRECTORY=str(empty_state), FARBSPIEL_V3_ENABLED="1")
+    for script in (prestart[1], launcher[1]):
+        subprocess.run(["bash", "-eu", "-c", render(script)], env=empty_environment, check=True)
+    assert list((empty_state / "v3").iterdir()) == [], "no snapshot is invented when the v2 source is absent"
+print("T134: off preserves v2; on refuses missing token, stages private custody and seeds v3 settings once without overwrite")
 
 # Run the actual config derivation's Python with the actual scoped-CI fixture.
 # The Linux producer build always runs this proof as a config dependency.
@@ -292,7 +327,7 @@ def evaluate(arguments):
         raise SystemExit(result.returncode)
     return json.loads(result.stdout)
 
-def verify(result):
+def verify(result, v3_enabled=False):
     service = result["service"]
     unit = service["serviceConfig"]
     assert result["unitName"] == "farbspiel.service"
@@ -301,8 +336,8 @@ def verify(result):
         "rev": "3c4b79d07fc85dbba247c902ec3668d01d08bdf3",
         "outputHash": "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=",
     }
-    assert unit["LoadCredential"] == ["mqtt:/run/agenix/hsb1-mqtt-client-env",
-                                      "ha-token:/run/agenix/hsb1-lightycon-ha-token"]
+    assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
+                                      (["ha-token:/run/agenix/hsb1-lightycon-ha-token"] if v3_enabled else []))
     assert unit["RuntimeDirectory"] == "farbspiel-v3" and unit["RuntimeDirectoryMode"] == "0700"
     prestart_commands = unit["ExecStartPre"]
     if isinstance(prestart_commands, str):
@@ -324,6 +359,7 @@ def verify(result):
     assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in service["preStart"]
     assert '"$RUNTIME_DIRECTORY/runtime.json"' in service["preStart"]
     assert 'set -eu' in service["preStart"]
+    assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in service["preStart"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"
@@ -341,7 +377,7 @@ def verify(result):
     environment = service["environment"]
     assert environment["FARBSPIEL_LISTEN_ADDRESSES"] == "127.0.0.1,192.168.1.101,100.64.0.7"
     assert environment["FARBSPIEL_PORT"] == "8766"
-    assert "FARBSPIEL_V3_ENABLED" not in environment
+    assert environment.get("FARBSPIEL_V3_ENABLED") == ("1" if v3_enabled else None)
     assert "FARBSPIEL_MQTT_HOST" not in environment
     expected_environment = {
         "PYTHONUNBUFFERED": "1",
@@ -369,7 +405,8 @@ def verify(result):
     assert "IPAddressDeny=any" in result["unit"]
     assert all(peer in result["unit"] for peer in allowed)
     assert "LoadCredential=mqtt:/run/agenix/hsb1-mqtt-client-env" in result["unit"]
-    assert "LoadCredential=ha-token:/run/agenix/hsb1-lightycon-ha-token" in result["unit"]
+    assert ("LoadCredential=ha-token:/run/agenix/hsb1-lightycon-ha-token" in result["unit"]) == v3_enabled
+    assert ("FARBSPIEL_V3_ENABLED=1" in result["unit"]) == v3_enabled
     assert "RuntimeDirectory=farbspiel-v3" in result["unit"] and "RuntimeDirectoryMode=0700" in result["unit"]
     assert all("ExecStartPre=" + command in result["unit"] for command in prestart_commands)
     assert result["pahoVersion"].split(".")[0] == "2", "review callback API on Paho major change"
@@ -380,6 +417,11 @@ source = os.environ.get("FARBSPIEL_TEST_NIXPKGS")
 arguments = '{ nixpkgs = builtins.toPath ' + json.dumps(source) + '; }' if source else '{}'
 result = evaluate(["--impure", "--expr", "import ./tests/farbspiel-eval.nix " + arguments])
 verify(result)
+enabled_arguments = '{ v3Enabled = true; ' + ('nixpkgs = builtins.toPath ' + json.dumps(source) + '; ' if source else '') + '}'
+enabled = evaluate(["--impure", "--expr", "import ./tests/farbspiel-eval.nix " + enabled_arguments])
+verify(enabled, v3_enabled=True)
+assert enabled["service"]["environment"] == dict(result["service"]["environment"], FARBSPIEL_V3_ENABLED="1")
+print("T134: test-only one-binding switch adds both flag and HA credential; production off requires MQTT only")
 print("T134: scoped NixOS unit, credential, firewall, import and status checks passed; paho-mqtt " + result["pahoVersion"])
 if sys.argv[2] == "--module-only":
     print("T134: full hsb1 flake evaluation explicitly omitted (--module-only); required before release")
