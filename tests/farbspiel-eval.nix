@@ -4,6 +4,7 @@
   sceneOnly ? false,
   producerOnly ? false,
   pageOnly ? false,
+  v3ConfigOnly ? false,
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
@@ -12,9 +13,32 @@ let
     inherit (pkgs) lib;
     config = { };
     inputs = { };
+    secretPath = rel: "/private-secrets/${rel}";
   };
+  # Synthetic identities come from the pinned upstream example, never literals
+  # in this public repo. Production uses the private nixcfg-secrets file instead.
+  testDevices =
+    pkgs.runCommand "farbspiel-v3-test-devices" { nativeBuildInputs = [ pkgs.python3 ]; }
+      ''
+        mkdir -p "$out"
+        python3 - ${source}/docs/v3-runtime.example.json "$out/lightycon-v3-devices.json" <<'PY'
+        import json
+        from pathlib import Path
+        import sys
+        rows = json.loads(Path(sys.argv[1]).read_text())["lights"]
+        devices = {
+            "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
+            "wz-canvas": {"mac": rows[2]["devices"][0]["mac"],
+                          "direct_endpoint": rows[1]["endpoint"], "ha_entities": ["light.synthetic_canvas"]},
+            "vr-sky": {"mac": rows[3]["devices"][0]["mac"], "direct_endpoint": rows[3]["endpoint"]},
+            "ez-wz-wled-column": {"mac": rows[4]["devices"][0]["mac"]},
+        }
+        Path(sys.argv[2]).write_text(json.dumps(devices))
+        PY
+      '';
   system = import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = "x86_64-linux";
+    specialArgs.inputs.nixcfg-secrets = testDevices;
     modules = [
       ../hosts/hsb1/farbspiel.nix
       (
@@ -24,6 +48,10 @@ let
           options.age.secrets.hsb1-mqtt-client-env.path = lib.mkOption {
             type = lib.types.str;
             default = "/run/agenix/hsb1-mqtt-client-env";
+          };
+          options.age.secrets.hsb1-lightycon-ha-token.path = lib.mkOption {
+            type = lib.types.str;
+            default = "/run/agenix/hsb1-lightycon-ha-token";
           };
         }
       )
@@ -42,7 +70,32 @@ let
     FARBSPIEL_STATE_DIRECTORY = "/var/lib/farbspiel";
     FARBSPIEL_PAGE_FILE = "${system.config.system.build.farbspielPage}";
     FARBSPIEL_SCENE_FILE = "${system.config.system.build.farbspielScene}";
+    FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";
   };
+  expectedRuntimeFiles = [
+    "service/farbspiel.py"
+    "service/library.py"
+    "service/house.py"
+    "service/lights.py"
+    "service/layout_overlay.py"
+    "service/v3_runtime.py"
+    "service/library_v3.py"
+    "service/api_v3.py"
+    "service/adapters/__init__.py"
+    "service/adapters/base.py"
+    "service/adapters/ha_profiles.py"
+    "service/adapters/ha_recovery.py"
+    "service/adapters/home_assistant.py"
+    "service/adapters/hue.py"
+    "service/adapters/lametric_sky.py"
+    "service/adapters/lametric_sky_ha.py"
+    "service/adapters/nanoleaf.py"
+    "service/adapters/pendant.py"
+    "service/adapters/wled.py"
+    "service/adapters/wled_io.py"
+    "docs/ha-integration-profiles.json"
+  ];
+  haSecret = host.age.secrets.hsb1-lightycon-ha-token;
 in
 assert source.rev == "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
 assert source.outputHash == "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
@@ -53,13 +106,25 @@ assert builtins.all (name: service.environment.${name} == expectedEnvironment.${
 );
 assert service.serviceConfig.StateDirectory == "farbspiel";
 assert service.serviceConfig.StateDirectoryMode == "0700";
-assert service.serviceConfig.LoadCredential == [ "mqtt:/run/agenix/hsb1-mqtt-client-env" ];
+assert
+  service.serviceConfig.LoadCredential == [
+    "mqtt:/run/agenix/hsb1-mqtt-client-env"
+    "ha-token:/run/agenix/hsb1-lightycon-ha-token"
+  ];
+assert haSecret.owner == "root" && haSecret.mode == "0400";
+assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
+assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
+assert service.serviceConfig.RuntimeDirectoryMode == "0700";
+assert system.config.system.build.farbspielProducer.runtimeFiles == expectedRuntimeFiles;
+assert system.config.system.build.farbspielV3Config.src.rev == source.rev;
 if sceneOnly then
   system.config.system.build.farbspielScene
 else if producerOnly then
   system.config.system.build.farbspielProducer
 else if pageOnly then
   system.config.system.build.farbspielPage
+else if v3ConfigOnly then
+  system.config.system.build.farbspielV3Config
 else
   {
     source = { inherit (source) rev outputHash; };
@@ -70,7 +135,14 @@ else
         wants
         after
         wantedBy
+        preStart
         ;
+    };
+    producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
+    v3Config = "${system.config.system.build.farbspielV3Config}";
+    haSecret = {
+      inherit (haSecret) path owner mode;
+      fileName = builtins.baseNameOf haSecret.file;
     };
     unit = system.config.systemd.units."farbspiel.service".text;
     unitName = system.config.systemd.units."farbspiel.service".name;

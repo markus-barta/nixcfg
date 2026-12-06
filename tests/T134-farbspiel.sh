@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OPS-805/OPS-890: legacy fixture regressions and production v2 pin/unit checks.
+# OPS-805/OPS-890: legacy fixtures, production v2 and disabled v3 wiring checks.
 # Local Python/page/fake tests intentionally retain the v1.1 fixture files;
 # they do not prove upstream v2 behaviour. CI evaluates the production module.
 set -euo pipefail
@@ -25,12 +25,16 @@ fi
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_farbspiel.py -v
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" <<'PY'
 from html.parser import HTMLParser
+import json
 import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
+import textwrap
 
 repo = Path(sys.argv[1])
 page = repo / "hosts/hsb1/farbspiel-page.html"
@@ -102,6 +106,137 @@ assert 'rev = "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";' in packaging, "produc
 assert 'hash = "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
+v3_files = {
+    "service/house.py", "service/lights.py", "service/layout_overlay.py",
+    "service/v3_runtime.py", "service/library_v3.py", "service/api_v3.py",
+    "service/adapters/__init__.py", "service/adapters/base.py",
+    "service/adapters/ha_profiles.py", "service/adapters/ha_recovery.py",
+    "service/adapters/home_assistant.py", "service/adapters/hue.py",
+    "service/adapters/lametric_sky.py", "service/adapters/lametric_sky_ha.py",
+    "service/adapters/nanoleaf.py", "service/adapters/pendant.py",
+    "service/adapters/wled.py", "service/adapters/wled_io.py",
+    "docs/ha-integration-profiles.json",
+}
+files = re.search(r"v3RuntimeFiles = \[(.*?)\];", packaging, re.S)
+assert files and set(re.findall(r'"([^"]+)"', files[1])) == v3_files, "v3 runtime closure"
+assert 'for file in ${lib.escapeShellArgs v3RuntimeFiles}; do' in packaging
+assert 'install -Dm444 "${lightycon}/$file" "$out/$file"' in packaging
+assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
+assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
+assert 'v3_runtime.load_config(environment)' in packaging, "real pinned-parser proof"
+assert 'docs/v3-runtime.example.json' not in packaging, "no production example rows"
+assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
+environment = re.search(r"^    environment = \{(.*?)^    \};", packaging, re.M | re.S)
+assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 must stay disabled"
+assert 'FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";' in environment[1]
+assert '"ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}"' in packaging
+assert '"mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"' in packaging
+secret = re.search(r"age\.secrets\.hsb1-lightycon-ha-token = \{(.*?)\};", config, re.S)
+assert secret and all(item in secret[1] for item in (
+    'file = secretPath "hsb1-lightycon-ha-token.age";',
+    'path = "/run/agenix/hsb1-lightycon-ha-token";', 'owner = "root";', 'mode = "0400";',
+)), "HA agenix declaration"
+assert "hsb1-lightycon-lametric-sky-key" not in config + packaging, "unused Sky slot"
+assert 'RuntimeDirectory = "farbspiel-v3";' in packaging and 'RuntimeDirectoryMode = "0700";' in packaging
+prestart = re.search(r"^    preStart = ''(.*?)^    '';", packaging, re.M | re.S)
+assert prestart and 'if [ "\'\'${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then' in prestart[1]
+assert '/bin/install -m 0600 ${v3Config} /run/farbspiel-v3/runtime.json' in prestart[1]
+assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" /run/farbspiel-v3/ha-token' in prestart[1]
+assert 'bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"' in packaging, "canonical separate v3 state"
+
+# Exercise the actual shell branches with synthetic files and a Python probe;
+# never start the producer, read real credentials or open a network connection.
+launcher = re.search(r'launcher = pkgs.writeShellScript "farbspiel-start" \'\'(.*?)^  \'\';', packaging, re.M | re.S)
+assert launcher, "conditional launcher"
+with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
+    scratch = Path(temporary).resolve()
+    state, staging, credentials = (scratch / name for name in ("state", "runtime", "credentials"))
+    state.mkdir(mode=0o700)
+    staging.mkdir(mode=0o700)
+    credentials.mkdir(mode=0o700)
+    alias = scratch / "state-alias"
+    alias.symlink_to(state, target_is_directory=True)
+    generated = scratch / "config.json"
+    result = scratch / "result.json"
+    probe = scratch / "probe.py"
+    probe.write_text('import json, os\nfrom pathlib import Path\n'
+                     'Path(os.environ["FARBSPIEL_TEST_RESULT"]).write_text(json.dumps(os.environ.get("STATE_DIRECTORY")))\n')
+    def render(script):
+        script = textwrap.dedent(script).replace("''${", "${")
+        script = re.sub(r"\$\{pkgs.coreutils\}/bin/(install|mkdir|readlink)",
+                        lambda match: shlex.quote(shutil.which(match[1])), script)
+        return (script.replace("${v3Config}", shlex.quote(str(generated)))
+                .replace("/run/farbspiel-v3", str(staging))
+                .replace("${pythonEnv}/bin/python3", shlex.quote(sys.executable))
+                .replace("${producer}/service/farbspiel.py", shlex.quote(str(probe))))
+    process_environment = dict(os.environ, FARBSPIEL_STATE_DIRECTORY=str(alias),
+                               STATE_DIRECTORY=str(alias), CREDENTIALS_DIRECTORY=str(credentials),
+                               FARBSPIEL_TEST_RESULT=str(result))
+    process_environment.pop("FARBSPIEL_V3_ENABLED", None)
+    for flag in (None, "0", "1"):
+        if flag is not None:
+            process_environment["FARBSPIEL_V3_ENABLED"] = flag
+        if flag == "1":
+            generated.write_text('{"lights": []}\n')
+            (credentials / "ha-token").write_text("synthetic-test-authority\n")
+        for script in (prestart[1], launcher[1]):
+            subprocess.run(["bash", "-eu", "-c", render(script)], env=process_environment, check=True)
+        if flag != "1":
+            assert list(staging.iterdir()) == [] and not (state / "v3").exists(), "off must not stage files or touch v3 state"
+            assert json.loads(result.read_text()) == str(alias), "off preserves systemd's v2 environment"
+        else:
+            assert json.loads(result.read_text()) == str(state / "v3"), "v3 state is separate and canonical"
+            assert (state / "v3").stat().st_mode & 0o777 == 0o700
+            assert (staging / "runtime.json").read_bytes() == generated.read_bytes()
+            assert (staging / "ha-token").read_bytes() == (credentials / "ha-token").read_bytes()
+            assert all((staging / name).stat().st_mode & 0o777 == 0o600 for name in ("runtime.json", "ha-token"))
+print("T134: disabled startup preserves v2; enabled synthetic staging and separate state verified")
+
+# Run the actual config derivation's Python with the actual scoped-CI fixture.
+# The Linux producer build always runs this proof as a config dependency.
+source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE")
+if source:
+    source = Path(source).resolve()
+    build = re.search(r"python3 - \$\{lightycon\} .*? <<'PY'\n(.*?)^[ \t]+PY$", packaging, re.M | re.S)
+    fixture_text = (repo / "tests/farbspiel-eval.nix").read_text()
+    fixture = re.search(r"python3 - \$\{source\}/docs/v3-runtime.example.json .*? <<'PY'\n(.*?)^[ \t]+PY$", fixture_text, re.M | re.S)
+    assert build and fixture, "production generator and CI fixture"
+    with tempfile.TemporaryDirectory(prefix="farbspiel-parser-") as temporary:
+        scratch = Path(temporary).resolve()
+        bindings, generated = scratch / "devices.json", scratch / "generated.json"
+        subprocess.run([sys.executable, "-", str(source / "docs/v3-runtime.example.json"), str(bindings)],
+                       input=textwrap.dedent(fixture[1]), text=True, check=True)
+        generate = [sys.executable, "-", str(source), str(bindings), str(generated)]
+        subprocess.run(generate, input=textwrap.dedent(build[1]), text=True, check=True)
+        rows = json.loads(generated.read_text())["lights"]
+        assert len(rows) == 5
+        pendant, hue, canvas, sky, wled = rows
+        assert pendant["id"] == "pendant" and pendant["name"] == "ensis-pendant"
+        assert pendant["house_enabled"] is True and pendant["listed_only"] is False
+        assert pendant["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
+        # All runtime pendant bindings match the unchanged unit's v2 environment.
+        for lamp, topic, ref in zip(("UP", "DOWN"), pendant["options"]["pendant_topics"], pendant["devices"]):
+            assert 'FARBSPIEL_TOPIC_' + lamp + ' = "' + topic + '";' in environment[1]
+            assert ref == {"z2m": topic.split("/", 1)[1]}
+        assert hue["listed_only"] and "options" not in hue
+        assert canvas["route"] == "ha" and [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
+        assert canvas["routes"][1]["endpoint"] == dict(address="127.0.0.1", port=8123, tls=False)
+        assert canvas["routes"][1]["ha"]["user"] == "lightycon"
+        assert canvas["routes"][1]["ha"]["reviewed"] is True
+        assert sky["route"] == "direct" and "credential_file" not in sky and "ha" not in sky
+        assert wled["listed_only"] and "options" not in wled
+        assert all(not row["house_enabled"] for row in rows[1:])
+        # Missing real bindings must refuse with a value-free diagnostic.
+        private = json.loads(bindings.read_text())
+        private["ez-wz-wled-column"]["mac"] = None
+        bindings.write_text(json.dumps(private))
+        refused = subprocess.run(generate, input=textwrap.dedent(build[1]), text=True, capture_output=True)
+        assert refused.returncode != 0 and not refused.stdout
+        assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
+    print("T134: actual pinned parser loads five generated rows, Sky without credential and Hue without bridge options")
+else:
+    print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
+
 assert 'cp ${lightycon}/service/farbspiel-page.html "$out"' in packaging, "production v2 page"
 assert '${./farbspiel.py}' not in packaging and 'args.farbspielPage' not in packaging
 assert 'system.build.farbspielScene = scene;' in packaging, "scene derivation exposure"
@@ -111,10 +246,12 @@ assert re.search(r"if sceneOnly then\s+system.config.system.build.farbspielScene
 workflow = (repo / ".github/workflows/check.yml").read_text()
 assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
 print("T134: pinned v2 siblings/page/scene, three hash, bundle flags/checker and CI wiring verified")
+print("T134: v3 package closure, config staging, root HA credential and disabled switch verified statically")
 PY
 
 nix-instantiate --parse "${repo}/hosts/hsb1/farbspiel.nix" >/dev/null
 nix-instantiate --parse "${repo}/tests/farbspiel-eval.nix" >/dev/null
+nix-instantiate --parse "${repo}/hosts/hsb1/configuration.nix" >/dev/null
 if [ "$mode" = "--local-only" ]; then
   printf 'T134: offline tests, page and Nix parse checks passed; NixOS evaluation omitted (required before release)\n'
   exit 0
@@ -140,12 +277,27 @@ def verify(result):
     service = result["service"]
     unit = service["serviceConfig"]
     assert result["unitName"] == "farbspiel.service"
-    assert unit["ExecStart"].endswith("-farbspiel-producer/service/farbspiel.py") and "/bin/python3 " in unit["ExecStart"]
+    assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
         "rev": "3c4b79d07fc85dbba247c902ec3668d01d08bdf3",
         "outputHash": "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=",
     }
-    assert unit["LoadCredential"] == ["mqtt:/run/agenix/hsb1-mqtt-client-env"]
+    assert unit["LoadCredential"] == ["mqtt:/run/agenix/hsb1-mqtt-client-env",
+                                      "ha-token:/run/agenix/hsb1-lightycon-ha-token"]
+    assert unit["RuntimeDirectory"] == "farbspiel-v3" and unit["RuntimeDirectoryMode"] == "0700"
+    assert result["haSecret"] == dict(path="/run/agenix/hsb1-lightycon-ha-token",
+                                      owner="root", mode="0400", fileName="hsb1-lightycon-ha-token.age")
+    required = {"service/farbspiel.py", "service/library.py", "service/house.py", "service/lights.py",
+                "service/layout_overlay.py", "service/v3_runtime.py", "service/library_v3.py", "service/api_v3.py",
+                "docs/ha-integration-profiles.json"}
+    required.update("service/adapters/" + name + ".py" for name in (
+        "__init__", "base", "ha_profiles", "ha_recovery", "home_assistant", "hue", "lametric_sky",
+        "lametric_sky_ha", "nanoleaf", "pendant", "wled", "wled_io"))
+    assert set(result["producerFiles"]) == required, "production runtime closure"
+    assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
+    assert result["v3Config"].endswith("-farbspiel-v3-config.json")
+    assert result["v3Config"] in service["preStart"]
+    assert '"$CREDENTIALS_DIRECTORY/ha-token"' in service["preStart"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"
@@ -186,6 +338,7 @@ def verify(result):
     assert "IPAddressDeny=any" in result["unit"]
     assert all(peer in result["unit"] for peer in allowed)
     assert "LoadCredential=mqtt:/run/agenix/hsb1-mqtt-client-env" in result["unit"]
+    assert "LoadCredential=ha-token:/run/agenix/hsb1-lightycon-ha-token" in result["unit"]
     assert result["pahoVersion"].split(".")[0] == "2", "review callback API on Paho major change"
     assert result["imported"] and result["monitored"]
     assert result["http"] == "http://127.0.0.1:8766/"
@@ -201,7 +354,13 @@ else:
     projection = '''system: {
       source = { inherit (system.config.system.build.farbspielProducer.src) rev outputHash; };
       service = { inherit (system.config.systemd.services.farbspiel)
-        serviceConfig environment wants after wantedBy; };
+        serviceConfig environment wants after wantedBy preStart; };
+      producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
+      v3Config = toString system.config.system.build.farbspielV3Config;
+      haSecret = {
+        inherit (system.config.age.secrets.hsb1-lightycon-ha-token) path owner mode;
+        fileName = builtins.baseNameOf system.config.age.secrets.hsb1-lightycon-ha-token.file;
+      };
       unit = system.config.systemd.units."farbspiel.service".text;
       unitName = system.config.systemd.units."farbspiel.service".name;
       firewall = { inherit (system.config.networking.firewall) enable allowedTCPPorts; };

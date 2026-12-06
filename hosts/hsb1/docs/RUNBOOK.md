@@ -25,9 +25,54 @@ lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
 beside its entry point. `FARBSPIEL_V3_ENABLED` stays unset; this is contract v2.
 The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
 and credential path. The unit sets no explicit broker host: the producer uses
-the credential file's loopback host on port 1883, as v1.1 does. Credentials are
-never read during packaging or evaluation. Do not set the host's LAN address:
-Docker DNATs it to a bridge destination blocked by the unit's egress allow-list.
+the credential file's loopback host on port 1883. V2 refuses the host's LAN
+address that v1.1 also accepted; Docker DNATs it to a bridge destination blocked
+by the unit's egress allow-list. Credentials are never read during packaging
+or evaluation.
+
+### V3 wiring, still off (OPS-890)
+
+The v3 Python modules and HA recovery-profile data are packaged at the same pin.
+`FARBSPIEL_V3_CONFIG_FILE` names `/run/farbspiel-v3/runtime.json`; its immutable
+store source is generated at build time from the house rows and non-secret
+`lightycon-v3-devices.json` in the private `nixcfg-secrets` input. MAC references
+are mandatory even for listed-only rows in the pinned parser; no MAC, bridge
+ID or serial is authored here. The private file also supplies the Canvas HA
+entity list and Canvas/Sky direct endpoints. Missing bindings refuse the build;
+the coordinator must provision and pin that file before Linux CI or activation.
+No example device or documentation endpoint is substituted for an unknown.
+
+The five rows are `ensis-pendant`, `wz-hue-area`, `wz-canvas`, `vr-sky` and
+`ez-wz-wled-column`; children's devices are omitted. The pinned registry reserves
+runtime ID `pendant`, so `ensis-pendant` is its display name. It uses today's two
+unit MQTT topics, direct, listed-only false, house-enabled true. Hue and WLED are
+listed-only and house-disabled, with no options or authority paths. Hue's bridge
+ID, binding and recovery directory wait for pairing day as one reviewed bundle.
+Canvas selects HA now, with routes `[direct, ha]`, dedicated user `lightycon`,
+profile `nanoleaf` and reviewed only when the pinned profile is reviewed. HA uses
+`http://127.0.0.1:8123`, TLS false; it runs with host networking, so this loopback
+endpoint does not traverse Docker DNAT. Canvas remains house-disabled pending
+LIGHTY's fallback test; direct panel geometry and pairing remain uncommissioned.
+Sky has only a direct route and remains house-disabled, with no credential path
+or secret declaration until OPS-883. The real pinned parser accepts it without
+`credential_file` and accepts listed-only Hue without `bridge_mac`/`bridge_id`;
+the config derivation tests both together by loading its generated inventory.
+This proves configuration acceptance, not pairing or physical device behavior.
+
+The existing HA token is loaded as systemd credential `ha-token` from the
+root-owned `0400` agenix file. Upstream selects the token through JSON
+`credential_file`; it does not prescribe a systemd credential name. Only when
+v3 is enabled does startup copy config and token into the service-owned `0700`
+runtime directory as `0600` files, as upstream requires. Its persistent state
+uses the canonical `v3` subdirectory of the existing StateDirectory; v2 retains
+`/var/lib/farbspiel/settings.json`. The HA token's PQC re-wrap is OPS-897.
+
+The future switch is the one-line environment addition
+`FARBSPIEL_V3_ENABLED = "1";`, **after HNET-PLAN's signal**, inventory review and
+the existing rollout/commissioning gates. It stays absent here. Applying this
+wiring changes the unit and restarts Farbspiel once, still on v2; the loaded HA
+credential also becomes a startup prerequisite. No host activation is authorized
+by this change.
 
 Before a rollout, require two consecutive dual-version reader releases and a
 protected pre-rollout state backup (contract v2 §§7,9). No deployment is implied
@@ -98,6 +143,8 @@ service. It preserves current state as a separate root:root 0600 copy in
 `/root/farbspiel-backups`, restores v1.1 state with the current settings file's
 numeric owner/group and mode 0600, then explicitly sets the system profile and
 activates that recorded system. Retain both backups and the preserved v2 copy.
+Missing/empty `settings.json` refuses before stopping or switching, even with
+`restore_override` set. Stop here for operator-led recovery; do not bypass it.
 
 ```bash
 ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
@@ -175,9 +222,38 @@ systemd loads the existing agenix MQTT env file as credential `mqtt` at the
 fixed path `/run/credentials/farbspiel.service/mqtt`, parsed without executing
 it. The unit leaves `FARBSPIEL_MQTT_HOST` unset, so the producer uses the
 credential file's `MQTT_HOST` (default `127.0.0.1`), accepted only if it is a
-loopback address or `localhost`, as in v1.1. A bad credential configuration logs
-a fixed message without values. Confirm the host is allowed without printing
-it before deployment.
+loopback address or `localhost`. V2 refuses the host LAN address that v1.1
+also accepted. A bad credential configuration logs a fixed message without
+values. Before deployment, run this root check on hsb1; it parses only the host
+field without executing the credential file, prints no values and exits nonzero
+on refusal. This conservative check also refuses inline comments on the host
+field. An absent host field uses the same loopback default as the producer.
+
+```bash
+sudo python3 - <<'PY'
+import ipaddress
+from pathlib import Path
+import shlex
+try:
+    host = "127.0.0.1"
+    for line in Path("/run/agenix/hsb1-mqtt-client-env").read_text().splitlines():
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "MQTT_HOST":
+            parts = shlex.split(value, comments=False, posix=True)
+            if len(parts) != 1:
+                raise ValueError()
+            host = parts[0]
+    if host != "localhost" and not ipaddress.ip_address(host).is_loopback:
+        raise ValueError()
+except Exception:
+    raise SystemExit("Farbspiel MQTT host check: refused") from None
+print("Farbspiel MQTT host check: loopback confirmed")
+PY
+```
+
 After credential rotation, restart `farbspiel.service` during the approved host
 activation: `LoadCredential` takes its copy only when the service starts.
 
@@ -213,9 +289,14 @@ listeners, systemd IP filters, and HTTP peer/Host/Origin checks provide the boun
 Offline gate: `bash tests/T134-farbspiel.sh --local-only` under Bash 5. Its local
 producer/page tests and `tests/fakes/hsb1_lights.py` retain v1.1 fixtures; they
 do not certify upstream v2 behaviour. Scoped/full evaluation checks the actual
-v2 unit, pin, environment, state directory and v3 absence. CI also builds the
+v2 unit, pin, environment, state directory and disabled v3 switch. CI also builds the
 checked production scene, producer and page, and checks the packaged sibling
-import. Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
+import, complete v3 import closure and actual pinned-parser acceptance of the
+five-row config. Scoped CI generates synthetic private bindings from the pinned
+example, without literal device identifiers in this repository. For an offline
+parser proof, set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
+that exact pin when running T134; otherwise local-only reports the proof skipped.
+Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
 smoke is explicitly skipped where the sandbox denies bind. Normal reviewed
 host activation remains a separate operator action.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.
