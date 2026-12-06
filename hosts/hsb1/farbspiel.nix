@@ -38,6 +38,8 @@
 # backup if settings-v1.json is missing or unusable. Otherwise leave it empty.
 # The block selects the restore itself and keeps the current settings owner/group.
 # Retain both backups and the preserved v2 copy.
+# Missing/empty `settings.json` refuses before stopping or switching, even with
+# `restore_override` set. Stop here for operator-led recovery; do not bypass it.
 # ssh mba@hsb1.lan 'sudo bash -euo pipefail -s' <<'SH'
 # {
 #   pre=RECORDED_SYSTEM_PATH
@@ -79,20 +81,251 @@
 # Do not re-run the rollback block after it succeeded. If the check fails, inspect
 # on hsb1 with sudo systemctl status farbspiel.service --no-pager </dev/null and
 # sudo journalctl -u farbspiel.service --no-pager </dev/null before further action.
-{ config, pkgs, ... }:
+# Value-free root check from workstation bash/zsh (does not execute the credential file):
+# ssh mba@hsb1.lan 'sudo python3 -' <<'PY'
+# import ipaddress
+# from pathlib import Path
+# import shlex
+# try:
+#     host = "127.0.0.1"
+#     for line in Path("/run/agenix/hsb1-mqtt-client-env").read_text().splitlines():
+#         line = line.strip()
+#         if line.startswith("export "):
+#             line = line[7:].lstrip()
+#         key, sep, value = line.partition("=")
+#         if sep and key.strip() == "MQTT_HOST":
+#             parts = shlex.split(value, comments=False, posix=True)
+#             if len(parts) != 1:
+#                 raise ValueError()
+#             host = parts[0]
+#     if host != "localhost" and not ipaddress.ip_address(host).is_loopback:
+#         raise ValueError()
+# except Exception:
+#     raise SystemExit("Farbspiel MQTT host check: refused") from None
+# print("Farbspiel MQTT host check: loopback confirmed")
+# PY
+{
+  config,
+  inputs,
+  lib,
+  pkgs,
+  ...
+}:
 let
+  # One switch for the runtime flag and its v3-only startup credential.
+  v3Enabled = false;
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "3c4b79d07fc85dbba247c902ec3668d01d08bdf3";
-    hash = "sha256-JEVCI2WN2neVTXbM5sNfCaGL5VNFcEun18fe8LGPk8w=";
+    rev = "565e7e16111dfe7efc40a1a997de727c3eba4e9b";
+    hash = "sha256-vUtA0mdD5CNXSbDHjy/OdNwaDS3+BWtaunzXlkvWgr8=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
-  # The standalone producer imports library.py by sibling path. Package only
-  # the v2 runtime; v3's optional import graph is deliberately absent.
-  producer = pkgs.runCommand "farbspiel-producer" { passthru.src = lightycon; } ''
-    install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"
-    install -m444 ${lightycon}/service/library.py "$out/service/library.py"
+  # V3 uses only the standard library and the existing Paho dependency.
+  # Explicit closure: no test/fake memory adapter, page or build helpers.
+  v3RuntimeFiles = [
+    "service/house.py"
+    "service/lights.py"
+    "service/layout_overlay.py"
+    "service/v3_runtime.py"
+    "service/library_v3.py"
+    "service/api_v3.py"
+    "service/adapters/__init__.py"
+    "service/adapters/base.py"
+    "service/adapters/ha_profiles.py"
+    "service/adapters/ha_recovery.py"
+    "service/adapters/home_assistant.py"
+    "service/adapters/hue.py"
+    "service/adapters/lametric_sky.py"
+    "service/adapters/lametric_sky_ha.py"
+    "service/adapters/nanoleaf.py"
+    "service/adapters/pendant.py"
+    "service/adapters/wled.py"
+    "service/adapters/wled_io.py"
+    "docs/ha-integration-profiles.json"
+  ];
+  runtimeFiles = [
+    "service/farbspiel.py"
+    "service/library.py"
+  ]
+  ++ v3RuntimeFiles;
+  # Standalone operations entry point; the service never imports this tool.
+  operatorFiles = [
+    "service/ha_route_check.py"
+    "scripts/ha-route-check.py"
+  ];
+  # Non-secret identities/bindings belong only in the private flake input.
+  # Build-time reads avoid IFD; the coordinator provisions this file before CI.
+  v3DevicesFile = "${inputs.nixcfg-secrets}/lightycon-v3-devices.json";
+  v3Config =
+    pkgs.runCommand "farbspiel-v3-config.json"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+        passthru.src = lightycon;
+      }
+      ''
+        PYTHONDONTWRITEBYTECODE=1 python3 - ${lightycon} ${lib.escapeShellArg v3DevicesFile} "$out" <<'PY'
+        from copy import deepcopy
+        import json
+        from pathlib import Path
+        import sys
+        import tempfile
+
+        source, devices_file, destination = map(Path, sys.argv[1:])
+        sys.path.insert(0, str(source))
+        from service import v3_runtime
+        from service.adapters.ha_profiles import reviewed_profile
+
+        def generate():
+            devices = json.loads(devices_file.read_text())
+            assert set(devices) == {"wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}
+            # Missing real bindings fail closed; never invent device identities.
+            for binding in devices.values():
+                assert isinstance(binding["mac"], str) and binding["mac"]
+            canvas, sky = devices["wz-canvas"], devices["vr-sky"]
+            assert canvas["ha_entities"] and all(isinstance(e, str) for e in canvas["ha_entities"])
+            for binding in (canvas, sky):
+                assert isinstance(binding["direct_endpoint"]["address"], str)
+            topics = ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
+            def row(identity, kind, *, listed_only, route="direct", **extra):
+                return dict(id=identity, name=identity, kind=kind, route=route,
+                            devices=[{"mac": devices[identity]["mac"]}],
+                            physical_outputs=[identity], listed_only=listed_only,
+                            house_enabled=False, **extra)
+            # The pinned registry reserves the runtime ID "pendant"; ensis-pendant
+            # is its house/display name. Refs match v2's topic-derived refs.
+            pendant = dict(id="pendant", name="ensis-pendant", kind="pendant", route="direct",
+                           devices=[{"z2m": topic.split("/", 1)[1]} for topic in topics],
+                           physical_outputs=topics, listed_only=False, house_enabled=True,
+                           options={"pendant_topics": topics})
+            config = {"lights": [
+                pendant,
+                row("wz-hue-area", "hue", listed_only=True),
+                row("wz-canvas", "nanoleaf", listed_only=False, route="ha", routes=[
+                    {"route": "direct", "endpoint": canvas["direct_endpoint"]},
+                    {"route": "ha", "endpoint": {"address": "127.0.0.1", "port": 8123, "tls": False},
+                     "credential_file": "/run/farbspiel-v3/ha-authority",
+                     "ha": {"entities": canvas["ha_entities"], "reviewed": reviewed_profile("nanoleaf") is not None,
+                            "profile": "nanoleaf", "user": "lightycon"}},
+                ]),
+                row("vr-sky", "lametric-sky", listed_only=False, endpoint=sky["direct_endpoint"]),
+                row("ez-wz-wled-column", "wled", listed_only=True),
+            ]}
+            assert "credential_file" not in config["lights"][3]
+            assert "options" not in config["lights"][1]
+            # Prove the generated inventory loads through the actual pinned
+            # parser. Only custody paths change to private synthetic directories;
+            # no transport adapter is constructed, credential read or network opened.
+            with tempfile.TemporaryDirectory(prefix="farbspiel-config-") as temporary:
+                root = Path(temporary).resolve()
+                root.chmod(0o700)
+                state = root / "state"
+                state.mkdir(mode=0o700)
+                checked = deepcopy(config)
+                checked["lights"][2]["routes"][1]["credential_file"] = str(root / "absent-ha-token")
+                private_config = root / "runtime.json"
+                private_config.write_text(json.dumps(checked))
+                private_config.chmod(0o600)
+                environment = {v3_runtime.SWITCH: "1", v3_runtime.CONFIG: str(private_config),
+                               v3_runtime.STATE: str(state)}
+                loaded = v3_runtime.load_config(environment)
+                assert [light.public.adapter.light for light in loaded.lights] == [
+                    "pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"]
+                hue, sky_row = loaded.lights[1], loaded.lights[3]
+                assert not hue.options and hue.public.adapter.listed_only
+                assert sky_row.credential is None and not sky_row.public.adapter.house_enabled
+                assert [route.route for route in sky_row.routes] == ["direct"]
+                assert loaded.lights[2].endpoint.origin() == "http://127.0.0.1:8123"
+                # Guard the proof: unsafe config permissions must be refused.
+                private_config.chmod(0o444)
+                try:
+                    v3_runtime.load_config(environment)
+                except v3_runtime.ConfigurationError:
+                    pass
+                else:
+                    raise AssertionError("unsafe config accepted")
+            destination.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
+        try:
+            generate()
+        except Exception:
+            raise SystemExit("farbspiel: private v3 bindings or generated configuration invalid") from None
+        PY
+        chmod 0444 "$out"
+      '';
+  # The v2 sibling import remains unchanged; the v3 package import adds its
+  # parent to sys.path only after the explicit runtime switch is enabled.
+  producer =
+    pkgs.runCommand "farbspiel-producer"
+      {
+        nativeBuildInputs = [
+          pythonEnv
+          pkgs.makeWrapper
+        ];
+        v3ConfigFile = v3Config;
+        passthru = {
+          src = lightycon;
+          inherit runtimeFiles operatorFiles;
+        };
+      }
+      ''
+        install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"
+        install -m444 ${lightycon}/service/library.py "$out/service/library.py"
+        for file in ${lib.escapeShellArgs (v3RuntimeFiles ++ operatorFiles)}; do
+          install -Dm444 "${lightycon}/$file" "$out/$file"
+        done
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-ha-route-check" \
+          --add-flags "$out/scripts/ha-route-check.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$out" python3 - <<'PY'
+        import importlib
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+        root = Path(os.environ["out"])
+        expected = set(${builtins.toJSON runtimeFiles})
+        operator_files = set(${builtins.toJSON operatorFiles})
+        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check"}
+        importlib.import_module("service.farbspiel")
+        assert "service.v3_runtime" not in sys.modules
+        for path in sorted(expected):
+            if path.endswith(".py"):
+                importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
+        assert "service.ha_route_check" not in sys.modules
+        command = [str(root / "bin/lightycon-ha-route-check")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
+        from service import v3_runtime
+        from service.adapters.ha_profiles import reviewed_profile
+        assert not v3_runtime.enabled({})
+        assert reviewed_profile("nanoleaf") is not None
+        config = json.loads(Path(os.environ["v3ConfigFile"]).read_text())
+        assert config["lights"][0]["id"] == "pendant"
+        assert config["lights"][0]["name"] == "ensis-pendant"
+        assert config["lights"][0]["listed_only"] is False
+        assert config["lights"][0]["house_enabled"] is True
+        assert config["lights"][0]["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
+        assert [row["id"] for row in config["lights"]] == ["pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"]
+        assert config["lights"][2]["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
+        assert "credential_file" not in config["lights"][3]
+        assert "options" not in config["lights"][1]
+        PY
+      '';
+  launcher = pkgs.writeShellScript "farbspiel-start" ''
+    set -eu
+    if [ "''${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then
+      # Use a canonical, separate persistent subdirectory: DynamicUser's
+      # StateDirectory path can be a symlink, which v3 correctly refuses.
+      STATE_DIRECTORY="$(${pkgs.coreutils}/bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"
+      ${pkgs.coreutils}/bin/mkdir -p -m 0700 "$STATE_DIRECTORY"
+      export STATE_DIRECTORY
+    fi
+    exec ${pythonEnv}/bin/python3 ${producer}/service/farbspiel.py
   '';
   # Copy at build time: evaluation must not read/fetch the upstream page (IFD).
   page = pkgs.runCommand "farbspiel-page.html" { } ''
@@ -125,6 +358,7 @@ in
   system.build.farbspielScene = scene;
   system.build.farbspielProducer = producer;
   system.build.farbspielPage = page;
+  system.build.farbspielV3Config = v3Config;
   systemd.services.farbspiel = {
     description = "LAN Zigbee colour play (OPS-805)";
     wantedBy = [ "multi-user.target" ];
@@ -147,22 +381,47 @@ in
       FARBSPIEL_TOPIC_UP = "z2m/ez/light/ensis-up";
       FARBSPIEL_TOPIC_DOWN = "z2m/ez/light/ensis-down";
       # No explicit broker host: v2 uses the credential file's loopback host,
-      # as v1.1 does. Do not use the host's LAN address: Docker DNATs it to
-      # the bridge, which the unit's egress allow-list blocks.
+      # while v1.1 also accepted the host's LAN address. V2 refuses that address;
+      # Docker DNATs it to the bridge, blocked by the unit's egress allow-list.
       FARBSPIEL_STATE_DIRECTORY = "/var/lib/farbspiel";
       FARBSPIEL_PAGE_FILE = "${page}";
       FARBSPIEL_SCENE_FILE = "${scene}";
-    };
+      FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";
+      LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";
+      LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";
+    }
+    // lib.optionalAttrs v3Enabled { FARBSPIEL_V3_ENABLED = "1"; };
+    # preStart becomes an unprivileged ExecStartPre (no '+' prefix). Upstream
+    # refuses root-owned credential ACLs: stage 0600 copies under the service UID
+    # in the same private RuntimeDirectory, only when v3 is enabled.
+    preStart = ''
+      set -eu
+      if [ "''${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then
+        ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/ha-token" "$RUNTIME_DIRECTORY/ha-authority"
+        ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/runtime.json"
+        v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"
+        ${pkgs.coreutils}/bin/mkdir -p -m 0700 "$v3StateDirectory"
+        # Seed the v3 library once; preserve v2's file for rollback.
+        if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then
+          ${pkgs.coreutils}/bin/install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"
+        fi
+      fi
+    '';
     serviceConfig = {
       Type = "simple";
-      LoadCredential = [ "mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}" ];
-      ExecStart = "${pythonEnv}/bin/python3 ${producer}/service/farbspiel.py";
+      LoadCredential = [
+        "mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"
+      ]
+      ++ lib.optionals v3Enabled [ "ha-token:${config.age.secrets.hsb1-lightycon-ha-token.path}" ];
+      ExecStart = "${launcher}";
       Restart = "on-failure";
       RestartSec = 5;
       TimeoutStopSec = 10;
       DynamicUser = true;
       StateDirectory = "farbspiel";
       StateDirectoryMode = "0700";
+      RuntimeDirectory = "farbspiel-v3";
+      RuntimeDirectoryMode = "0700";
       UMask = "0077";
       PrivateTmp = true;
       PrivateDevices = true;
