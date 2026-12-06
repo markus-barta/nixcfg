@@ -56,7 +56,8 @@ endpoint does not traverse Docker DNAT. Canvas remains house-disabled pending
 LIGHTY's fallback test; direct panel geometry and pairing remain uncommissioned.
 Pendant has no endpoint override: the adapter uses loopback MQTT on port 1883.
 Its `credential_file` is `/run/farbspiel-v3/mqtt`; its private persistent journal
-is `/var/lib/farbspiel/v3/pendant-recovery.json`. No recovery profile is declared.
+is `/var/lib/farbspiel/v3/pendant-recovery/recovery.json`. No recovery profile is
+declared.
 Sky has only a direct route and remains house-disabled, with absolute
 `credential_file` `/run/farbspiel-v3/sky-key`; its non-loopback endpoint requires
 port 4343. No Sky secret or LoadCredential is declared until OPS-883.
@@ -88,10 +89,14 @@ Config is staged as `runtime.json` in the same service-owned `0700`
 RuntimeDirectory, `/run/farbspiel-v3`; systemd removes these files at stop.
 With v3 off, staging is skipped and only MQTT is loaded. V3 persistent state
 uses the canonical `v3` subdirectory of the existing StateDirectory. After
-creating that directory, the same unprivileged hook creates
-`pendant-recovery.json` once with exactly `{}` (two bytes), mode `0600`, using
-noclobber creation. Existing journals, including uncertain commands, are never
-overwritten on restart. The hook also seeds `v3/settings.json` from
+creating that directory, the same unprivileged hook creates its own service-owned
+`0700` directory, `v3/pendant-recovery`, only if absent. Inside it, the hook creates
+`recovery.json` once with exactly `{}` (two bytes), mode `0600`, using noclobber
+creation. The full journal path is
+`/var/lib/farbspiel/v3/pendant-recovery/recovery.json`; never provision it under
+`v3/lights/pendant`, which the runtime owns with its binding metadata.
+Existing journals, including uncertain commands, are never overwritten on
+restart. The hook also seeds `v3/settings.json` from
 `/var/lib/farbspiel/settings.json` with mode
 `0600`, only if the destination does not exist and the v2 source is a regular
 file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in its
@@ -111,7 +116,8 @@ ssh mba@hsb1.lan 'sudo test -s /run/agenix/hsb1-lightycon-ha-token && sudo stat 
 After the authorized v3 switch with existing v2 settings, run this metadata
 check from workstation bash/zsh. MQTT, recovery and settings must exist; HA/Sky
 are checked if present. Each file must belong to the service, have mode `0600`
-and one link. The check uses stat metadata only, never file contents:
+and one link; recovery must be non-empty. Its own directory must be service-owned
+`0700`. The check uses stat metadata only, never file contents:
 
 ```bash
 ssh mba@hsb1.lan 'sudo python3 -' <<'PY'
@@ -123,9 +129,13 @@ try:
     runtime = Path("/run/farbspiel-v3").lstat()
     assert stat.S_ISDIR(runtime.st_mode)
     assert runtime.st_uid == service_uid and stat.S_IMODE(runtime.st_mode) == 0o700
+    recovery_directory = Path("/var/lib/farbspiel/v3/pendant-recovery").lstat()
+    assert stat.S_ISDIR(recovery_directory.st_mode)
+    assert recovery_directory.st_uid == service_uid
+    assert stat.S_IMODE(recovery_directory.st_mode) == 0o700
     files = (
         ("/run/farbspiel-v3/mqtt", True),
-        ("/var/lib/farbspiel/v3/pendant-recovery.json", True),
+        ("/var/lib/farbspiel/v3/pendant-recovery/recovery.json", True),
         ("/var/lib/farbspiel/v3/settings.json", True),
         ("/run/farbspiel-v3/ha-authority", False),
         ("/run/farbspiel-v3/sky-key", False),
@@ -139,6 +149,8 @@ try:
         assert stat.S_ISREG(metadata.st_mode)
         assert metadata.st_uid == service_uid
         assert stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1
+        if path == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json":
+            assert metadata.st_size > 0
 except Exception:
     raise SystemExit("Farbspiel v3 custody check: refused") from None
 print("Farbspiel v3 custody check: confirmed")

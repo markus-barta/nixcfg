@@ -158,10 +158,13 @@ assert pkgs.lib.hasInfix ''if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then'' se
 assert pkgs.lib.hasInfix
   ''install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"''
   service.preStart;
-assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery.json" ]; then''
+assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then''
+  service.preStart;
+assert pkgs.lib.hasInfix ''mkdir -m 0700 "$v3StateDirectory/pendant-recovery"'' service.preStart;
+assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then''
   service.preStart;
 assert pkgs.lib.hasInfix
-  ''( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery.json" )''
+  ''( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery/recovery.json" )''
   service.preStart;
 assert pkgs.lib.hasInfix ''"$RUNTIME_DIRECTORY/runtime.json"'' service.preStart;
 assert pkgs.lib.hasInfix

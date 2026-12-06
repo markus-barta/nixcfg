@@ -203,7 +203,7 @@ let
                            physical_outputs=topics, listed_only=False, house_enabled=True,
                            credential_file="/run/farbspiel-v3/mqtt",
                            options={"pendant_topics": topics,
-                                    "pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery.json"})
+                                    "pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"})
             config = {"lights": [
                 pendant,
                 row("wz-hue-area", "hue", listed_only=True),
@@ -245,7 +245,8 @@ let
                 mqtt_source.chmod(0o400)
                 shutil.copyfile(mqtt_source, runtime / "mqtt")
                 (runtime / "mqtt").chmod(0o600)
-                recovery = state / "pendant-recovery.json"
+                recovery = state / "pendant-recovery/recovery.json"
+                recovery.parent.mkdir(mode=0o700)
                 recovery.write_bytes(b"{}")
                 recovery.chmod(0o600)
                 private_config = runtime / "runtime.json"
@@ -357,7 +358,7 @@ let
         assert config["lights"][2]["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert config["lights"][0]["credential_file"] == "/run/farbspiel-v3/mqtt"
         assert "endpoint" not in config["lights"][0]
-        assert config["lights"][0]["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery.json"
+        assert config["lights"][0]["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"
         assert "pendant_recovery_profile" not in config["lights"][0]["options"]
         assert config["lights"][3]["credential_file"] == "/run/farbspiel-v3/sky-key"
         assert "options" not in config["lights"][1]
@@ -455,9 +456,13 @@ in
         ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/runtime.json"
         v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"
         ${pkgs.coreutils}/bin/mkdir -p -m 0700 "$v3StateDirectory"
+        # Keep recovery separate from the runtime-owned lights/pendant binding.
+        if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then
+          ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/pendant-recovery"
+        fi
         # Persistent uncertain-command journal: commission once, never replace.
-        if [ ! -e "$v3StateDirectory/pendant-recovery.json" ]; then
-          ( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery.json" )
+        if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then
+          ( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery/recovery.json" )
         fi
         # Seed the v3 library once; preserve v2's file for rollback.
         if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then

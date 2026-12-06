@@ -171,8 +171,10 @@ assert '/run/farbspiel-v3' not in prestart[1], "one systemd runtime directory fo
 assert 'bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"' in packaging, "canonical separate v3 state"
 assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in prestart[1]
 assert 'install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"' in prestart[1]
-assert 'if [ ! -e "$v3StateDirectory/pendant-recovery.json" ]; then' in prestart[1]
-assert "( umask 077; set -C; printf '{}' > \"$v3StateDirectory/pendant-recovery.json\" )" in prestart[1]
+assert 'if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then' in prestart[1]
+assert '/bin/mkdir -m 0700 "$v3StateDirectory/pendant-recovery"' in prestart[1]
+assert 'if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then' in prestart[1]
+assert "( umask 077; set -C; printf '{}' > \"$v3StateDirectory/pendant-recovery/recovery.json\" )" in prestart[1]
 
 # Exercise the actual shell branches with synthetic files and a Python probe;
 # never start the producer, read real credentials or open a network connection.
@@ -220,6 +222,10 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
         metadata = path.lstat()
         assert stat.S_ISREG(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o600
         assert metadata.st_uid == os.getuid() and metadata.st_nlink == 1
+    def private_directory(path):
+        metadata = path.lstat()
+        assert stat.S_ISDIR(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o700
+        assert metadata.st_uid == os.getuid()
     for flag in (None, "0", "1"):
         if flag is not None:
             process_environment["FARBSPIEL_V3_ENABLED"] = flag
@@ -239,9 +245,13 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
             assert json.loads(result.read_text()) == str(state / "v3"), "v3 state is separate and canonical"
             assert (state / "v3").stat().st_mode & 0o777 == 0o700
             snapshot = state / "v3/settings.json"
-            recovery = state / "v3/pendant-recovery.json"
-            assert set((state / "v3").iterdir()) == {snapshot, recovery}
+            recovery = state / "v3/pendant-recovery/recovery.json"
+            assert set((state / "v3").iterdir()) == {snapshot, recovery.parent}
+            assert list(recovery.parent.iterdir()) == [recovery]
+            private_directory(recovery.parent)
+            recovery_directory_metadata = unchanged_metadata(recovery.parent)
             assert recovery.read_bytes() == b"{}", "commission recovery exactly once with the empty object"
+            assert recovery.stat().st_size == 2, "empty recovery is the non-empty JSON object, never zero bytes"
             private_file(recovery)
             assert snapshot.read_bytes() == legacy_bytes, "seed the exact v2 bytes when absent"
             metadata = snapshot.stat()
@@ -262,6 +272,7 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
             recovery_metadata = unchanged_metadata(recovery)
             subprocess.run(["bash", "-eu", "-c", render(prestart[1])], env=process_environment, check=True)
             assert recovery.read_bytes() == b"{}" and unchanged_metadata(recovery) == recovery_metadata
+            assert unchanged_metadata(recovery.parent) == recovery_directory_metadata, "restart never replaces or changes the recovery directory"
             assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata, "restart never overwrites existing v3 settings"
             recovery.write_bytes(b'{"synthetic": "uncertain pendant command"}')
             recovery_bytes, recovery_metadata = recovery.read_bytes(), unchanged_metadata(recovery)
@@ -292,11 +303,15 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
                         assert copied.stat().st_ino != (restarted_credentials / name).stat().st_ino
                         assert (restarted_credentials / name).stat().st_mode & 0o777 == 0o400
                 assert recovery.read_bytes() == recovery_bytes and unchanged_metadata(recovery) == recovery_metadata, "restart preserves uncertain-command journal"
+                assert unchanged_metadata(recovery.parent) == recovery_directory_metadata
+                private_directory(recovery.parent)
+                private_file(recovery)
                 assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata
             process_environment.pop("FARBSPIEL_V3_ENABLED")
             subprocess.run(["bash", "-eu", "-c", render(prestart[1])], env=process_environment, check=True)
             assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata, "off never touches existing v3 settings"
             assert recovery.read_bytes() == recovery_bytes and unchanged_metadata(recovery) == recovery_metadata
+            assert unchanged_metadata(recovery.parent) == recovery_directory_metadata
         assert legacy.read_bytes() == legacy_bytes and unchanged_metadata(legacy) == legacy_metadata, "v2 source stays untouched"
     empty_state = scratch / "empty-state"
     empty_state.mkdir(mode=0o700)
@@ -304,9 +319,12 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
                              STATE_DIRECTORY=str(empty_state), FARBSPIEL_V3_ENABLED="1")
     for script in (prestart[1], launcher[1]):
         subprocess.run(["bash", "-eu", "-c", render(script)], env=empty_environment, check=True)
-    assert list((empty_state / "v3").iterdir()) == [empty_state / "v3/pendant-recovery.json"], "only recovery is commissioned when the v2 source is absent"
-    assert (empty_state / "v3/pendant-recovery.json").read_bytes() == b"{}"
-    private_file(empty_state / "v3/pendant-recovery.json")
+    recovery = empty_state / "v3/pendant-recovery/recovery.json"
+    assert list((empty_state / "v3").iterdir()) == [recovery.parent], "only recovery is commissioned when the v2 source is absent"
+    assert list(recovery.parent.iterdir()) == [recovery]
+    private_directory(recovery.parent)
+    assert recovery.read_bytes() == b"{}"
+    private_file(recovery)
 print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
 
 # Run the actual config derivation's Python with the actual scoped-CI fixture.
@@ -366,7 +384,7 @@ assert reviewed_profile("nanoleaf") is not None
         assert pendant["id"] == "pendant" and pendant["name"] == "ensis-pendant"
         assert pendant["house_enabled"] is True and pendant["listed_only"] is False
         assert pendant["credential_file"] == "/run/farbspiel-v3/mqtt" and "endpoint" not in pendant
-        assert pendant["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery.json"
+        assert pendant["options"]["pendant_recovery_file"] == "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"
         assert "pendant_recovery_profile" not in pendant["options"]
         assert pendant["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
         # All runtime pendant bindings match the unchanged unit's v2 environment.
@@ -387,7 +405,7 @@ assert reviewed_profile("nanoleaf") is not None
         # actual adapter constructors must refuse them and fail the config build.
         generator = textwrap.dedent(build[1])
         for field in ('credential_file="/run/farbspiel-v3/mqtt",',
-                      '"pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery.json"',
+                      '"pendant_recovery_file": "/var/lib/farbspiel/v3/pendant-recovery/recovery.json"',
                       'credential_file="/run/farbspiel-v3/sky-key"'):
             assert generator.count(field) == 1
             refused = subprocess.run(generate, input=generator.replace(field, "", 1),
@@ -486,7 +504,10 @@ def verify(result, *, v3_enabled):
     assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/mqtt" "$RUNTIME_DIRECTORY/mqtt"' in service["preStart"]
     assert 'if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then' in service["preStart"]
     assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"' in service["preStart"]
-    assert 'if [ ! -e "$v3StateDirectory/pendant-recovery.json" ]; then' in service["preStart"]
+    assert 'if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then' in service["preStart"]
+    assert 'mkdir -m 0700 "$v3StateDirectory/pendant-recovery"' in service["preStart"]
+    assert 'if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then' in service["preStart"]
+    assert "( umask 077; set -C; printf '{}' > \"$v3StateDirectory/pendant-recovery/recovery.json\" )" in service["preStart"]
     assert '"$RUNTIME_DIRECTORY/runtime.json"' in service["preStart"]
     assert 'set -eu' in service["preStart"]
     assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in service["preStart"]
