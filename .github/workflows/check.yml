@@ -21,6 +21,39 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # OPS-890: reuse services.ciVm's ARM64 Linux/KVM guest and dispatcher.
+  # Maintainer enrollment: repositories.nixcfg.repository = "markus-barta/nixcfg"
+  # with its own personal-context runner credentials. No host configuration or
+  # enrollment is changed here. Never execute fork PR code on this runner.
+  farbspiel-v3-vm:
+    name: Farbspiel v3 real hsb1 VM
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, nixcfg, kvm]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Boot the real v3 service with synthetic authority and legacy state
+        run: bash tests/farbspiel-v3-vm.sh
+
+  # Stable required context: failures, cancellation and skipped fork runs fail
+  # closed. Require this check in repository protection before the next v3 flip.
+  farbspiel-v3-vm-gate:
+    name: Farbspiel v3 VM gate
+    needs: [farbspiel-v3-vm]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require the VM test to pass
+        env:
+          VM_RESULT: ${{ needs.farbspiel-v3-vm.result }}
+        run: test "$VM_RESULT" = success
+
   janus-flow-mounts:
     name: Janus Flow private mount lifecycle
     runs-on: ubuntu-latest
