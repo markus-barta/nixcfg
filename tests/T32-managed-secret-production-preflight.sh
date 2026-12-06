@@ -23,7 +23,6 @@ pharos_contract="${repo}/hosts/csb1/docker/janus/pharos-production"
 pharos_release="${repo}/pharos-release.json"
 # OPS-846: agenix files + rules live in the private nixcfg-secrets input.
 secrets_dir=$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")
-secrets_nix="${secrets_dir}/secrets.nix"
 zero_digest="sha256:$(printf '0%.0s' {1..64})"
 activation="$(
   nix eval --json \
@@ -264,8 +263,8 @@ for name in \
   encrypted="${secrets_dir}/csb1-janus-managed-${name}.age"
   test -s "${encrypted}"
   test "$(wc -c <"${encrypted}" | tr -d ' ')" != "578"
-  grep -Fq "\"csb1-janus-managed-${name}.age\".publicKeys = markus ++ csb1;" \
-    "${secrets_nix}"
+  python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" \
+    "csb1-janus-managed-${name}.age" pq.csb1
 done
 
 grep -Fq 'age.secrets.csb1-janus-managed-internal-token-pharos' "${host}"
