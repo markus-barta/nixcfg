@@ -51,7 +51,9 @@ store source is generated at build time from the house rows and non-secret
 `lightycon-v3-devices.json` in the private `nixcfg-secrets` input. MAC references
 are mandatory even for listed-only rows in the pinned parser; no MAC, bridge
 ID or serial is authored here. The private file also supplies the Canvas HA
-entity list and Canvas/Sky direct endpoints. Missing bindings refuse the build;
+entity list and Canvas/Sky direct endpoints. OPS-969 additionally requires Hue's
+`direct_endpoint` with an IPv4 `address` and integer `port:443`, with no other
+endpoint keys. Missing bindings refuse the build;
 the coordinator must provision and pin that file before Linux CI or activation.
 No example device or documentation endpoint is substituted for an unknown.
 OPS-965 also requires the pendant entry to contain only `ieee`, with exactly the topic leaf keys
@@ -63,21 +65,26 @@ Z2M refs. Physical outputs, topics and credential paths stay the same.
 The five rows are `ensis-pendant`, `wz-hue-area`, `wz-canvas`, `vr-sky` and
 `ez-wz-wled-column`; children's devices are omitted. The pinned registry reserves
 runtime ID `pendant`, so `ensis-pendant` is its display name. It uses today's two
-unit MQTT topics, direct, listed-only false, house-enabled true. Hue and WLED are
-listed-only and house-disabled, with no options or authority paths. Hue's bridge
-ID, binding and recovery directory wait for pairing day as one reviewed bundle.
+unit MQTT topics, direct, listed-only false, house-enabled true. WLED remains
+listed-only and house-disabled, with no options or authority paths. OPS-969
+makes Hue direct, listed-only false and house-disabled, with no credential file
+or binding. Its options contain only `bridge_mac`, `bridge_id` and
+`recovery_directory`. The generator requires a lowercase colon-separated MAC
+from the private file and derives the 16 lowercase hex bridge ID by inserting
+`fffe` after the first six MAC hex digits. It keeps the bridge MAC as the sole
+DeviceRef and preserves physical output `wz-hue-area`. The endpoint omits `tls`.
 OPS-968 prepares Canvas direct for pairing day, retaining routes `[direct, ha]`,
-dedicated HA user `lightycon`, profile `nanoleaf` and reviewed only when the pinned profile is reviewed. HA uses
+dedicated HA user `lightycon`, profile `nanoleaf` and reviewed only when the
+pinned profile is reviewed. HA uses
 `http://127.0.0.1:8123`, TLS false; it runs with host networking, so this loopback
 endpoint does not traverse Docker DNAT. Canvas remains house-disabled pending
 physical commissioning; direct panel geometry and pairing remain uncommissioned.
 Direct has no `credential_file`: the service owns its token at
 `v3/lights/wz-canvas/credentials/authority` under the canonical state directory.
 While direct, HA is no live fallback. A stored `mode=home-assistant` overrides
-the new default and projects `ha-unbound` until the explicit connection write below.
-HA's own Nanoleaf integration, and Apple Home through HA, keep controlling the
-Canvas with HA's authority while lightycon is direct. Only lightycon/hausnetz
-lose Canvas control until lightycon pairs successfully; HA/Apple Home writes
+the new default and projects `ha-unbound` until the explicit connection write
+in commissioning step 1. HA and Apple Home through HA retain their own authority;
+verify HA availability after pairing as required in step 2. HA/Apple Home writes
 during lightycon playback still count as foreign writes.
 Pendant has no endpoint override: the adapter uses loopback MQTT on port 1883.
 Its `credential_file` is `/run/farbspiel-v3/mqtt`; its private persistent journal
@@ -85,8 +92,11 @@ is `/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json`. No recovery p
 declared.
 Sky has only a direct route and remains house-disabled, with absolute
 `credential_file` `/run/farbspiel-v3/sky-key`; its non-loopback endpoint requires
-port 4343. No Sky secret or LoadCredential is declared until OPS-883.
-Listed-only Hue needs no `bridge_mac`/`bridge_id`. The config derivation loads
+port 4343. OPS-967 prepares optional credential wiring; the agenix declaration
+and Sky LoadCredential appear only when the pinned private input contains
+`hsb1-lightycon-lametric-sky-key.age`. Until then the unit and its behavior stay
+unchanged; pairing-day sealing remains separate work.
+The bridge-only row is pairable without enrolling outputs. The config derivation loads
 the generated inventory and constructs/closes the real pinned Runtime with
 synthetic MQTT/recovery files and no Canvas/Sky authority. Canvas constructs a
 `NanoleafAdapter` and projects `mode=direct`, `state=unpaired`,
@@ -96,87 +106,86 @@ the root prefix of every absolute config path into a temporary host layout:
 `var/lib/farbspiel` is a symlink to `var/lib/private/farbspiel` (`0700`), while
 `run/farbspiel-v3` is a real directory (`0700`). The old journal spelling must
 fail even though it reaches the same valid file. The proof forbids Runtime.start,
-DNS and network connections, and fails the build if construction fails. It does
+DNS and network connections, and fails the build if construction fails. Hue must
+report `state:unpaired`, `paired:false`, `connection.blocked:not-paired` and
+`capabilities.pairing:link-button`, with output capabilities false; WLED remains
+listed-only. It does
 not certify pairing or physical device behavior.
 
-### Pairing day: Canvas direct (OPS-968, DRAFT)
+### Canvas HA fallback quiet slot (OPS-971)
 
-This procedure is prepared for an operator-authorized pairing day; preparing it
-does not authorize activation. Require the reviewed merge generation, its
-known-good HA rollback generation, the existing Linux build/review gates and
-the private inventory path **on hsb1**. Record both immutable generation paths
-before starting. No local NixOS evaluation/build or workstation credential read
-is part of this procedure. Run the entire block from workstation **bash/zsh**;
-hsb1's fish login shell only invokes `sudo bash -s`.
+After the reviewed configuration is activated, use only the declared manual
+`farbspiel-ha-route-check.service`; it has no boot target, timer, restart policy
+or `Conflicts=`. Do not use the upstream README's transient-unit examples on
+hsb1. Announce a quiet slot: stopping Farbspiel pauses **all** light control,
+including the pendant. Canvas and every other light must be idle. Exclude
+concurrent operator/service starts until the checker exits; `After=` orders
+jobs but does not stop or interlock the producer. The shared runtime lock
+refuses a running producer. Keep this procedure's stop-first order; staging now
+uses the one-shot's own directory and never touches the producer's runtime files.
 
-At `eb767e7`, `AdapterFactory._binding` fingerprints kind, typed device refs,
-sorted physical outputs, the **ordered** routes (route, endpoint, entities,
-profile, user), applicable segments/panels/topics and specified recovery/bridge
-options. Selected default mode and credential paths are excluded. Keeping
-`[direct, ha]` and every route binding unchanged preserves the version-2 binding
-fingerprint. The offline proof compares the real function's fingerprints for
-the former HA selection and new direct selection. Do not remove, reorder or
-reset binding files, recovery ledgers, settings or credentials for this switch.
+The unit mirrors the Hue readout's `DynamicUser=yes`, `User=farbspiel`, managed
+state directory, sandbox and network restrictions. Its own real 0700 runtime
+directory is `/run/farbspiel-ha-route-check`, with preservation off and removal on
+stop/refusal. It never creates, alters or removes `/run/farbspiel-v3`.
+It independently stages the immutable one-shot config as `ha-route-check.json` (0600)
+and the identifier-only `LoadCredential=hsb1-lightycon-ha-token` as
+`/run/farbspiel-ha-route-check/ha-authority` (0600). Missing authority fails staging even if
+an older copy exists. It stages no MQTT/Sky authority and never relies on the
+stopped producer's runtime files. It resolves `$STATE_DIRECTORY` to the canonical
+private state path and runs exactly `--light wz-canvas --hold 3` with that
+config and v3 state. It does not initialize or replace recovery journals.
+The immutable variant derives from the producer's exact rows: every string
+starting with `/run/farbspiel-v3/` uses `/run/farbspiel-ha-route-check/` instead. A
+build-time structural check proves that no other value or structure changes
+and rejects any remaining `/run/farbspiel-v3` reference;
+private rows are generated at build time without IFD. Canonical persistent state
+paths remain under `/var/lib/private/farbspiel/v3`. The same Nix function
+generates a separate immutable variant for each check: HA uses
+`/run/farbspiel-ha-route-check`, orientation uses `/run/farbspiel-orientation-check`,
+and Hue uses `/run/farbspiel-hue-readout`. Each unit removes only its own staging
+tree on stop, including when another check holds the shared runtime lock.
+The start and stop timeouts are each 480 seconds: HA's bounded reads/retries and
+restoration can exceed the readout's 30-second start budget.
 
-1. Canvas must not be playing. Stop any running playback through the normal UI
-   before starting; the preflight below refuses if any row is running. It
-   verifies the pendant IEEE refs against the private inventory, pendant
-   readiness, MQTT and contract 3, then retains hashes of all device refs and
-   favourites plus the other rows' mode/state/house selection. It records
-   Canvas's current mode, state and blocked reason as booleans before stopping,
-   so an existing mismatch is visible. Only hashes and booleans leave that process.
-2. Stop Farbspiel. An EXIT trap restarts the unchanged service if no generation
-   switch has been attempted.
-3. Run LIGHTY's value-free HA-ledger check verbatim. Missing ledger means IDLE;
-   malformed/unreadable content fails closed. The wrapper enforces its verdict,
-   since the check itself does not exit nonzero for NOT-IDLE. On NOT-IDLE,
-   restart unchanged and wait 10 minutes or stop; do not switch or reset.
-4. Record the previous system-profile generation for rollback. Only on IDLE,
-   set the system profile to the recorded reviewed merge generation, then run
-   its `switch-to-configuration switch`. Once the profile change is attempted,
-   failures require explicit recovery using the recorded paths; the trap does
-   not guess which generation is active. Both directions use this ordering.
-5. Send exactly one connection POST, without automatic retries. The body is
-   `{"contract_version":3,"light":"wz-canvas","mode":"direct","fallback":false}`
-   to `http://127.0.0.1:8766/api/lights/connection`, with
-   `Content-Type: application/json`, `X-Farbspiel: 1` and a fresh
-   `X-Farbspiel-Op: <random16lowerhex>.1`. At `eb767e7`, `api_v3._handle`
-   requires that operation header for this endpoint; the body fields are
-   accepted by its connection transaction. The write durably replaces the
-   saved HA mode, which would otherwise pin the Nanoleaf runtime to `ha-unbound`.
-6. Poll the value-free guard for up to 60 seconds. Require Canvas direct,
-   unpaired, not-paired, power-button and fallback false; pendant ready and IEEE
-   refs matching the OPS-965 inventory, MQTT connected, contract 3, every row's
-   devices/favourites unchanged and the other rows' mode/state/house selection
-   unchanged. Reject the journal diagnostics since cutover except the known
-   `v3-scheduler-refused light=vr-sky surface=<surface> error=needs-secret`.
-   No scheduler refusal is expected for Canvas or pendant in either direction:
-   at `eb767e7`, Nanoleaf's `tick()` returns no result and consumes its refresh
-   results, so unpaired refresh `not-paired` does not reach the scheduler's
-   refusal logger (`service/adapters/nanoleaf.py:1960-2007`,
-   `service/v3_runtime.py:1357-1416`). Refusals for other lights, other Sky
-   errors and malformed refusal lines also fail. Any `v3-scheduler-error` line
-   fails in either direction. Failure stops the procedure before physical
-   pairing. Inspect an uncertain POST using GET status; never blindly repeat a write.
+At the pinned lightycon, the checker uses only the reviewed Canvas HA
+binding. The immutable variant keeps Canvas's direct default: the checker
+selects the retained `ha` route and projects a `home-assistant` row internally,
+without changing the producer config or its saved selection. Direct selection
+alone does not refuse the check. It still refuses a running producer; a busy,
+unreadable or incompatible direct recovery ledger also refuses before HA I/O
+(`verdict:refused`, exit 2, fixed `operation-failed` result for a binding mismatch).
+An idle/absent direct ledger permits the normal HA snapshot/look/restore check;
+this is an intentional HA write during the announced quiet slot, not live
+fallback. Retain the same stop-first order and review/restoration gates.
+It reads the token once, performs HA health/service discovery
+(`GET /api/`, `/api/services`), reads only the bound entities
+(`GET /api/states/<bound-entity>`), and sends explicit entity-list light
+`turn_on`/`turn_off` calls for the temporary look and eligible restoration.
+The adapter may also use its authenticated HA websocket for fenced recovery
+observations; it never sends broad light/area targets or runs a scene/script.
+It takes the shared runtime lock, snapshots the lamp in memory, confirms the
+temporary power/brightness change, holds for three seconds, compares fresh
+controls, restores eligible unchanged entities and confirms the result. Three
+seconds is the hold, not the total visible interval. A lamp initially off is
+turned off again; hidden off-state settings cannot be compared. HA readback
+does not prove physical visibility: observe the Canvas during the quiet slot.
 
-Substitute the two paths at the top. The same block supports the reverse
-direction described below; forward uses `target_mode=direct`.
+1. Run this from the workstation. It saves a private 0600 baseline under `/run`,
+   compares the pendant's status refs with the deployed private config **in
+   process**, verifies idle/ready status, stops Farbspiel, starts the check once,
+   and reads only this unit's value-free journal. It deliberately leaves the
+   producer stopped for result review. Retain the printed baseline path for
+   the next step; no private config, token, entities or device refs are printed.
 
 ```bash
 ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
-{
-  set -euo pipefail
-  target_mode=direct
-  target_generation=/nix/store/REPLACE-reviewed-merge-generation
-  inventory=/path/to/private/lightycon-v3-devices.json
-  case "$target_mode" in direct | home-assistant) ;; *) exit 1 ;; esac
-  test -x "$target_generation/bin/switch-to-configuration"
-  test -r "$inventory"
-  previous_generation=$(readlink -f /nix/var/nix/profiles/system)
-  test -x "$previous_generation/bin/switch-to-configuration"
-  printf 'Previous system-profile generation for rollback: %s\n' "$previous_generation"
-  baseline=$(python3 -B - "$inventory" <<'PY'
-import hashlib
+set -euo pipefail
+umask 077
+systemctl is-active --quiet farbspiel.service
+baseline=$(mktemp /run/farbspiel-ha-baseline.XXXXXX)
+python3 - "$baseline" <<'PY'
+import datetime
 import json
 from pathlib import Path
 import re
@@ -188,239 +197,909 @@ try:
     with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
         assert response.status == 200
         status = json.loads(response.read(1_048_577))
-    assert status["contract_version"] == 3 and status["mqtt"] == "connected"
     rows = {row["id"]: row for row in status["lights"]}
-    assert set(rows) == {"pendant", "wz-canvas", "wz-hue-area", "vr-sky", "ez-wz-wled-column"}
-    canvas = rows["wz-canvas"]
-    observed = {}
-    for field, value, words in (
-            ("mode", canvas["mode"], ("home-assistant", "direct")),
-            ("state", canvas["state"], ("ready", "unpaired", "unsupported")),
-            ("blocked", canvas["connection"]["blocked"], (None, "not-paired", "ha-unbound"))):
-        observed[field] = {"none" if word is None else word: value == word for word in words}
-        observed[field]["other"] = value not in words
-    print(json.dumps({"canvas_preflight": observed}, sort_keys=True), file=sys.stderr)
+    config = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+    pendant, = (row for row in config["lights"] if row["id"] == "pendant")
+    refs = pendant["devices"]
+    assert len(refs) == 2 and len({ref["ieee"] for ref in refs}) == 2
+    assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"]) for ref in refs)
+    assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+    assert rows["pendant"]["state"] == "ready" and rows["pendant"]["devices"] == refs
+    assert rows["wz-canvas"]["state"] == "ready"
+    assert rows["wz-canvas"]["connection"]["active"] == "home-assistant"
+    hue = {key: rows["wz-hue-area"][key] for key in ("state", "paired")}
     assert all(row["playback"]["running"] is False for row in rows.values())
-    entry = json.loads(Path(sys.argv[1]).read_text())["pendant"]
-    assert set(entry) == {"ieee"} and set(entry["ieee"]) == {"ensis-up", "ensis-down"}
-    expected = [{"ieee": entry["ieee"][leaf]} for leaf in ("ensis-up", "ensis-down")]
-    assert all(re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"]) for ref in expected)
-    assert expected[0] != expected[1]
-    assert rows["pendant"]["devices"] == expected and rows["pendant"]["state"] == "ready"
-    def digest(value):
-        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    result = {}
-    for lid, row in rows.items():
-        assert isinstance(row["playback"]["favourites"], list)
-        result[lid] = dict(devices=digest(row["devices"]), favourites=digest(row["playback"]["favourites"]))
-        if lid != "wz-canvas":
-            result[lid]["selection"] = digest([row["mode"], row["state"], row["house_enabled"]])
+    favourites = {lid: row["playback"]["favourites"] for lid, row in rows.items()}
+    assert all(isinstance(value, list) for value in favourites.values())
+    Path(sys.argv[1]).write_text(json.dumps(dict(
+        since=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        refs=refs, favourites=favourites, hue=hue)))
 except Exception:
-    raise SystemExit("Canvas preflight refused; service unchanged") from None
-print(json.dumps(result, sort_keys=True))
+    raise SystemExit("Baseline refused; leave Farbspiel running") from None
+print("baseline-ready-idle-ieee-match")
 PY
-  )
-  switched=0
-  restart_unswitched() {
-    result=$?
-    trap - EXIT
-    if [ "$switched" -eq 0 ]; then
-      if ! systemctl start farbspiel.service </dev/null; then
-        printf 'Unchanged Farbspiel restart failed; operator recovery required.\n' >&2
-        result=1
-      fi
-    else
-      printf 'Switch attempted; inspect generation/status and use recorded recovery path.\n' >&2
-    fi
-    exit "$result"
-  }
-  trap restart_unswitched EXIT
-  systemctl stop farbspiel.service </dev/null
-  if [ "$target_mode" = direct ]; then
-    idle=$(python3 -B - 2>/dev/null <<'PY'
-import json, time
-p="/var/lib/private/farbspiel/v3/lights/wz-canvas/routes/ha/recovery.json"
-try: d=json.load(open(p))
-except FileNotFoundError: print("verdict IDLE (no ledger)"); raise SystemExit
-c=d.get("cleared"); b=d.get("backoff") or {}
-ok={"dict":isinstance(d,dict),"no_pending":d.get("pending")=={},"not_quarantined":d.get("quarantined") is False,
-    "backoff_inactive":b.get("active") is False,
-    "diagnostic_over": c is None or (isinstance(c,dict) and c.get("diagnostic_until_wall",1e18) <= time.time())}
-print(ok); print("verdict", "IDLE" if all(ok.values()) else "NOT-IDLE: wait 10 min or stop; do not switch")
-PY
-    ) || { printf 'HA ledger check failed; do not switch.\n' >&2; exit 1; }
-  else
-    idle=$(python3 -B - 2>/dev/null <<'PY'
-import json
-p="/var/lib/private/farbspiel/v3/lights/wz-canvas/routes/direct/recovery.json"
-try: d=json.load(open(p))
-except FileNotFoundError: print("verdict IDLE (no ledger)"); raise SystemExit
-if d is None: print("verdict IDLE (null record)"); raise SystemExit
-keys={"version", "binding", "ordinal", "epoch_number", "process", "closed_through",
-      "suspicions", "last_suspicion", "events", "clearance", "epoch", "work", "monitor"}
-ok={"dict":isinstance(d,dict), "version2":d.get("version")==2, "keys":set(d)==keys,
-    "no_epoch":d.get("epoch") is None, "no_work":d.get("work")==[], "no_monitor":d.get("monitor") is None}
-print(ok); print("verdict", "IDLE" if all(ok.values()) else "NOT-IDLE: stop; do not switch")
-PY
-    ) || { printf 'Direct ledger check failed; do not switch.\n' >&2; exit 1; }
-  fi
-  printf '%s\n' "$idle"
-  if ! grep -Fxq -e 'verdict IDLE' -e 'verdict IDLE (no ledger)' -e 'verdict IDLE (null record)' <<<"$idle"; then
-    exit 1
-  fi
-  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  printf 'Guard start UTC: %s\n' "$since"
-  switched=1
-  nix-env --profile /nix/var/nix/profiles/system --set "$target_generation" </dev/null
-  "$target_generation/bin/switch-to-configuration" switch </dev/null
-  systemctl start farbspiel.service </dev/null
-  python3 -B - "$baseline" "$inventory" "$since" "$target_mode" <<'PY'
-import hashlib
+printf 'baseline=%s\n' "$baseline"
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+systemctl stop farbspiel.service
+case "$(systemctl is-active farbspiel.service)" in
+  inactive|failed) ;;
+  *) printf 'Producer still active; do not start the check\n' >&2; exit 1 ;;
+esac
+check_status=0
+systemctl start farbspiel-ha-route-check.service || check_status=$?
+journalctl --no-pager -b -u farbspiel-ha-route-check.service --since "$since" -o cat
+printf 'check-start-status=%s; review restore evidence before restarting Farbspiel\n' "$check_status"
+EOF2
+```
+
+2. Record the single JSON result's verdict, `restore`/`restore-readback` outcomes
+   and timings privately. Stdout has only the public light ID, kind, route,
+   fixed diagnostic words and timing/step data. There is no separate report or
+   binding-candidate file. Binding/recovery records remain private under
+   `/var/lib/private/farbspiel/v3/lights/wz-canvas/`; never dump or reset them.
+   Exit codes are `0` passed/restored, `1` failed, `2` refused, `3` another actor's
+   change, and `129`/`130`/`143` a handled signal with restoration. Systemctl's
+   start status is not the tool's exit code; the journal verdict is decisive.
+   A pre-write signal is refused (`2`). `failed-restored` still exits `1`.
+3. If refused before a write, Canvas was not changed by this check. If
+   `changed-by-someone-else`, it preserves that actor's change rather than
+   forcing the snapshot. If restoration is unconfirmed, Canvas **may still
+   show the look**: inspect it and the value-free result before restarting.
+   Preserve recovery/quarantine evidence; do not rerun the probe, retry writes,
+   delete/reset journals or force a restore over someone else's change.
+   `failed-restored`/`interrupted-restored` confirms restoration but is not a
+   passing fallback test. Resolve the cause through the owning ticket.
+   The check's own stop/refusal removes `/run/farbspiel-ha-route-check`,
+   including its staged config and HA token copy.
+4. After reviewing the result (including failures), restore the originally
+   running producer with the next block. Substitute the retained baseline path
+   **on hsb1**. The guard polls for up to 60 seconds and prints booleans only:
+   contract 3, MQTT connected, pendant ready with matching IEEE refs, Canvas
+   ready via HA, Hue's state and paired flag unchanged, every favourites list
+   exactly unchanged, and no `v3-scheduler-error` since the baseline. A failed guard is not a
+   successful recovery; preserve evidence and escalate through the owning
+   ticket. Retain the private baseline until review; `/run` is lost on reboot.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -s -- /run/farbspiel-ha-baseline.REPLACE' <<'EOF2'
+set -euo pipefail
+systemctl start farbspiel.service
+systemctl is-active --quiet farbspiel.service
+python3 - "$1" <<'PY'
 import json
 from pathlib import Path
-import re
-import secrets
 import subprocess
 import sys
 import time
 import urllib.request
 
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
 try:
-    baseline, mode = json.loads(sys.argv[1]), sys.argv[4]
-    entry = json.loads(Path(sys.argv[2]).read_text())["pendant"]["ieee"]
-    expected = [{"ieee": entry[leaf]} for leaf in ("ensis-up", "ensis-down")]
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    url = "http://127.0.0.1:8766"
-    # Read-only startup polling; the connection POST below is never retried.
-    deadline = time.monotonic() + 60
-    while True:
-        try:
-            with opener.open(url + "/api/status", timeout=max(.001, min(2, deadline - time.monotonic()))) as response:
-                assert response.status == 200 and json.loads(response.read(1_048_577))["contract_version"] == 3
-            break
-        except Exception:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(.5)
-    body = json.dumps(dict(contract_version=3, light="wz-canvas", mode=mode, fallback=False)).encode()
-    request = urllib.request.Request(url + "/api/lights/connection", data=body, method="POST",
-        headers={"Content-Type": "application/json", "X-Farbspiel": "1", "X-Farbspiel-Op": secrets.token_hex(8) + ".1"})
-    with opener.open(request, timeout=3) as response:
-        assert response.status == 200
-    print("Canvas connection write: accepted")
-    deadline = time.monotonic() + 60
-    checks = {}
-    while time.monotonic() < deadline:
-        checks = {name: False for name in ("contract3", "mqtt", "pendant_ready", "pendant_devices",
-            "devices_unchanged", "favourites_unchanged", "others_unchanged", "canvas_mode", "canvas_truth", "journal_clean")}
-        try:
-            with opener.open(url + "/api/status", timeout=max(.001, min(2, deadline - time.monotonic()))) as response:
-                assert response.status == 200
-                status = json.loads(response.read(1_048_577))
-            rows = {row["id"]: row for row in status["lights"]}
-            assert rows.keys() == baseline.keys()
-            canvas, pendant = rows["wz-canvas"], rows["pendant"]
-            checks.update(contract3=status["contract_version"] == 3, mqtt=status["mqtt"] == "connected",
-                pendant_ready=pendant["state"] == "ready", pendant_devices=pendant["devices"] == expected,
-                devices_unchanged=all(digest(row["devices"]) == baseline[lid]["devices"] for lid, row in rows.items()),
-                favourites_unchanged=all(isinstance(row["playback"]["favourites"], list)
-                    and digest(row["playback"]["favourites"]) == baseline[lid]["favourites"] for lid, row in rows.items()),
-                others_unchanged=all(digest([row["mode"], row["state"], row["house_enabled"]]) == baseline[lid]["selection"]
-                    for lid, row in rows.items() if lid != "wz-canvas"),
-                canvas_mode=canvas["mode"] == mode and canvas["connection"]["fallback"] is False
-                    and canvas["playback"]["running"] is False)
-            checks["canvas_truth"] = (canvas["state"] == "unpaired" and not canvas["paired"]
-                and canvas["connection"]["blocked"] == "not-paired"
-                and canvas["capabilities"]["pairing"] == "power-button") if mode == "direct" else (
-                    canvas["state"] == "ready" and canvas["connection"]["active"] == "home-assistant"
-                    and canvas["connection"]["blocked"] is None)
-            logs = subprocess.run(["journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
-                "--since", sys.argv[3], "-o", "cat"], capture_output=True, text=True,
-                timeout=max(.001, min(2, deadline - time.monotonic())))
-            checks["journal_clean"] = logs.returncode == 0 and not any(word in logs.stdout.lower()
-                for word in ("saved state invalid", "pendant.not-paired", "startup failed", "v3-scheduler-error")) and all(
-                    re.fullmatch(r"v3-scheduler-refused light=vr-sky surface=[a-z][a-z-]* error=needs-secret", line.strip())
-                    for line in logs.stdout.splitlines() if "v3-scheduler-refused" in line.lower())
-            if all(checks.values()):
-                break
-        except Exception:
-            checks["journal_clean"] = False
-        time.sleep(max(0, min(.5, deadline - time.monotonic())))
-    matched = bool(checks) and all(checks.values())
+    baseline = json.loads(Path(sys.argv[1]).read_text())
 except Exception:
-    checks, matched = {"connection_write_or_guard": False}, False
-print(json.dumps(checks, sort_keys=True))
-print("Canvas cutover: " + ("match" if matched else "mismatch; stop and inspect before recovery"))
-raise SystemExit(0 if matched else 1)
+    raise SystemExit("Private baseline unavailable; recovery is unverified") from None
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    checks = {name: False for name in (
+        "contract3", "mqtt", "pendant_ready_ieee_match", "canvas_ready_ha",
+        "hue_unchanged", "favourites_unchanged", "journal_clean")}
+    try:
+        with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+            assert response.status == 200
+            status = json.loads(response.read(1_048_577))
+        rows = {row["id"]: row for row in status["lights"]}
+        checks.update(
+            contract3=status["contract_version"] == 3,
+            mqtt=status["mqtt"] == "connected",
+            pendant_ready_ieee_match=rows["pendant"]["state"] == "ready"
+            and rows["pendant"]["devices"] == baseline["refs"],
+            canvas_ready_ha=rows["wz-canvas"]["state"] == "ready"
+            and rows["wz-canvas"]["connection"]["active"] == "home-assistant",
+            hue_unchanged={key: rows["wz-hue-area"][key] for key in ("state", "paired")}
+            == baseline["hue"],
+            favourites_unchanged={lid: row["playback"]["favourites"] for lid, row in rows.items()}
+            == baseline["favourites"])
+        logs = subprocess.run(["journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
+                               "--since", baseline["since"], "-o", "cat"],
+                              capture_output=True, text=True, timeout=2)
+        checks["journal_clean"] = logs.returncode == 0 and "v3-scheduler-error" not in logs.stdout
+    except Exception:
+        pass
+    if all(checks.values()):
+        print(json.dumps(checks, sort_keys=True))
+        break
+    time.sleep(2)
+else:
+    print(json.dumps(checks, sort_keys=True))
+    raise SystemExit(1)
 PY
-  trap - EXIT
-}
 EOF2
 ```
 
-Only after that guard passes, perform the physical **power-button hold** and
-start pairing through the normal v3 UI according to lightycon's pinned
-[contract v3 §8 pairing procedure](https://github.com/markus-barta/lightycon/blob/eb767e7/docs/contract-v3.md#8-pairing-credential-custody-and-closed-ha-calls).
-That source specifies a Nanoleaf power-button-window job, two-second polling
-and a 30-second deadline from the first 202; it does not specify a physical
-button-hold duration. Do not invent one. Pending retries do not extend the
-window. The service validates and durably stores the token itself; no token is
-entered, displayed, copied or uploaded. Pairing does not start playback or
-commission geometry, orientation, temporary-display behavior or house output.
+<a id="canvas-pairing-step-4b-direct-orientation-check-ops-979"></a>
 
-A few minutes after pairing, make this read-only HA Canvas state check on hsb1:
-HA marks an entity unavailable only after its next failed poll. It uses the
-existing host-local HA token at the credstore path described below and selects
-only Canvas's `ha_entities` from the private inventory. It makes GET requests
-only and reports a boolean, never the token, entity IDs or state values.
-Require all selected entities to remain available (`on` or `off`); a failure
-stops commissioning for investigation and does not trigger a device write.
+### Canvas commissioning: direct route, pairing, panels and orientation (OPS-968/OPS-979)
 
-```bash
-ssh mba@hsb1.lan 'sudo python3 -B - /path/to/private/lightycon-v3-devices.json' <<'PY'
-import json
-from pathlib import Path
-import re
-import sys
-import urllib.request
+Use this six-step sequence in an announced quiet slot. The current pin
+`cfa75cb` contains OPS-980 first-panels acceptance and the packaged panel-readout
+one-shot below. This generator now selects direct, retains the complete HA
+route and emits no Canvas options. Private-panel forwarding still requires
+its own reviewed PR before step 4. Preparing this sequence does not authorize
+activation, pairing or the private workflow. Markus's physical actions are the
+power button in step 2 and the single wall-direction answer in step 5; agents
+handle checks and reviewed PRs.
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+Activation restarts `farbspiel.service`: the added operator files and wrapper
+change the producer store path used by `ExecStart`. Expect a brief pause in
+light control, including the pendant. Retain the producer-pin review, backup
+and rollback gates, including
+[rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb).
+The cutover guard below requires the other four rows to stay unchanged: start
+from a reviewed main generation already using `cfa75cb` and its Hue direct
+configuration. Combining those older main changes with this cutover would
+violate that baseline and is not covered by this procedure.
 
-try:
-    entities = json.loads(Path(sys.argv[1]).read_text())["wz-canvas"]["ha_entities"]
-    assert isinstance(entities, list) and entities
-    assert all(isinstance(entity, str) and re.fullmatch(r"light\.[a-z0-9_]+", entity) for entity in entities)
-    token = Path("/run/credstore/hsb1-lightycon-ha-token").read_text().strip()
-    assert token
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    for entity in entities:
-        request = urllib.request.Request("http://127.0.0.1:8123/api/states/" + entity,
-            method="GET", headers={"Authorization": "Bearer " + token})
-        with opener.open(request, timeout=3) as response:
-            assert response.status == 200
-            state = json.loads(response.read(1_048_577))
-        assert state["entity_id"] == entity and state["state"] in ("on", "off")
-    matched = True
-except Exception:
-    matched = False
-print(json.dumps({"ha_canvas_entities_available": matched}))
-raise SystemExit(0 if matched else 1)
-PY
-```
+Before **each stop**, require every `lights[].playback.running` to be exactly
+false, save a private baseline, stop `farbspiel.service`, and verify it is
+inactive. Exclude concurrent operator, timer and socket starts throughout the
+one-shot. `After=` orders units, and the v3 runtime lock refuses concurrent
+control; neither prevents a later producer start. After reviewing the result
+and restoration, restart Farbspiel and check the baseline before continuing.
+No uncertain write may be retried or quarantine cleared to rerun a check.
+
+1. **Deploy the direct route (#1527 / OPS-968).** After the normal Linux
+   build/review gates, use the guarded cutover below. Preserve house/routing
+   selection; leave spatial playback and both commissioning flags off. Both
+   direct tools refuse `not-direct` on HA before device I/O.
+
+   Require the reviewed merge generation and a known-good HA rollback generation
+   using the **same `cfa75cb` producer pin** and other-row configuration, the
+   existing Linux build/review gates and the private inventory path **on hsb1**.
+   Record both immutable generation paths
+   before starting. No local NixOS evaluation/build or workstation credential read
+   is part of this procedure. Run the entire block from workstation **bash/zsh**;
+   hsb1's fish login shell only invokes `sudo bash -s`.
+
+   At `cfa75cb`, `AdapterFactory._binding` fingerprints kind, typed device refs,
+   sorted physical outputs, the **ordered** routes (route, endpoint, entities,
+   profile, user), applicable segments/panels/topics and specified recovery/bridge
+   options. Selected default mode and credential paths are excluded. Keeping
+   `[direct, ha]` and every route binding unchanged preserves the version-2 binding
+   fingerprint. The offline proof compares the real function's fingerprints for
+   the former HA selection and new direct selection. Do not remove, reorder or
+   reset binding files, recovery ledgers, settings or credentials for this switch.
+
+   This proof compares HA and direct selection at the same pin; it does not
+   prove compatibility across OPS-981. Never use the reverse block alone to
+   roll back across that boundary; the separate binding-backup procedure applies.
+
+   The block refuses unless every light is idle, contract 3/MQTT and pendant
+   readiness match the private inventory, and preserves hashes of every row's
+   devices/favourites plus the other rows' mode/state/house selection. Canvas's
+   preflight mode/state/blocked reason is reported as booleans. It stops Farbspiel
+   and restarts unchanged on failure before any generation switch is attempted.
+   With the service stopped, it runs LIGHTY's value-free HA-ledger check and
+   enforces its verdict. Missing ledger means IDLE; malformed/unreadable content
+   fails closed. On NOT-IDLE, restart unchanged and wait 10 minutes or stop;
+   never reset the ledger.
+
+   Only on IDLE does it set the system profile to the recorded reviewed generation
+   and run `switch-to-configuration switch`. Once that is attempted, failures
+   require explicit recovery using the recorded paths; the trap cannot choose a
+   generation. It then sends exactly one connection POST, without retries:
+   `{"contract_version":3,"light":"wz-canvas","mode":"direct","fallback":false}`
+   to `/api/lights/connection`, with `Content-Type: application/json`,
+   `X-Farbspiel: 1` and a fresh `X-Farbspiel-Op: <random16lowerhex>.1`. This durably
+   replaces a saved HA selection that would otherwise leave Nanoleaf `ha-unbound`.
+   Inspect an uncertain POST using GET status; never blindly repeat a write.
+
+   The 60-second guard requires Canvas direct/unpaired/not-paired/power-button,
+   fallback false, all baseline hashes unchanged, contract 3, connected MQTT and
+   ready pendant with unchanged IEEE refs. Journal diagnostics fail except the
+   known `v3-scheduler-refused light=vr-sky surface=<surface> error=needs-secret`.
+   At `cfa75cb`, Nanoleaf consumes unpaired refresh results without returning them
+   from `tick()`, so neither Canvas nor pendant may log scheduler refusals. Other
+   Sky errors, malformed refusal lines and any `v3-scheduler-error` fail too.
+   Failure stops before physical pairing.
+
+   Substitute the two paths at the top. Forward uses `target_mode=direct`; the
+   restricted reverse direction is described after step 6.
+
+   ```bash
+   ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
+   {
+     set -euo pipefail
+     target_mode=direct
+     target_generation=/nix/store/REPLACE-reviewed-merge-generation
+     inventory=/path/to/private/lightycon-v3-devices.json
+     case "$target_mode" in direct | home-assistant) ;; *) exit 1 ;; esac
+     test -x "$target_generation/bin/switch-to-configuration"
+     test -r "$inventory"
+     previous_generation=$(readlink -f /nix/var/nix/profiles/system)
+     test -x "$previous_generation/bin/switch-to-configuration"
+     printf 'Previous system-profile generation for rollback: %s\n' "$previous_generation"
+     baseline=$(python3 -B - "$inventory" <<'PY'
+   import hashlib
+   import json
+   from pathlib import Path
+   import re
+   import sys
+   import urllib.request
+
+   try:
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+       with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+           assert response.status == 200
+           status = json.loads(response.read(1_048_577))
+       assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+       rows = {row["id"]: row for row in status["lights"]}
+       assert set(rows) == {"pendant", "wz-canvas", "wz-hue-area", "vr-sky", "ez-wz-wled-column"}
+       canvas = rows["wz-canvas"]
+       observed = {}
+       for field, value, words in (
+               ("mode", canvas["mode"], ("home-assistant", "direct")),
+               ("state", canvas["state"], ("ready", "unpaired", "unsupported")),
+               ("blocked", canvas["connection"]["blocked"], (None, "not-paired", "ha-unbound"))):
+           observed[field] = {"none" if word is None else word: value == word for word in words}
+           observed[field]["other"] = value not in words
+       print(json.dumps({"canvas_preflight": observed}, sort_keys=True), file=sys.stderr)
+       assert all(row["playback"]["running"] is False for row in rows.values())
+       entry = json.loads(Path(sys.argv[1]).read_text())["pendant"]
+       assert set(entry) == {"ieee"} and set(entry["ieee"]) == {"ensis-up", "ensis-down"}
+       expected = [{"ieee": entry["ieee"][leaf]} for leaf in ("ensis-up", "ensis-down")]
+       assert all(re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"]) for ref in expected)
+       assert expected[0] != expected[1]
+       assert rows["pendant"]["devices"] == expected and rows["pendant"]["state"] == "ready"
+       def digest(value):
+           return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+       result = {}
+       for lid, row in rows.items():
+           assert isinstance(row["playback"]["favourites"], list)
+           result[lid] = dict(devices=digest(row["devices"]), favourites=digest(row["playback"]["favourites"]))
+           if lid != "wz-canvas":
+               result[lid]["selection"] = digest([row["mode"], row["state"], row["house_enabled"]])
+   except Exception:
+       raise SystemExit("Canvas preflight refused; service unchanged") from None
+   print(json.dumps(result, sort_keys=True))
+   PY
+     )
+     switched=0
+     restart_unswitched() {
+       result=$?
+       trap - EXIT
+       if [ "$switched" -eq 0 ]; then
+         if ! systemctl start farbspiel.service </dev/null; then
+           printf 'Unchanged Farbspiel restart failed; operator recovery required.\n' >&2
+           result=1
+         fi
+       else
+         printf 'Switch attempted; inspect generation/status and use recorded recovery path.\n' >&2
+       fi
+       exit "$result"
+     }
+     trap restart_unswitched EXIT
+     systemctl stop farbspiel.service </dev/null
+     if [ "$target_mode" = direct ]; then
+       idle=$(python3 -B - 2>/dev/null <<'PY'
+   import json, time
+   p="/var/lib/private/farbspiel/v3/lights/wz-canvas/routes/ha/recovery.json"
+   try: d=json.load(open(p))
+   except FileNotFoundError: print("verdict IDLE (no ledger)"); raise SystemExit
+   c=d.get("cleared"); b=d.get("backoff") or {}
+   ok={"dict":isinstance(d,dict),"no_pending":d.get("pending")=={},"not_quarantined":d.get("quarantined") is False,
+       "backoff_inactive":b.get("active") is False,
+       "diagnostic_over": c is None or (isinstance(c,dict) and c.get("diagnostic_until_wall",1e18) <= time.time())}
+   print(ok); print("verdict", "IDLE" if all(ok.values()) else "NOT-IDLE: wait 10 min or stop; do not switch")
+   PY
+       ) || { printf 'HA ledger check failed; do not switch.\n' >&2; exit 1; }
+     else
+       idle=$(python3 -B - 2>/dev/null <<'PY'
+   import json
+   p="/var/lib/private/farbspiel/v3/lights/wz-canvas/routes/direct/recovery.json"
+   try: d=json.load(open(p))
+   except FileNotFoundError: print("verdict IDLE (no ledger)"); raise SystemExit
+   if d is None: print("verdict IDLE (null record)"); raise SystemExit
+   keys={"version", "binding", "ordinal", "epoch_number", "process", "closed_through",
+         "suspicions", "last_suspicion", "events", "clearance", "epoch", "work", "monitor"}
+   ok={"dict":isinstance(d,dict), "version2":d.get("version")==2, "keys":set(d)==keys,
+       "no_epoch":d.get("epoch") is None, "no_work":d.get("work")==[], "no_monitor":d.get("monitor") is None}
+   print(ok); print("verdict", "IDLE" if all(ok.values()) else "NOT-IDLE: stop; do not switch")
+   PY
+       ) || { printf 'Direct ledger check failed; do not switch.\n' >&2; exit 1; }
+     fi
+     printf '%s\n' "$idle"
+     if ! grep -Fxq -e 'verdict IDLE' -e 'verdict IDLE (no ledger)' -e 'verdict IDLE (null record)' <<<"$idle"; then
+       exit 1
+     fi
+     since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+     printf 'Guard start UTC: %s\n' "$since"
+     switched=1
+     nix-env --profile /nix/var/nix/profiles/system --set "$target_generation" </dev/null
+     "$target_generation/bin/switch-to-configuration" switch </dev/null
+     systemctl start farbspiel.service </dev/null
+     python3 -B - "$baseline" "$inventory" "$since" "$target_mode" <<'PY'
+   import hashlib
+   import json
+   from pathlib import Path
+   import re
+   import secrets
+   import subprocess
+   import sys
+   import time
+   import urllib.request
+
+   def digest(value):
+       return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+   try:
+       baseline, mode = json.loads(sys.argv[1]), sys.argv[4]
+       entry = json.loads(Path(sys.argv[2]).read_text())["pendant"]["ieee"]
+       expected = [{"ieee": entry[leaf]} for leaf in ("ensis-up", "ensis-down")]
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+       url = "http://127.0.0.1:8766"
+       # Read-only startup polling; the connection POST below is never retried.
+       deadline = time.monotonic() + 60
+       while True:
+           try:
+               with opener.open(url + "/api/status", timeout=max(.001, min(2, deadline - time.monotonic()))) as response:
+                   assert response.status == 200 and json.loads(response.read(1_048_577))["contract_version"] == 3
+               break
+           except Exception:
+               if time.monotonic() >= deadline:
+                   raise
+               time.sleep(.5)
+       body = json.dumps(dict(contract_version=3, light="wz-canvas", mode=mode, fallback=False)).encode()
+       request = urllib.request.Request(url + "/api/lights/connection", data=body, method="POST",
+           headers={"Content-Type": "application/json", "X-Farbspiel": "1", "X-Farbspiel-Op": secrets.token_hex(8) + ".1"})
+       with opener.open(request, timeout=3) as response:
+           assert response.status == 200
+       print("Canvas connection write: accepted")
+       deadline = time.monotonic() + 60
+       checks = {}
+       while time.monotonic() < deadline:
+           checks = {name: False for name in ("contract3", "mqtt", "pendant_ready", "pendant_devices",
+               "devices_unchanged", "favourites_unchanged", "others_unchanged", "canvas_mode", "canvas_truth", "journal_clean")}
+           try:
+               with opener.open(url + "/api/status", timeout=max(.001, min(2, deadline - time.monotonic()))) as response:
+                   assert response.status == 200
+                   status = json.loads(response.read(1_048_577))
+               rows = {row["id"]: row for row in status["lights"]}
+               assert rows.keys() == baseline.keys()
+               canvas, pendant = rows["wz-canvas"], rows["pendant"]
+               checks.update(contract3=status["contract_version"] == 3, mqtt=status["mqtt"] == "connected",
+                   pendant_ready=pendant["state"] == "ready", pendant_devices=pendant["devices"] == expected,
+                   devices_unchanged=all(digest(row["devices"]) == baseline[lid]["devices"] for lid, row in rows.items()),
+                   favourites_unchanged=all(isinstance(row["playback"]["favourites"], list)
+                       and digest(row["playback"]["favourites"]) == baseline[lid]["favourites"] for lid, row in rows.items()),
+                   others_unchanged=all(digest([row["mode"], row["state"], row["house_enabled"]]) == baseline[lid]["selection"]
+                       for lid, row in rows.items() if lid != "wz-canvas"),
+                   canvas_mode=canvas["mode"] == mode and canvas["connection"]["fallback"] is False
+                       and canvas["playback"]["running"] is False)
+               checks["canvas_truth"] = (canvas["state"] == "unpaired" and not canvas["paired"]
+                   and canvas["connection"]["blocked"] == "not-paired"
+                   and canvas["capabilities"]["pairing"] == "power-button") if mode == "direct" else (
+                       canvas["state"] == "ready" and canvas["connection"]["active"] == "home-assistant"
+                       and canvas["connection"]["blocked"] is None)
+               logs = subprocess.run(["journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
+                   "--since", sys.argv[3], "-o", "cat"], capture_output=True, text=True,
+                   timeout=max(.001, min(2, deadline - time.monotonic())))
+               checks["journal_clean"] = logs.returncode == 0 and not any(word in logs.stdout.lower()
+                   for word in ("saved state invalid", "pendant.not-paired", "startup failed", "v3-scheduler-error")) and all(
+                       re.fullmatch(r"v3-scheduler-refused light=vr-sky surface=[a-z][a-z-]* error=needs-secret", line.strip())
+                       for line in logs.stdout.splitlines() if "v3-scheduler-refused" in line.lower())
+               if all(checks.values()):
+                   break
+           except Exception:
+               checks["journal_clean"] = False
+           time.sleep(max(0, min(.5, deadline - time.monotonic())))
+       matched = bool(checks) and all(checks.values())
+   except Exception:
+       checks, matched = {"connection_write_or_guard": False}, False
+   print(json.dumps(checks, sort_keys=True))
+   print("Canvas cutover: " + ("match" if matched else "mismatch; stop and inspect before recovery"))
+   raise SystemExit(0 if matched else 1)
+   PY
+     trap - EXIT
+   }
+   EOF2
+   ```
+
+2. **Pair, with Markus pressing the power button.** The agent uses Pair and
+   coordinates that physical action. Require `paired:true` and the active
+   direct connection before continuing. Pairing is separate from panel readout
+   and neither action confirms spatial orientation.
+   Only after the step 1 guard passes, perform the physical **power-button hold** and
+   start pairing through the normal v3 UI according to lightycon's pinned
+   [contract v3 §8 pairing procedure](https://github.com/markus-barta/lightycon/blob/cfa75cbfb8913334226ac9c95389de2c5b9d6728/docs/contract-v3.md#8-pairing-credential-custody-and-closed-ha-calls).
+   That source specifies a Nanoleaf power-button-window job, two-second polling
+   and a 30-second deadline from the first 202; it does not specify a physical
+   button-hold duration. Do not invent one. Pending retries do not extend the
+   window. The service validates and durably stores the token itself; no token is
+   entered, displayed, copied or uploaded. Pairing does not start playback or
+   commission geometry, orientation, temporary-display behavior or house output.
+
+   A few minutes after pairing, make this read-only HA Canvas state check on hsb1:
+   HA marks an entity unavailable only after its next failed poll. It uses the
+   existing host-local HA token at the credstore path described below and selects
+   only Canvas's `ha_entities` from the private inventory. It makes GET requests
+   only and reports a boolean, never the token, entity IDs or state values.
+   Require all selected entities to remain available (`on` or `off`); a failure
+   stops commissioning for investigation and does not trigger a device write.
+
+   ```bash
+   ssh mba@hsb1.lan 'sudo python3 -B - /path/to/private/lightycon-v3-devices.json' <<'PY'
+   import json
+   from pathlib import Path
+   import re
+   import sys
+   import urllib.request
+
+   class NoRedirect(urllib.request.HTTPRedirectHandler):
+       def redirect_request(self, *args, **kwargs):
+           return None
+
+   try:
+       entities = json.loads(Path(sys.argv[1]).read_text())["wz-canvas"]["ha_entities"]
+       assert isinstance(entities, list) and entities
+       assert all(isinstance(entity, str) and re.fullmatch(r"light\.[a-z0-9_]+", entity) for entity in entities)
+       token = Path("/run/credstore/hsb1-lightycon-ha-token").read_text().strip()
+       assert token
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+       for entity in entities:
+           request = urllib.request.Request("http://127.0.0.1:8123/api/states/" + entity,
+               method="GET", headers={"Authorization": "Bearer " + token})
+           with opener.open(request, timeout=3) as response:
+               assert response.status == 200
+               state = json.loads(response.read(1_048_577))
+           assert state["entity_id"] == entity and state["state"] in ("on", "off")
+       matched = True
+   except Exception:
+       matched = False
+   print(json.dumps({"ha_canvas_entities_available": matched}))
+   raise SystemExit(0 if matched else 1)
+   PY
+   ```
+
+3. **Panel readout with Farbspiel stopped.** Save a private baseline and require
+   every light idle immediately before stopping `farbspiel.service`; verify
+   it is inactive, then manually start
+   `farbspiel-nanoleaf-panel-readout.service`. After it finishes, including a
+   refusal, start Farbspiel and verify the baseline before continuing. The unit
+   never stops or starts the producer itself. It mirrors the orientation unit's
+   `DynamicUser=yes`, `User=farbspiel`, inherited sandbox/network/state, 480-second
+   start/stop timeouts and its own real `RuntimeDirectory=farbspiel-panel-readout`
+   (0700, default preservation off), with no boot target,
+   timer, restart policy, credential delivery or `Conflicts=`.
+
+   It stages its immutable deployed config variant as a fresh service-owned 0600
+   `/run/farbspiel-panel-readout/nanoleaf-panel-readout.json`. The variant is
+   generated by the same function as the other one-shots: only `/run/farbspiel-v3/`
+   prefixes become `/run/farbspiel-panel-readout/`, with a build-time structural
+   equivalence check and rejection of any remaining producer-runtime reference.
+   It then runs exactly:
+
+   ```text
+   <farbspielProducer>/bin/lightycon-nanoleaf-panel-readout \
+     --config /run/farbspiel-panel-readout/nanoleaf-panel-readout.json --light wz-canvas \
+     --state-directory /var/lib/private/farbspiel/v3 \
+     --output /var/lib/private/farbspiel/v3/canvas-review/wz-canvas-panels.json
+   ```
+
+   The unit creates `v3/canvas-review` once as the service user with
+   `mkdir -m 0700`; it preserves an existing directory and the tool validates
+   its custody. The tool uses the stored direct authority, takes the producer's
+   stopped-runtime lock, and sends only health/layout GETs (`/state` and
+   `/panelLayout`). It never pairs, displays a pattern or changes verification.
+   The new 0600 output has exactly `{panels, rotation}`: emitting panel IDs
+   (including the emitting Canvas control square, excluding accessories) and
+   rotation class `0/90/180/270/other`. Stdout is one JSON line containing only
+   `emitting`, `accessory`, `unknown` counts, `rotation`, `shapes_supported`, or a
+   fixed `error` word. Exit `0` means readout completed; `2` means refused/failed,
+   including `v3-runtime-must-be-off`, `output-exists`, `not-direct` or
+   `not-paired`. Inspect the journal's tool result; systemctl's start status is
+   not the tool exit code. Unsupported shapes require private review.
+
+   Output publication is exclusive and never replaces an existing file or
+   symlink. Before a repeat, the operator must privately archive/move the prior
+   `wz-canvas-panels.json` to a new, nonexisting evidence path under a protected
+   root-owned 0700 archive outside the service state, retaining mode 0600 and
+   recording the move. Never delete or overwrite prior evidence; inspect an
+   unexpected entry before any move. The service leaves the review directory
+   intact on completion/refusal. Systemd removes only the one-shot's
+   `/run/farbspiel-panel-readout` tree; `/run/farbspiel-v3` is never created,
+   altered or removed by the readout. Preserve binding, recovery and authority custody.
+
+   Run these blocks **as root in Bash on hsb1**, only during the separately
+   authorized commissioning slot after steps 1 and 2. First save a private
+   baseline while the producer still runs; a failed guard leaves it running.
+   Never `cat`, `jq` or `less` the readout output; count-only checks run in process.
+
+   ```bash
+   set -euo pipefail
+   systemctl is-active --quiet farbspiel.service
+   work=$(mktemp -d /run/farbspiel-panel-baseline.XXXXXX)
+   chmod 0700 "$work"
+   python3 -B - "$work" <<'PY'
+   import json
+   import os
+   from pathlib import Path
+   import sys
+   import urllib.request
+   try:
+       work = Path(sys.argv[1])
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+       with opener.open("http://127.0.0.1:8766/api/status", timeout=3) as response:
+           status = json.load(response)
+       rows = {row["id"]: row for row in status["lights"]}
+       assert len(status["lights"]) == len(rows) == 5
+       assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+       assert all(row["playback"]["running"] is False for row in rows.values())
+       assert rows["pendant"]["state"] == "ready"
+       canvas = rows["wz-canvas"]
+       assert canvas["paired"] is True and canvas["connection"]["active"] == "direct"
+       deployed = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+       row, = (row for row in deployed["lights"] if row["id"] == "wz-canvas")
+       assert row["route"] == "direct" and row.get("listed_only", False) is False
+       assert not row.get("options", {}).get("panels")
+       assert row.get("options", {}).get("verified_canvas", False) is False
+       assert row.get("options", {}).get("orientation_confirmed", False) is False
+       descriptor = os.open(work / "baseline.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+       with os.fdopen(descriptor, "w") as target:
+           json.dump(status, target)
+   except Exception:
+       raise SystemExit("Panel baseline refused; leave Farbspiel running") from None
+   print("panel-baseline-ready-every-light-idle")
+   PY
+   ```
+
+   Continue only after exit zero, in the same shell with `work` retained.
+   The exit trap restores the producer if a later command fails after stopping it.
+   Review the single counts/error JSON line; a refusal still requires restart
+   and baseline verification. A nonzero start status is evidence, never permission
+   to retry the readout or overwrite its output.
+
+   ```bash
+   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   trap 'systemctl start farbspiel.service' EXIT
+   systemctl stop farbspiel.service
+   case "$(systemctl is-active farbspiel.service)" in
+     inactive|failed) ;;
+     *) printf 'Producer still active; do not start readout\n' >&2; exit 1 ;;
+   esac
+   readout_status=0
+   systemctl start farbspiel-nanoleaf-panel-readout.service || readout_status=$?
+   journalctl --no-pager -b -u farbspiel-nanoleaf-panel-readout.service --since "$since" -o cat
+   printf 'readout-start-status=%s; no automatic retry\n' "$readout_status"
+   systemctl start farbspiel.service
+   systemctl is-active --quiet farbspiel.service
+   trap - EXIT
+   python3 -B - "$work/baseline.json" "$since" <<'PY'
+   import json
+   from pathlib import Path
+   import subprocess
+   import sys
+   import time
+   import urllib.request
+   try:
+       baseline = json.loads(Path(sys.argv[1]).read_text())
+       def stable(status):
+           return {row["id"]: dict(devices=row["devices"], paired=row["paired"],
+                   house_enabled=row["house_enabled"], connection=row["connection"]["active"],
+                   favourites=row["playback"]["favourites"]) for row in status["lights"]}
+       expected = stable(baseline)
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+       deadline = time.monotonic() + 60
+       while time.monotonic() < deadline:
+           try:
+               with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+                   status = json.load(response)
+               rows = {row["id"]: row for row in status["lights"]}
+               assert len(status["lights"]) == len(rows) == 5
+               assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+               assert all(row["playback"]["running"] is False for row in rows.values())
+               assert rows["pendant"]["state"] == "ready"
+               assert rows["wz-canvas"]["state"] == "ready"
+               assert stable(status) == expected
+               deployed = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+               row, = (row for row in deployed["lights"] if row["id"] == "wz-canvas")
+               assert row.get("options", {}).get("verified_canvas", False) is False
+               assert row.get("options", {}).get("orientation_confirmed", False) is False
+               logs = subprocess.run(["journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
+                                      "--since", sys.argv[2], "-o", "cat"],
+                                     capture_output=True, text=True, timeout=2)
+               assert logs.returncode == 0 and "v3-scheduler-error" not in logs.stdout
+               break
+           except Exception:
+               time.sleep(2)
+       else:
+           raise ValueError("baseline mismatch")
+   except Exception:
+       raise SystemExit("Panel baseline mismatch; commissioning incomplete, preserve evidence") from None
+   print("panel-baseline-MATCH-every-light-idle")
+   PY
+   ```
+
+   Also confirm the physical baseline. Retain the private baseline for review;
+   `/run` is lost on reboot. No failed guard completes commissioning.
+
+   After restart/baseline verification, the agent reviews the result privately
+   and records the emitting IDs in the owning private devices file through its
+   separately authorized PR/encrypted-file workflow. Review is value-free in
+   the transcript: counts only, never raw IDs, endpoints, authority or readout.
+   After a successful readout and baseline match, this read-only in-process
+   check validates the protected result and prints its count and rotation:
+
+   ```bash
+   python3 -B - <<'PY'
+   import json
+   import os
+   from pathlib import Path
+   import stat
+   try:
+       parent = Path("/var/lib/private/farbspiel/v3/canvas-review")
+       assert parent.resolve(strict=True) == parent
+       directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+       try:
+           custody = os.fstat(directory)
+           assert stat.S_IMODE(custody.st_mode) == 0o700
+           descriptor = os.open("wz-canvas-panels.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                dir_fd=directory)
+           with os.fdopen(descriptor, "r") as source:
+               info = os.fstat(source.fileno())
+               assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+               assert info.st_uid == custody.st_uid and info.st_nlink == 1
+               result = json.load(source)
+           assert set(result) == {"panels", "rotation"}
+           panels = result["panels"]
+           assert isinstance(panels, list) and panels
+           assert all(type(panel) is int and 0 <= panel <= 65535 for panel in panels)
+           assert len(panels) == len(set(panels))
+           assert result["rotation"] in ("0", "90", "180", "270", "other")
+       finally:
+           os.close(directory)
+   except Exception:
+       raise SystemExit("readout-count-check-refused") from None
+   print(json.dumps(dict(emitting=len(panels), rotation=result["rotation"])))
+   PY
+   ```
+
+   The transfer is one in-process script in that owning workflow: load the
+   protected readout and private devices JSON, assign only the reviewed
+   `wz-canvas.options.panels` field from `readout["panels"]`, validate the new
+   private schema and compare every other field with the original, then write
+   a new private candidate for its normal review/encryption path. Its only
+   stdout is the panel count and `MATCH`; errors use fixed words without
+   payloads or tracebacks. Do not pipe raw IDs through a terminal, shell
+   variable or command argument. This is a specification for the separately
+   authorized private workflow; it grants no cross-repository or encrypted-file
+   write permission and cannot run until that workflow's schema is reviewed.
+
+4. **Deploy `options.panels` only (OPS-980).** The follow-up module change that
+   reads panels from the private devices file is a **later reviewed PR**, not
+   part of this change. It must extend the closed private-schema/generator
+   assertions and Runtime proof without exposing IDs. Merely adding panels to
+   today's private file has no effect: today's generator does not forward them.
+   After that review, use the normal Linux checks, review and deploy gates.
+   The resulting deployed config must differ **only** by adding
+   `wz-canvas.options.panels`; do not combine this deployment with routing,
+   endpoint, identity, other options or commissioning-flag changes. Leave
+   `verified_canvas` and `orientation_confirmed` false/omitted, with the paired
+   direct connection and the same house/routing baseline. OPS-980 accepts this
+   first panel list once, only while the direct/HA recovery ledgers are idle;
+   it preserves stored pairing authority. It is not a general rebind or
+   permission to edit/remove existing ledgers. A busy ledger or later panel
+   change refuses and needs the owning reviewed recovery/rebind procedure.
+5. **Orientation check against a private candidate, with Farbspiel stopped.**
+   The deployed config now has the exact panel list but deliberately remains
+   unverified. The agent
+   makes a candidate from the deployed `/run/farbspiel-v3/runtime.json`, applies
+   the one-shot runtime-prefix rewrite, then changes **only** `wz-canvas.options.verified_canvas` to true. These commissioning
+   flags are excluded from the upstream binding fingerprint; endpoints,
+   identities, routes and panel IDs stay identical. The candidate is never the
+   producer's config and the tool never confirms orientation.
+   The wrapper compares the staged candidate structurally with the immutable
+   deployed one-shot config and refuses before the tool runs unless this is the sole
+   change; an unchanged candidate or an already-verified deployment also refuses.
+
+   On hsb1, as root in Bash, the agent saves the following private baseline and
+   candidate **while Farbspiel still runs**. Both files are regular 0600 under
+   a new root-owned 0700 `/run` directory; only fixed, value-free success/error
+   text is printed. The guard checks every light, contract 3, connected MQTT,
+   paired direct Canvas, and the still-false deployed verification flag.
+   Record the prior power/brightness/native effect privately too: the prior
+   effect must be listed and brightness nonzero, even for an off light.
+   Reserved `*Static*`, `*Solid*` or unlisted effects refuse before writing
+   because they cannot be restored exactly. A failed guard leaves Farbspiel
+   running and commissioning incomplete.
+
+   ```bash
+   work=$(mktemp -d /run/farbspiel-orientation.XXXXXX)
+   chmod 0700 "$work"
+   python3 -B - "$work" <<'PY'
+   from copy import deepcopy
+   import json
+   import os
+   from pathlib import Path
+   import sys
+   import urllib.request
+   try:
+       work = Path(sys.argv[1])
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+       with opener.open("http://127.0.0.1:8766/api/status", timeout=3) as response:
+           status = json.load(response)
+       rows = {row["id"]: row for row in status["lights"]}
+       assert rows and len(rows) == len(status["lights"])
+       assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+       assert all(row["playback"]["running"] is False for row in rows.values())
+       canvas = rows["wz-canvas"]
+       assert canvas["paired"] is True and canvas["connection"]["active"] == "direct"
+       deployed = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+       def oneshot_paths(value):
+           if isinstance(value, dict):
+               return {key: oneshot_paths(item) for key, item in value.items()}
+           if isinstance(value, list):
+               return [oneshot_paths(item) for item in value]
+           prefix = "/run/farbspiel-v3/"
+           if isinstance(value, str) and value.startswith(prefix):
+               return "/run/farbspiel-orientation-check/" + value[len(prefix):]
+           return value
+       candidate = oneshot_paths(deepcopy(deployed))
+       row, = (row for row in candidate["lights"] if row["id"] == "wz-canvas")
+       assert row["route"] == "direct" and row.get("listed_only", False) is False
+       options = row["options"]
+       assert options["panels"] and options.get("verified_canvas", False) is False
+       assert options.get("orientation_confirmed", False) is False
+       options["verified_canvas"] = True
+       for name, value in (("baseline.json", status), ("deployed.json", deployed),
+                           ("candidate.json", candidate)):
+           descriptor = os.open(work / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+           with os.fdopen(descriptor, "w") as target:
+               json.dump(value, target)
+   except Exception:
+       raise SystemExit("Candidate/baseline refused; leave Farbspiel running") from None
+   print("candidate-ready-every-light-idle")
+   PY
+   ```
+
+   Continue only if the guard exits zero. Keep `work` in that shell. Stop
+   Farbspiel, verify it stopped, then create the separate one-shot RuntimeDirectory
+   as root and install the candidate beneath it. Leave `/run/farbspiel-v3` alone.
+   On one-shot start, systemd
+   assigns that runtime tree to the unit's `farbspiel` DynamicUser (recursively
+   when its top-level owner changes), including the private candidate. This
+   avoids depending on a UID saved before the producer stopped. Do not print
+   the candidate or use the service's command-line arguments to select it.
+   On first use, observe while the one-shot is running that systemd has re-owned
+   the root-created candidate directory and file to its service user, retaining
+   0700/0600 modes. The tree is removed when the check stops, so inspect it
+   during the run. This systemd behavior is not proven offline. The wrapper
+   checks that ownership and refuses with `orientation-candidate-refused` before
+   invoking the tool if the re-owning did not occur.
+
+   ```bash
+   systemctl stop farbspiel.service
+   case "$(systemctl is-active farbspiel.service)" in
+     inactive|failed) ;;
+     *) printf 'Producer still active; do not start the check\n' >&2; exit 1 ;;
+   esac
+   if [ -e /run/farbspiel-orientation-check ] || [ -L /run/farbspiel-orientation-check ]; then
+     printf 'Existing one-shot directory; preserve and inspect before continuing\n' >&2
+     exit 1
+   fi
+   install -d -m 0700 -o root -g root /run/farbspiel-orientation-check
+   install -d -m 0700 -o root -g root /run/farbspiel-orientation-check/orientation-candidates
+   install -m 0600 "$work/candidate.json" /run/farbspiel-orientation-check/orientation-candidates/candidate.json
+   install -d -m 0755 /run/systemd/system/farbspiel-nanoleaf-orientation-check.service.d
+   ```
+
+   The agent installs this **runtime-only, root-controlled** drop-in as
+   `/run/systemd/system/farbspiel-nanoleaf-orientation-check.service.d/ops979-candidate.conf`
+   (root-owned 0600). If that filename already exists, preserve and inspect it
+   before proceeding; never overwrite another operator's override.
+
+   ```ini
+   [Service]
+   Environment=FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG=/run/farbspiel-orientation-check/orientation-candidates/candidate.json
+   ```
+
+   Run `systemctl daemon-reload`, then start only the declared check. Markus
+   watches during its 20-second hold and answers the one question:
+   **"As you face the wall, are the red panels along the top and the green
+   panels along the left?"** Record his yes/no; `passed` proves the
+   display/restore sequence, not the physical direction.
+
+   ```bash
+   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   check_status=0
+   systemctl start farbspiel-nanoleaf-orientation-check.service || check_status=$?
+   journalctl --no-pager -b -u farbspiel-nanoleaf-orientation-check.service --since "$since" -o cat
+   printf 'check-start-status=%s; inspect restoration before resuming\n' "$check_status"
+   ```
+
+   Review the single JSON line: public light ID, rotation class
+   `0/90/180/270/other`, red/green/white counts, fixed step outcomes/timings,
+   verdict and `restored`. It exposes no panel IDs, addresses, authority,
+   effect names or snapshots. Exit codes follow the HA check: `0` passed,
+   `1` failed, `2` refused, `3` changed-by-someone-else, or `129`/`130`/`143`
+   interrupted-restored. Systemctl's start status is not the tool exit code.
+   Inspect `restored` and the actual prior power/brightness/effect. A foreign
+   change is preserved. Unconfirmed restoration may leave the pattern visible;
+   preserve recovery/quarantine evidence and resolve the result before resuming.
+   Never retry uncertain writes or clear quarantine to rerun this test.
+   The one-shot's stop/refusal removes `/run/farbspiel-orientation-check`, including the
+   candidate and any interrupted staging copy; preserve the root-only `work`
+   baseline/candidate for review. The producer's directory is never touched.
+   Before resuming, remove **only this session's** runtime drop-in using the
+   approved trash/cleanup path and run `systemctl daemon-reload`; do not use
+   `systemctl revert` (it could remove unrelated overrides). After result
+   review, including failures, start `farbspiel.service` and require
+   `systemctl is-active farbspiel.service` to report active. Poll status for up
+   to 60 seconds: require contract 3, MQTT connected, pendant ready with the
+   baseline DeviceRefs, the same five IDs, each row's prior routing, pairing,
+   house enablement and favourites, and every playback still false. Canvas
+   verification must remain false until step 6. Compare privately with
+   `"$work/baseline.json"`; never dump that status or baseline into logs.
+   Confirm the physical baseline and no new scheduler errors. A failed baseline
+   guard leaves commissioning incomplete; retain the private baseline and
+   evidence for review. The check's own stop has removed its staged candidate;
+   retain/move only this session's separate private `/run` work files through
+   the approved evidence/cleanup path.
+
+6. **Follow-up constants PR and deployment.** Only after a passed/restored
+   check, baseline verification and Markus's **yes**, propose the public
+   generator-row constant changes in `hosts/hsb1/farbspiel.nix`:
+
+   ```diff
+   - "verified_canvas": False,
+   + "verified_canvas": True,
+   ```
+
+   When the tool reports rotation **other than `0`**, also set
+   `"orientation_confirmed": True` in that same public `options` mapping (add it
+   if previously implicit). With rotation `0`, leave orientation confirmation
+   false/omitted. Preserve the private panel list and all routing/identity
+   fields. Both `verified_canvas` and `orientation_confirmed` are public module
+   constants flipped only through reviewed PRs, never private-devices flags or
+   operator runtime edits. Follow the normal Linux checks, review and deploy
+   gates. On **no**, or any failed/uncertain restoration or baseline, leave
+   verification false and track the physical discrepancy before enablement.
+
+The orientation service mirrors the HA check's `DynamicUser=yes`,
+`User=farbspiel`, sandbox, network limits, canonical state and 480-second
+start/stop timeouts. It has no boot target, timer, restart policy or `Conflicts=`.
+Its staging defaults to the immutable one-shot config when the override is
+**absent**. An override must name an absolute direct child of the fixed
+`/run/farbspiel-orientation-check/orientation-candidates` root. The root must be service-owned
+0700 and resolve without symlinks; the file must be service-owned, readable,
+regular, single-link 0600, opened without following symlinks. Empty, missing or
+invalid overrides stop with the fixed `orientation-candidate-refused` message
+**before tool invocation**, without falling back to an old/default config.
+Candidate bytes are copied into a fresh regular 0600 file at
+`/run/farbspiel-orientation-check/nanoleaf-orientation-check.json`; the source is unchanged
+until systemd removes the entire one-shot runtime directory on stop.
+
+The tool's arguments always select that staged config, `--light wz-canvas`,
+`--state-directory /var/lib/private/farbspiel/v3` and `--hold 20`.
+The real 0700 `RuntimeDirectory=farbspiel-orientation-check` uses default preservation off
+and is removed on completion or refusal. `/run/farbspiel-v3` is never touched.
+Direct authority remains under
+`/var/lib/private/farbspiel/v3/lights/wz-canvas/credentials/authority`. There is
+no LoadCredential or HA/MQTT/Sky staging for this tool. Do not copy, print or
+replace stored authority, binding or recovery records.
+
+#### Return Canvas to HA at the same producer pin
 
 **Back to HA.** Stop Canvas playback before reversing. Use the same block with
 `target_generation` set to the recorded known-good generation whose Canvas
-default is `route="ha"`, and `target_mode=home-assistant`. That direction checks
-the **direct** ledger while stopped against `eb767e7`'s version-2 Nanoleaf idle
+default is `route="ha"`, whose producer is the same `cfa75cb` pin and whose
+other rows match the baseline, and `target_mode=home-assistant`. If no such
+reviewed generation was retained, stop and use coordinator-led recovery; do not
+substitute an older producer pin. That direction checks
+the **direct** ledger while stopped against `cfa75cb`'s version-2 Nanoleaf idle
 shape (`epoch=None`, `work=[]`, `monitor=None`, exact keys). A missing ledger or
 JSON `null` is also IDLE: `AdapterFactory._idle_recovery` returns true for
 `None` before inspecting the route (`service/v3_runtime.py:1075-1076` at
-`eb767e7`: no command has ever been dispatched). A non-idle or
+`cfa75cb`: no command has ever been dispatched). A non-idle or
 unclassified ledger blocks the switch; preserve it for LIGHTY, never reset it.
 Switching/restarting first constructs `HomeAssistantAdapter`; a POST against
 the still-direct Nanoleaf adapter would refuse HA as `ha-unbound`.
@@ -434,6 +1113,88 @@ token on disk at `v3/lights/wz-canvas/credentials/authority` in both directions.
 If the service cannot answer preflight after a failed switch, leave the
 service/state intact and use the recorded generation and coordinator recovery
 path; do not bypass the idle checks or fabricate a new baseline.
+
+### Rollback across OPS-981 (lightycon `cfa75cb`)
+
+From lightycon `cfa75cb`, the recovery fingerprints in the light bindings omit
+non-physical flags (`house_enabled`, `listed_only`, `fallback`, Hue element
+names), so a later `house_enabled` flip no longer quarantines a light. Binding
+files written under `cfa75cb` therefore differ from those an older pin wrote.
+**Before** switching to this pin (or past it), back up every
+`/var/lib/private/farbspiel/v3/lights/*/binding.json` and
+`/var/lib/private/farbspiel/v3/lights/vr-sky/sky-binding.json` as root into a
+`0700` directory outside the state tree, keeping modes and ownership. A plain
+generation rollback to an older pin must then restore **only** those binding
+files from that backup, never the recovery journals; expect a quarantine to
+clear afterwards.
+
+### Hue pairing day (OPS-969)
+
+OPS-966 landed in lightycon `c5d5155`; `8fed699` added OPS-970 and OPS-972.
+`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); the current pin `cfa75cb` adds OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)). Its real Runtime accepts the
+bridge-only row; the offline proof requires Hue unpaired with no outputs and
+quiet pairing-only scheduling. Merge this change together with the private Hue
+endpoint change, after the private entry merges and the Linux config/package
+gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/cfa75cbfb8913334226ac9c95389de2c5b9d6728/README.md#hue-bridge-only-pairing-and-binding-readout).
+Retain the protected pre-switch backup and previous generation for rollback.
+
+1. After those gates, perform the separately authorized host switch. Compare the
+   five-row status with the saved baseline: Hue alone changes to unpaired,
+   blocked `not-paired`, pairing `link-button`; pendant and the other rows keep
+   their prior routing, refs and behavior. Stop if that guard fails. Hue's
+   house enablement and streaming commissioning remain off.
+2. Follow pinned contract v3 §8: POST `/api/pairing/start` for
+   `{"contract_version":3,"light":"wz-hue-area"}` through the guarded same-origin
+   API, including `X-Farbspiel:1`, JSON content type and a fresh valid
+   `X-Farbspiel-Op` (`random16lowerhex.counter`). Then press the bridge link
+   button. The first 202 starts one 30-second window; another pending request
+   keeps that deadline. Poll status at most once every two seconds. Success is
+   `paired:true` only after service-side validation and durable private key
+   custody. No key is printed or copied. After pairing, an unbound area remains
+   `state:unsupported`, blocked `unsupported`, with output capabilities false.
+3. Stop `farbspiel.service`, then manually start
+   `farbspiel-hue-binding-readout.service`. It has no boot target or timer. It
+   uses `DynamicUser=yes`, `User=farbspiel`, the same managed state directory
+   and inherited Farbspiel sandbox, plus its own real 0700
+   `/run/farbspiel-hue-readout`. It stages the immutable one-shot config
+   as a fresh 0600 copy in that directory; it loads only the stored
+   Hue authority and takes the upstream runtime lock. If a producer already
+   holds that lock, the readout refuses. Systemd can still accept a separate
+   Farbspiel start request during the readout; keep Farbspiel stopped until it
+   finishes. Default preservation off removes the readout's runtime directory
+   on stop or refusal. It never creates, alters or removes the producer's
+   `/run/farbspiel-v3`. Farbspiel keeps its normal cleanup on stop. The readout
+   never automatically stops or starts it.
+4. The readout creates
+   `/var/lib/private/farbspiel/v3/hue-recovery/binding-candidates.json`, mode
+   0600, in the existing service-owned 0700 directory. The tool writes and
+   fsyncs a private temporary file, then atomically renames it without replacing
+   any existing file or symlink, including one created during the read. Stdout
+   contains only area/element/channel counts, skipped-area counts/reasons, or a
+   fixed refusal word. Retain an earlier candidate privately before a separately
+   approved repeat. Restart Farbspiel after the tool finishes, including after
+   refusal, and check contract 3, MQTT connected and all rows against the baseline.
+   Do not print, log, publish or commit candidates or authority to this public
+   repository.
+5. Review the candidate `bindings` privately: area membership, resolved light
+   and device ownership, channel order and actual TV strip order. `Element N`,
+   `kind:other` and `path_role:outer` are placeholders requiring physical review.
+   Seal the selected first binding through the owning `nixcfg-secrets` PR path.
+   The first-binding follow-up must extend the private schema and generator to
+   emit that reviewed `options.binding`, and update the closed options assertion
+   and Runtime proof in the same reviewed change. Preserve endpoint, bridge
+   identity, recovery directory, DeviceRefs, physical outputs and routes.
+6. Deploy that separately reviewed first-binding change. OPS-966 permits the
+   exact bridge-only fingerprint to gain its first binding once, provided there
+   are no journals or legacy recovery; controller authority survives. Once a
+   binding is sealed, never edit it in place. A later change is a rebind requiring
+   its own reviewed commissioning action, stopped service and retained private
+   binding/recovery/authority evidence. Streaming commissioning remains separate.
+
+The VM stays listed-only for Hue with no endpoint or options at runtime. Its
+synthetic build fixture supplies the required bridge endpoint solely for the
+production construction proof; the VM's unprivileged inert-adapter hook removes
+it and the options before starting the service. No real device is contacted.
 
 <a id="ops-965-device-ref-switch"></a>
 
@@ -492,7 +1253,9 @@ EOF2
 ```
 
 **Forward, Z2M refs to IEEE refs.** Record the known-good generation path and
-confirm no light is running. Run the entire block from **workstation bash or
+confirm no light is running: every `lights[].playback.running` in `/api/status`
+must be `false`. The top-level `running` field does not cover v3 lights such as
+the Canvas, so it is not an idle check. Run the entire block from **workstation bash or
 zsh**; hsb1's fish login shell does not parse these heredocs. It checks paths
 before stopping Farbspiel, checks the stopped journal without printing contents,
 and moves state only on `IDLE`. An EXIT trap restarts the unchanged service on
@@ -662,7 +1425,7 @@ EOF2
 ```
 
 **Rollback, IEEE refs to the previous Z2M generation.** Confirm no light is
-running and record the favourites count with the preflight above (or retain the
+running (every `lights[].playback.running` false, as above) and record the favourites count with the preflight above (or retain the
 pre-forward count if the failed service cannot answer), then run this mirror
 image from workstation bash/zsh. Substitute the
 two recorded pre-IEEE paths. Check the then-current IEEE-bound journal while
@@ -786,11 +1549,63 @@ lookup follows this symlink; a missing identifier is non-fatal on hsb1's systemd
 Only absence is optional; malformed/unreadable files or activation failures
 still need operator recovery.
 
+OPS-967 uses `LoadCredential=sky-key:hsb1-lightycon-lametric-sky-key` for Sky.
+The source is a relative credential name, so it searches the manager's
+credentials and credstore directories and tolerates absence. Systemd 262
+documents this for both the bare identifier and relative-name forms. Its
+[`load_credential()` implementation](https://github.com/systemd/systemd/blob/v262/src/core/exec-credential.c#L663-L733)
+sets `missing_ok` for credential names at lines 663–672 and skips `ENOENT` at
+lines 719–733.
+`ImportCredential=` also searches credentials/credstores, skips unmatched names,
+and supports renaming; the explicit LoadCredential mapping keeps the same
+mechanism as HA. The agenix Sky path is
+`/run/credstore/hsb1-lightycon-lametric-sky-key`, with the same root-owned `0400`
+generation target and symlink handling as HA.
+
+The Sky declaration exists only if `builtins.pathExists` finds its `.age` file
+in `secretsDir`, the locked private input's store root. The absent branch never
+calls `secretPath` for Sky; it cannot try copying a missing ciphertext. The unit
+adds its mapping only when v3 is enabled and that declaration exists. The input
+is already fetched and hash-verified by CI's `nixcfg-secrets-input` action; this
+check adds no host filesystem lookup, network fetch, impure fallback or IFD.
+Missing private-input access still fails CI under its existing policy.
+
+Pairing-day activation is an operator procedure in the owning private repo:
+
+1. Keep the paired device key in 1Password. Seal it on hsb1 with the PQ-capable
+   `age` tooling (`age -R`, the file-to-file primitive used by
+   `ops/scripts/pq-rewrap.sh`), using the public hybrid recipients for hsb1 and
+   csb1. Any pairing input stays in root-only volatile storage on the host;
+   transfer only ciphertext. In `nixcfg-secrets`, declare exactly
+   `"hsb1-lightycon-lametric-sky-key.age".publicKeys = [ pq.hsb1 pq.csb1 ];`
+   in `secrets-pq.nix`, with no classic `secrets.nix` rule. Have the authorized
+   private-repo worker add the new ciphertext and prove consumer/recovery
+   decryption on hsb1 and csb1, comparing in-process and reporting only
+   MATCH/MISMATCH. Keep all values and hashes out of logs. New-file sealing
+   needs the PQ provisioning workflow; `pq-rewrap.sh` itself migrates existing
+   tracked classic files. Do not use global rekey or `agenix -e` for this file.
+2. After private review and publication, bump the `nixcfg-secrets` pin and lock
+   together in a reviewed nixcfg change (`just secrets-pin`), and pass Linux
+   T134, the production config build and the VM gate. Until this pin changes,
+   the newly sealed file has no effect on nixcfg.
+3. Perform the authorized hsb1 switch and confirm Farbspiel has restarted;
+   systemd takes credential copies at service start. Check metadata only:
+   the credstore alias follows agenix's root-owned `0400` generation target,
+   and `/run/farbspiel-v3/sky-key` is a regular service-owned `0600` file with
+   one link. Confirm the unit stays active and `/api/status` shows `vr-sky`
+   leaving `needs-secret` once its paired key is accepted. Sky remains
+   house-disabled; credential availability does not authorize house playback.
+
+Until sealing, pinning and switching, the absent-secret configuration preserves
+the existing unit and `needs-secret` behavior. The build-time offline proof
+always omits Sky authority, even after provisioning; it constructs and closes
+the runtime without starting adapters or connecting to any device.
+
 Systemd's root-owned credential ACLs do not meet upstream custody checks. With
 v3 enabled, `ExecStartPre` runs as the service user (no `+` prefix), copies MQTT
 with `install -m 0600` to `$RUNTIME_DIRECTORY/mqtt`, and copies the HA token to
 `$RUNTIME_DIRECTORY/ha-authority` only if supplied in `$CREDENTIALS_DIRECTORY`.
-The same optional staging exists for a future `sky-key` credential. A missing HA
+The same optional staging handles the `sky-key` credential. A missing HA
 token or Sky key leaves that route at `needs-secret`; MQTT remains mandatory.
 Config is staged as `runtime.json` in the same service-owned `0700`
 RuntimeDirectory, `/run/farbspiel-v3`; systemd removes these files at stop.
@@ -810,7 +1625,9 @@ creation. The full journal path is
 `/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json`; never provision it under
 `v3/lights/pendant`, which the runtime owns with its binding metadata.
 Existing journals, including uncertain commands, are never overwritten on
-restart. The hook also seeds `v3/settings.json` from
+restart. OPS-969 creates `v3/hue-recovery` the same way, as the service user with
+mode `0700` only when absent, preserving its directory and any readout candidate
+across restarts. The hook also seeds `v3/settings.json` from
 `/var/lib/farbspiel/settings.json` with mode
 `0600`, only if the destination does not exist and the v2 source is a regular
 file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in its
@@ -903,16 +1720,16 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
-At lightycon `eb767e7`, the built-in page at `:8766/` still controls contract 2.
+At lightycon `cfa75cb`, the built-in page at `:8766/` still controls contract 2.
 If `/api/status` reports contract 3, it replaces its controls with a German
 notice directing the reader to the house dashboard, cancels polling and painting,
 and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
 With v3 off, the existing v2 controls and contract remain unchanged.
 
 For the operator's HA-route check of the living-room Canvas via HA, use
-`<farbspielProducer>/bin/lightycon-ha-route-check` and the pinned lightycon README
-operations reference and custody/restoration instructions below. The operator
-selects only that Canvas explicitly; this change performs no device check.
+the declared unit and [quiet-slot procedure](#canvas-ha-fallback-quiet-slot-ops-971)
+above. It selects only `wz-canvas` explicitly; preparing the unit performs no
+device check.
 
 For fast rollback, first identify the previous known-good system generation.
 If the rollback changes pendant device refs, follow the
@@ -1171,13 +1988,23 @@ and guard polarity even without an old source.
 Both proofs reject the old noncanonical journal path. Set
 `FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE` alongside the pinned source to run two
 old-source controls: LAN boundary refusal, then v1.1 seed-import refusal with
-boundary assertions bypassed only in a test script copy. The production
+boundary assertions bypassed only in a test script copy. Those old-source copies
+also project Hue back to its legacy listed-only row so these controls reach the
+original boundaries independently of bridge-only support. The production
 derivation always runs the boundary assertions. Scoped CI generates synthetic
 private bindings from the pinned example (Sky port corrected to 4343), plus two
 synthetic pendant IEEE refs. The proof checks their exact topic order in the
 constructed Runtime's registry and status without starting it. T134 rejects
 swapped generated refs, uppercase hex, duplicates, missing/extra topic leaf keys
 and a missing pendant entry; reordering JSON map keys preserves topic order.
+Hue guards additionally reject uppercase MAC, missing endpoint, malformed IPv4,
+IPv6, wrong/boolean port, extra TLS, wrong bridge-ID derivation, extra option,
+supplied binding and credential file. T134 constructs the real Runtime with
+the new row at the pinned source and drives its real scheduler for 60 mock seconds:
+only 31 pairing polls, no Hue scheduler-refused/error diagnostic and no bridge
+requests. Set `FARBSPIEL_TEST_LIGHTYCON_HUE_NEGATIVE_SOURCE` to an extracted
+`eb767e7` source to prove its independent rejection of missing `options.binding`.
+Linux must still build the production config and package at the final pin.
 No real device identifiers enter this repository. For the offline Runtime proof,
 set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
 that exact pin when running T134; otherwise local-only reports the proof skipped.
@@ -1203,6 +2030,13 @@ Anonymous and wrong-password CONNECT probes must receive authentication refusals
 Synthetic shell-format credentials pass the pinned v2/v3 `credentials()` reader
 and follow the real LoadCredential and unprivileged 0600 preStart copy. Existing
 ownership, link-count, recovery and endpoint tripwire checks remain in force.
+OPS-967 runs each seed with synthetic Sky authority absent and present, including
+removal between the v1 and v2 runs. The future credential declaration is modeled
+in all four cases, so the absent cases exercise systemd's missing-tolerant named
+lookup. Custody checks require no staged Sky file when absent, and a regular,
+service-owned `0600`, single-link file when present. Each case must keep the
+unit active without restart or startup failure. Sky stays listed-only in all
+cases; the existing endpoint tripwires must record no adapter connections.
 Recovery may be the initial empty object or the real tick's idle journal, with
 no commands, quarantine or recovery history.
 After the real preStart stages credentials and config, a VM-only preStart
@@ -1222,7 +2056,7 @@ hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. Lightycon `eb767e7` admits exactly
+without changing the production dependency set. Lightycon `cfa75cb` admits exactly
 Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
 active SOCKS integration produce the fixed value-free warning
 `pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
@@ -1243,11 +2077,12 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/eb767e7fdb1b2171a29796452aed59f9384caa12/README.md#one-shot-ha-route-check):
-stop v3 first, use its service UID, existing private config and canonical v3 state,
-and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
-(directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;
-an operator check needs its own credential delivery and runtime-directory custody.
+[operations instructions](https://github.com/markus-barta/lightycon/blob/cfa75cbfb8913334226ac9c95389de2c5b9d6728/README.md#one-shot-ha-route-check):
+use the declared `farbspiel-ha-route-check.service` and the OPS-971 quiet-slot
+procedure above: stop v3 first, then let the unit stage its immutable one-shot
+config and HA authority as the service UID in `/run/farbspiel-ha-route-check`, mode
+0600 (directory 0700), with canonical v3 state. Its `LoadCredential` and runtime
+copies disappear on stop; the producer's runtime directory is never touched.
 Config remains private, service-owned 0600, and state remains service-owned 0700.
 The wrapper supplies neither credentials nor config/state paths and starts no
 unit. The check takes the runtime lock and changes one explicitly selected light;
@@ -1255,6 +2090,29 @@ it must finish with restoration inspected before restarting v3. Keep the
 upstream transient unit's eight-minute stop timeout for guarded cleanup. This
 change performs no live check; the operator runs it separately against the
 living-room Canvas via HA.
+The operator closure also contains `service/nanoleaf_orientation_check.py` and
+`scripts/nanoleaf-orientation-check.py`, wrapped as
+`<farbspielProducer>/bin/lightycon-nanoleaf-orientation-check`. Its imports reuse
+the shipped HA-check helpers, v3 factory and Nanoleaf adapter. The panel-readout
+closure adds `service/nanoleaf_panel_readout.py` and
+`scripts/nanoleaf-panel-readout.py`, wrapped as
+`<farbspielProducer>/bin/lightycon-nanoleaf-panel-readout`; its transitive imports
+reuse the existing runtime, HA-check, Hue-readout and orientation modules. The
+running service imports none of these standalone tools. The factory arguments
+are optional: production still uses `SocketHTTPTransport(address, port)` and
+`time.sleep`.
+T134 runs the actual pinned CLI through the declared staging/argv with the
+in-process Nanoleaf fake: on/off restoration after 20 mock seconds, runtime-lock,
+HA-route, listed-only and unpaired refusals, preservation of a foreign change,
+and failed restore readback. The panel CLI proof covers exact staging/argv,
+GET-only health/layout, emitting/accessory counts and private output, rotations
+0/90/other, runtime-lock/existing-output/HA/listed/unpaired/unsafe-directory
+refusals, and preserved shared runtime, settings, binding and stored authority.
+It verifies private custody and safe JSON while refusing all device sockets.
+The shard 2/4 pinned `sourceOnly` extraction feeds these proofs and the HA proof.
+None of these offline cases certifies installed firmware or physical panel orientation;
+use step 5 of the [Canvas commissioning sequence](#canvas-commissioning-direct-route-pairing-panels-and-orientation-ops-968ops-979)
+only after its direct-commissioning prerequisites.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.
 
 ## Aqara Nightlight (OPS-496)

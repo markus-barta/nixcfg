@@ -74,22 +74,22 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=62d4403f86bff17dbd21eded4c3e6d1f9e7c5bf5";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=5ea93ad91cb621f150a362d4b808c8bd02cbcb8e";
       flake = false;
     };
-    # HNET pin 112: v261207035551.0.0 (sequence 183, "Maintenance and reliability"; hausnetz main 35d0426f = merge of
-    # release PR #625). Since 111: no visible change; hidden: Lights admin follow-ups shown only on v3 (HNET-803; a failed
-    # first read keeps release 110's card head), save-protocol follow-ups (HNET-801: export reads site.json before the
-    # store lock and compares under it), CI-only nightly limits and QA temp cleanup (HNET-766, HNET-799, HNET-792). Not
-    # host-inert: host Go code (HNET-801) and internal/hostcaps/capabilities.json (only the farbspiel note changes), so
-    # the capability manifest changes; reviewed by MAC-LEAD (yes); persisted formats vs 111 pass. No nix, flake or Go
-    # module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before;
-    # hostCheck = enforce since HNET-735 step 2). Release 2 of 2 with the v3 reader. Manual switch by MAC-LEAD (OPS-957).
-    # Rollback: previous generation (pin 111); the floor stays pin 108 (v2 dual reader) while hsb1 serves lightycon v2.
+    # HNET pin 113: v261207155213.0.0 (sequence 184, "Light layouts · Fewer false alarms · Pair lights directly"; hausnetz
+    # main 238b2b7d = merge of release PR #631). Since 112, visible on lightycon contract v3: every light by room with its
+    # own pane and a Whole house view; per-light connection (Home Assistant or direct) and a Pair button (Hue Bridge link
+    # button, Canvas power button); light layouts once paired directly; device warnings only after a problem has lasted
+    # 20 s, recovery shown at once. Not host-inert: host Go code and internal/hostcaps/capabilities.json (only the
+    # farbspiel entry changes; manifest ffa5ad5e), so the capability manifest changes; reviewed by MAC-LEAD (yes);
+    # persisted formats vs 112 pass. No nix, flake or Go module change. No hsb0 config change (lights.farbspiel,
+    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by
+    # MAC-LEAD (OPS-992). Rollback: previous generation (pin 112); the floor is pin 111 while hsb1 serves lightycon v3.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=35d0426f0ef0e983cd6d918bdf04e779ca2f9180";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=238b2b7d5e86795d9296fab9b2b8e22ecd856ef3";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {

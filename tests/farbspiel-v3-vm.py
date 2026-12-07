@@ -2,9 +2,26 @@
 
 import json
 import shlex
+import tempfile
 
 
 results = {}
+oneshot_results = {}
+
+
+def copy_json_to_machine(data, destination):
+    # Transfer evidence as a file: journal messages can exceed MAX_ARG_STRLEN.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json") as source:
+        json.dump(data, source, indent=2)
+        source.flush()
+        hsb1like.copy_from_host(source.name, destination)
+
+
+def journal_message(row):
+    message = row.get("MESSAGE")
+    if isinstance(message, list):
+        return bytes(message).decode("utf-8", errors="replace")
+    return "" if message is None else str(message)
 
 
 def check(name, operation):
@@ -100,6 +117,202 @@ def check_unpaired():
     hsb1like.succeed("test ! -s /var/lib/ops890/endpoint-connections")
 
 
+def check_idle():
+    require(all(not light["playback"]["running"] for light in local_status()["lights"]),
+            "one-shot quiet-slot precondition: a light is running")
+
+
+def oneshot_diagnostics(unit):
+    print(hsb1like.succeed(
+        "systemctl show farbspiel.service " + shlex.quote(unit)
+        + " -p User -p Group -p DynamicUser -p MainPID -p RuntimeDirectory"
+        + " -p RuntimeDirectoryPreserve -p StateDirectory"
+    ))
+    print(hsb1like.succeed("python3 /etc/ops890/support.py oneshot-root-diagnostics"))
+    print(hsb1like.succeed(
+        "journalctl -b --no-pager -o cat -u farbspiel.service"
+        " --grep='OPS971-DIAG|uid=' --lines=2"
+    ))
+
+
+def producer_runtime_snapshot():
+    return json.loads(hsb1like.succeed("python3 /etc/ops890/support.py producer-runtime-snapshot"))
+
+
+def device_io_snapshot():
+    evidence = json.loads(hsb1like.succeed("cat /var/lib/ops890/ha-evidence.json"))
+    return dict(ha_calls=len(evidence["calls"]), ha_requests=len(evidence["requests"]),
+                ha_violations=evidence["violations"],
+                endpoint_connections=hsb1like.succeed(
+                    "cat /var/lib/ops890/endpoint-connections").splitlines())
+
+
+def check_oneshot(name, producer_running=False):
+    unit = name + ".service"
+    runtime = shlex.quote("/run/" + declared[name]["runtimeDirectory"])
+    runtime_absent = "test ! -e " + runtime + " && test ! -L " + runtime
+    record_name = name + ("/producer-running" if producer_running else "")
+    record = oneshot_results.setdefault(record_name, {})
+    check_idle()
+    if not producer_running:
+        hsb1like.succeed("systemctl stop farbspiel.service")
+    before = producer_runtime_snapshot()
+    record["producer_runtime_before"] = before
+    record["device_io_before"] = device_io_snapshot()
+    restarts = hsb1like.succeed("systemctl show farbspiel.service -p NRestarts --value").strip()
+    try:
+        if producer_running:
+            hsb1like.succeed("systemctl is-active --quiet farbspiel.service")
+            require(before["present"], "running producer has no runtime directory")
+        else:
+            hsb1like.fail("systemctl is-active --quiet farbspiel.service")
+        oneshot_diagnostics(unit)
+        cursor_output = hsb1like.succeed("journalctl -q -b -n 0 --show-cursor")
+        cursors = [line.removeprefix("-- cursor: ") for line in cursor_output.splitlines()
+                   if line.startswith("-- cursor: ")]
+        require(len(cursors) == 1 and cursors[0], "missing one-shot journal cursor")
+        cursor = cursors[0]
+        code, output = hsb1like.execute("systemctl start " + shlex.quote(unit))
+        record.update(systemctl_exit=code, systemctl_output=output)
+        # ExecStopPost still observes the managed directory; test cleanup only
+        # after systemd has completed that hook, including failed starts.
+        hsb1like.wait_until_succeeds(runtime_absent, timeout=30)
+        hsb1like.succeed("journalctl --sync")
+        properties_code, properties = hsb1like.execute(
+            "systemctl show " + shlex.quote(unit) + " -p Result -p ExecMainCode -p ExecMainStatus"
+        )
+        record["properties_exit"] = properties_code
+        record["properties"] = dict(line.split("=", 1) for line in properties.splitlines() if "=" in line)
+        raw = hsb1like.succeed("journalctl -b --no-pager --all -o json --after-cursor="
+                               + shlex.quote(cursor) + " -u " + shlex.quote(unit))
+        # Assertions and diagnostics use messages only, never journal metadata.
+        record["journal"] = [dict(MESSAGE=journal_message(json.loads(line)))
+                             for line in raw.splitlines() if line]
+        messages = [row.get("MESSAGE", "") for row in record["journal"]]
+        # Diagnostic lines carry a prefix: the actual CLI must still emit its
+        # single JSON line. Do not hide a second CLI result or parse systemd text.
+        cli_lines = [line for line in messages if line.startswith("{")]
+        record["cli_lines"] = cli_lines
+        print("OPS971-ONESHOT " + json.dumps(record))
+        if code != 0:
+            oneshot_diagnostics(unit)
+        require(len(cli_lines) == 1, unit + " did not emit exactly one JSON line")
+        result = json.loads(cli_lines[0])
+        record["result"] = result
+        probes = [json.loads(line.removeprefix("OPS971-CONFIG ")) for line in messages
+                  if line.startswith("OPS971-CONFIG ")]
+        require(len(probes) == 1, unit + " missing exact-sandbox load_config diagnostic")
+        record["configuration_probe"] = probes[0]
+        require(probes[0]["configuration"] == "validated",
+                unit + " configuration refused: " + json.dumps(probes[0]))
+        custody = [json.loads(line.removeprefix("OPS971-RUNTIME ")) for line in messages
+                   if line.startswith("OPS971-RUNTIME ")]
+        require(len(custody) == 2 and {row["phase"] for row in custody} == {"before", "after"}
+                and all(row["real_directory"] and row["mode"] == "0700"
+                        and row["owned_by_dynamic_uid"] for row in custody),
+                unit + " missing real, private DynamicUser runtime custody")
+        record["runtime_custody"] = custody
+        # ExecStopPost runs after the actual script and before systemd removes
+        # its staging tree: observe the producer path during this invocation.
+        require(all(row["producer_runtime_present"] == producer_running for row in custody),
+                unit + " changed producer runtime presence during the one-shot")
+        record["device_io_after"] = device_io_snapshot()
+        # A successful inactive oneshot may already be garbage-collected when
+        # systemctl show runs. ExecStopPost recorded this invocation's exit
+        # before collection; the later properties are diagnostics only.
+        status = record["configuration_probe"]
+        require(status.get("exit_code") == "exited", unit + " did not exit normally")
+        if producer_running:
+            require(code != 0 and status.get("exit_status") == "2"
+                    and status.get("service_result") == "exit-code",
+                    unit + " must refuse the running producer with exit status 2")
+            if name == "farbspiel-hue-binding-readout":
+                require(result == {"error": "v3-runtime-must-be-off"},
+                        "Hue must refuse the live producer lock: " + cli_lines[0])
+            elif name == "farbspiel-nanoleaf-panel-readout":
+                # The VM retains the deployed HA route, so the real panel CLI
+                # refuses it before reaching the stopped-runtime lock.
+                require(result == {"error": "not-direct"},
+                        "panel readout must refuse the HA route: " + cli_lines[0])
+            else:
+                require(result.get("verdict") == "refused",
+                        unit + " did not refuse the running producer: " + cli_lines[0])
+            require(record["device_io_after"] == record["device_io_before"],
+                    unit + " performed device I/O while the producer was running")
+            return
+        if name == "farbspiel-ha-route-check":
+            require(code == 0 and status.get("exit_status") == "0"
+                    and status.get("service_result") == "success",
+                    unit + " failed: " + cli_lines[0])
+            require(result["verdict"] == "passed", "HA check did not pass")
+            steps = {step["step"]: step for step in result["steps"]}
+            for step, outcome in (("configuration", "validated"), ("snapshot", "recorded"),
+                                  ("apply", "accepted"), ("hold", "completed"),
+                                  ("restore", "accepted"), ("restore-readback", "confirmed")):
+                require(steps.get(step, {}).get("outcome") == outcome,
+                        "HA check missing " + step + ": " + cli_lines[0])
+            require(steps["hold"]["seconds"] >= 3, "HA hold was shortened")
+            evidence = json.loads(hsb1like.succeed("cat /var/lib/ops890/ha-evidence.json"))
+            record["ha_evidence"] = evidence
+            require(evidence["violations"] == 0, "HA fake rejected an unexpected request")
+            require(len(evidence["calls"]) == 2, "HA apply/restore calls missing or repeated")
+            require(evidence["calls"][0] != evidence["calls"][1], "HA look did not change controls")
+            require(evidence["current"] == evidence["baseline"], "HA baseline was not restored")
+            requests = evidence["requests"]
+            writes = [i for i, request in enumerate(requests) if request["method"] == "POST"]
+            require(len(writes) == 2 and writes[0] > 0 and writes[1] > writes[0] + 1
+                    and writes[1] < len(requests) - 1, "missing independent HA readbacks")
+            require(requests[writes[1]]["monotonic"] - requests[writes[0]]["monotonic"] >= 3,
+                    "fake observed no three-second hold")
+        else:
+            require(record["device_io_after"] == record["device_io_before"],
+                    unit + " performed device I/O before its expected refusal")
+            require(code != 0 and status.get("exit_status") == "2"
+                    and status.get("service_result") == "exit-code",
+                    unit + " must return its expected refusal")
+            if name == "farbspiel-nanoleaf-orientation-check":
+                require(result["verdict"] == "refused" and result["steps"][-1].get("message") == "not-direct",
+                        "orientation must refuse the HA route after config loading: " + cli_lines[0])
+            elif name == "farbspiel-hue-binding-readout":
+                require(result == {"error": "not-paired"}, "Hue must refuse missing pairing: " + cli_lines[0])
+            elif name == "farbspiel-nanoleaf-panel-readout":
+                require(result == {"error": "not-direct"},
+                        "panel readout must refuse the HA route: " + cli_lines[0])
+            else:
+                raise AssertionError("unexpected one-shot: " + name)
+    except Exception:
+        oneshot_diagnostics(unit)
+        raise
+    finally:
+        def untouched():
+            after = producer_runtime_snapshot()
+            record["producer_runtime_after"] = after
+            require(after == before, unit + " changed the producer runtime directory")
+            hsb1like.succeed(runtime_absent)
+            if producer_running:
+                hsb1like.succeed("systemctl is-active --quiet farbspiel.service")
+                require(hsb1like.succeed("systemctl show farbspiel.service -p NRestarts --value").strip()
+                        == restarts, unit + " restarted the producer")
+            else:
+                hsb1like.fail("systemctl is-active --quiet farbspiel.service")
+
+        check(record_name + "/runtime-isolation", untouched)
+        if not producer_running:
+            # A red reproduction must still exercise the documented recovery.
+            check(name + "/restart-baseline", restart_baseline)
+
+
+def restart_baseline():
+    hsb1like.succeed("systemctl start farbspiel.service")
+    hsb1like.wait_for_open_port(8766, addr="127.0.0.1", timeout=60)
+    check_unit()
+    check_seed("v2")
+    check_idle()
+    check_unpaired()
+    evidence = json.loads(hsb1like.succeed("cat /var/lib/ops890/ha-evidence.json"))
+    require(evidence["current"] == evidence["baseline"], "HA baseline changed after producer restart")
+
+
 start_all()
 client.wait_for_unit("multi-user.target")
 client.wait_until_succeeds("ip -4 address show dev eth1 | grep -q 'inet 192.168.1.'")
@@ -110,10 +323,12 @@ check("broker-rejects-anonymous-and-wrong-password", lambda: hsb1like.succeed(
     "python3 /etc/ops890/support.py broker-auth"
 ))
 
-for version in ("v1", "v2"):
-    if version == "v2":
-        hsb1like.succeed("systemctl stop farbspiel.service")
+for version, sky_present in (("v1", False), ("v1", True), ("v2", False), ("v2", True)):
+    case = version + ("/sky-present" if sky_present else "/sky-absent")
+    hsb1like.succeed("systemctl stop farbspiel.service")
+    if version == "v2" and not sky_present:
         hsb1like.succeed("python3 /etc/ops890/support.py seed-v2")
+    hsb1like.succeed("python3 /etc/ops890/support.py " + ("sky-present" if sky_present else "sky-absent"))
     hsb1like.succeed("systemctl start farbspiel.service")
     mqtt = {}
 
@@ -122,38 +337,61 @@ for version in ("v1", "v2"):
         require(mqtt.get("status_observed") is True,
                 "MQTT guard received no valid pendant status observation")
 
-    check(version + "/mqtt-guard-observation", observe_mqtt)
-    check(version + "/mqtt-connected", lambda: require(
+    check(case + "/mqtt-guard-observation", observe_mqtt)
+    check(case + "/mqtt-connected", lambda: require(
         mqtt.get("api_connected") is True and mqtt.get("disconnected_after_connect") is False,
         "pendant MQTT did not become ready/connected within 60 s of unit start "
         "and stay connected after first connection "
         "(expected mqtt=connected, lights[pendant].playback.mqtt=connected, state=ready)"
     ))
-    check(version + "/mqtt-broker-authenticated", lambda: require(
+    check(case + "/mqtt-broker-authenticated", lambda: require(
         mqtt.get("broker_authenticated") is True,
         "mosquitto logged no authenticated synthetic client in this invocation's 60 s window"
     ))
-    check(version + "/mqtt-journal", lambda: require(
+    check(case + "/mqtt-journal", lambda: require(
         mqtt.get("scheduler_refused") is False and mqtt.get("startup_failed") is False
         and mqtt.get("same_invocation") is True and mqtt.get("no_restarts") is True,
         "MQTT guard journal contains v3-scheduler-refused/startup failed, or the unit restarted"
     ))
-    check(version + "/python-env", lambda: hsb1like.succeed("python3 /etc/ops890/support.py python-env"))
+    check(case + "/python-env", lambda: hsb1like.succeed("python3 /etc/ops890/support.py python-env"))
     # Port readiness does not mistake the expected 403 for a startup failure.
-    check(version + "/1-startup", lambda: hsb1like.wait_for_open_port(8766, addr="127.0.0.1", timeout=60))
-    check(version + "/1-unit", check_unit)
-    check(version + "/2-lan-status", check_lan)
-    check(version + "/3-disallowed-host", check_host_refusal)
-    check(version + "/4-seed-import", lambda: check_seed(version))
-    check(version + "/4-original-unchanged", lambda: hsb1like.succeed(
+    check(case + "/1-startup", lambda: hsb1like.wait_for_open_port(8766, addr="127.0.0.1", timeout=60))
+    check(case + "/1-unit", check_unit)
+    check(case + "/2-lan-status", check_lan)
+    check(case + "/3-disallowed-host", check_host_refusal)
+    check(case + "/4-seed-import", lambda: check_seed(version))
+    check(case + "/4-original-unchanged", lambda: hsb1like.succeed(
         "cmp /var/lib/private/farbspiel/settings.json /var/lib/ops890/original-" + version + ".json"
     ))
-    check(version + "/5-custody", lambda: hsb1like.succeed("python3 /etc/ops890/support.py custody"))
-    check(version + "/other-adapters-inert", check_unpaired)
-    check(version + "/1-unit-after-checks", check_unit)
+    check(case + "/5-custody", lambda: hsb1like.succeed("python3 /etc/ops890/support.py custody"))
+    check(case + "/other-adapters-inert", check_unpaired)
+    check(case + "/1-unit-after-checks", check_unit)
 
-hsb1like.succeed("printf '%s\\n' " + shlex.quote(json.dumps(results, indent=2))
-                + " > /var/lib/ops890/results.json")
+# OPS-971: use systemctl and the real declared scripts only after every original
+# v3 case. No replacement checker, alternate UID or relaxed sandbox can pass it.
+hsb1like.succeed("systemctl stop farbspiel.service")
+hsb1like.succeed("python3 /etc/ops890/support.py prepare-oneshots")
+hsb1like.succeed("systemctl restart ops890-endpoint-guard.service")
+hsb1like.succeed("systemctl start ops971-ha.service")
+hsb1like.wait_for_file("/run/ops971-ha-ready")
+check("oneshots/initial-baseline", restart_baseline)
+declared = json.loads(hsb1like.succeed("cat /etc/ops890/oneshots.json"))
+require({"farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
+         "farbspiel-nanoleaf-panel-readout"} <= declared.keys(),
+        "required production one-shot declaration missing")
+for name in ("farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
+             "farbspiel-hue-binding-readout", "farbspiel-nanoleaf-panel-readout"):
+    if name not in declared:
+        print("OPS971: unit absent on this base: " + name)
+        continue
+    check("oneshots/" + name, lambda name=name: check_oneshot(name))
+    check("oneshots/" + name + "/producer-running",
+          lambda name=name: check_oneshot(name, producer_running=True))
+
+copy_json_to_machine(oneshot_results, "/var/lib/ops890/oneshots.json")
+hsb1like.copy_from_machine("/var/lib/ops890/oneshots.json")
+hsb1like.copy_from_machine("/var/lib/ops890/ha-evidence.json")
+copy_json_to_machine(results, "/var/lib/ops890/results.json")
 hsb1like.copy_from_machine("/var/lib/ops890/results.json")
 failed = [name for name, result in results.items() if result != "PASS"]
-assert not failed, "OPS-890/OPS-958 VM regressions: " + ", ".join(failed)
+assert not failed, "OPS-890/OPS-958/OPS-971 VM regressions: " + ", ".join(failed)

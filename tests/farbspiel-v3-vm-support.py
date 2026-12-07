@@ -1,6 +1,8 @@
 """OPS-890 synthetic fixtures and value-free checks, never a fleet utility."""
 
 import copy
+from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,12 @@ import urllib.request
 MQTT_CREDENTIALS = (b"export MQTT_HOST='127.0.0.1'\n"
                     b"export MQTT_USER='synthetic'\n"
                     b"export MQTT_PASS='synthetic'\n")
+ONE_SHOT_RUNTIME_ROOTS = (
+    Path("/run/farbspiel-ha-route-check"),
+    Path("/run/farbspiel-orientation-check"),
+    Path("/run/farbspiel-hue-readout"),
+    Path("/run/farbspiel-panel-readout"),
+)
 
 
 def make_fixtures():
@@ -45,7 +53,9 @@ def make_fixtures():
     devices = {
         "pendant": {"ieee": {"ensis-up": "0x00124b0000000001",
                              "ensis-down": "0x00124b0000000002"}},
-        "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
+        # Build-time proof only; inert_adapters removes the Hue endpoint/options.
+        "wz-hue-area": {"mac": "00:17:88:00:00:01",
+                        "direct_endpoint": {"address": "127.0.0.1", "port": 443}},
         "wz-canvas": {
             "mac": rows[2]["devices"][0]["mac"],
             "direct_endpoint": {"address": "127.0.0.1", "port": 80, "tls": False},
@@ -144,14 +154,42 @@ def provision():
     token = Path("/run/agenix/hsb1-lightycon-ha-token")
     write_private(token, b"synthetic unavailable authority\n")
     Path("/run/credstore/hsb1-lightycon-ha-token").symlink_to(token)
+    set_sky(False)
     Path("/var/lib/ops890/endpoint-connections").touch(mode=0o600)
     seed("v1")
+
+
+def set_sky(present):
+    """Only synthetic VM authority; preserve retired fixture bytes and aliases."""
+    token = Path("/run/agenix/hsb1-lightycon-lametric-sky-key")
+    alias = Path("/run/credstore/hsb1-lightycon-lametric-sky-key")
+    if present:
+        assert not token.exists() and not alias.is_symlink() and not alias.exists()
+        write_private(token, b"synthetic-vm-only-sky-key\n")
+        token.chmod(0o400)
+        alias.symlink_to(token)
+    else:
+        # Only the preceding case's own files can be moved, never fleet state.
+        # /run is tmpfs in the VM: retain evidence there, on the same filesystem.
+        if alias.is_symlink():
+            assert alias.resolve(strict=True) == token
+            retired = Path("/run/ops890-retired-sky-credstore")
+            assert not retired.exists() and not retired.is_symlink()
+            alias.rename(retired)
+        if token.exists():
+            retired = Path("/run/ops890-retired-sky-agenix")
+            assert not retired.exists() and not retired.is_symlink()
+            token.rename(retired)
+        assert not alias.exists() and not alias.is_symlink() and not token.exists()
+    Path("/var/lib/ops890/sky-state").write_text("present" if present else "absent")
 
 
 def guard_endpoints():
     # Tripwires, never devices. Record just a port if any adapter tries I/O.
     with selectors.DefaultSelector() as selector:
-        for port in (80, 4343, 8123):
+        # The HA fake takes over only after all original inert-adapter checks.
+        ports = (80, 443, 4343) if Path("/run/ops971-oneshot-phase").exists() else (80, 443, 4343, 8123)
+        for port in ports:
             listener = socket.socket()
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))
@@ -179,7 +217,178 @@ def inert_adapters():
     for light in config["lights"]:
         if light["id"] != "pendant":
             light["listed_only"] = True
+        if light["id"] == "wz-hue-area":
+            # Empty, unpaired synthetic controller custody lets the declared
+            # readout reach its specific not-paired refusal. Create it as the
+            # producer UID, before any stop/start; never repair it in a one-shot.
+            sys.path.insert(0, Path("/etc/ops890/producer").read_text().strip())
+            from service import v3_runtime as v3
+            controllers = Path("/var/lib/private/farbspiel/v3/controllers")
+            controllers.mkdir(mode=0o700, exist_ok=True)
+            owner = v3._controller_owner("hue", v3.Endpoint(**light["endpoint"]))
+            (controllers / owner).mkdir(mode=0o700, exist_ok=True)
+            light.pop("endpoint")
+            light.pop("options")
     path.write_text(json.dumps(config))
+
+
+def prepare_oneshots():
+    """Transition only the disposable fixture, after the original v3 checks."""
+    write_private(Path("/run/agenix/hsb1-lightycon-ha-token"), b"synthetic-vm-only-ha-token\n")
+    Path("/run/ops971-oneshot-phase").touch(mode=0o600)
+
+
+def synthetic_ha():
+    """Pinned upstream fake core over real loopback HTTP; persist every call."""
+    assert Path("/run/ops971-oneshot-phase").is_file()
+    sys.path[:0] = [Path("/etc/ops890/producer").read_text().strip(),
+                    "/etc/ops890/lightycon-source/tests"]
+    from fakes.ha_fake import FakeHA
+    from service.ha_route_check import control
+
+    core = FakeHA(("light.synthetic_canvas",))
+    baseline = {entity: control(raw) for entity, raw in core._states.items()}
+    requests = []
+    lock = threading.Lock()
+
+    def evidence():
+        data = dict(baseline=baseline,
+                    current={entity: control(raw) for entity, raw in core._states.items()},
+                    calls=[asdict(call) for call in core.calls], requests=requests,
+                    violations=core.violations)
+        pending = Path("/var/lib/ops890/ha-evidence.pending")
+        pending.write_text(json.dumps(data) + "\n")
+        pending.replace("/var/lib/ops890/ha-evidence.json")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def respond(self, method):
+            with lock:
+                # This literal is disposable VM authority, never a host secret.
+                if self.headers.get("Authorization") != "Bearer synthetic-vm-only-ha-token":
+                    core.violations += 1
+                    status, value = 401, None
+                else:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    assert 0 <= size <= 131072
+                    body = json.loads(self.rfile.read(size)) if size else None
+                    requests.append(dict(method=method, path=self.path, body=body,
+                                         monotonic=time.monotonic()))
+                    reply = core.http(method, self.path, body, 3)
+                    status, value = reply.status, reply.value
+                evidence()
+            raw = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+
+        def do_GET(self):
+            self.respond("GET")
+
+        def do_POST(self):
+            self.respond("POST")
+
+    with ThreadingHTTPServer(("127.0.0.1", 8123), Handler) as server:
+        evidence()
+        Path("/run/ops971-ha-ready").touch(mode=0o600)
+        server.serve_forever()
+
+
+def custody_diagnostics(phase):
+    """Metadata only, in either the guest root view or the real unit sandbox."""
+    paths = [Path("/run/farbspiel-v3"), *ONE_SHOT_RUNTIME_ROOTS, Path("/var/lib/farbspiel"),
+             Path("/var/lib/private/farbspiel"), Path("/var/lib/private/farbspiel/v3")]
+    state = paths[-1]
+    paths += [state / "runtime.lock", state / "pendant-recovery", state / "hue-recovery"]
+    for directory in (Path("/run/farbspiel-v3"), *ONE_SHOT_RUNTIME_ROOTS,
+                      state / "pendant-recovery", state / "hue-recovery"):
+        try:
+            paths.extend(sorted(directory.iterdir()))
+        except OSError as error:
+            print("OPS971-DIAG " + json.dumps(dict(phase=phase, path=str(directory),
+                                                   listing_errno=error.errno)), flush=True)
+    metadata = []
+    for path in dict.fromkeys(paths):
+        row = dict(path=str(path))
+        try:
+            info = path.lstat()
+            row.update(uid=info.st_uid, gid=info.st_gid, mode=oct(stat.S_IMODE(info.st_mode)),
+                       type=stat.S_IFMT(info.st_mode), links=info.st_nlink)
+        except OSError as error:
+            row["errno"] = error.errno
+        metadata.append(row)
+    print("OPS971-DIAG " + json.dumps(dict(phase=phase, uid=os.getuid(), gid=os.getgid(),
+                                           paths=metadata)), flush=True)
+    subprocess.run(["id"], check=True)
+
+
+def oneshot_diagnostics(after=False):
+    """ExecStartPre/ExecStopPost: no credential reads, no ownership repair."""
+    custody_diagnostics("after" if after else "before")
+    # Select a fixed declared path; environment data never constructs a path.
+    runtime = next((path for path in ONE_SHOT_RUNTIME_ROOTS
+                    if str(path) == os.environ["RUNTIME_DIRECTORY"]), None)
+    assert runtime is not None, "unexpected one-shot runtime directory"
+    info = runtime.lstat()
+    assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() != 0
+    assert stat.S_IMODE(info.st_mode) == 0o700 and runtime.resolve(strict=True) == runtime
+    producer_runtime = Path("/run/farbspiel-v3")
+    print("OPS971-RUNTIME " + json.dumps(dict(
+        phase="after" if after else "before", real_directory=True,
+        mode="0700", owned_by_dynamic_uid=True,
+        producer_runtime_present=producer_runtime.exists() or producer_runtime.is_symlink())), flush=True)
+    if not after:
+        return
+    sys.path.insert(0, Path("/etc/ops890/producer").read_text().strip())
+    from service import v3_runtime as v3
+    source = dict(os.environ)
+    # Never construct a filesystem path from environment data (CodeQL). The
+    # declared StateDirectory has exactly this alias, with this canonical root.
+    state = Path("/var/lib/private/farbspiel/v3")
+    assert os.environ["STATE_DIRECTORY"] == "/var/lib/farbspiel"
+    assert Path("/var/lib/farbspiel").resolve(strict=True) == state.parent
+    # Match the real script's CLI overrides exactly. load_config itself is
+    # read-only; ExecStopPost retains the managed directories and unit sandbox.
+    source.update({v3.SWITCH: "1", v3.CONFIG: os.environ["OPS971_CONFIG_FILE"],
+                   v3.STATE: str(state)})
+    result = dict(service_result=os.environ.get("SERVICE_RESULT"),
+                  exit_code=os.environ.get("EXIT_CODE"), exit_status=os.environ.get("EXIT_STATUS"))
+    try:
+        v3.load_config(source)
+        result["configuration"] = "validated"
+    except v3.ConfigurationError as error:
+        result.update(configuration="refused", stage=error.stage, light=error.light,
+                      field=error.field, check=error.check)
+    print("OPS971-CONFIG " + json.dumps(result), flush=True)
+
+
+def producer_runtime_snapshot():
+    """Value-free metadata/listing; never open a producer credential or config."""
+    runtime = Path("/run/farbspiel-v3")
+    try:
+        info = runtime.lstat()
+    except FileNotFoundError:
+        print(json.dumps(dict(present=False)))
+        return
+
+    def metadata(info):
+        return dict(inode=info.st_ino, device=info.st_dev, mode=info.st_mode,
+                    uid=info.st_uid, gid=info.st_gid, links=info.st_nlink,
+                    size=info.st_size, mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+    # If a regression creates a symlink, lstat still records it without hiding
+    # the difference. Listing names and custody cannot disclose file contents.
+    print(json.dumps(dict(present=True, metadata=metadata(info),
+                          listing={entry.name: metadata(entry.lstat())
+                                   for entry in sorted(runtime.iterdir())})))
 
 
 def check_idle_recovery(raw):
@@ -197,10 +406,20 @@ def check_idle_recovery(raw):
 
 
 def check_custody(in_service_mount=False):
+    sky_present = Path("/var/lib/ops890/sky-state").read_text() == "present"
     pid = subprocess.check_output(
         ["systemctl", "show", "farbspiel.service", "-p", "MainPID", "--value"], text=True,
     ).strip()
     if not in_service_mount:
+        token = Path("/run/agenix/hsb1-lightycon-lametric-sky-key")
+        alias = Path("/run/credstore/hsb1-lightycon-lametric-sky-key")
+        if sky_present:
+            assert alias.is_symlink() and alias.resolve(strict=True) == token
+            info = token.lstat()
+            assert stat.S_ISREG(info.st_mode) and info.st_uid == 0
+            assert stat.S_IMODE(info.st_mode) == 0o400 and info.st_nlink == 1
+        else:
+            assert not token.exists() and not alias.exists() and not alias.is_symlink()
         # StateDirectory may use an idmapped mount. Inspect the same ownership
         # view as the real service, rather than assuming host-side UID mapping.
         subprocess.run(["nsenter", "--target", pid, "--mount", sys.executable,
@@ -208,12 +427,15 @@ def check_custody(in_service_mount=False):
         return
     uid = Path("/proc", pid).stat().st_uid
     assert uid != 0, "DynamicUser must be unprivileged"
-    for name in ("mqtt", "ha-authority", "runtime.json"):
+    sky = Path("/run/farbspiel-v3/sky-key")
+    assert sky.exists() == sky_present and not sky.is_symlink()
+    for name in ("mqtt", "ha-authority", "runtime.json") + (("sky-key",) if sky_present else ()):
         info = Path("/run/farbspiel-v3", name).lstat()
         assert stat.S_ISREG(info.st_mode) and info.st_uid == uid
         assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
     for directory in (Path("/run/farbspiel-v3"),
-                      Path("/var/lib/private/farbspiel/v3/pendant-recovery")):
+                      Path("/var/lib/private/farbspiel/v3/pendant-recovery"),
+                      Path("/var/lib/private/farbspiel/v3/hue-recovery")):
         info = directory.lstat()
         assert stat.S_ISDIR(info.st_mode) and info.st_uid == uid
         assert stat.S_IMODE(info.st_mode) == 0o700
@@ -222,6 +444,9 @@ def check_custody(in_service_mount=False):
     assert stat.S_ISREG(info.st_mode) and info.st_uid == uid
     assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
     check_idle_recovery(recovery.read_bytes())
+    runtime_config = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+    hue = next(row for row in runtime_config["lights"] if row["id"] == "wz-hue-area")
+    assert hue["listed_only"] is True and not {"endpoint", "options", "credential_file"}.intersection(hue)
     assert Path("/var/lib/farbspiel").is_symlink(), "real DynamicUser state alias required"
     assert Path("/var/lib/farbspiel").resolve() == Path("/var/lib/private/farbspiel")
     print("value-free credential and recovery custody: OK")
@@ -356,6 +581,12 @@ if __name__ == "__main__":
     elif action == "inert-adapters":
         require_vm(service_user=True)
         inert_adapters()
+    elif action in ("oneshot-before", "oneshot-after", "producer-identity"):
+        require_vm(service_user=True)
+        if action == "producer-identity":
+            custody_diagnostics("producer")
+        else:
+            oneshot_diagnostics(after=action == "oneshot-after")
     else:
         require_vm()
         if action == "provision":
@@ -366,6 +597,8 @@ if __name__ == "__main__":
             # Only the disposable test's own state is moved; retain all bytes.
             Path("/var/lib/private/farbspiel/v3").rename("/var/lib/ops890/v1-v3")
             seed("v2")
+        elif action in ("sky-present", "sky-absent"):
+            set_sky(action == "sky-present")
         elif action == "custody":
             check_custody()
         elif action == "custody-in-service-mount":
@@ -376,5 +609,13 @@ if __name__ == "__main__":
             check_broker_auth()
         elif action == "observe-mqtt":
             observe_mqtt()
+        elif action == "prepare-oneshots":
+            prepare_oneshots()
+        elif action == "synthetic-ha":
+            synthetic_ha()
+        elif action == "oneshot-root-diagnostics":
+            custody_diagnostics("guest-root")
+        elif action == "producer-runtime-snapshot":
+            producer_runtime_snapshot()
         else:
             raise SystemExit("unknown OPS-890 fixture action")

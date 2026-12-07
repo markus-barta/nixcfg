@@ -1,5 +1,7 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
 # OPS-890/OPS-958: pin producer + page + checked scene together; contract v3 on.
+# OPS-969: final OPS-966 bridge-only/readout source; merge with the private
+# Hue direct_endpoint change. Host activation remains separately authorized.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -124,8 +126,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "eb767e7fdb1b2171a29796452aed59f9384caa12";
-    hash = "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";
+    rev = "cfa75cbfb8913334226ac9c95389de2c5b9d6728";
+    hash = "sha256-oGAf/ZyLQf4HqFMl+i7T6RLN7JC5udSrUe6yFTepksA=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -162,6 +164,12 @@ let
   operatorFiles = [
     "service/ha_route_check.py"
     "scripts/ha-route-check.py"
+    "service/hue_binding_readout.py"
+    "scripts/hue-binding-readout.py"
+    "service/nanoleaf_orientation_check.py"
+    "scripts/nanoleaf-orientation-check.py"
+    "service/nanoleaf_panel_readout.py"
+    "scripts/nanoleaf-panel-readout.py"
   ];
   # Non-secret identities/bindings belong only in the private flake input.
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
@@ -177,6 +185,7 @@ let
         from copy import deepcopy
         from dataclasses import replace
         from email.message import Message
+        import ipaddress
         import json
         from pathlib import Path
         import re
@@ -205,6 +214,17 @@ let
                 binding = devices[identity]
                 assert isinstance(binding["mac"], str) and binding["mac"]
             canvas, sky = devices["wz-canvas"], devices["vr-sky"]
+            hue = devices["wz-hue-area"]
+            bridge_mac = hue["mac"]
+            assert re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bridge_mac)
+            compact_mac = bridge_mac.replace(":", "")
+            bridge_id = compact_mac[:6] + "fffe" + compact_mac[6:]
+            assert re.fullmatch(r"[0-9a-f]{16}", bridge_id)
+            hue_endpoint = hue["direct_endpoint"]
+            assert set(hue_endpoint) == {"address", "port"}
+            assert isinstance(hue_endpoint["address"], str)
+            ipaddress.IPv4Address(hue_endpoint["address"])
+            assert type(hue_endpoint["port"]) is int and hue_endpoint["port"] == 443
             assert canvas["ha_entities"] and all(isinstance(e, str) for e in canvas["ha_entities"])
             for binding in (canvas, sky):
                 assert isinstance(binding["direct_endpoint"]["address"], str)
@@ -232,7 +252,9 @@ let
                                     "pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"})
             config = {"lights": [
                 pendant,
-                row("wz-hue-area", "hue", listed_only=True),
+                row("wz-hue-area", "hue", listed_only=False, endpoint=hue_endpoint,
+                    options={"bridge_mac": bridge_mac, "bridge_id": bridge_id,
+                             "recovery_directory": "/var/lib/private/farbspiel/v3/hue-recovery"}),
                 row("wz-canvas", "nanoleaf", listed_only=False, route="direct", routes=[
                     {"route": "direct", "endpoint": canvas["direct_endpoint"]},
                     {"route": "ha", "endpoint": {"address": "127.0.0.1", "port": 8123, "tls": False},
@@ -252,7 +274,13 @@ let
             assert len(pendant["devices"]) == len({ref["ieee"] for ref in pendant["devices"]}) == 2
             assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"])
                        for ref in pendant["devices"])
-            assert "options" not in config["lights"][1]
+            hue_row = config["lights"][1]
+            assert hue_row["listed_only"] is False and hue_row["route"] == "direct"
+            assert hue_row["endpoint"] == hue_endpoint and "tls" not in hue_row["endpoint"]
+            assert hue_row["devices"] == [{"mac": bridge_mac}]
+            assert hue_row["physical_outputs"] == ["wz-hue-area"]
+            assert set(hue_row["options"]) == {"bridge_mac", "bridge_id", "recovery_directory"}
+            assert "binding" not in hue_row and "credential_file" not in hue_row
             # Prove parser AND every real adapter constructor at the pinned source.
             # Model systemd's DynamicUser state alias and real RuntimeDirectory.
             # Change ONLY the root prefix; never normalize away a bad symlink path.
@@ -297,6 +325,7 @@ let
                 recovery.parent.mkdir(mode=0o700)
                 recovery.write_bytes(b"{}")
                 recovery.chmod(0o600)
+                (state / "hue-recovery").mkdir(mode=0o700)
                 private_config = runtime / "runtime.json"
                 private_config.write_text(json.dumps(checked))
                 private_config.chmod(0o600)
@@ -306,7 +335,9 @@ let
                 assert [light.public.adapter.light for light in loaded.lights] == [
                     "pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"]
                 hue, sky_row = loaded.lights[1], loaded.lights[3]
-                assert not hue.options and hue.public.adapter.listed_only
+                assert hue.options == proof_paths(hue_row["options"])
+                assert not hue.public.adapter.listed_only and hue.credential is None
+                assert hue.endpoint.address == hue_endpoint["address"] and hue.endpoint.port == 443
                 assert sky_row.credential.path == runtime / "sky-key" and not sky_row.public.adapter.house_enabled
                 assert [route.route for route in sky_row.routes] == ["direct"]
                 canvas_row = loaded.lights[2]
@@ -315,7 +346,7 @@ let
                 assert canvas_row.endpoint == canvas_row.routes[0].endpoint
                 assert canvas_row.routes[1].endpoint.origin() == "http://127.0.0.1:8123"
                 assert canvas_row.credential is None and canvas_row.routes[0].credential is None, "Canvas direct must own its token"
-                # eb767e7 fingerprints physical bindings and ordered routes,
+                # cfa75cb fingerprints physical bindings and ordered routes,
                 # excluding the selected default mode and credential paths.
                 prior_canvas = replace(canvas_row, public=replace(canvas_row.public,
                     adapter=replace(canvas_row.public.adapter, mode="home-assistant")),
@@ -450,6 +481,15 @@ let
                         assert [ref.public() for ref in rt.registry.get("pendant").config.devices] == expected_pendant_devices
                         pendant_status = next(light for light in rt.api.status()["lights"] if light["id"] == "pendant")
                         assert pendant_status["devices"] == expected_pendant_devices, "pendant status IEEE refs changed"
+                        hue_adapter = rt.registry.get("wz-hue-area").adapter
+                        assert type(hue_adapter).__name__ == "HueBridgeOnlyAdapter"
+                        assert hue_adapter.bridge._adapters == [], "bridge-only row enrolled outputs"
+                        hue_status = next(light for light in rt.api.status()["lights"] if light["id"] == "wz-hue-area")
+                        assert hue_status["state"] == "unpaired" and hue_status["paired"] is False
+                        assert hue_status["connection"]["blocked"] == "not-paired"
+                        assert hue_status["capabilities"]["pairing"] == "link-button"
+                        assert not any(hue_status["capabilities"][key] for key in ("on_off", "colour", "effects", "spatial"))
+                        assert rt.registry.get("ez-wz-wled-column").adapter.truth().state == "listed-only"
                         assert type(rt.registry.get("vr-sky").adapter).__name__ == "LaMetricSkyAdapter"
                         assert type(rt.registry.get("wz-canvas").adapter).__name__ == "NanoleafAdapter"
                         canvas_status = next(light for light in rt.api.status()["lights"] if light["id"] == "wz-canvas")
@@ -498,6 +538,65 @@ let
         PY
         chmod 0444 "$out"
       '';
+  # OPS-971: derive the immutable one-shot config from the exact producer rows.
+  # Those rows are generated at build time (private bindings, no IFD), so the
+  # structural equivalence proof runs here too, before publishing the variant.
+  oneShotRuntimeDirectories = {
+    farbspiel-ha-route-check = "farbspiel-ha-route-check";
+    farbspiel-nanoleaf-orientation-check = "farbspiel-orientation-check";
+    farbspiel-hue-binding-readout = "farbspiel-hue-readout";
+    farbspiel-nanoleaf-panel-readout = "farbspiel-panel-readout";
+  };
+  mkV3OneShotConfig =
+    runtimeDirectory:
+    pkgs.runCommand "${runtimeDirectory}-config.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 - ${v3Config} "$out" ${lib.escapeShellArg runtimeDirectory} <<'PY'
+      import json
+      from pathlib import Path
+      import sys
+
+      source, destination = map(Path, sys.argv[1:3])
+      original = json.loads(source.read_text())
+      old, new = "/run/farbspiel-v3/", "/run/" + sys.argv[3] + "/"
+
+      def rewrite(value):
+          if isinstance(value, dict):
+              return {key: rewrite(item) for key, item in value.items()}
+          if isinstance(value, list):
+              return [rewrite(item) for item in value]
+          if isinstance(value, str) and value.startswith(old):
+              return new + value[len(old):]
+          return value
+
+      def equivalent(before, after):
+          if type(before) is not type(after):
+              raise SystemExit("one-shot config type changed")
+          if isinstance(before, dict):
+              if before.keys() != after.keys():
+                  raise SystemExit("one-shot config fields changed")
+              for key in before:
+                  equivalent(before[key], after[key])
+          elif isinstance(before, list):
+              if len(before) != len(after):
+                  raise SystemExit("one-shot config rows changed")
+              for left, right in zip(before, after):
+                  equivalent(left, right)
+          elif isinstance(before, str) and before.startswith(old):
+              if after != new + before[len(old):]:
+                  raise SystemExit("one-shot runtime prefix changed")
+          elif before != after:
+              raise SystemExit("one-shot non-runtime value changed")
+
+      variant = rewrite(original)
+      equivalent(original, variant)
+      dumped = json.dumps(variant, ensure_ascii=False, indent=2) + "\n"
+      if "/run/farbspiel-v3" in dumped:
+          raise SystemExit("one-shot config retains a producer runtime reference")
+      destination.write_text(dumped)
+      PY
+      chmod 0444 "$out"
+    '';
+  v3OneShotConfigs = lib.mapAttrs (_: mkV3OneShotConfig) oneShotRuntimeDirectories;
   # The v2 sibling import remains unchanged; the v3 package import adds its
   # parent to sys.path only after the explicit runtime switch is enabled.
   producer =
@@ -524,6 +623,21 @@ let
           --set PYTHONDONTWRITEBYTECODE 1 \
           --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
           --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-hue-binding-readout" \
+          --add-flags "$out/scripts/hue-binding-readout.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-orientation-check" \
+          --add-flags "$out/scripts/nanoleaf-orientation-check.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-panel-readout" \
+          --add-flags "$out/scripts/nanoleaf-panel-readout.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
         PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$out" python3 - <<'PY'
         import importlib
         import json
@@ -534,18 +648,36 @@ let
         root = Path(os.environ["out"])
         expected = set(${builtins.toJSON runtimeFiles})
         operator_files = set(${builtins.toJSON operatorFiles})
-        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check"}
+        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout", "bin/lightycon-nanoleaf-orientation-check", "bin/lightycon-nanoleaf-panel-readout"}
         importlib.import_module("service.farbspiel")
         assert "service.v3_runtime" not in sys.modules
         for path in sorted(expected):
             if path.endswith(".py"):
                 importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
         assert "service.ha_route_check" not in sys.modules
+        assert "service.hue_binding_readout" not in sys.modules
+        assert "service.nanoleaf_orientation_check" not in sys.modules
+        assert "service.nanoleaf_panel_readout" not in sys.modules
         command = [str(root / "bin/lightycon-ha-route-check")]
         subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout)["verdict"] == "refused"
+        command = [str(root / "bin/lightycon-hue-binding-readout")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
+        command = [str(root / "bin/lightycon-nanoleaf-orientation-check")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
+        command = [str(root / "bin/lightycon-nanoleaf-panel-readout")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
         from service import v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
         assert not v3_runtime.enabled({})
@@ -563,7 +695,14 @@ let
         assert config["lights"][0]["options"]["pendant_recovery_file"] == "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"
         assert "pendant_recovery_profile" not in config["lights"][0]["options"]
         assert config["lights"][3]["credential_file"] == "/run/farbspiel-v3/sky-key"
-        assert "options" not in config["lights"][1]
+        hue = config["lights"][1]
+        assert hue["listed_only"] is False and hue["route"] == "direct"
+        assert set(hue["endpoint"]) == {"address", "port"} and hue["endpoint"]["port"] == 443
+        assert set(hue["options"]) == {"bridge_mac", "bridge_id", "recovery_directory"}
+        assert hue["devices"] == [{"mac": hue["options"]["bridge_mac"]}]
+        assert hue["physical_outputs"] == ["wz-hue-area"]
+        assert hue["options"]["recovery_directory"] == "/var/lib/private/farbspiel/v3/hue-recovery"
+        assert "binding" not in hue and "credential_file" not in hue
         PY
       '';
   launcher = pkgs.writeShellScript "farbspiel-start" ''
@@ -617,12 +756,32 @@ in
         && (config.systemd.services.farbspiel.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
       message = "farbspiel v3 canonical paths require DynamicUser, StateDirectory=farbspiel, RuntimeDirectory=farbspiel-v3 and RuntimeDirectoryPreserve=no";
     }
-  ];
+  ]
+  ++
+    map
+      (name: {
+        assertion =
+          config.systemd.services.${name}.serviceConfig.DynamicUser
+          && config.systemd.services.${name}.serviceConfig.StateDirectory == "farbspiel"
+          &&
+            config.systemd.services.${name}.serviceConfig.RuntimeDirectory == oneShotRuntimeDirectories.${name}
+          && oneShotRuntimeDirectories.${name} != "farbspiel-v3"
+          && config.systemd.services.${name}.serviceConfig.RuntimeDirectoryMode == "0700"
+          && (config.systemd.services.${name}.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
+        message = "${name} requires its own real 0700 runtime directory with preservation off";
+      })
+      [
+        "farbspiel-hue-binding-readout"
+        "farbspiel-ha-route-check"
+        "farbspiel-nanoleaf-orientation-check"
+        "farbspiel-nanoleaf-panel-readout"
+      ];
   # CI builds this asset alone, without building any host system.
   system.build.farbspielScene = scene;
   system.build.farbspielProducer = producer;
   system.build.farbspielPage = page;
   system.build.farbspielV3Config = v3Config;
+  system.build.farbspielOneShotConfigs = v3OneShotConfigs;
   systemd.services.farbspiel = {
     description = "LAN Zigbee colour play (OPS-805)";
     wantedBy = [ "multi-user.target" ];
@@ -673,6 +832,9 @@ in
         if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then
           ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/pendant-recovery"
         fi
+        if [ ! -e "$v3StateDirectory/hue-recovery" ]; then
+          ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/hue-recovery"
+        fi
         # Persistent uncertain-command journal: commission once, never replace.
         if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then
           ( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery/recovery.json" )
@@ -689,7 +851,12 @@ in
         "mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"
       ]
       # Identifier lookup inherits from systemd/credstore; absence is non-fatal.
-      ++ lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ];
+      ++ lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ]
+      # Relative source name retains missing-tolerant credstore lookup (262).
+      # Until sealed, omit this too: the rendered production unit is unchanged.
+      ++ lib.optionals (v3Enabled && config.age.secrets ? hsb1-lightycon-lametric-sky-key) [
+        "sky-key:hsb1-lightycon-lametric-sky-key"
+      ];
       ExecStart = "${launcher}";
       Restart = "on-failure";
       RestartSec = 5;
@@ -727,6 +894,272 @@ in
         "192.168.1.0/24"
         "100.64.0.0/10"
       ];
+    };
+  };
+  # Manual only. Mirror the documented HA checker DynamicUser pattern: the
+  # same identity/managed state and separate private runtime staging. The upstream
+  # runtime lock refuses concurrent access; this unit never stops or starts the
+  # producer and never touches its runtime directory, even when the tool refuses.
+  systemd.services.farbspiel-hue-binding-readout = {
+    description = "Private Hue binding candidates for review (OPS-969)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3OneShotConfigs.farbspiel-hue-binding-readout} "$RUNTIME_DIRECTORY/hue-readout.json"
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      exec ${producer}/bin/lightycon-hue-binding-readout \
+        --config "$RUNTIME_DIRECTORY/hue-readout.json" --light wz-hue-area \
+        --state-directory "$v3StateDirectory" \
+        --output "$v3StateDirectory/hue-recovery/binding-candidates.json"
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      TimeoutStartSec = 30;
+      TimeoutStopSec = 480;
+      # Preserve=no keeps this a real directory, removed after the one-shot.
+      RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-hue-binding-readout;
+      RuntimeDirectoryMode = "0700";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
+    };
+  };
+  # OPS-971: manual Canvas fallback check, in an announced quiet slot with the
+  # producer stopped. Stage fresh private copies in this one-shot's own directory.
+  # As with the readout, the runtime lock refuses concurrent light control and
+  # each unit owns its runtime cleanup. No automatic producer stop/start here.
+  systemd.services.farbspiel-ha-route-check = {
+    description = "Canvas HA route check and restore-as-found (OPS-971)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3OneShotConfigs.farbspiel-ha-route-check} "$RUNTIME_DIRECTORY/ha-route-check.json"
+      # Identifier lookup may omit a missing credential: never reuse a stale copy.
+      ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      exec ${producer}/bin/lightycon-ha-route-check \
+        --config "$RUNTIME_DIRECTORY/ha-route-check.json" --light wz-canvas \
+        --state-directory "$v3StateDirectory" --hold 3
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      LoadCredential = [ "hsb1-lightycon-ha-token" ];
+      # HA health/readback budgets and bounded retries can exceed the readout's
+      # 30 seconds; retain the upstream eight-minute cleanup allowance on stop.
+      TimeoutStartSec = 480;
+      TimeoutStopSec = 480;
+      RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-ha-route-check;
+      RuntimeDirectoryMode = "0700";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
+    };
+  };
+  # OPS-979: manual, paired DIRECT Canvas check. Stage our own fresh config in
+  # the one-shot directory. Nanoleaf authority stays in
+  # v3/lights/wz-canvas/credentials/authority; no HA credential is needed.
+  # A root-only runtime drop-in may select a candidate via the environment;
+  # validate/stage it as the service user, never accept a service argv override.
+  systemd.services.farbspiel-nanoleaf-orientation-check = {
+    description = "Canvas direct orientation check and restore-as-found (OPS-979)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      if [ "''${FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x}" = x ]; then
+        ${pythonEnv}/bin/python3 - <<'PY'
+      import json
+      import os
+      from pathlib import Path
+      import shutil
+      import stat
+      import tempfile
+
+      def object_fields(pairs):
+          fields = dict(pairs)
+          if len(fields) != len(pairs):
+              raise ValueError("duplicate config field")
+          return fields
+
+      def identical(left, right):
+          # JSON booleans must not compare equal to numbers (False == 0).
+          if type(left) is not type(right):
+              return False
+          if isinstance(left, dict):
+              return left.keys() == right.keys() and all(identical(left[key], right[key]) for key in left)
+          if isinstance(left, list):
+              return len(left) == len(right) and all(identical(a, b) for a, b in zip(left, right))
+          return left == right
+
+      pending = None
+      try:
+          root = Path("/run/farbspiel-orientation-check/orientation-candidates")
+          candidate = Path(os.environ["FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG"])
+          if not candidate.is_absolute() or candidate.parent != root or root.resolve(strict=True) != root:
+              raise ValueError("candidate path")
+          directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+          try:
+              info = os.fstat(directory)
+              if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                  raise ValueError("candidate directory custody")
+              descriptor = os.open(candidate.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+              with os.fdopen(descriptor, "rb") as source:
+                  info = os.fstat(source.fileno())
+                  if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                          or info.st_uid != os.getuid() or info.st_nlink != 1):
+                      raise ValueError("candidate file custody")
+                  with tempfile.NamedTemporaryFile(dir=os.environ["RUNTIME_DIRECTORY"], delete=False) as staged:
+                      pending = Path(staged.name)
+                      os.fchmod(staged.fileno(), 0o600)
+                      shutil.copyfileobj(source, staged)
+                      # Compare the exact staged bytes, never reopen the candidate.
+                      staged.seek(0)
+                      proposed = json.load(staged, object_pairs_hook=object_fields)
+                      with open("${v3OneShotConfigs.farbspiel-nanoleaf-orientation-check}", "rb") as deployed:
+                          expected = json.load(deployed, object_pairs_hook=object_fields)
+                      canvas, = (row for row in expected["lights"] if row["id"] == "wz-canvas")
+                      options = canvas.setdefault("options", {})
+                      if options.get("verified_canvas", False) is not False:
+                          raise ValueError("candidate has no verification change")
+                      options["verified_canvas"] = True
+                      if not identical(proposed, expected):
+                          raise ValueError("candidate content")
+                  os.replace(pending, Path(os.environ["RUNTIME_DIRECTORY"]) / "nanoleaf-orientation-check.json")
+                  pending = None
+          finally:
+              os.close(directory)
+      except (OSError, ValueError, TypeError, KeyError, RecursionError):
+          if pending is not None:
+              pending.unlink(missing_ok=True)
+          raise SystemExit("orientation-candidate-refused") from None
+      PY
+      else
+        ${pkgs.coreutils}/bin/install -m 0600 ${v3OneShotConfigs.farbspiel-nanoleaf-orientation-check} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"
+      fi
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      exec ${producer}/bin/lightycon-nanoleaf-orientation-check \
+        --config "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json" --light wz-canvas \
+        --state-directory "$v3StateDirectory" --hold 20
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      # Cover the 20-second display, bounded reads/retries and restoration.
+      TimeoutStartSec = 480;
+      TimeoutStopSec = 480;
+      RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-nanoleaf-orientation-check;
+      RuntimeDirectoryMode = "0700";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
+    };
+  };
+
+  # OPS-979: manual GET-only membership readout using stored direct authority.
+  # Stage the deployed config independently after the producer has stopped.
+  # Exclusive output creation requires archiving a previous result before rerun.
+  systemd.services.farbspiel-nanoleaf-panel-readout = {
+    description = "Canvas private direct panel readout (OPS-979)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3OneShotConfigs.farbspiel-nanoleaf-panel-readout} "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json"
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      if [ ! -e "$v3StateDirectory/canvas-review" ]; then
+        ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/canvas-review"
+      fi
+      exec ${producer}/bin/lightycon-nanoleaf-panel-readout \
+        --config "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json" --light wz-canvas \
+        --state-directory "$v3StateDirectory" \
+        --output "$v3StateDirectory/canvas-review/wz-canvas-panels.json"
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      TimeoutStartSec = 480;
+      TimeoutStopSec = 480;
+      RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-nanoleaf-panel-readout;
+      RuntimeDirectoryMode = "0700";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
     };
   };
 }

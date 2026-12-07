@@ -604,9 +604,11 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T117-aqara-nightlight.sh
 
-      - name: Verify Farbspiel MQTT, timing and network boundary (OPS-805)
+      - name: Verify Farbspiel MQTT, boundary, offline orientation and panel readout (OPS-805 / OPS-979)
         if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p bash python3 nodejs --run "FARBSPIEL_REQUIRE_PAGE=1 FARBSPIEL_REQUIRE_LOOPBACK=1 bash tests/T134-farbspiel.sh"
+        run: |
+          source=$(nix-build tests/farbspiel-eval.nix --arg sourceOnly true --no-out-link)
+          FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell -p bash python3 nodejs --run "FARBSPIEL_REQUIRE_PAGE=1 FARBSPIEL_REQUIRE_LOOPBACK=1 bash tests/T134-farbspiel.sh"
 
       - name: Verify isolated hsb1 light fakes and HTTP contracts (OPS-815)
         if: steps.pin.outputs.pin_only != 'true'

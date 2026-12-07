@@ -87,27 +87,27 @@ The device comments in LanScan / AdGuard follow a `FLOOR-ROOM name` pattern.
 **Source of truth for MACs:** `nixcfg-secrets/static-leases-hsb8.age` (edit with `just edit-secret static-leases-hsb8.age` (run from nixcfg; it edits in the nixcfg-secrets checkout), then `just secrets-pin`).
 This table is derived from the AdGuard lease list + LanScan comments — **IPs and labels only**.
 
-| IP            | Hostname / Label   | Location | Role                              |
-| ------------- | ------------------ | -------- | --------------------------------- |
-| 192.168.1.1   | `fritz.box`        | EG-VR    | **WAN gateway** (FRITZ!Box)       |
-| 192.168.1.2   | `orbi-rbr`         | EG-VR    | Orbi Router (mesh backbone)       |
-| 192.168.1.3   | `orbi-rbs1`        | DG-WR    | Orbi Satellit1 (top floor)        |
-| 192.168.1.4   | `orbi-rbs2`        | EG-WR    | Orbi Satellit2 (ground floor)     |
-| 192.168.1.11  | `p4-2.fritz.box`   | DG-WR    | Raspberry Pi — Zigbee2MQTT, MQTT  |
-| 192.168.1.20  | `pva-wr.fritz.box` | EG-GA    | Kostal Piko PV inverter           |
-| 192.168.1.100 | `hsb8`             | —        | **DHCP + DNS + Home Assistant**   |
-| 192.168.1.104 | `gs4-esp32`        | KG-WR    | ESP32 sensor node                 |
-| 192.168.1.105 | `bz-rasierer-zb`   | DG-BZ    | Shaver + ZB (Zigbee)              |
-| 192.168.1.106 | `kg-waschmaschine` | KG-WR    | Washing machine sensor            |
-| 192.168.1.107 | `snapmaker-u1`     | KG-KÜ?   | Snapmaker U1 3D printer (network) |
-| 192.168.1.134 | `kg-br-akku-lader` | KG-BR    | Battery chargers                  |
-| 192.168.1.159 | `dg-di-pixxoo`     | DG-DI    | Pixxoo display                    |
-| 192.168.1.240 | `dg-db-esp32-1`    | DG-DB    | ESP32 sensor node                 |
-| 192.168.1.241 | `p4-1-eth`         | DG-WR    | Raspberry Pi (wired)              |
+| IP            | Hostname / Label   | Location | Role                             |
+| ------------- | ------------------ | -------- | -------------------------------- |
+| 192.168.1.1   | `fritz.box`        | EG-VR    | **WAN gateway** (FRITZ!Box)      |
+| 192.168.1.2   | `orbi-rbr`         | EG-VR    | Orbi Router (mesh backbone)      |
+| 192.168.1.3   | `orbi-rbs1`        | DG-WR    | Orbi Satellit1 (top floor)       |
+| 192.168.1.4   | `orbi-rbs2`        | EG-WR    | Orbi Satellit2 (ground floor)    |
+| 192.168.1.11  | `p4-2.fritz.box`   | DG-WR    | Raspberry Pi — Zigbee2MQTT, MQTT |
+| 192.168.1.20  | `pva-wr.fritz.box` | EG-GA    | Kostal Piko PV inverter          |
+| 192.168.1.100 | `hsb8`             | —        | **DHCP + DNS + Home Assistant**  |
+| 192.168.1.104 | `gs4-esp32`        | KG-WR    | ESP32 sensor node                |
+| 192.168.1.105 | `bz-rasierer-zb`   | DG-BZ    | Shaver + ZB (Zigbee)             |
+| 192.168.1.106 | `kg-waschmaschine` | KG-WR    | Washing machine sensor           |
+| 192.168.1.134 | `kg-br-akku-lader` | KG-BR    | Battery chargers                 |
+| 192.168.1.159 | `dg-di-pixxoo`     | DG-DI    | Pixxoo display                   |
+| 192.168.1.170 | `snapmaker-u1`     | ?        | Snapmaker U1 3D printer (Wi-Fi)  |
+| 192.168.1.240 | `dg-db-esp32-1`    | DG-DB    | ESP32 sensor node                |
+| 192.168.1.241 | `p4-1-eth`         | DG-WR    | Raspberry Pi (wired)             |
 
 **Dynamic range `192.168.1.225–254`** is handed out to phones, tablets, laptops, visitors, and any device without a static lease. Actual addresses rotate — check LanScan or hsb8 AdGuard UI for the current mapping.
 
-Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
+Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (28 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
 
 > ⚠️ Known stale statics (MACs no longer match the real device — device currently gets a dynamic lease instead):
 >
@@ -115,6 +115,30 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). 
 > - `.88` `iPad-Air-GB` — same
 >
 > Fix path: `just edit-secret static-leases-hsb8.age` (run from nixcfg; it edits in the nixcfg-secrets checkout), replace MAC with current one from LanScan, rebuild.
+
+---
+
+## Snapmaker U1 (3D printer)
+
+On Wi-Fi (on 2026-12-07 Moonraker listed only `wlan0`). Static lease **`.170` `snapmaker-u1`** added 2026-12-07 (OPS-985); it takes effect once hsb8 is switched, AdGuard has reloaded the leases and the printer renews its DHCP lease. Before that the printer was observed at `.226`, inside the dynamic pool; older notes put it at `.107`, which is the static lease of Tasmota plug `gs7`. On 2026-12-07 it reported firmware 2.1.2, Moonraker hostname `lava`, and a Fluidd web UI on port 80.
+
+Read-only checks from hsb8 (on 2026-12-07 these needed no credentials; the `logs` root included `moonraker.log` and `mosquitto.log`):
+
+```bash
+ssh mba@hsb8.lan
+U1=192.168.1.170          # static lease (OPS-985); if silent, check AdGuard for the current IP
+SLICER_IP=192.168.1.168   # computer running the slicer
+curl -fsS "http://$U1:7125/printer/info"   # result.state "ready" = Klippy ready
+curl -fsS "http://$U1:7125/server/files/logs/mosquitto.log" | grep -aF -A1 "$SLICER_IP" | tail -20   # broker log, UTC; -A1 shows the close lines
+curl -fsS "http://$U1:7125/server/files/logs/moonraker.log" | grep -aF "$SLICER_IP" | tail   # HTTP/websocket, local time
+```
+
+**Observed in the printer logs (printer fw 2.1.2, slicer Snapmaker Orca on the Mac):**
+
+- 2026-12-06, Orca version reported as 2.4.0: the broker logged a client connection on port `1884`, then one on `8883`; the `8883` client disconnected about 2 h 10 min later.
+- 2026-12-07, Orca versions reported as 2.4.1 and 2.4.2: the broker logged two connections on `1884` that closed without an MQTT session being logged, and no `8883` connection from the Mac. Moonraker logged websocket connections from the Mac on the same day. Reported symptom: Orca lists the printer but says "not connected".
+
+Next steps, in order: re-add the printer in the newer Orca and re-check the broker log; otherwise go back to the version reported as 2.4.0, which connected on 2026-12-06. Tracked in OPS-977.
 
 ---
 
