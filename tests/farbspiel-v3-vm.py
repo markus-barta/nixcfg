@@ -229,6 +229,11 @@ def check_oneshot(name, producer_running=False):
             if name == "farbspiel-hue-binding-readout":
                 require(result == {"error": "v3-runtime-must-be-off"},
                         "Hue must refuse the live producer lock: " + cli_lines[0])
+            elif name == "farbspiel-nanoleaf-panel-readout":
+                # The VM retains the deployed HA route, so the real panel CLI
+                # refuses it before reaching the stopped-runtime lock.
+                require(result == {"error": "not-direct"},
+                        "panel readout must refuse the HA route: " + cli_lines[0])
             else:
                 require(result.get("verdict") == "refused",
                         unit + " did not refuse the running producer: " + cli_lines[0])
@@ -270,10 +275,11 @@ def check_oneshot(name, producer_running=False):
                         "orientation must refuse the HA route after config loading: " + cli_lines[0])
             elif name == "farbspiel-hue-binding-readout":
                 require(result == {"error": "not-paired"}, "Hue must refuse missing pairing: " + cli_lines[0])
-            else:
-                require(result.get("error") == "not-direct"
-                        or result.get("steps", [{}])[-1].get("message") == "not-direct",
+            elif name == "farbspiel-nanoleaf-panel-readout":
+                require(result == {"error": "not-direct"},
                         "panel readout must refuse the HA route: " + cli_lines[0])
+            else:
+                raise AssertionError("unexpected one-shot: " + name)
     except Exception:
         oneshot_diagnostics(unit)
         raise
@@ -370,7 +376,8 @@ hsb1like.succeed("systemctl start ops971-ha.service")
 hsb1like.wait_for_file("/run/ops971-ha-ready")
 check("oneshots/initial-baseline", restart_baseline)
 declared = json.loads(hsb1like.succeed("cat /etc/ops890/oneshots.json"))
-require({"farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check"} <= declared.keys(),
+require({"farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
+         "farbspiel-nanoleaf-panel-readout"} <= declared.keys(),
         "required production one-shot declaration missing")
 for name in ("farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
              "farbspiel-hue-binding-readout", "farbspiel-nanoleaf-panel-readout"):

@@ -26,6 +26,7 @@ ONE_SHOT_RUNTIME_ROOTS = (
     Path("/run/farbspiel-ha-route-check"),
     Path("/run/farbspiel-orientation-check"),
     Path("/run/farbspiel-hue-readout"),
+    Path("/run/farbspiel-panel-readout"),
 )
 
 

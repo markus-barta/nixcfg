@@ -299,14 +299,22 @@ EOF2
 
 ### Canvas pairing step 4b: direct orientation check (OPS-979)
 
-Use this five-step sequence in an announced quiet slot. **Steps 2 and 3 are
-pending the panel-readout one-shot**: the current pin `cfa75cb` contains OPS-980
-and the upstream panel-readout tool, but nixcfg does not package or declare it yet. The current generator selects HA
-and emits no Canvas options. Wait for the stated reviewed changes before their
-steps. Markus's only physical actions are the power button in step 1 and the
-single wall-direction answer in step 4; agents handle checks and reviewed PRs.
+Use this six-step sequence in an announced quiet slot. The current pin
+`cfa75cb` contains OPS-980 first-panels acceptance and the packaged panel-readout
+one-shot below. The current generator still selects HA and emits no Canvas
+options; the direct-route and private-panel forwarding changes require their
+own reviewed PRs before their commissioning steps. This change adds the manual
+tool, not those generator changes. Markus's physical actions are the power
+button in step 2 and the single wall-direction answer in step 5; agents handle
+checks and reviewed PRs.
 
-Before **each** one-shot, require every `lights[].playback.running` to be exactly
+Activation restarts `farbspiel.service`: the added operator files and wrapper
+change the producer store path used by `ExecStart`. Expect a brief pause in
+light control, including the pendant. Bundle activation with the separately
+reviewed producer-pin change (#1535) to avoid a second restart; retain its
+backup, rollback and review gates.
+
+Before **each stop**, require every `lights[].playback.running` to be exactly
 false, save a private baseline, stop `farbspiel.service`, and verify it is
 inactive. Exclude concurrent operator, timer and socket starts throughout the
 one-shot. `After=` orders units, and the v3 runtime lock refuses concurrent
@@ -314,37 +322,248 @@ control; neither prevents a later producer start. After reviewing the result
 and restoration, restart Farbspiel and check the baseline before continuing.
 No uncertain write may be retried or quarantine cleared to rerun a check.
 
-1. **Direct pairing, after #1527 is merged and activated.** The agent checks the
-   reviewed `wz-canvas` row selects `direct`, uses Pair, and coordinates Markus's
-   power-button action. Require the paired direct connection. Do not enable
-   spatial playback or set either commissioning flag at this point. On the HA
-   route the orientation tool refuses `not-direct` before device I/O.
-2. **Panel readout — pending the OPS-980 pin.** With every light idle, stop
-   Farbspiel and run the future `farbspiel-nanoleaf-panel-readout.service`
-   one-shot for `scripts/nanoleaf-panel-readout.py`; then restart Farbspiel and
-   check the baseline. Its intended shape is the orientation unit's manual-only
-   identity/sandbox/state, independent fresh 0600 config, runtime lock and
-   its own disposable runtime directory, with no automatic producer stop or boot
-   activation. **This unit is not declared yet; do not start a nonexistent
-   unit or invent its arguments.** After that pin and unit's review, use its
-   exact packaged command. The first-panels acceptance is a one-time upstream
-   commissioning allowance, not permission to bypass later binding checks.
-   The owning private-devices change records the exact emitting panel IDs
-   (including the emitting Canvas control square, excluding accessories), via
-   the separately authorized encrypted-file workflow. Keep those IDs private;
-   no raw readout, endpoints or authority in public diffs or logs.
-3. **Deploy panel options — pending the OPS-980 pin and private-devices change.**
-   Through the normal review/build/deploy gates, have the generator forward
-   the private emitting IDs as `wz-canvas.options.panels`. Deploy with the
-   public module constant `verified_canvas` still **false**, and
-   `orientation_confirmed` false/omitted. Require paired direct Canvas and the
-   same house/routing baseline. Merely putting `options` in today's private
-   devices file has no effect: today's generator does not forward it.
-4. **Orientation check against a private candidate.** The deployed config now
-   has the exact panel list but deliberately remains unverified. The agent
+1. **Deploy the direct route via #1527.** After its normal review/build/deploy
+   gates, check that the reviewed `wz-canvas` row selects `direct`. Preserve the
+   house/routing baseline; leave spatial playback and both commissioning flags
+   off. Both direct tools refuse `not-direct` on the HA route before device I/O.
+2. **Pair, with Markus pressing the power button.** The agent uses Pair and
+   coordinates that physical action. Require `paired:true` and the active
+   direct connection before continuing. Pairing is separate from panel readout
+   and neither action confirms spatial orientation.
+3. **Panel readout with Farbspiel stopped.** Save a private baseline and require
+   every light idle immediately before stopping `farbspiel.service`; verify
+   it is inactive, then manually start
+   `farbspiel-nanoleaf-panel-readout.service`. After it finishes, including a
+   refusal, start Farbspiel and verify the baseline before continuing. The unit
+   never stops or starts the producer itself. It mirrors the orientation unit's
+   `DynamicUser=yes`, `User=farbspiel`, inherited sandbox/network/state, 480-second
+   start/stop timeouts and its own real `RuntimeDirectory=farbspiel-panel-readout`
+   (0700, default preservation off), with no boot target,
+   timer, restart policy, credential delivery or `Conflicts=`.
+
+   It stages its immutable deployed config variant as a fresh service-owned 0600
+   `/run/farbspiel-panel-readout/nanoleaf-panel-readout.json`. The variant is
+   generated by the same function as the other one-shots: only `/run/farbspiel-v3/`
+   prefixes become `/run/farbspiel-panel-readout/`, with a build-time structural
+   equivalence check and rejection of any remaining producer-runtime reference.
+   It then runs exactly:
+
+   ```text
+   <farbspielProducer>/bin/lightycon-nanoleaf-panel-readout \
+     --config /run/farbspiel-panel-readout/nanoleaf-panel-readout.json --light wz-canvas \
+     --state-directory /var/lib/private/farbspiel/v3 \
+     --output /var/lib/private/farbspiel/v3/canvas-review/wz-canvas-panels.json
+   ```
+
+   The unit creates `v3/canvas-review` once as the service user with
+   `mkdir -m 0700`; it preserves an existing directory and the tool validates
+   its custody. The tool uses the stored direct authority, takes the producer's
+   stopped-runtime lock, and sends only health/layout GETs (`/state` and
+   `/panelLayout`). It never pairs, displays a pattern or changes verification.
+   The new 0600 output has exactly `{panels, rotation}`: emitting panel IDs
+   (including the emitting Canvas control square, excluding accessories) and
+   rotation class `0/90/180/270/other`. Stdout is one JSON line containing only
+   `emitting`, `accessory`, `unknown` counts, `rotation`, `shapes_supported`, or a
+   fixed `error` word. Exit `0` means readout completed; `2` means refused/failed,
+   including `v3-runtime-must-be-off`, `output-exists`, `not-direct` or
+   `not-paired`. Inspect the journal's tool result; systemctl's start status is
+   not the tool exit code. Unsupported shapes require private review.
+
+   Output publication is exclusive and never replaces an existing file or
+   symlink. Before a repeat, the operator must privately archive/move the prior
+   `wz-canvas-panels.json` to a new, nonexisting evidence path under a protected
+   root-owned 0700 archive outside the service state, retaining mode 0600 and
+   recording the move. Never delete or overwrite prior evidence; inspect an
+   unexpected entry before any move. The service leaves the review directory
+   intact on completion/refusal. Systemd removes only the one-shot's
+   `/run/farbspiel-panel-readout` tree; `/run/farbspiel-v3` is never created,
+   altered or removed by the readout. Preserve binding, recovery and authority custody.
+
+   Run these blocks **as root in Bash on hsb1**, only during the separately
+   authorized commissioning slot after steps 1 and 2. First save a private
+   baseline while the producer still runs; a failed guard leaves it running.
+   Never `cat`, `jq` or `less` the readout output; count-only checks run in process.
+
+   ```bash
+   set -euo pipefail
+   systemctl is-active --quiet farbspiel.service
+   work=$(mktemp -d /run/farbspiel-panel-baseline.XXXXXX)
+   chmod 0700 "$work"
+   python3 -B - "$work" <<'PY'
+   import json
+   import os
+   from pathlib import Path
+   import sys
+   import urllib.request
+   try:
+       work = Path(sys.argv[1])
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+       with opener.open("http://127.0.0.1:8766/api/status", timeout=3) as response:
+           status = json.load(response)
+       rows = {row["id"]: row for row in status["lights"]}
+       assert len(status["lights"]) == len(rows) == 5
+       assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+       assert all(row["playback"]["running"] is False for row in rows.values())
+       assert rows["pendant"]["state"] == "ready"
+       canvas = rows["wz-canvas"]
+       assert canvas["paired"] is True and canvas["connection"]["active"] == "direct"
+       deployed = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+       row, = (row for row in deployed["lights"] if row["id"] == "wz-canvas")
+       assert row["route"] == "direct" and row.get("listed_only", False) is False
+       assert not row.get("options", {}).get("panels")
+       assert row.get("options", {}).get("verified_canvas", False) is False
+       assert row.get("options", {}).get("orientation_confirmed", False) is False
+       descriptor = os.open(work / "baseline.json", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+       with os.fdopen(descriptor, "w") as target:
+           json.dump(status, target)
+   except Exception:
+       raise SystemExit("Panel baseline refused; leave Farbspiel running") from None
+   print("panel-baseline-ready-every-light-idle")
+   PY
+   ```
+
+   Continue only after exit zero, in the same shell with `work` retained.
+   The exit trap restores the producer if a later command fails after stopping it.
+   Review the single counts/error JSON line; a refusal still requires restart
+   and baseline verification. A nonzero start status is evidence, never permission
+   to retry the readout or overwrite its output.
+
+   ```bash
+   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   trap 'systemctl start farbspiel.service' EXIT
+   systemctl stop farbspiel.service
+   case "$(systemctl is-active farbspiel.service)" in
+     inactive|failed) ;;
+     *) printf 'Producer still active; do not start readout\n' >&2; exit 1 ;;
+   esac
+   readout_status=0
+   systemctl start farbspiel-nanoleaf-panel-readout.service || readout_status=$?
+   journalctl --no-pager -b -u farbspiel-nanoleaf-panel-readout.service --since "$since" -o cat
+   printf 'readout-start-status=%s; no automatic retry\n' "$readout_status"
+   systemctl start farbspiel.service
+   systemctl is-active --quiet farbspiel.service
+   trap - EXIT
+   python3 -B - "$work/baseline.json" "$since" <<'PY'
+   import json
+   from pathlib import Path
+   import subprocess
+   import sys
+   import time
+   import urllib.request
+   try:
+       baseline = json.loads(Path(sys.argv[1]).read_text())
+       def stable(status):
+           return {row["id"]: dict(devices=row["devices"], paired=row["paired"],
+                   house_enabled=row["house_enabled"], connection=row["connection"]["active"],
+                   favourites=row["playback"]["favourites"]) for row in status["lights"]}
+       expected = stable(baseline)
+       opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+       deadline = time.monotonic() + 60
+       while time.monotonic() < deadline:
+           try:
+               with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+                   status = json.load(response)
+               rows = {row["id"]: row for row in status["lights"]}
+               assert len(status["lights"]) == len(rows) == 5
+               assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+               assert all(row["playback"]["running"] is False for row in rows.values())
+               assert rows["pendant"]["state"] == "ready"
+               assert rows["wz-canvas"]["state"] == "ready"
+               assert stable(status) == expected
+               deployed = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+               row, = (row for row in deployed["lights"] if row["id"] == "wz-canvas")
+               assert row.get("options", {}).get("verified_canvas", False) is False
+               assert row.get("options", {}).get("orientation_confirmed", False) is False
+               logs = subprocess.run(["journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
+                                      "--since", sys.argv[2], "-o", "cat"],
+                                     capture_output=True, text=True, timeout=2)
+               assert logs.returncode == 0 and "v3-scheduler-error" not in logs.stdout
+               break
+           except Exception:
+               time.sleep(2)
+       else:
+           raise ValueError("baseline mismatch")
+   except Exception:
+       raise SystemExit("Panel baseline mismatch; commissioning incomplete, preserve evidence") from None
+   print("panel-baseline-MATCH-every-light-idle")
+   PY
+   ```
+
+   Also confirm the physical baseline. Retain the private baseline for review;
+   `/run` is lost on reboot. No failed guard completes commissioning.
+
+   After restart/baseline verification, the agent reviews the result privately
+   and records the emitting IDs in the owning private devices file through its
+   separately authorized PR/encrypted-file workflow. Review is value-free in
+   the transcript: counts only, never raw IDs, endpoints, authority or readout.
+   After a successful readout and baseline match, this read-only in-process
+   check validates the protected result and prints its count and rotation:
+
+   ```bash
+   python3 -B - <<'PY'
+   import json
+   import os
+   from pathlib import Path
+   import stat
+   try:
+       parent = Path("/var/lib/private/farbspiel/v3/canvas-review")
+       assert parent.resolve(strict=True) == parent
+       directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+       try:
+           custody = os.fstat(directory)
+           assert stat.S_IMODE(custody.st_mode) == 0o700
+           descriptor = os.open("wz-canvas-panels.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                dir_fd=directory)
+           with os.fdopen(descriptor, "r") as source:
+               info = os.fstat(source.fileno())
+               assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+               assert info.st_uid == custody.st_uid and info.st_nlink == 1
+               result = json.load(source)
+           assert set(result) == {"panels", "rotation"}
+           panels = result["panels"]
+           assert isinstance(panels, list) and panels
+           assert all(type(panel) is int and 0 <= panel <= 65535 for panel in panels)
+           assert len(panels) == len(set(panels))
+           assert result["rotation"] in ("0", "90", "180", "270", "other")
+       finally:
+           os.close(directory)
+   except Exception:
+       raise SystemExit("readout-count-check-refused") from None
+   print(json.dumps(dict(emitting=len(panels), rotation=result["rotation"])))
+   PY
+   ```
+
+   The transfer is one in-process script in that owning workflow: load the
+   protected readout and private devices JSON, assign only the reviewed
+   `wz-canvas.options.panels` field from `readout["panels"]`, validate the new
+   private schema and compare every other field with the original, then write
+   a new private candidate for its normal review/encryption path. Its only
+   stdout is the panel count and `MATCH`; errors use fixed words without
+   payloads or tracebacks. Do not pipe raw IDs through a terminal, shell
+   variable or command argument. This is a specification for the separately
+   authorized private workflow; it grants no cross-repository or encrypted-file
+   write permission and cannot run until that workflow's schema is reviewed.
+
+4. **Deploy `options.panels` only (OPS-980).** The follow-up module change that
+   reads panels from the private devices file is a **later reviewed PR**, not
+   part of this change. It must extend the closed private-schema/generator
+   assertions and Runtime proof without exposing IDs. Merely adding panels to
+   today's private file has no effect: today's generator does not forward them.
+   After that review, use the normal Linux checks, review and deploy gates.
+   The resulting deployed config must differ **only** by adding
+   `wz-canvas.options.panels`; do not combine this deployment with routing,
+   endpoint, identity, other options or commissioning-flag changes. Leave
+   `verified_canvas` and `orientation_confirmed` false/omitted, with the paired
+   direct connection and the same house/routing baseline. OPS-980 accepts this
+   first panel list once, only while the direct/HA recovery ledgers are idle;
+   it preserves stored pairing authority. It is not a general rebind or
+   permission to edit/remove existing ledgers. A busy ledger or later panel
+   change refuses and needs the owning reviewed recovery/rebind procedure.
+5. **Orientation check against a private candidate, with Farbspiel stopped.**
+   The deployed config now has the exact panel list but deliberately remains
+   unverified. The agent
    makes a candidate from the deployed `/run/farbspiel-v3/runtime.json`, applies
-   the one-shot runtime-prefix rewrite, then changes **only**
-   `wz-canvas.options.verified_canvas` to true. These commissioning
+   the one-shot runtime-prefix rewrite, then changes **only** `wz-canvas.options.verified_canvas` to true. These commissioning
    flags are excluded from the upstream binding fingerprint; endpoints,
    identities, routes and panel IDs stay identical. The candidate is never the
    producer's config and the tool never confirms orientation.
@@ -488,7 +707,7 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    to 60 seconds: require contract 3, MQTT connected, pendant ready with the
    baseline DeviceRefs, the same five IDs, each row's prior routing, pairing,
    house enablement and favourites, and every playback still false. Canvas
-   verification must remain false until step 5. Compare privately with
+   verification must remain false until step 6. Compare privately with
    `"$work/baseline.json"`; never dump that status or baseline into logs.
    Confirm the physical baseline and no new scheduler errors. A failed baseline
    guard leaves commissioning incomplete; retain the private baseline and
@@ -496,7 +715,7 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    retain/move only this session's separate private `/run` work files through
    the approved evidence/cleanup path.
 
-5. **Follow-up constants PR and deployment.** Only after a passed/restored
+6. **Follow-up constants PR and deployment.** Only after a passed/restored
    check, baseline verification and Markus's **yes**, propose the public
    generator-row constant changes in `hosts/hsb1/farbspiel.nix`:
 
@@ -1517,16 +1736,24 @@ living-room Canvas via HA.
 The operator closure also contains `service/nanoleaf_orientation_check.py` and
 `scripts/nanoleaf-orientation-check.py`, wrapped as
 `<farbspielProducer>/bin/lightycon-nanoleaf-orientation-check`. Its imports reuse
-the shipped HA-check helpers, v3 factory and Nanoleaf adapter; the running
-service imports neither operator check. The new factory arguments are optional:
-production still uses `SocketHTTPTransport(address, port)` and `time.sleep`.
+the shipped HA-check helpers, v3 factory and Nanoleaf adapter. The panel-readout
+closure adds `service/nanoleaf_panel_readout.py` and
+`scripts/nanoleaf-panel-readout.py`, wrapped as
+`<farbspielProducer>/bin/lightycon-nanoleaf-panel-readout`; its transitive imports
+reuse the existing runtime, HA-check, Hue-readout and orientation modules. The
+running service imports none of these standalone tools. The factory arguments
+are optional: production still uses `SocketHTTPTransport(address, port)` and
+`time.sleep`.
 T134 runs the actual pinned CLI through the declared staging/argv with the
 in-process Nanoleaf fake: on/off restoration after 20 mock seconds, runtime-lock,
 HA-route, listed-only and unpaired refusals, preservation of a foreign change,
-and failed restore readback. It verifies private state/authority custody and
-safe JSON while refusing all device sockets. The shard 2/4 pinned `sourceOnly`
-extraction feeds this proof as well as the existing HA proof. None of these
-offline cases certifies installed firmware or physical panel orientation;
+and failed restore readback. The panel CLI proof covers exact staging/argv,
+GET-only health/layout, emitting/accessory counts and private output, rotations
+0/90/other, runtime-lock/existing-output/HA/listed/unpaired/unsafe-directory
+refusals, and preserved shared runtime, settings, binding and stored authority.
+It verifies private custody and safe JSON while refusing all device sockets.
+The shard 2/4 pinned `sourceOnly` extraction feeds these proofs and the HA proof.
+None of these offline cases certifies installed firmware or physical panel orientation;
 use [pairing step 4b](#canvas-pairing-step-4b-direct-orientation-check-ops-979)
 only after its direct-commissioning prerequisites.
 See [Smart Home](SMARTHOME.md#farbspiel-ops-805) for the API.

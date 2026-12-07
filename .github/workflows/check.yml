@@ -604,7 +604,7 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T117-aqara-nightlight.sh
 
-      - name: Verify Farbspiel MQTT, boundary and offline orientation check (OPS-805 / OPS-979)
+      - name: Verify Farbspiel MQTT, boundary, offline orientation and panel readout (OPS-805 / OPS-979)
         if: steps.pin.outputs.pin_only != 'true'
         run: |
           source=$(nix-build tests/farbspiel-eval.nix --arg sourceOnly true --no-out-link)
