@@ -75,6 +75,10 @@ Direct has no `credential_file`: the service owns its token at
 `v3/lights/wz-canvas/credentials/authority` under the canonical state directory.
 While direct, HA is no live fallback. A stored `mode=home-assistant` overrides
 the new default and projects `ha-unbound` until the explicit connection write below.
+HA's own Nanoleaf integration, and Apple Home through HA, keep controlling the
+Canvas with HA's authority while lightycon is direct. Only lightycon/hausnetz
+lose Canvas control until lightycon pairs successfully; HA/Apple Home writes
+during lightycon playback still count as foreign writes.
 Pendant has no endpoint override: the adapter uses loopback MQTT on port 1883.
 Its `credential_file` is `/run/farbspiel-v3/mqtt`; its private persistent journal
 is `/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json`. No recovery profile is
@@ -118,17 +122,20 @@ reset binding files, recovery ledgers, settings or credentials for this switch.
    before starting; the preflight below refuses if any row is running. It
    verifies the pendant IEEE refs against the private inventory, pendant
    readiness, MQTT and contract 3, then retains hashes of all device refs and
-   favourites plus the other rows' mode/state/house selection. Only hashes and
-   booleans leave that process.
+   favourites plus the other rows' mode/state/house selection. It records
+   Canvas's current mode, state and blocked reason as booleans before stopping,
+   so an existing mismatch is visible. Only hashes and booleans leave that process.
 2. Stop Farbspiel. An EXIT trap restarts the unchanged service if no generation
    switch has been attempted.
 3. Run LIGHTY's value-free HA-ledger check verbatim. Missing ledger means IDLE;
    malformed/unreadable content fails closed. The wrapper enforces its verdict,
    since the check itself does not exit nonzero for NOT-IDLE. On NOT-IDLE,
    restart unchanged and wait 10 minutes or stop; do not switch or reset.
-4. Only on IDLE, activate the recorded reviewed merge generation. Once switch
-   is attempted, failures require explicit recovery using the recorded paths;
-   the trap does not guess which generation is active.
+4. Record the previous system-profile generation for rollback. Only on IDLE,
+   set the system profile to the recorded reviewed merge generation, then run
+   its `switch-to-configuration switch`. Once the profile change is attempted,
+   failures require explicit recovery using the recorded paths; the trap does
+   not guess which generation is active. Both directions use this ordering.
 5. Send exactly one connection POST, without automatic retries. The body is
    `{"contract_version":3,"light":"wz-canvas","mode":"direct","fallback":false}`
    to `http://127.0.0.1:8766/api/lights/connection`, with
@@ -141,9 +148,16 @@ reset binding files, recovery ledgers, settings or credentials for this switch.
    unpaired, not-paired, power-button and fallback false; pendant ready and IEEE
    refs matching the OPS-965 inventory, MQTT connected, contract 3, every row's
    devices/favourites unchanged and the other rows' mode/state/house selection
-   unchanged. Also reject OPS-965's journal diagnostics since cutover. Failure
-   stops the procedure before physical pairing. Inspect an uncertain POST using
-   GET status; never blindly repeat a write.
+   unchanged. Reject the journal diagnostics since cutover except the known
+   `v3-scheduler-refused light=vr-sky surface=<surface> error=needs-secret`.
+   No scheduler refusal is expected for Canvas or pendant in either direction:
+   at `eb767e7`, Nanoleaf's `tick()` returns no result and consumes its refresh
+   results, so unpaired refresh `not-paired` does not reach the scheduler's
+   refusal logger (`service/adapters/nanoleaf.py:1960-2007`,
+   `service/v3_runtime.py:1357-1416`). Refusals for other lights, other Sky
+   errors and malformed refusal lines also fail. Failure stops the procedure
+   before physical pairing. Inspect an uncertain POST using GET status; never
+   blindly repeat a write.
 
 Substitute the two paths at the top. The same block supports the reverse
 direction described below; forward uses `target_mode=direct`.
@@ -158,6 +172,9 @@ ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
   case "$target_mode" in direct | home-assistant) ;; *) exit 1 ;; esac
   test -x "$target_generation/bin/switch-to-configuration"
   test -r "$inventory"
+  previous_generation=$(readlink -f /nix/var/nix/profiles/system)
+  test -x "$previous_generation/bin/switch-to-configuration"
+  printf 'Previous system-profile generation for rollback: %s\n' "$previous_generation"
   baseline=$(python3 -B - "$inventory" <<'PY'
 import hashlib
 import json
@@ -174,6 +191,15 @@ try:
     assert status["contract_version"] == 3 and status["mqtt"] == "connected"
     rows = {row["id"]: row for row in status["lights"]}
     assert set(rows) == {"pendant", "wz-canvas", "wz-hue-area", "vr-sky", "ez-wz-wled-column"}
+    canvas = rows["wz-canvas"]
+    observed = {}
+    for field, value, words in (
+            ("mode", canvas["mode"], ("home-assistant", "direct")),
+            ("state", canvas["state"], ("ready", "unpaired", "unsupported")),
+            ("blocked", canvas["connection"]["blocked"], (None, "not-paired", "ha-unbound"))):
+        observed[field] = {"none" if word is None else word: value == word for word in words}
+        observed[field]["other"] = value not in words
+    print(json.dumps({"canvas_preflight": observed}, sort_keys=True), file=sys.stderr)
     assert all(row["playback"]["running"] is False for row in rows.values())
     entry = json.loads(Path(sys.argv[1]).read_text())["pendant"]
     assert set(entry) == {"ieee"} and set(entry["ieee"]) == {"ensis-up", "ensis-down"}
@@ -229,6 +255,7 @@ import json
 p="/var/lib/private/farbspiel/v3/lights/wz-canvas/routes/direct/recovery.json"
 try: d=json.load(open(p))
 except FileNotFoundError: print("verdict IDLE (no ledger)"); raise SystemExit
+if d is None: print("verdict IDLE (null record)"); raise SystemExit
 keys={"version", "binding", "ordinal", "epoch_number", "process", "closed_through",
       "suspicions", "last_suspicion", "events", "clearance", "epoch", "work", "monitor"}
 ok={"dict":isinstance(d,dict), "version2":d.get("version")==2, "keys":set(d)==keys,
@@ -238,18 +265,20 @@ PY
     ) || { printf 'Direct ledger check failed; do not switch.\n' >&2; exit 1; }
   fi
   printf '%s\n' "$idle"
-  if ! grep -Fxq -e 'verdict IDLE' -e 'verdict IDLE (no ledger)' <<<"$idle"; then
+  if ! grep -Fxq -e 'verdict IDLE' -e 'verdict IDLE (no ledger)' -e 'verdict IDLE (null record)' <<<"$idle"; then
     exit 1
   fi
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   printf 'Guard start UTC: %s\n' "$since"
   switched=1
+  nix-env --profile /nix/var/nix/profiles/system --set "$target_generation" </dev/null
   "$target_generation/bin/switch-to-configuration" switch </dev/null
   systemctl start farbspiel.service </dev/null
   python3 -B - "$baseline" "$inventory" "$since" "$target_mode" <<'PY'
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -312,7 +341,9 @@ try:
                 "--since", sys.argv[3], "-o", "cat"], capture_output=True, text=True,
                 timeout=max(.001, min(2, deadline - time.monotonic())))
             checks["journal_clean"] = logs.returncode == 0 and not any(word in logs.stdout.lower()
-                for word in ("saved state invalid", "pendant.not-paired", "startup failed", "v3-scheduler-refused"))
+                for word in ("saved state invalid", "pendant.not-paired", "startup failed")) and all(
+                    re.fullmatch(r"v3-scheduler-refused light=vr-sky surface=[a-z][a-z-]* error=needs-secret", line.strip())
+                    for line in logs.stdout.splitlines() if "v3-scheduler-refused" in line.lower())
             if all(checks.values()):
                 break
         except Exception:
@@ -340,11 +371,55 @@ window. The service validates and durably stores the token itself; no token is
 entered, displayed, copied or uploaded. Pairing does not start playback or
 commission geometry, orientation, temporary-display behavior or house output.
 
+After pairing, make this read-only HA Canvas state check on hsb1. It uses the
+existing host-local HA token at the credstore path described below and selects
+only Canvas's `ha_entities` from the private inventory. It makes GET requests
+only and reports a boolean, never the token, entity IDs or state values.
+Require all selected entities to remain available (`on` or `off`); a failure
+stops commissioning for investigation and does not trigger a device write.
+
+```bash
+ssh mba@hsb1.lan 'sudo python3 -B - /path/to/private/lightycon-v3-devices.json' <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+import urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+try:
+    entities = json.loads(Path(sys.argv[1]).read_text())["wz-canvas"]["ha_entities"]
+    assert isinstance(entities, list) and entities
+    assert all(isinstance(entity, str) and re.fullmatch(r"light\.[a-z0-9_]+", entity) for entity in entities)
+    token = Path("/run/credstore/hsb1-lightycon-ha-token").read_text().strip()
+    assert token
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    for entity in entities:
+        request = urllib.request.Request("http://127.0.0.1:8123/api/states/" + entity,
+            method="GET", headers={"Authorization": "Bearer " + token})
+        with opener.open(request, timeout=3) as response:
+            assert response.status == 200
+            state = json.loads(response.read(1_048_577))
+        assert state["entity_id"] == entity and state["state"] in ("on", "off")
+    matched = True
+except Exception:
+    matched = False
+print(json.dumps({"ha_canvas_entities_available": matched}))
+raise SystemExit(0 if matched else 1)
+PY
+```
+
 **Back to HA.** Stop Canvas playback before reversing. Use the same block with
 `target_generation` set to the recorded known-good generation whose Canvas
 default is `route="ha"`, and `target_mode=home-assistant`. That direction checks
 the **direct** ledger while stopped against `eb767e7`'s version-2 Nanoleaf idle
-shape (`epoch=None`, `work=[]`, `monitor=None`, exact keys). A non-idle or
+shape (`epoch=None`, `work=[]`, `monitor=None`, exact keys). A missing ledger or
+JSON `null` is also IDLE: `AdapterFactory._idle_recovery` returns true for
+`None` before inspecting the route (`service/v3_runtime.py:1075-1076` at
+`eb767e7`: no command has ever been dispatched). A non-idle or
 unclassified ledger blocks the switch; preserve it for LIGHTY, never reset it.
 Switching/restarting first constructs `HomeAssistantAdapter`; a POST against
 the still-direct Nanoleaf adapter would refuse HA as `ha-unbound`.
