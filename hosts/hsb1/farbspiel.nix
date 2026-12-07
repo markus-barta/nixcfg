@@ -175,6 +175,7 @@ let
       ''
         PYTHONDONTWRITEBYTECODE=1 python3 - ${lightycon} ${lib.escapeShellArg v3DevicesFile} "$out" <<'PY'
         from copy import deepcopy
+        from dataclasses import replace
         from email.message import Message
         import json
         from pathlib import Path
@@ -232,7 +233,7 @@ let
             config = {"lights": [
                 pendant,
                 row("wz-hue-area", "hue", listed_only=True),
-                row("wz-canvas", "nanoleaf", listed_only=False, route="ha", routes=[
+                row("wz-canvas", "nanoleaf", listed_only=False, route="direct", routes=[
                     {"route": "direct", "endpoint": canvas["direct_endpoint"]},
                     {"route": "ha", "endpoint": {"address": "127.0.0.1", "port": 8123, "tls": False},
                      "credential_file": "/run/farbspiel-v3/ha-authority",
@@ -243,6 +244,10 @@ let
                     credential_file="/run/farbspiel-v3/sky-key"),
                 row("ez-wz-wled-column", "wled", listed_only=True),
             ]}
+            canvas_config = config["lights"][2]
+            assert canvas_config["route"] == "direct", "Canvas must select direct"
+            assert [route["route"] for route in canvas_config["routes"]] == ["direct", "ha"], "Canvas route order changed"
+            assert "credential_file" not in canvas_config and "credential_file" not in canvas_config["routes"][0], "Canvas direct must own its token"
             assert pendant["devices"] == expected_pendant_devices, "pendant IEEE topic order changed"
             assert len(pendant["devices"]) == len({ref["ieee"] for ref in pendant["devices"]}) == 2
             assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"])
@@ -304,7 +309,20 @@ let
                 assert not hue.options and hue.public.adapter.listed_only
                 assert sky_row.credential.path == runtime / "sky-key" and not sky_row.public.adapter.house_enabled
                 assert [route.route for route in sky_row.routes] == ["direct"]
-                assert loaded.lights[2].endpoint.origin() == "http://127.0.0.1:8123"
+                canvas_row = loaded.lights[2]
+                assert canvas_row.public.adapter.mode == "direct", "Canvas must select direct"
+                assert [route.route for route in canvas_row.routes] == ["direct", "ha"], "Canvas route order changed"
+                assert canvas_row.endpoint == canvas_row.routes[0].endpoint
+                assert canvas_row.routes[1].endpoint.origin() == "http://127.0.0.1:8123"
+                assert canvas_row.credential is None and canvas_row.routes[0].credential is None, "Canvas direct must own its token"
+                # eb767e7 fingerprints physical bindings and ordered routes,
+                # excluding the selected default mode and credential paths.
+                prior_canvas = replace(canvas_row, public=replace(canvas_row.public,
+                    adapter=replace(canvas_row.public.adapter, mode="home-assistant")),
+                    endpoint=canvas_row.routes[1].endpoint, credential=canvas_row.routes[1].credential,
+                    ha_binding=canvas_row.routes[1].ha_binding, ha_user=canvas_row.routes[1].ha_user)
+                factory = v3_runtime.AdapterFactory(SimpleNamespace())
+                assert v3_runtime.revision(factory._binding(canvas_row)) == v3_runtime.revision(factory._binding(prior_canvas)), "Canvas binding fingerprint changed"
                 assert not (runtime / "ha-authority").exists() and not (runtime / "sky-key").exists()
                 # Match _serve's producer setup; the Runtime itself wires the
                 # allowed_peer/allowed_request callback, without a test adapter.
@@ -433,9 +451,14 @@ let
                         pendant_status = next(light for light in rt.api.status()["lights"] if light["id"] == "pendant")
                         assert pendant_status["devices"] == expected_pendant_devices, "pendant status IEEE refs changed"
                         assert type(rt.registry.get("vr-sky").adapter).__name__ == "LaMetricSkyAdapter"
-                        assert type(rt.registry.get("wz-canvas").adapter).__name__ == "HomeAssistantAdapter"
-                        for identity in ("wz-canvas", "vr-sky"):
-                            assert rt.registry.get(identity).adapter.truth().state == "needs-secret"
+                        assert type(rt.registry.get("wz-canvas").adapter).__name__ == "NanoleafAdapter"
+                        canvas_status = next(light for light in rt.api.status()["lights"] if light["id"] == "wz-canvas")
+                        assert canvas_status["mode"] == "direct" and canvas_status["state"] == "unpaired"
+                        assert canvas_status["connection"]["blocked"] == "not-paired"
+                        assert canvas_status["connection"]["fallback"] is False and canvas_status["connection"]["active"] is None
+                        assert canvas_status["paired"] is False and canvas_status["capabilities"]["pairing"] == "power-button"
+                        assert not (state / "lights/wz-canvas/credentials/authority").exists()
+                        assert rt.registry.get("vr-sky").adapter.truth().state == "needs-secret"
                     finally:
                         rt.close()
                     assert rt.closed and rt.shutdown_errors == 0

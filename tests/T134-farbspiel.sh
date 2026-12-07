@@ -132,6 +132,10 @@ assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "tool 
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
 assert 'assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}' in packaging, "closed private inventory"
+canvas_config = re.search(r'row\("wz-canvas", "nanoleaf", (.*?)\n\s*\]\),', packaging, re.S)
+assert canvas_config and canvas_config[1].startswith('listed_only=False, route="direct", routes=['), "Canvas defaults to direct"
+assert re.findall(r'"route": "(direct|ha)"', canvas_config[1]) == ["direct", "ha"], "Canvas ordered routes retained"
+assert "credential_file" not in canvas_config[1].split('{"route": "ha"', 1)[0], "Canvas direct has no staged credential"
 assert 'ieee = devices["pendant"]["ieee"]' in packaging, "required private pendant IEEE map"
 assert 'set(devices["pendant"]) == {"ieee"}' in packaging, "closed pendant entry"
 assert 'set(ieee) == set(leaves)' in packaging, "exact pendant topic leaf keys"
@@ -405,6 +409,36 @@ assert reviewed_profile("nanoleaf") is not None
         assert "TEST_SKIP_BOUNDARY = True" not in generator
         assert generator.count("if not TEST_SKIP_BOUNDARY:") == 1, "production boundary proof guard polarity"
         subprocess.run(generate, input=generator, text=True, check=True)
+        # Each valid Canvas config mutation must reach its intended production
+        # assertion, rather than passing on a parser/constructor failure.
+        diagnostic = 'raise SystemExit("farbspiel: private v3 bindings or generated configuration invalid") from None'
+        assert generator.count(diagnostic) == 1
+        canvas_start = 'row("wz-canvas", "nanoleaf", listed_only=False, route="direct", routes=['
+        direct_route = '{"route": "direct", "endpoint": canvas["direct_endpoint"]},'
+        assert generator.count(canvas_start) == generator.count(direct_route) == 1
+        routes = re.search(r'(row\("wz-canvas"[^\n]+routes=\[\n)(.*?)(\n\s*\]\),)', generator, re.S)
+        assert routes
+        direct, ha = routes[2].split('\n', 1)
+        reordered_routes = generator[:routes.start(2)] + ha + '\n' + direct + generator[routes.end(2):]
+        canvas_mutants = (
+            ("route-ha", generator.replace(canvas_start, canvas_start.replace('route="direct"', 'route="ha"'), 1),
+             "Canvas must select direct"),
+            ("routes-reordered", reordered_routes, "Canvas route order changed"),
+            ("direct-credential", generator.replace(direct_route,
+             direct_route.replace('},', ', "credential_file": "/run/farbspiel-v3/canvas-token"},'), 1),
+             "Canvas direct must own its token"),
+            ("row-credential", generator.replace(canvas_start,
+             canvas_start.replace('routes=[', 'credential_file="/run/farbspiel-v3/canvas-token", routes=['), 1),
+             "Canvas direct must own its token"),
+        )
+        for mutation, script, assertion in canvas_mutants:
+            refused = subprocess.run(generate, input=script, text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout, mutation
+            assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid", mutation
+            refused = subprocess.run(generate, input=script.replace(diagnostic, "raise"), text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout, mutation
+            assert "AssertionError: " + assertion in refused.stderr, mutation
+        print("T134: Canvas route-ha, reordered routes, direct and row credential mutants refused at their intended production assertions")
         old_source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE")
         if old_source:
             # The input is synthetic. Expose only the assertion internally so
@@ -442,7 +476,8 @@ assert reviewed_profile("nanoleaf") is not None
             assert ref == {"ieee": private_devices["pendant"]["ieee"][topic.rsplit("/", 1)[1]]}
         assert pendant["physical_outputs"] == pendant["options"]["pendant_topics"]
         assert hue["listed_only"] and "options" not in hue
-        assert canvas["route"] == "ha" and [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
+        assert canvas["route"] == "direct" and [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
+        assert "credential_file" not in canvas and "credential_file" not in canvas["routes"][0]
         assert canvas["routes"][1]["endpoint"] == dict(address="127.0.0.1", port=8123, tls=False)
         assert canvas["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
@@ -528,7 +563,7 @@ assert reviewed_profile("nanoleaf") is not None
         refused = subprocess.run(generate, input=generator, text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
+    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; Canvas direct Nanoleaf/unpaired/not-paired/power-button with unchanged binding fingerprint; Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
 
