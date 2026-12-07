@@ -261,6 +261,10 @@ assert
 assert pkgs.lib.hasInfix
   (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"'')
   orientationCheck.script;
+assert pkgs.lib.hasInfix "FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x" orientationCheck.script;
+assert pkgs.lib.hasInfix ''Path("/run/farbspiel-v3/orientation-candidates")''
+  orientationCheck.script;
+assert pkgs.lib.hasInfix "orientation-candidate-refused" orientationCheck.script;
 assert pkgs.lib.hasInfix "--light wz-canvas" orientationCheck.script;
 assert pkgs.lib.hasInfix ''--state-directory "$v3StateDirectory" --hold 20''
   orientationCheck.script;

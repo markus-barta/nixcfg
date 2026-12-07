@@ -885,12 +885,56 @@ in
   # OPS-979: manual, paired DIRECT Canvas check. The producer's stop removes
   # runtime.json, so stage our own fresh config. Nanoleaf authority stays in
   # v3/lights/wz-canvas/credentials/authority; no HA credential is needed.
+  # A root-only runtime drop-in may select a candidate via the environment;
+  # validate/stage it as the service user, never accept a service argv override.
+  # Future panel-readout one-shot: same custody/sandbox/manual-only pattern,
+  # separate staged config, Preserve=yes; declare only after the OPS-980 pin.
   systemd.services.farbspiel-nanoleaf-orientation-check = {
     description = "Canvas direct orientation check and restore-as-found (OPS-979)";
     after = [ "farbspiel.service" ];
     script = ''
       set -eu
-      ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"
+      if [ "''${FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x}" = x ]; then
+        ${pythonEnv}/bin/python3 - <<'PY'
+      import os
+      from pathlib import Path
+      import shutil
+      import stat
+      import tempfile
+
+      pending = None
+      try:
+          root = Path("/run/farbspiel-v3/orientation-candidates")
+          candidate = Path(os.environ["FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG"])
+          if not candidate.is_absolute() or candidate.parent != root or root.resolve(strict=True) != root:
+              raise ValueError("candidate path")
+          directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+          try:
+              info = os.fstat(directory)
+              if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                  raise ValueError("candidate directory custody")
+              descriptor = os.open(candidate.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+              with os.fdopen(descriptor, "rb") as source:
+                  info = os.fstat(source.fileno())
+                  if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                          or info.st_uid != os.getuid() or info.st_nlink != 1):
+                      raise ValueError("candidate file custody")
+                  with tempfile.NamedTemporaryFile(dir=os.environ["RUNTIME_DIRECTORY"], delete=False) as staged:
+                      pending = Path(staged.name)
+                      os.fchmod(staged.fileno(), 0o600)
+                      shutil.copyfileobj(source, staged)
+                  os.replace(pending, Path(os.environ["RUNTIME_DIRECTORY"]) / "nanoleaf-orientation-check.json")
+                  pending = None
+          finally:
+              os.close(directory)
+      except (OSError, ValueError):
+          if pending is not None:
+              pending.unlink(missing_ok=True)
+          raise SystemExit("orientation-candidate-refused") from None
+      PY
+      else
+        ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"
+      fi
       v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
       exec ${producer}/bin/lightycon-nanoleaf-orientation-check \
         --config "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json" --light wz-canvas \

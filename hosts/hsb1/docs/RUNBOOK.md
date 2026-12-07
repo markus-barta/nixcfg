@@ -290,51 +290,78 @@ EOF2
 
 ### Canvas pairing step 4b: direct orientation check (OPS-979)
 
-Run this conditional step **only after #1527 is merged and activated and
-`wz-canvas` is directly paired**, if its layout reports
-`orientation-unconfirmed`. The commissioned row must already select `direct`,
-have `verified_canvas: true` and the exact reviewed emitting `panels` list.
-The present generator selects HA and emits no Canvas options: this one-shot
-is inert until that separate commissioning change; on HA it refuses
-`not-direct` before any device I/O. It never pairs or confirms orientation.
+Use this five-step sequence in an announced quiet slot. **Steps 2 and 3 are
+pending the OPS-980 lightycon pin**; the current `525dba5` pin has the orientation
+tool, but no packaged panel-readout one-shot. The current generator selects HA
+and emits no Canvas options. Wait for the stated reviewed changes before their
+steps. Markus's only physical actions are the power button in step 1 and the
+single wall-direction answer in step 4; agents handle checks and reviewed PRs.
 
-Use the declared `farbspiel-nanoleaf-orientation-check.service` in an announced
-quiet slot. It mirrors the HA check's `DynamicUser=yes`, `User=farbspiel`,
-sandbox, network limits, canonical state and 480-second start/stop timeouts.
-It has no boot target, timer, restart policy or `Conflicts=`. Keep Farbspiel
-stopped for the entire check; exclude concurrent operator, timer and socket
-starts. `After=` is ordering, and the runtime lock refuses concurrent v3
-control; neither is an interlock against a later producer start.
+Before **each** one-shot, require every `lights[].playback.running` to be exactly
+false, save a private baseline, stop `farbspiel.service`, and verify it is
+inactive. Exclude concurrent operator, timer and socket starts throughout the
+one-shot. `After=` orders units, and the v3 runtime lock refuses concurrent
+control; neither prevents a later producer start. After reviewing the result
+and restoration, restart Farbspiel and check the baseline before continuing.
+No uncertain write may be retried or quarantine cleared to rerun a check.
 
-The producer's stop removes `/run/farbspiel-v3/runtime.json`. Therefore this
-unit independently stages the same immutable config as
-`/run/farbspiel-v3/nanoleaf-orientation-check.json`, service-owned regular 0600
-in the shared 0700 runtime directory. It uses `RuntimeDirectoryPreserve=yes`
-so completion/refusal preserves that directory; the producer owns normal
-cleanup. The exact tool arguments select that staged config, `--light wz-canvas`,
-`--state-directory /var/lib/private/farbspiel/v3` and `--hold 20`. The paired
-direct authority remains under
-`/var/lib/private/farbspiel/v3/lights/wz-canvas/credentials/authority`.
-There is **no LoadCredential or HA/MQTT/Sky staging** for this tool. Do not copy,
-print or replace stored authority, binding or recovery records.
+1. **Direct pairing, after #1527 is merged and activated.** The agent checks the
+   reviewed `wz-canvas` row selects `direct`, uses Pair, and coordinates Markus's
+   power-button action. Require the paired direct connection. Do not enable
+   spatial playback or set either commissioning flag at this point. On the HA
+   route the orientation tool refuses `not-direct` before device I/O.
+2. **Panel readout — pending the OPS-980 pin.** With every light idle, stop
+   Farbspiel and run the future `farbspiel-nanoleaf-panel-readout.service`
+   one-shot for `scripts/nanoleaf-panel-readout.py`; then restart Farbspiel and
+   check the baseline. Its intended shape is the orientation unit's manual-only
+   identity/sandbox/state, independent fresh 0600 config, runtime lock and
+   `RuntimeDirectoryPreserve=yes`, with no automatic producer stop or boot
+   activation. **This unit is not declared yet; do not start a nonexistent
+   unit or invent its arguments.** After that pin and unit's review, use its
+   exact packaged command. The first-panels acceptance is a one-time upstream
+   commissioning allowance, not permission to bypass later binding checks.
+   The owning private-devices change records the exact emitting panel IDs
+   (including the emitting Canvas control square, excluding accessories), via
+   the separately authorized encrypted-file workflow. Keep those IDs private;
+   no raw readout, endpoints or authority in public diffs or logs.
+3. **Deploy panel options — pending the OPS-980 pin and private-devices change.**
+   Through the normal review/build/deploy gates, have the generator forward
+   the private emitting IDs as `wz-canvas.options.panels`. Deploy with the
+   public module constant `verified_canvas` still **false**, and
+   `orientation_confirmed` false/omitted. Require paired direct Canvas and the
+   same house/routing baseline. Merely putting `options` in today's private
+   devices file has no effect: today's generator does not forward it.
+4. **Orientation check against a private candidate.** The deployed config now
+   has the exact panel list but deliberately remains unverified. The agent
+   makes a candidate from the deployed `/run/farbspiel-v3/runtime.json`, changing
+   **only** `wz-canvas.options.verified_canvas` to true. These commissioning
+   flags are excluded from the upstream binding fingerprint; endpoints,
+   identities, routes and panel IDs stay identical. The candidate is never the
+   producer's config and the tool never confirms orientation.
 
-1. On hsb1, as root in Bash, save a private baseline while Farbspiel runs. This
-   checks **every** `lights[].playback.running` is exactly false, contract 3,
-   connected MQTT, direct paired Canvas and the unconfirmed layout. Record the
-   physical power/brightness/native effect too: the prior effect must be listed
-   and brightness nonzero, even for an off light. Reserved `*Static*`, `*Solid*`
-   or unlisted effects refuse before writing because they cannot be restored
-   exactly. Leave Farbspiel running if the baseline check fails.
+   On hsb1, as root in Bash, the agent saves the following private baseline and
+   candidate **while Farbspiel still runs**. Both files are regular 0600 under
+   a new root-owned 0700 `/run` directory; only fixed, value-free success/error
+   text is printed. The guard checks every light, contract 3, connected MQTT,
+   paired direct Canvas, and the still-false deployed verification flag.
+   Record the prior power/brightness/native effect privately too: the prior
+   effect must be listed and brightness nonzero, even for an off light.
+   Reserved `*Static*`, `*Solid*` or unlisted effects refuse before writing
+   because they cannot be restored exactly. A failed guard leaves Farbspiel
+   running and commissioning incomplete.
 
    ```bash
-   baseline=$(mktemp /run/farbspiel-orientation-baseline.XXXXXX)
-   chmod 0600 "$baseline"
-   python3 -B - "$baseline" <<'PY'
+   work=$(mktemp -d /run/farbspiel-orientation.XXXXXX)
+   chmod 0700 "$work"
+   python3 -B - "$work" <<'PY'
+   from copy import deepcopy
    import json
+   import os
    from pathlib import Path
    import sys
    import urllib.request
    try:
+       work = Path(sys.argv[1])
        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
        with opener.open("http://127.0.0.1:8766/api/status", timeout=3) as response:
            status = json.load(response)
@@ -344,19 +371,32 @@ print or replace stored authority, binding or recovery records.
        assert all(row["playback"]["running"] is False for row in rows.values())
        canvas = rows["wz-canvas"]
        assert canvas["paired"] is True and canvas["connection"]["active"] == "direct"
-       assert canvas["layout"]["reason"] == "orientation-unconfirmed"
-       Path(sys.argv[1]).write_text(json.dumps(status))
+       deployed = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+       candidate = deepcopy(deployed)
+       row, = (row for row in candidate["lights"] if row["id"] == "wz-canvas")
+       assert row["route"] == "direct" and row.get("listed_only", False) is False
+       options = row["options"]
+       assert options["panels"] and options.get("verified_canvas", False) is False
+       assert options.get("orientation_confirmed", False) is False
+       options["verified_canvas"] = True
+       for name, value in (("baseline.json", status), ("deployed.json", deployed),
+                           ("candidate.json", candidate)):
+           descriptor = os.open(work / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+           with os.fdopen(descriptor, "w") as target:
+               json.dump(value, target)
    except Exception:
-       raise SystemExit("Baseline refused; leave Farbspiel running") from None
-   print("baseline-ready-every-light-idle")
+       raise SystemExit("Candidate/baseline refused; leave Farbspiel running") from None
+   print("candidate-ready-every-light-idle")
    PY
    ```
 
-2. Keep the baseline path in the same shell. Stop Farbspiel, verify it stopped,
-   then start only the declared one-shot. Markus watches during the 20-second
-   hold: **"As you face the wall, are the red panels along the top and the green
-   panels along the left?"** Record his yes/no from what he saw; a `passed`
-   verdict proves the display/restore sequence, not the physical direction.
+   Continue only if the guard exits zero. Keep `work` in that shell. Stop
+   Farbspiel, verify it stopped, then recreate its now-removed RuntimeDirectory
+   as root and install the candidate beneath it. On one-shot start, systemd
+   assigns that runtime tree to the unit's `farbspiel` DynamicUser (recursively
+   when its top-level owner changes), including the private candidate. This
+   avoids depending on a UID saved before the producer stopped. Do not print
+   the candidate or use the service's command-line arguments to select it.
 
    ```bash
    systemctl stop farbspiel.service
@@ -364,6 +404,33 @@ print or replace stored authority, binding or recovery records.
      inactive|failed) ;;
      *) printf 'Producer still active; do not start the check\n' >&2; exit 1 ;;
    esac
+   if [ -e /run/farbspiel-v3/orientation-candidates ] || [ -L /run/farbspiel-v3/orientation-candidates ]; then
+     printf 'Existing candidate directory; preserve and inspect before continuing\n' >&2
+     exit 1
+   fi
+   install -d -m 0700 -o root -g root /run/farbspiel-v3
+   install -d -m 0700 -o root -g root /run/farbspiel-v3/orientation-candidates
+   install -m 0600 "$work/candidate.json" /run/farbspiel-v3/orientation-candidates/candidate.json
+   install -d -m 0755 /run/systemd/system/farbspiel-nanoleaf-orientation-check.service.d
+   ```
+
+   The agent installs this **runtime-only, root-controlled** drop-in as
+   `/run/systemd/system/farbspiel-nanoleaf-orientation-check.service.d/ops979-candidate.conf`
+   (root-owned 0600). If that filename already exists, preserve and inspect it
+   before proceeding; never overwrite another operator's override.
+
+   ```ini
+   [Service]
+   Environment=FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG=/run/farbspiel-v3/orientation-candidates/candidate.json
+   ```
+
+   Run `systemctl daemon-reload`, then start only the declared check. Markus
+   watches during its 20-second hold and answers the one question:
+   **"As you face the wall, are the red panels along the top and the green
+   panels along the left?"** Record his yes/no; `passed` proves the
+   display/restore sequence, not the physical direction.
+
+   ```bash
    since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
    check_status=0
    systemctl start farbspiel-nanoleaf-orientation-check.service || check_status=$?
@@ -371,7 +438,7 @@ print or replace stored authority, binding or recovery records.
    printf 'check-start-status=%s; inspect restoration before resuming\n' "$check_status"
    ```
 
-3. Review the single JSON line: public light ID, rotation class
+   Review the single JSON line: public light ID, rotation class
    `0/90/180/270/other`, red/green/white counts, fixed step outcomes/timings,
    verdict and `restored`. It exposes no panel IDs, addresses, authority,
    effect names or snapshots. Exit codes follow the HA check: `0` passed,
@@ -381,34 +448,61 @@ print or replace stored authority, binding or recovery records.
    change is preserved. Unconfirmed restoration may leave the pattern visible;
    preserve recovery/quarantine evidence and resolve the result before resuming.
    Never retry uncertain writes or clear quarantine to rerun this test.
-4. After result review, including failures, start `farbspiel.service` and require
+   Before resuming, remove **only this session's** runtime drop-in using the
+   approved trash/cleanup path and run `systemctl daemon-reload`; do not use
+   `systemctl revert` (it could remove unrelated overrides). After result
+   review, including failures, start `farbspiel.service` and require
    `systemctl is-active farbspiel.service` to report active. Poll status for up
    to 60 seconds: require contract 3, MQTT connected, pendant ready with the
    baseline DeviceRefs, the same five IDs, each row's prior routing, pairing,
    house enablement and favourites, and every playback still false. Canvas
-   orientation must remain unconfirmed until a later reviewed change. Compare
-   privately with `"$baseline"`; never dump that status or baseline into logs.
+   verification must remain false until step 5. Compare privately with
+   `"$work/baseline.json"`; never dump that status or baseline into logs.
    Confirm the physical baseline and no new scheduler errors. A failed baseline
    guard leaves commissioning incomplete; retain the private baseline and
-   evidence for review.
+   evidence for review. The producer's normal runtime cleanup owns the staged
+   candidate; retain/move only this session's private `/run` work files through
+   the approved evidence/cleanup path.
 
-On Markus's **yes**, and only with a passed/restored check and baseline, propose
-this exact follow-up in the commissioned `wz-canvas` row's `options` mapping
-inside the Python config generator in `hosts/hsb1/farbspiel.nix`:
+5. **Follow-up constants PR and deployment.** Only after a passed/restored
+   check, baseline verification and Markus's **yes**, propose the public
+   generator-row constant changes in `hosts/hsb1/farbspiel.nix`:
 
-```diff
-- "orientation_confirmed": False,
-+ "orientation_confirmed": True,
-```
+   ```diff
+   - "verified_canvas": False,
+   + "verified_canvas": True,
+   ```
 
-If #1527 leaves the default implicit, add `"orientation_confirmed": True` to
-that same mapping. Preserve its reviewed `panels` and `verified_canvas` values.
-The current private devices file supplies identity, endpoint and HA entities;
-the generator does **not** forward Canvas `options` from it. Adding this flag
-to that private file alone would have no effect. Review and activate the
-follow-up through the normal gates; this change sets no orientation flag and
-does not enable house/spatial playback. On no, leave it false/omitted and track
-the physical rotation discrepancy before any enablement.
+   When the tool reports rotation **other than `0`**, also set
+   `"orientation_confirmed": True` in that same public `options` mapping (add it
+   if previously implicit). With rotation `0`, leave orientation confirmation
+   false/omitted. Preserve the private panel list and all routing/identity
+   fields. Both `verified_canvas` and `orientation_confirmed` are public module
+   constants flipped only through reviewed PRs, never private-devices flags or
+   operator runtime edits. Follow the normal Linux checks, review and deploy
+   gates. On **no**, or any failed/uncertain restoration or baseline, leave
+   verification false and track the physical discrepancy before enablement.
+
+The orientation service mirrors the HA check's `DynamicUser=yes`,
+`User=farbspiel`, sandbox, network limits, canonical state and 480-second
+start/stop timeouts. It has no boot target, timer, restart policy or `Conflicts=`.
+Its staging defaults to the immutable deployed config when the override is
+**absent**. An override must name an absolute direct child of the fixed
+`/run/farbspiel-v3/orientation-candidates` root. The root must be service-owned
+0700 and resolve without symlinks; the file must be service-owned, readable,
+regular, single-link 0600, opened without following symlinks. Empty, missing or
+invalid overrides stop with the fixed `orientation-candidate-refused` message
+**before tool invocation**, without falling back to an old/default config.
+Candidate bytes are copied into a fresh regular 0600 file at
+`/run/farbspiel-v3/nanoleaf-orientation-check.json`; the source is unchanged.
+
+The tool's arguments always select that staged config, `--light wz-canvas`,
+`--state-directory /var/lib/private/farbspiel/v3` and `--hold 20`.
+`RuntimeDirectoryPreserve=yes` preserves shared runtime files on completion or
+refusal; the producer owns normal cleanup. Direct authority remains under
+`/var/lib/private/farbspiel/v3/lights/wz-canvas/credentials/authority`. There is
+no LoadCredential or HA/MQTT/Sky staging for this tool. Do not copy, print or
+replace stored authority, binding or recovery records.
 
 ### Hue pairing day (OPS-969)
 

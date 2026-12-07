@@ -270,6 +270,13 @@ assert 'systemd.timers.farbspiel-nanoleaf-orientation-check' not in packaging
 orientation_inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', orientation_check[1], re.S)
 assert orientation_inherited and orientation_inherited[1].split() == ha_inherited[1].split()
 assert 'install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation_script[1]
+assert 'FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x' in orientation_script[1], "explicit empty override must refuse"
+for guard in ('Path("/run/farbspiel-v3/orientation-candidates")', 'candidate.is_absolute()',
+              'candidate.parent != root', 'root.resolve(strict=True) != root',
+              'os.O_NOFOLLOW | os.O_NONBLOCK', 'stat.S_ISREG(info.st_mode)',
+              'stat.S_IMODE(info.st_mode) != 0o600', 'info.st_uid != os.getuid()',
+              'info.st_nlink != 1', 'orientation-candidate-refused'):
+    assert guard in orientation_script[1], guard
 assert '--config "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json" --light wz-canvas' in orientation_script[1]
 assert '--state-directory "$v3StateDirectory" --hold 20' in orientation_script[1]
 assert not re.search(r'CREDENTIALS_DIRECTORY|ha-authority|\bsystemctl\b', orientation_script[1]), "stored direct authority only"
@@ -1014,6 +1021,9 @@ def verify(result, *, v3_enabled, sky_present):
     assert all(orientation[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
     assert orientation["after"] == ["farbspiel.service"] and not orientation["timer"]
     assert 'install -m 0600 ' + result["v3Config"] + ' "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation["script"]
+    assert 'FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x' in orientation["script"]
+    assert 'Path("/run/farbspiel-v3/orientation-candidates")' in orientation["script"]
+    assert 'orientation-candidate-refused' in orientation["script"]
     assert '--light wz-canvas' in orientation["script"]
     assert '--state-directory "$v3StateDirectory" --hold 20' in orientation["script"]
     assert "CREDENTIALS_DIRECTORY" not in orientation["script"]
