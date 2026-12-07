@@ -1,5 +1,5 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
-# OPS-890: pin producer + page + checked scene together; contract v3 wired, off.
+# OPS-890/OPS-958: pin producer + page + checked scene together; contract v3 on.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -113,7 +113,7 @@
 }:
 let
   # One switch for the runtime flag and its v3-only startup credential.
-  v3Enabled = false;
+  v3Enabled = true;
   # One source for the service boundary and its offline construction proof.
   boundaryEnvironment = {
     FARBSPIEL_LISTEN_ADDRESSES = "127.0.0.1,192.168.1.101,100.64.0.7";

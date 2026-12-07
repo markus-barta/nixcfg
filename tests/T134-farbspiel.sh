@@ -146,7 +146,7 @@ assert 'docs/v3-runtime.example.json' not in packaging, "no production example r
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
 v3_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$", packaging, re.M)
 assert len(v3_bindings) == 1, "one production switch"
-assert v3_bindings[0] == "false", "production v3 stays off until the flip PR"
+assert v3_bindings[0] == "true", "production v3 enabled by OPS-958"
 assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue streaming remains uncommissioned"
 boundary = re.search(r'^  boundaryEnvironment = \{(.*?)^  \};', packaging, re.M | re.S)
 assert boundary, "shared production boundary environment"
