@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   # OPS-890: public-only hosted jobs also cover fork PRs. Unknown diff bases
-  # run the VM; only a successful classification can deliberately skip it.
+  # run the VM; only a successfully classified PR can deliberately skip it.
   farbspiel-v3-vm-changes:
     name: Classify Farbspiel v3 VM changes
     runs-on: ubuntu-latest
@@ -44,7 +44,9 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
           import os
+          from pathlib import Path
           import re
           import subprocess
           import sys
@@ -65,17 +67,43 @@ jobs:
               return (name in relevant_files.get(directory, ())
                       or path.startswith(b"tests/farbspiel-v3-vm"))
 
+          def check_watched_inputs():
+              # Conservatively include literal relative paths, even in comments.
+              # Follow Nix imports/readFile inputs recursively; the shell runs
+              # from the repo root. References must name existing literal files;
+              # uncovered paths/directories fail instead of allowing a skip.
+              root = Path.cwd().resolve()
+              pending = {root / "tests" / ("farbspiel-v3-vm" + suffix)
+                         for suffix in (".nix", ".sh")}
+              seen = set()
+              while pending:
+                  path = pending.pop().resolve()
+                  relative = path.relative_to(root).as_posix()
+                  if path in seen:
+                      continue
+                  if not relevant_path(os.fsencode(relative)):
+                      raise RuntimeError("VM input missing from watched paths: " + relative)
+                  if not path.is_file():
+                      raise RuntimeError("VM input must be a literal file: " + relative)
+                  seen.add(path)
+                  if path.suffix == ".nix":
+                      references = re.findall(r"(?<![\w./])\.\.?/[\w./+-]*", path.read_text())
+                      pending.update(path.parent / ref for ref in references)
+                  elif path.suffix == ".sh":
+                      references = re.findall(r"(?<![\w./])(?:\.\.?/|(?:scripts|tests)/)[\w./+-]*",
+                                              path.read_text())
+                      pending.update(root / ref for ref in references)
+              print("VM watched-input consistency: " + str(len(seen)) + " files covered",
+                    file=sys.stderr)
+
           def relevant_changes():
               event = os.environ.get("EVENT_NAME", "")
-              if event == "workflow_dispatch":
-                  return True
-              if event not in ("pull_request", "push", "merge_group"):
-                  return True
+              if event != "pull_request":
+                  return True, "non-PR event always runs the VM", None
               base, head = (os.environ.get(key, "") for key in ("BASE_SHA", "HEAD_SHA"))
               if any(not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == "0" * 40
                      for sha in (base, head)):
-                  print("No usable diff base/head; running the VM", file=sys.stderr)
-                  return True
+                  return True, "no usable diff base/head; default to run", None
               try:
                   # Disabling renames reports the old name of moved dependencies.
                   # NUL separation handles unusual filenames exactly.
@@ -84,17 +112,27 @@ jobs:
                       stderr=subprocess.PIPE,
                   ).split(b"\0")
               except (OSError, subprocess.CalledProcessError):
-                  print("Diff unavailable; running the VM", file=sys.stderr)
-                  return True
-              return any(relevant_path(path) for path in changed)
+                  return True, "diff unavailable; default to run", None
+              for path in changed:
+                  if relevant_path(path):
+                      return True, "changed watched path", os.fsdecode(path)
+              return False, "no changed watched paths", None
 
-          print("relevant=" + str(relevant_changes()).lower())
+          check_watched_inputs()
+          relevant, reason, matched_path = relevant_changes()
+          print("Farbspiel VM classification: " + json.dumps({
+              "event": os.environ.get("EVENT_NAME", ""),
+              "base": os.environ.get("BASE_SHA", ""),
+              "head": os.environ.get("HEAD_SHA", ""),
+              "relevant": relevant, "reason": reason, "matched_path": matched_path,
+          }, ensure_ascii=True), file=sys.stderr)
+          print("relevant=" + str(relevant).lower())
           PY
 
   farbspiel-v3-vm:
     name: Farbspiel v3 real hsb1 VM
     needs: [farbspiel-v3-vm-changes]
-    if: needs.farbspiel-v3-vm-changes.outputs.relevant == 'true'
+    if: github.event_name != 'pull_request' || needs.farbspiel-v3-vm-changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -103,12 +141,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Enable KVM for the hosted runner user
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
       - name: Install Nix without a mutable channel
+        # This pinned action enables KVM by default; the launcher checks access.
         uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
         with:
           extra_nix_config: |
@@ -116,7 +150,7 @@ jobs:
       - name: Boot the real v3 service with synthetic authority and legacy state
         run: bash tests/farbspiel-v3-vm.sh
 
-  # Stable required context: only a passed VM or a successful irrelevant diff
+  # Stable required context: only a passed VM or a successful irrelevant PR
   # with a deliberately skipped VM passes. All other results fail closed.
   farbspiel-v3-vm-gate:
     name: Farbspiel v3 VM gate
@@ -126,8 +160,9 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Require a passed VM or a deliberate irrelevant-change skip
+      - name: Require a passed VM or a deliberate irrelevant-PR skip
         env:
+          EVENT_NAME: ${{ github.event_name }}
           CHANGES_RESULT: ${{ needs.farbspiel-v3-vm-changes.result }}
           RELEVANT: ${{ needs.farbspiel-v3-vm-changes.outputs.relevant }}
           VM_RESULT: ${{ needs.farbspiel-v3-vm.result }}
@@ -136,6 +171,7 @@ jobs:
           if [ "$VM_RESULT" = success ]; then
             exit 0
           fi
+          test "$EVENT_NAME" = pull_request
           test "$RELEVANT" = false
           test "$VM_RESULT" = skipped
 

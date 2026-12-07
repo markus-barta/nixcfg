@@ -37,10 +37,13 @@ def make_fixtures():
         "ez-wz-wled-column": {"mac": rows[4]["devices"][0]["mac"]},
     }
     (destination / "lightycon-v3-devices.json").write_text(json.dumps(devices))
+    # The v2 writer keeps settings/revisions as ints, but Controller._end uses
+    # time.time() for last_end.at. Preserve its fractional seconds (OPS-948).
+    timestamp = 1765051234.567891
     legacy = dict(
         settings=dict(program="rainbow", round=77, brightness=37, offset=90,
                       duration=30, end="warm"),
-        last_end=dict(at=1700000000, reason="user", look="warm"),
+        last_end=dict(at=timestamp, reason="user", look="warm"),
     )
     # v1.1 cannot encode favourites or scenes: cover its exact two-key shape
     # first, then a v2 snapshot containing both kinds of user library data.
@@ -55,7 +58,7 @@ def make_fixtures():
     snapshot = dict(
         storage_version=2, library_revision=7,
         settings=dict(library.DEFAULT_SETTINGS, program=own["id"], brightness=37),
-        last_end=dict(at=1700000000, reason="timer", look="off"),
+        last_end=dict(at=timestamp, reason="timer", look="off"),
         scenes=[own], builtin_overrides={}, hidden_builtins=[],
         favourites=favourites, chosen="6",
     )
@@ -74,7 +77,7 @@ def make_fixtures():
         store.value = value
         reader = library.Library(
             store, farbspiel.catalogue, lock=threading.RLock(), capture=lambda: None,
-            status=lambda *_: None, apply=lambda _: None, clock=lambda: 1700000000,
+            status=lambda *_: None, apply=lambda _: None, clock=lambda: timestamp,
             log=messages.append,
         )
         settings, _ = reader.load()
