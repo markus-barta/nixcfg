@@ -113,6 +113,8 @@ concurrent operator/service starts until the checker exits; `After=` orders
 jobs but does not stop or interlock the producer. The shared runtime lock
 refuses a running producer, but staging precedes that lock, so never start this
 unit while Farbspiel is running.
+Starting it while Farbspiel runs overwrites the producer's token copy with
+identical content before refusing; this procedure forbids that start.
 
 The unit mirrors the Hue readout's `DynamicUser=yes`, `User=farbspiel`, managed
 state/runtime directories, sandbox and network restrictions. It preserves the
@@ -127,7 +129,7 @@ config and v3 state. It does not initialize or replace recovery journals.
 The start and stop timeouts are each 480 seconds: HA's bounded reads/retries and
 restoration can exceed the readout's 30-second start budget.
 
-At pinned lightycon `c5d5155`, the checker uses only the reviewed Canvas HA
+At the pinned lightycon, the checker uses only the reviewed Canvas HA
 binding. It reads the token once, performs HA health/service discovery
 (`GET /api/`, `/api/services`), reads only the bound entities
 (`GET /api/states/<bound-entity>`), and sends explicit entity-list light
@@ -177,13 +179,13 @@ try:
     assert rows["pendant"]["state"] == "ready" and rows["pendant"]["devices"] == refs
     assert rows["wz-canvas"]["state"] == "ready"
     assert rows["wz-canvas"]["connection"]["active"] == "home-assistant"
-    assert rows["wz-hue-area"]["state"] == "unpaired" and not rows["wz-hue-area"]["paired"]
+    hue = {key: rows["wz-hue-area"][key] for key in ("state", "paired")}
     assert all(row["playback"]["running"] is False for row in rows.values())
     favourites = {lid: row["playback"]["favourites"] for lid, row in rows.items()}
     assert all(isinstance(value, list) for value in favourites.values())
     Path(sys.argv[1]).write_text(json.dumps(dict(
         since=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        refs=refs, favourites=favourites)))
+        refs=refs, favourites=favourites, hue=hue)))
 except Exception:
     raise SystemExit("Baseline refused; leave Farbspiel running") from None
 print("baseline-ready-idle-ieee-match")
@@ -219,12 +221,14 @@ EOF2
    delete/reset journals or force a restore over someone else's change.
    `failed-restored`/`interrupted-restored` confirms restoration but is not a
    passing fallback test. Resolve the cause through the owning ticket.
+   The staged config and token copies remain in `/run` with the producer's same
+   custody until the producer next stops or the host reboots.
 4. After reviewing the result (including failures), restore the originally
    running producer with the next block. Substitute the retained baseline path
    **on hsb1**. The guard polls for up to 60 seconds and prints booleans only:
    contract 3, MQTT connected, pendant ready with matching IEEE refs, Canvas
-   ready via HA, Hue still unpaired, every favourites list exactly unchanged,
-   and no `v3-scheduler-error` since the baseline. A failed guard is not a
+   ready via HA, Hue's state and paired flag unchanged, every favourites list
+   exactly unchanged, and no `v3-scheduler-error` since the baseline. A failed guard is not a
    successful recovery; preserve evidence and escalate through the owning
    ticket. Retain the private baseline until review; `/run` is lost on reboot.
 
@@ -250,7 +254,7 @@ deadline = time.monotonic() + 60
 while time.monotonic() < deadline:
     checks = {name: False for name in (
         "contract3", "mqtt", "pendant_ready_ieee_match", "canvas_ready_ha",
-        "hue_unpaired", "favourites_unchanged", "journal_clean")}
+        "hue_unchanged", "favourites_unchanged", "journal_clean")}
     try:
         with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
             assert response.status == 200
@@ -263,8 +267,8 @@ while time.monotonic() < deadline:
             and rows["pendant"]["devices"] == baseline["refs"],
             canvas_ready_ha=rows["wz-canvas"]["state"] == "ready"
             and rows["wz-canvas"]["connection"]["active"] == "home-assistant",
-            hue_unpaired=rows["wz-hue-area"]["state"] == "unpaired"
-            and rows["wz-hue-area"]["paired"] is False,
+            hue_unchanged={key: rows["wz-hue-area"][key] for key in ("state", "paired")}
+            == baseline["hue"],
             favourites_unchanged={lid: row["playback"]["favourites"] for lid, row in rows.items()}
             == baseline["favourites"])
         logs = subprocess.run(["journalctl", "--no-pager", "-b", "-u", "farbspiel.service",

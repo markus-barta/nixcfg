@@ -2,6 +2,7 @@
 {
   nixpkgs ? (builtins.getFlake (toString ../.)).inputs.nixpkgs.outPath,
   sceneOnly ? false,
+  sourceOnly ? false,
   producerOnly ? false,
   pageOnly ? false,
   v3ConfigOnly ? false,
@@ -230,7 +231,7 @@ assert builtins.all (name: haCheck.serviceConfig.${name} == readout.serviceConfi
   )
 );
 assert pkgs.lib.hasInfix
-  ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"''
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"'')
   haCheck.script;
 assert pkgs.lib.hasInfix
   ''install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
@@ -287,6 +288,8 @@ assert system.config.system.build.farbspielProducer.operatorFiles == expectedOpe
 assert system.config.system.build.farbspielV3Config.src.rev == source.rev;
 if sceneOnly then
   system.config.system.build.farbspielScene
+else if sourceOnly then
+  source
 else if producerOnly then
   system.config.system.build.farbspielProducer
 else if pageOnly then

@@ -22,15 +22,33 @@ import textwrap
 from unittest.mock import patch
 
 
+def fixture_path(value):
+    """Accept fixtures only inside temporary storage or the immutable Nix store."""
+    if not value:
+        raise AssertionError("empty fixture path")
+    candidate = os.path.realpath(value)
+    for directory in ("/tmp", tempfile.gettempdir(), "/nix/store"):
+        root = os.path.realpath(directory)
+        if candidate.startswith(root + os.sep):
+            return Path(candidate)
+    raise AssertionError("fixture resolves outside temporary storage or the Nix store")
+
+
 def tool(source, argv):
+    # The parent owns this working directory. Arguments may only confirm its
+    # fixed paths; neither argv nor environment selects a file to open.
+    root = Path.cwd()
+    config_path = root / "run/farbspiel-v3/ha-route-check.json"
+    assert argv == ["--config", str(config_path), "--light", "wz-canvas",
+                    "--state-directory", str(root / "var/lib/private/farbspiel/v3"), "--hold", "3"]
     sys.path[:0] = [str(source), str(source / "tests")]
     from service import ha_route_check as check
     from service.adapters import home_assistant as ha
     from fakes.ha_fake import FakeHA, FakeHAServer
     from test_v3_runtime import Clock
 
-    Path(os.environ["HA_CHECK_ARGV"]).write_text(json.dumps(argv))
-    config = json.loads(Path(argv[argv.index("--config") + 1]).read_text())
+    (root / "argv.json").write_text(json.dumps(argv))
+    config = json.loads(config_path.read_text())
     canvas, = (row for row in config["lights"] if row["id"] == "wz-canvas")
     route, = (route for route in canvas["routes"] if route["route"] == "ha")
     core = FakeHA(tuple(route["ha"]["entities"]))
@@ -109,7 +127,9 @@ def tool(source, argv):
     return code
 
 
-def verify(repo, source, generated):
+def verify(source, generated):
+    repo = Path(__file__).resolve().parents[1]
+
     def unchanged_metadata(path):
         info = path.stat()
         # Reading private state may update atime; content and custody stay fixed.
@@ -160,8 +180,7 @@ def verify(repo, source, generated):
             authority.chmod(0o400)
             arguments = root / "argv.json"
             environment = dict(os.environ, STATE_DIRECTORY=str(alias), RUNTIME_DIRECTORY=str(runtime),
-                               CREDENTIALS_DIRECTORY=str(credentials), HA_CHECK_SCENARIO=scenario,
-                               HA_CHECK_ARGV=str(arguments))
+                               CREDENTIALS_DIRECTORY=str(credentials), HA_CHECK_SCENARIO=scenario)
             rendered = textwrap.dedent(script).replace("${v3Config}", shlex.quote(str(config)))
             rendered = re.sub(r"\$\{pkgs.coreutils\}/bin/(install|readlink)",
                               lambda match: shlex.quote(shutil.which(match[1])), rendered)
@@ -175,7 +194,7 @@ def verify(repo, source, generated):
                 # The runtime starts empty: no stale producer config or authority.
                 assert not list(runtime.iterdir())
                 result = subprocess.run(["bash", "-eu", "-c", rendered], env=environment,
-                                        capture_output=True, text=True, timeout=30)
+                                        cwd=root, capture_output=True, text=True, timeout=30)
             finally:
                 if lock is not None:
                     os.close(lock)
@@ -199,6 +218,8 @@ def verify(repo, source, generated):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--tool":
-        sys.exit(tool(Path(sys.argv[2]), sys.argv[3:]))
-    verify(*(Path(value).resolve() for value in sys.argv[1:]))
+    if len(sys.argv) > 2 and sys.argv[1] == "--tool":
+        sys.exit(tool(fixture_path(sys.argv[2]), sys.argv[3:]))
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: farbspiel-ha-route-check.py SOURCE GENERATED_CONFIG")
+    verify(*(fixture_path(value) for value in sys.argv[1:]))

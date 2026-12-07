@@ -622,7 +622,7 @@ if source:
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
         assert canvas["routes"][1]["ha"]["reviewed"] is True
         subprocess.run([sys.executable, str(repo / "tests/farbspiel-ha-route-check.py"),
-                        str(repo), str(source), str(generated)], check=True)
+                        str(source), str(generated)], check=True)
         assert sky["route"] == "direct" and sky["credential_file"] == "/run/farbspiel-v3/sky-key" and "ha" not in sky
         assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
@@ -794,8 +794,11 @@ assert 'system.build.farbspielScene = scene;' in packaging, "scene derivation ex
 evaluation = (repo / "tests/farbspiel-eval.nix").read_text()
 assert "specialArgs.farbspielScene" not in evaluation, "CI must use the production scene"
 assert re.search(r"if sceneOnly then\s+system.config.system.build.farbspielScene", evaluation), "scene-only build"
+assert re.search(r"else if sourceOnly then\s+source", evaluation), "pinned source-only build"
 workflow = (repo / ".github/workflows/check.yml").read_text()
 assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
+assert 'source=$(nix-build tests/farbspiel-eval.nix --arg sourceOnly true --no-out-link)' in workflow, "CI reuses pinned producer source"
+assert 'FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell' in workflow, "CI executes the pinned CLI proof"
 print("T134: pinned v2 siblings/page/scene, three hash, bundle flags/checker and CI wiring verified")
 print("T134: v3 package closure, config staging, root HA credential and the single production v3 switch verified statically")
 PY
