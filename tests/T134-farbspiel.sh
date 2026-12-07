@@ -395,6 +395,7 @@ assert reviewed_profile("nanoleaf") is not None
         boundary_switch = "TEST_SKIP_BOUNDARY = False"
         assert generator.count(boundary_switch) == 1, "production boundary proof is always enabled"
         assert "TEST_SKIP_BOUNDARY = True" not in generator
+        assert generator.count("if not TEST_SKIP_BOUNDARY:") == 1, "production boundary proof guard polarity"
         subprocess.run(generate, input=generator, text=True, check=True)
         old_source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE")
         if old_source:
@@ -479,7 +480,7 @@ assert reviewed_profile("nanoleaf") is not None
         refused = subprocess.run(generate, input=generator, text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet allowed, foreign Host/peer refused; same-origin POST allowed, foreign Origin and missing X-Farbspiel refused; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
+    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST allowed, foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
 

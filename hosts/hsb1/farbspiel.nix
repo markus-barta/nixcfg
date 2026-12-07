@@ -175,12 +175,14 @@ let
       ''
         PYTHONDONTWRITEBYTECODE=1 python3 - ${lightycon} ${lib.escapeShellArg v3DevicesFile} "$out" <<'PY'
         from copy import deepcopy
+        from email.message import Message
         import json
         from pathlib import Path
         import shutil
         import sys
         import tempfile
-        from unittest.mock import patch
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
 
         source, devices_file, destination = map(Path, sys.argv[1:])
         sys.path.insert(0, str(source))
@@ -306,19 +308,44 @@ let
                             def boundary(peer, host, method="GET", headers=()):
                                 return rt.api._boundary({"peer": peer, "headers": [("Host", host), *headers], "method": method})
                             assert boundary("192.168.1.50", "hsb1.lan:8766"), "LAN boundary refused"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766",
+                                            headers=[("Sec-Fetch-Site", "same-origin")]), "same-origin GET boundary refused"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766",
+                                            headers=[("Sec-Fetch-Site", "cross-site")]) is False, "cross-site GET accepted"
                             assert boundary("192.168.1.50", "evil.example") is False, "foreign Host accepted"
                             assert boundary("198.51.100.50", "hsb1.lan:8766") is False, "foreign peer accepted"
                             assert boundary("127.0.0.1", "127.0.0.1:8766"), "loopback boundary refused"
-                            assert boundary("100.64.0.7", "100.64.0.7:8766"), "tailnet boundary refused"
-                            assert boundary("100.64.0.7", "evil.example") is False, "tailnet foreign Host accepted"
+                            assert boundary("100.64.0.20", "100.64.0.7:8766"), "tailnet boundary refused"
+                            assert boundary("100.64.0.20", "evil.example") is False, "tailnet foreign Host accepted"
+                            post_headers = [("Host", "hsb1.lan:8766"), ("Origin", "http://hsb1.lan:8766"),
+                                            ("Sec-Fetch-Site", "same-origin")]
                             assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
-                                            [("Origin", "http://hsb1.lan:8766"), ("X-Farbspiel", "1")]), "same-origin POST boundary refused"
+                                            post_headers[1:] + [("X-Farbspiel", "1")]), "same-origin POST boundary refused"
                             assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
-                                            [("Origin", "http://evil.example"), ("X-Farbspiel", "1")]) is False, "foreign Origin POST accepted"
-                            # The producer enforces X-Farbspiel after _boundary,
-                            # before body parsing or any state-changing dispatch.
+                                            [("Origin", "http://evil.example"), ("Sec-Fetch-Site", "same-origin"),
+                                             ("X-Farbspiel", "1")]) is False, "foreign Origin POST accepted"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
+                                            [("Origin", "http://hsb1.lan:8766"), ("Sec-Fetch-Site", "cross-site"),
+                                             ("X-Farbspiel", "1")]) is False, "cross-site POST accepted"
+                            # handle_http enforces X-Farbspiel first, before a
+                            # body read or Runtime.handle. Exercise it with no IO.
+                            replies = []
+                            handler = SimpleNamespace(command="POST", path="/api/start", client_address=("192.168.1.50", 12345),
+                                headers=Message(), reply_v3=lambda value, code, **kwargs: replies.append((value, code, kwargs)),
+                                connection=SimpleNamespace(settimeout=Mock(side_effect=AssertionError("offline proof set timeout"))),
+                                rfile=SimpleNamespace(read=Mock(side_effect=AssertionError("offline proof read body"))))
+                            for name, value in post_headers + [("Content-Type", "application/json"), ("Content-Length", "2")]:
+                                handler.headers[name] = value
+                            with patch.object(rt, "handle", side_effect=AssertionError("offline proof dispatched")) as dispatch:
+                                v3_runtime.handle_http(handler, rt)
+                                assert replies == [({"error": "bad-request"}, 403, {})], "HTTP POST without X-Farbspiel accepted"
+                                dispatch.assert_not_called()
+                            handler.connection.settimeout.assert_not_called()
+                            handler.rfile.read.assert_not_called()
+                            # api_v3._handle independently enforces the second
+                            # gate before body parsing or state-changing dispatch.
                             assert rt.api._handle({"peer": "192.168.1.50", "method": "POST", "path": "/api/start",
-                                                   "headers": [("Host", "hsb1.lan:8766"), ("Origin", "http://hsb1.lan:8766")]}) == (
+                                                   "headers": post_headers}) == (
                                                        403, {"error": "bad-request"}), "POST without X-Farbspiel accepted"
                         assert not rt.library.invalid, "v1.1 seed import refused"
                         restored = rt.library.runtime()["pendant"]
