@@ -327,6 +327,37 @@ let
                             assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
                                             [("Origin", "http://hsb1.lan:8766"), ("Sec-Fetch-Site", "cross-site"),
                                              ("X-Farbspiel", "1")]) is False, "cross-site POST accepted"
+                            # HTTPMessage.raw_items() preserves browser header
+                            # casing; the real boundary normalizes the keys.
+                            # Valid requests must reach the mocked dispatch once.
+                            for method, path, headers, body in (
+                                ("GET", "/api/status", [("Host", "hsb1.lan:8766"),
+                                 ("Sec-Fetch-Site", "same-origin")], b""),
+                                ("POST", "/api/start", post_headers + [("X-Farbspiel", "1"),
+                                 ("Content-Type", "application/json"), ("Content-Length", "2")], b"{}"),
+                            ):
+                                replies = []
+                                response = {"ok": True}
+                                handler = SimpleNamespace(command=method, path=path, client_address=("192.168.1.50", 12345),
+                                    headers=Message(), reply_v3=lambda value, code, **kwargs: replies.append((value, code, kwargs)),
+                                    connection=SimpleNamespace(settimeout=Mock()),
+                                    rfile=SimpleNamespace(read=Mock(return_value=body)))
+                                for name, value in headers:
+                                    handler.headers[name] = value
+                                with patch.object(rt, "handle", return_value=(200, response)) as dispatch:
+                                    v3_runtime.handle_http(handler, rt)
+                                    assert dispatch.call_count == 1, f"HTTP same-origin {method} did not dispatch"
+                                    request = dispatch.call_args.args[0]
+                                    assert (request["method"], request["path"]) == (method, path), "HTTP dispatch method/path changed"
+                                    assert request["peer"] == "192.168.1.50" and request["headers"] == headers, "HTTP dispatch boundary changed"
+                                    assert request["body"] == body, "HTTP dispatch body changed"
+                                    assert len(replies) == 1 and replies[0][:2] == (response, 200), "HTTP dispatch reply changed"
+                                if method == "POST":
+                                    handler.connection.settimeout.assert_called_once_with(3)
+                                    handler.rfile.read.assert_called_once_with(len(body))
+                                else:
+                                    handler.connection.settimeout.assert_not_called()
+                                    handler.rfile.read.assert_not_called()
                             # handle_http enforces X-Farbspiel first, before a
                             # body read or Runtime.handle. Exercise it with no IO.
                             replies = []

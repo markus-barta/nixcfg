@@ -461,8 +461,11 @@ import, complete v3 import closure and real pinned Runtime construction/close fo
 the five-row config without HA/Sky credentials, with the DynamicUser state
 symlink and a real RuntimeDirectory. Both build and local proofs cover LAN,
 loopback and a distinct tailnet client with the configured listener's Host;
-accept browser-shaped same-origin GET/POST headers and reject cross-site
-headers, foreign Hosts/peers and foreign POST Origins. They reject POSTs missing
+accept browser-shaped same-origin GET/POST headers, then pass both requests through
+`v3_runtime.handle_http` to a mocked dispatch exactly once with the expected
+method/path and body. Header names retain browser casing; only the POST reads a
+stubbed `{}` body, and dispatch performs no state or device work. The proofs reject
+cross-site headers, foreign Hosts/peers and foreign POST Origins. They reject POSTs missing
 `X-Farbspiel: 1` at both `v3_runtime.handle_http` and `api_v3._handle`, without
 a body read or dispatch. T134 pins the production boundary hook's false literal
 and guard polarity even without an old source.
