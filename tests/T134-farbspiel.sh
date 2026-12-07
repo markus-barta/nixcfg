@@ -133,6 +133,7 @@ assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf")
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
 assert 'assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}' in packaging, "closed private inventory"
 assert 'ieee = devices["pendant"]["ieee"]' in packaging, "required private pendant IEEE map"
+assert 'set(devices["pendant"]) == {"ieee"}' in packaging, "closed pendant entry"
 assert 'set(ieee) == set(leaves)' in packaging, "exact pendant topic leaf keys"
 assert 're.fullmatch(r"0x[0-9a-f]{16}", value)' in packaging, "canonical lowercase IEEE validation"
 assert 'len(ieee) == len(set(ieee.values())) == 2' in packaging, "distinct pendant IEEE refs"
@@ -479,7 +480,7 @@ assert reviewed_profile("nanoleaf") is not None
         subprocess.run(generate, input=generator, text=True, check=True)
         assert json.loads(generated.read_text())["lights"][0]["devices"] == synthetic_refs
         bindings.write_text(json.dumps(private_devices))
-        for mutation in ("uppercase-hex", "duplicate", "missing-leaf", "extra-leaf", "missing-pendant"):
+        for mutation in ("uppercase-hex", "duplicate", "missing-leaf", "extra-leaf", "extra-pendant-key", "missing-pendant"):
             mutant = json.loads(bindings.read_text())
             ieee = mutant["pendant"]["ieee"]
             if mutation == "uppercase-hex":
@@ -490,6 +491,8 @@ assert reviewed_profile("nanoleaf") is not None
                 del ieee["ensis-down"]
             elif mutation == "extra-leaf":
                 ieee["unexpected"] = ieee["ensis-up"]
+            elif mutation == "extra-pendant-key":
+                mutant["pendant"]["unexpected"] = True
             else:
                 del mutant["pendant"]
             mutant_file = scratch / "mutant-devices.json"
@@ -498,7 +501,7 @@ assert reviewed_profile("nanoleaf") is not None
                                      input=generator, text=True, capture_output=True)
             assert refused.returncode != 0 and not refused.stdout, mutation
             assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid", mutation
-        print("T134: pendant IEEE registry/status match; swapped refs, uppercase hex, duplicate, missing/extra leaf and missing pendant refused; map key order preserved")
+        print("T134: pendant IEEE registry/status match; swapped refs, uppercase hex, duplicate, missing/extra leaf, extra pendant key and missing pendant refused; map key order preserved")
         # Regression guards: the parser accepts these missing fields, but the
         # actual adapter constructors must refuse them and fail the config build.
         for field in ('credential_file="/run/farbspiel-v3/mqtt",',

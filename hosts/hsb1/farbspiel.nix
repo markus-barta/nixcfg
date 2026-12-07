@@ -209,6 +209,7 @@ let
                 assert isinstance(binding["direct_endpoint"]["address"], str)
             topics = ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
             leaves = [topic.rsplit("/", 1)[1] for topic in topics]
+            assert set(devices["pendant"]) == {"ieee"}
             ieee = devices["pendant"]["ieee"]
             assert isinstance(ieee, dict) and set(ieee) == set(leaves)
             assert all(isinstance(value, str) and re.fullmatch(r"0x[0-9a-f]{16}", value)

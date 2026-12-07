@@ -54,7 +54,7 @@ ID or serial is authored here. The private file also supplies the Canvas HA
 entity list and Canvas/Sky direct endpoints. Missing bindings refuse the build;
 the coordinator must provision and pin that file before Linux CI or activation.
 No example device or documentation endpoint is substituted for an unknown.
-OPS-965 also requires `pendant.ieee` with exactly the topic leaf keys
+OPS-965 also requires the pendant entry to contain only `ieee`, with exactly the topic leaf keys
 `ensis-up` and `ensis-down`. Both values must be distinct lowercase canonical
 IEEE addresses (`0x` plus 16 hex digits). The generated pendant DeviceRefs follow
 `pendant_topics` order, upper then lower; they replace the former topic-derived
@@ -89,88 +89,268 @@ fail even though it reaches the same valid file. The proof forbids Runtime.start
 DNS and network connections, and fails the build if construction fails. It does
 not certify pairing or physical device behavior.
 
-For the OPS-965 device-ref switch, first have the coordinator merge and pin the
-private devices file; this change deliberately leaves both input pins unchanged.
-Record the current known-good generation and confirm Farbspiel is idle before
-stopping it. At `6eaef9b`, `v3_runtime.AdapterFactory._binding` includes the ordered
-device refs in the persistent fingerprint; `directory` raises `BindingMismatch`
-when they change. For pendant this refuses Runtime construction. An idle binding
-does not migrate automatically.
+<a id="ops-965-device-ref-switch"></a>
 
-There is a second, independent binding: `PendantAdapter._journal` fingerprints
-the device refs inside `pendant-recovery/recovery.json`, and `_load` quarantines
-a nonempty journal whose fingerprint differs, even when it records no pending
-commands. Moving `lights/pendant` alone therefore permits readiness only with
-the explicit commissioning journal `{}` or a journal already bound to the new
-refs. Do not clear, rewrite or move that journal for this switch. If it still
-belongs to the old refs, stop here: a separately reviewed LIGHTY recovery
-migration is required before activation. Idle playback alone does not satisfy
-this prerequisite. Apply the same check before rollback if the forward
-generation has persisted an IEEE-bound recovery journal.
+For the OPS-965 device-ref switch, the module change and the coordinator's
+`nixcfg-secrets` pin bump (`flake.nix` and `flake.lock`) must land in the **same
+PR**, after the private entry merges. This worker leaves both pins unchanged.
+An old secrets pin still evaluates, but the production config build fails
+closed. In `.github/workflows/check.yml`, Pharos shard 2/4 prefetches the private
+input and runs T134, scene and producer/page checks; it does **not** build the
+production `farbspiel-v3-config` with that input. The separate v3 VM job uses
+synthetic bindings. No job in that workflow builds the config with the private
+inventory. Before merge, on an authorized Linux builder with the locked private
+input, require `nix build --no-link
+.#nixosConfigurations.hsb1.config.system.build.farbspielV3Config` (or the hsb1
+toplevel). A green eval or synthetic VM does not satisfy this gate.
 
-Once that prerequisite is satisfied, with the service stopped, preserve only
-its runtime-owned binding directory before the separately authorized switch:
+At `6eaef9b`, two independent fingerprints include the device refs:
+`v3_runtime.AdapterFactory._binding` in `v3/lights/pendant/binding.json`, and
+`PendantAdapter._journal` in `v3/pendant-recovery/recovery.json`. A binding
+mismatch refuses Runtime construction and crash-loops; a nonempty journal with
+different refs quarantines the pendant even when idle. LIGHTY chose the
+idle-journal reset below, with no lightycon code change. Both directions must
+handle **both** files before activation.
+
+**Forward, Z2M refs to IEEE refs.** Record the known-good generation path and
+confirm no light is running. Run the entire block from **workstation bash or
+zsh**; hsb1's fish login shell does not parse these heredocs. It stops Farbspiel,
+checks the stopped journal without printing contents, and moves state only on
+`IDLE`. `{}` is already idle; otherwise every listed boolean must be true. A
+missing, unreadable or malformed journal fails closed. On `NOT-IDLE`, restart
+the unchanged service, stop the cutover and report to LIGHTY; do not reset.
 
 ```bash
-sudo systemctl stop farbspiel.service
-sudo bash -euo pipefail <<'SH'
+ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
 {
-  binding=/var/lib/private/farbspiel/v3/lights/pendant
-  saved="${binding}.pre-ieee-$(date -u +%Y%m%dT%H%M%SZ)"
-  test -d "$binding" && test ! -L "$binding"
-  test ! -e "$saved" && test ! -L "$saved"
-  mv -T -- "$binding" "$saved"
-  printf 'Preserved pendant binding: %s\n' "$saved"
+  set -euo pipefail
+  umask 077
+  state=/var/lib/private/farbspiel/v3
+  journal="$state/pendant-recovery/recovery.json"
+  binding="$state/lights/pendant"
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  saved_journal="$journal.pre-ieee-$stamp"
+  saved_binding="$binding.pre-ieee-$stamp"
+  systemctl stop farbspiel.service </dev/null
+  if ! python3 -B - "$journal" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+try:
+    d = json.loads(Path(sys.argv[1]).read_text())
+    if d == {}:
+        ok = {"already_empty": True}
+    else:
+        ok = {"dict": isinstance(d, dict)}
+        if ok["dict"]:
+            ok.update(version1=d.get("version") == 1,
+                      no_pending=d.get("pending") == {},
+                      not_quarantined=d.get("quarantined") is False,
+                      no_hold=d.get("no_profile_hold") is None,
+                      no_incidents=d.get("incidents") == [],
+                      no_clearance=d.get("clearance") == [])
+    idle = all(ok.values())
+except Exception:
+    ok, idle = {"readable_json": False}, False
+print(json.dumps(ok, sort_keys=True))
+print("IDLE" if idle else "NOT-IDLE: stop, do not reset")
+raise SystemExit(0 if idle else 1)
+PY
+  then
+    systemctl start farbspiel.service </dev/null
+    exit 1
+  fi
+  test -f "$journal"
+  test ! -L "$journal"
+  test -d "$binding"
+  test ! -L "$binding"
+  for saved in "$saved_journal" "$saved_binding"; do
+    test ! -e "$saved"
+    test ! -L "$saved"
+  done
+  mv -T -- "$journal" "$saved_journal"
+  mv -T -- "$binding" "$saved_binding"
+  printf 'Pre-IEEE journal: %s\nPre-IEEE binding: %s\n' "$saved_journal" "$saved_binding"
+  date -u '+Guard start UTC: %Y-%m-%dT%H:%M:%SZ'
 }
-SH
+EOF2
 ```
 
-Record the printed backup path. Leave `v3/pendant-recovery/` and its journal
-untouched, including any uncertain-command evidence; leave the other light
-bindings and settings untouched. Activate the reviewed generation through the
-normal operator procedure. After it starts, run this value-free guard on hsb1,
-substituting the private devices file's path. Compare in-process; never dump the
-private inventory or `/api/status` into logs:
+Record both printed paths and the guard start UTC. The service stays stopped;
+activate the reviewed generation through the normal authorized procedure, which
+starts Farbspiel. Do **not** hand-write `{}`. The unchanged unprivileged
+`preStart` in `hosts/hsb1/farbspiel.nix:654-655` creates `recovery.json` only when
+missing, with `umask 077` and create-only redirection: `{}`, mode `0600`, owned by
+the service user. It never replaces an existing journal. The runtime creates a
+fresh pendant binding. Other light bindings and settings stay untouched.
+
+After the switch, run this guard from the workstation, substituting the private
+inventory path **on hsb1** and the recorded guard start UTC. Keep the final
+`ieee` argument for the forward check. It polls for up to
+60 seconds, tolerating startup connection delays. The private pair and status
+are compared in-process; output contains only match/mismatch and booleans. It
+requires pendant readiness, top-level MQTT connected, contract 3, six pendant
+favourites and no `saved state invalid` or `pendant.not-paired` since cutover.
+Failure means use the rollback procedure below.
 
 ```bash
-sudo python3 - /path/to/private/lightycon-v3-devices.json <<'PY'
+ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
+{
+  set -euo pipefail
+  python3 -B - /path/to/private/lightycon-v3-devices.json '<recorded-cutover-UTC>' ieee <<'PY'
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
+import time
 import urllib.request
 
 try:
-    ieee = json.loads(Path(sys.argv[1]).read_text())["pendant"]["ieee"]
     leaves = ("ensis-up", "ensis-down")
-    assert set(ieee) == set(leaves)
-    assert all(isinstance(value, str) and re.fullmatch(r"0x[0-9a-f]{16}", value)
-               for value in ieee.values())
-    assert len(set(ieee.values())) == 2
-    expected = [{"ieee": ieee[leaf]} for leaf in leaves]
+    if sys.argv[3] == "ieee":
+        entry = json.loads(Path(sys.argv[1]).read_text())["pendant"]
+        assert set(entry) == {"ieee"}
+        ieee = entry["ieee"]
+        assert isinstance(ieee, dict) and set(ieee) == set(leaves)
+        assert all(isinstance(value, str) and re.fullmatch(r"0x[0-9a-f]{16}", value)
+                   for value in ieee.values())
+        assert len(set(ieee.values())) == 2
+        expected = [{"ieee": ieee[leaf]} for leaf in leaves]
+    else:
+        assert sys.argv[3] == "z2m"
+        expected = [{"z2m": "ez/light/" + leaf} for leaf in leaves]
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open("http://127.0.0.1:8766/api/status", timeout=10) as response:
-        status = json.loads(response.read(1_048_577))
-    pendant, = [light for light in status["lights"] if light["id"] == "pendant"]
-    assert status["contract_version"] == 3 and status["mqtt"] == "connected"
-    assert pendant["devices"] == expected and pendant["state"] == "ready"
+    deadline = time.monotonic() + 60
+    checks = {}
+    while time.monotonic() < deadline:
+        checks = {name: False for name in (
+            "devices", "ready", "mqtt", "contract3", "favourites6", "journal_clean")}
+        try:
+            with opener.open("http://127.0.0.1:8766/api/status",
+                             timeout=min(2, deadline - time.monotonic())) as response:
+                assert response.status == 200
+                status = json.loads(response.read(1_048_577))
+            pendant, = [light for light in status["lights"] if light["id"] == "pendant"]
+            checks.update(devices=pendant["devices"] == expected,
+                          ready=pendant["state"] == "ready",
+                          mqtt=status["mqtt"] == "connected",
+                          contract3=status["contract_version"] == 3,
+                          favourites6=len(pendant["playback"]["favourites"]) == 6)
+            logs = subprocess.run([
+                "journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
+                "--since", sys.argv[2], "-o", "cat"], capture_output=True, text=True,
+                timeout=max(.001, min(2, deadline - time.monotonic())))
+            checks["journal_clean"] = logs.returncode == 0 and not any(
+                word in logs.stdout.lower() for word in ("saved state invalid", "pendant.not-paired"))
+            if all(checks.values()):
+                break
+        except Exception:
+            checks["journal_clean"] = False
+        time.sleep(max(0, min(.5, deadline - time.monotonic())))
+    matched = bool(checks) and all(checks.values())
 except Exception:
-    raise SystemExit("Farbspiel pendant IEEE check: mismatch") from None
-print("Farbspiel pendant IEEE check: match")
+    checks, matched = {"valid_private_inventory": False}, False
+print(json.dumps(checks, sort_keys=True))
+print("Farbspiel pendant device check: " + ("match" if matched else "mismatch"))
+raise SystemExit(0 if matched else 1)
 PY
+}
+EOF2
 ```
 
-Rollback selects the recorded previous generation. Keep Farbspiel stopped while
-activating it (use a temporary runtime service mask if activation would start it).
-Before running that old generation, preserve any newly created IEEE
-`v3/lights/pendant` directory at a fresh sibling path and restore the recorded
-`pendant.pre-ieee-<date>` directory to `v3/lights/pendant`. The old Z2M-ref
-configuration otherwise also mismatches the IEEE fingerprint and fails closed.
-If the forward generation never created a binding, restore the saved directory
-directly. Retain both copies; never overwrite a destination. Remove any temporary
-mask, start the previous generation's service and check readiness/MQTT. This
-same-pin binding rollback leaves `pendant-recovery/` untouched; the older-pin
-recovery-journal procedure below applies only to its separate downgrade case.
+**Rollback, IEEE refs to the previous Z2M generation.** Confirm no light is
+running, then run this mirror image from workstation bash/zsh. Substitute the
+two recorded pre-IEEE paths. Check the then-current IEEE-bound journal while
+stopped. On `NOT-IDLE`, restart the current service, stop and report to LIGHTY;
+do not reset or activate the old generation. On `IDLE`, preserve the IEEE
+journal and binding as `post-ieee-<date>` siblings, then move both pre-IEEE
+copies back before activating the recorded previous generation. Never overwrite
+a destination or delete evidence.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
+{
+  set -euo pipefail
+  umask 077
+  state=/var/lib/private/farbspiel/v3
+  journal="$state/pendant-recovery/recovery.json"
+  binding="$state/lights/pendant"
+  pre_journal="$journal.pre-ieee-<recorded-date>"
+  pre_binding="$binding.pre-ieee-<recorded-date>"
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  saved_journal="$journal.post-ieee-$stamp"
+  saved_binding="$binding.post-ieee-$stamp"
+  test -f "$pre_journal"
+  test ! -L "$pre_journal"
+  test -d "$pre_binding"
+  test ! -L "$pre_binding"
+  systemctl stop farbspiel.service </dev/null
+  if ! python3 -B - "$journal" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+try:
+    d = json.loads(Path(sys.argv[1]).read_text())
+    if d == {}:
+        ok = {"already_empty": True}
+    else:
+        ok = {"dict": isinstance(d, dict)}
+        if ok["dict"]:
+            ok.update(version1=d.get("version") == 1,
+                      no_pending=d.get("pending") == {},
+                      not_quarantined=d.get("quarantined") is False,
+                      no_hold=d.get("no_profile_hold") is None,
+                      no_incidents=d.get("incidents") == [],
+                      no_clearance=d.get("clearance") == [])
+    idle = all(ok.values())
+except Exception:
+    ok, idle = {"readable_json": False}, False
+print(json.dumps(ok, sort_keys=True))
+print("IDLE" if idle else "NOT-IDLE: stop, do not reset")
+raise SystemExit(0 if idle else 1)
+PY
+  then
+    systemctl start farbspiel.service </dev/null
+    exit 1
+  fi
+  test -f "$journal"
+  test ! -L "$journal"
+  for saved in "$saved_journal" "$saved_binding"; do
+    test ! -e "$saved"
+    test ! -L "$saved"
+  done
+  # A failed forward start may not have created a new binding directory.
+  test ! -L "$binding"
+  if [ -e "$binding" ]; then
+    test -d "$binding"
+    mv -T -- "$binding" "$saved_binding"
+  fi
+  mv -T -- "$journal" "$saved_journal"
+  mv -T -- "$pre_journal" "$journal"
+  mv -T -- "$pre_binding" "$binding"
+  printf 'Post-IEEE journal: %s\nPost-IEEE binding (if created): %s\n' "$saved_journal" "$saved_binding"
+  date -u '+Guard start UTC: %Y-%m-%dT%H:%M:%SZ'
+}
+EOF2
+```
+
+Only after that block succeeds, activate the recorded previous generation; its
+service starts with the restored Z2M journal and binding. If the pre-IEEE journal
+is not to be reused, leave its backup in place instead of the `mv` restoring it;
+the old generation's unchanged `preStart` recommissions `{}` while the binding
+directory is still restored. If the forward switch never started and neither
+new file exists, restore both pre-IEEE copies directly while stopped, after
+checking both destinations are absent. Require contract 3, six pendant
+favourites, pendant ready and top-level MQTT connected: rerun the guard block
+above with its final argument changed from `ieee` to `z2m` and the **rollback**
+guard start UTC. This skips the private file read, polls for up to 60 seconds,
+compares devices to the previous generation's two Z2M topic refs in-process
+(match/mismatch only), and rejects the same two journal diagnostics.
+Without this state restoration, plain generation rollback crash-loops on the
+IEEE binding or quarantines on the IEEE journal. Retain all moved evidence.
 
 Only when the Nix binding `v3Enabled` is true, systemd loads the existing HA token
 by identifier: `LoadCredential=hsb1-lightycon-ha-token`, with no absolute path.
@@ -311,6 +491,11 @@ operations reference and custody/restoration instructions below. The operator
 selects only that Canvas explicitly; this change performs no device check.
 
 For fast rollback, first identify the previous known-good system generation.
+If the rollback changes pendant device refs, follow the
+[OPS-965 forward/rollback procedure](#ops-965-device-ref-switch) **before**
+activation: stop, check idle, preserve the current journal and binding, then
+restore the prior copies (or let `preStart` recommission the absent journal).
+Plain `--rollback` across a ref change is unsafe; both fingerprints must match.
 If it enables v3 on an older lightycon pin (including `2b9c6c0`), stop Farbspiel
 and apply the recovery-journal reset below **before activating that generation**.
 Then switch back with `sudo nixos-rebuild switch --rollback`, or activate the
