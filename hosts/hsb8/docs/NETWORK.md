@@ -87,23 +87,23 @@ The device comments in LanScan / AdGuard follow a `FLOOR-ROOM name` pattern.
 **Source of truth for MACs:** `nixcfg-secrets/static-leases-hsb8.age` (edit with `just edit-secret static-leases-hsb8.age` (run from nixcfg; it edits in the nixcfg-secrets checkout), then `just secrets-pin`).
 This table is derived from the AdGuard lease list + LanScan comments — **IPs and labels only**.
 
-| IP            | Hostname / Label   | Location | Role                              |
-| ------------- | ------------------ | -------- | --------------------------------- |
-| 192.168.1.1   | `fritz.box`        | EG-VR    | **WAN gateway** (FRITZ!Box)       |
-| 192.168.1.2   | `orbi-rbr`         | EG-VR    | Orbi Router (mesh backbone)       |
-| 192.168.1.3   | `orbi-rbs1`        | DG-WR    | Orbi Satellit1 (top floor)        |
-| 192.168.1.4   | `orbi-rbs2`        | EG-WR    | Orbi Satellit2 (ground floor)     |
-| 192.168.1.11  | `p4-2.fritz.box`   | DG-WR    | Raspberry Pi — Zigbee2MQTT, MQTT  |
-| 192.168.1.20  | `pva-wr.fritz.box` | EG-GA    | Kostal Piko PV inverter           |
-| 192.168.1.100 | `hsb8`             | —        | **DHCP + DNS + Home Assistant**   |
-| 192.168.1.104 | `gs4-esp32`        | KG-WR    | ESP32 sensor node                 |
-| 192.168.1.105 | `bz-rasierer-zb`   | DG-BZ    | Shaver + ZB (Zigbee)              |
-| 192.168.1.106 | `kg-waschmaschine` | KG-WR    | Washing machine sensor            |
-| 192.168.1.107 | `snapmaker-u1`     | KG-KÜ?   | Snapmaker U1 3D printer (network) |
-| 192.168.1.134 | `kg-br-akku-lader` | KG-BR    | Battery chargers                  |
-| 192.168.1.159 | `dg-di-pixxoo`     | DG-DI    | Pixxoo display                    |
-| 192.168.1.240 | `dg-db-esp32-1`    | DG-DB    | ESP32 sensor node                 |
-| 192.168.1.241 | `p4-1-eth`         | DG-WR    | Raspberry Pi (wired)              |
+| IP            | Hostname / Label   | Location | Role                             |
+| ------------- | ------------------ | -------- | -------------------------------- |
+| 192.168.1.1   | `fritz.box`        | EG-VR    | **WAN gateway** (FRITZ!Box)      |
+| 192.168.1.2   | `orbi-rbr`         | EG-VR    | Orbi Router (mesh backbone)      |
+| 192.168.1.3   | `orbi-rbs1`        | DG-WR    | Orbi Satellit1 (top floor)       |
+| 192.168.1.4   | `orbi-rbs2`        | EG-WR    | Orbi Satellit2 (ground floor)    |
+| 192.168.1.11  | `p4-2.fritz.box`   | DG-WR    | Raspberry Pi — Zigbee2MQTT, MQTT |
+| 192.168.1.20  | `pva-wr.fritz.box` | EG-GA    | Kostal Piko PV inverter          |
+| 192.168.1.100 | `hsb8`             | —        | **DHCP + DNS + Home Assistant**  |
+| 192.168.1.104 | `gs4-esp32`        | KG-WR    | ESP32 sensor node                |
+| 192.168.1.105 | `bz-rasierer-zb`   | DG-BZ    | Shaver + ZB (Zigbee)             |
+| 192.168.1.106 | `kg-waschmaschine` | KG-WR    | Washing machine sensor           |
+| 192.168.1.107 | `gs7`              | ?        | Tasmota plug (Gosund SP111)      |
+| 192.168.1.134 | `kg-br-akku-lader` | KG-BR    | Battery chargers                 |
+| 192.168.1.159 | `dg-di-pixxoo`     | DG-DI    | Pixxoo display                   |
+| 192.168.1.240 | `dg-db-esp32-1`    | DG-DB    | ESP32 sensor node                |
+| 192.168.1.241 | `p4-1-eth`         | DG-WR    | Raspberry Pi (wired)             |
 
 **Dynamic range `192.168.1.225–254`** is handed out to phones, tablets, laptops, visitors, and any device without a static lease. Actual addresses rotate — check LanScan or hsb8 AdGuard UI for the current mapping.
 
@@ -113,8 +113,28 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). 
 >
 > - `.168` `imac-gb` — iMac's current MAC isn't in the agenix file
 > - `.88` `iPad-Air-GB` — same
+> - `snapmaker-u1` (was `.107`) — the U1 3D printer gets a dynamic lease (`.226` on 2026-12-07); `.107` now answers as Tasmota plug `gs7`. See § Snapmaker U1.
 >
 > Fix path: `just edit-secret static-leases-hsb8.age` (run from nixcfg; it edits in the nixcfg-secrets checkout), replace MAC with current one from LanScan, rebuild.
+
+---
+
+## Snapmaker U1 (3D printer)
+
+Wi-Fi only, **no working static lease** (see stale statics above): find its current IP in the hsb8 AdGuard UI or LanScan (`.226` on 2026-12-07). Firmware is Klipper + Moonraker + Fluidd (Moonraker hostname `lava`).
+
+Read-only checks from hsb8 (no credentials needed on this LAN):
+
+```bash
+ssh mba@hsb8.lan
+curl -s http://<u1-ip>:7125/printer/info            # "Printer is ready" = healthy
+curl -s http://<u1-ip>:7125/server/files/logs/mosquitto.log | grep -a <mac-ip> | tail   # slicer MQTT attempts (UTC)
+curl -s http://<u1-ip>:7125/server/files/logs/moonraker.log | grep -a <mac-ip> | tail   # slicer HTTP/websocket (local time)
+```
+
+**Snapmaker Orca LAN connect** = MQTT on port `1884`, then TLS on `8883`; the device web view uses Moonraker on `7125`. A slicer that shows the printer but says "not connected" while Moonraker works points at the MQTT step.
+
+**Known issue (2026-12-07, printer fw 2.1.2):** Snapmaker Orca **2.4.0** connects fine. **2.4.1 and 2.4.2** open port 1884 and close it before the MQTT handshake, so the printer shows as "not connected". Workaround: stay on 2.4.0, or re-add the printer in the newer version and re-check the mosquitto log. Tracked in OPS-977.
 
 ---
 
