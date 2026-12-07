@@ -24,6 +24,7 @@ fi
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_farbspiel.py -v
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_secret_declarations.py -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_farbspiel_vm_support.py -v
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" <<'PY'
 from html.parser import HTMLParser
 import json
@@ -178,7 +179,7 @@ assert secret and all(item in secret[1] for item in (
     'path = "/run/credstore/hsb1-lightycon-ha-token";', 'symlink = true;', 'owner = "root";', 'mode = "0400";',
 )), "HA agenix declaration"
 sky_secret = re.search(r'age\.secrets\.\$\{\s*if builtins.pathExists "\$\{secretsDir\}/hsb1-lightycon-lametric-sky-key.age" then\s*"hsb1-lightycon-lametric-sky-key"\s*else\s*null\s*\}\s*=\s*\{(.*?)\};', config, re.S)
-assert sky_secret and 'secretsDir ? inputs.nixcfg-secrets,' in config, "Sky declaration omitted when absent from the pinned input"
+assert sky_secret and 'secretsDir ? throw "OPS-846: secretsDir comes from flake commonArgs; pass a stub when importing this file directly",' in config, "Sky declaration omitted when absent from the pinned input"
 assert all(item in sky_secret[1] for item in (
     'file = secretPath "hsb1-lightycon-lametric-sky-key.age";',
     'path = "/run/credstore/hsb1-lightycon-lametric-sky-key";',

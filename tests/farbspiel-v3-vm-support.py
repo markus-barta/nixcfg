@@ -160,13 +160,14 @@ def set_sky(present):
         alias.symlink_to(token)
     else:
         # Only the preceding case's own files can be moved, never fleet state.
+        # /run is tmpfs in the VM: retain evidence there, on the same filesystem.
         if alias.is_symlink():
             assert alias.resolve(strict=True) == token
-            retired = Path("/var/lib/ops890/retired-sky-credstore")
+            retired = Path("/run/ops890-retired-sky-credstore")
             assert not retired.exists() and not retired.is_symlink()
             alias.rename(retired)
         if token.exists():
-            retired = Path("/var/lib/ops890/retired-sky-agenix")
+            retired = Path("/run/ops890-retired-sky-agenix")
             assert not retired.exists() and not retired.is_symlink()
             token.rename(retired)
         assert not alias.exists() and not alias.is_symlink() and not token.exists()

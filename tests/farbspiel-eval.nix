@@ -7,7 +7,7 @@
   v3ConfigOnly ? false,
   v3Enabled ? false,
   # T134 supplies synthetic source trees for both presence states on Linux.
-  skySecretsDir ? ../tests,
+  skySecretsDir ? toString ./.,
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };

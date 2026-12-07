@@ -10,7 +10,7 @@
     rel:
     throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
   ),
-  secretsDir ? inputs.nixcfg-secrets,
+  secretsDir ? throw "OPS-846: secretsDir comes from flake commonArgs; pass a stub when importing this file directly",
   ...
 }:
 

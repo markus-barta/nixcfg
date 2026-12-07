@@ -447,8 +447,9 @@ OPS-967 uses `LoadCredential=sky-key:hsb1-lightycon-lametric-sky-key` for Sky.
 The source is a relative credential name, so it searches the manager's
 credentials and credstore directories and tolerates absence. Systemd 262
 documents this for both the bare identifier and relative-name forms. Its
-[`load_credential()` implementation](https://github.com/systemd/systemd/blob/v262/src/core/exec-credential.c#L574-L684)
-sets `missing_ok` for credential names and skips `ENOENT`.
+[`load_credential()` implementation](https://github.com/systemd/systemd/blob/v262/src/core/exec-credential.c#L663-L733)
+sets `missing_ok` for credential names at lines 663–672 and skips `ENOENT` at
+lines 719–733.
 `ImportCredential=` also searches credentials/credstores, skips unmatched names,
 and supports renaming; the explicit LoadCredential mapping keeps the same
 mechanism as HA. The agenix Sky path is

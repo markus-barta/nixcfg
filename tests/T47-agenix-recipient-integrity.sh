@@ -183,10 +183,12 @@ for name in files:
         )
 
 # 3. a host must be able to read what it declares
-# OPS-846: hosts declare files as `secretPath "<name>.age"` (flake commonArgs). Existence
-# checks under "${secretsDir}/…" are not declarations (AdGuard peers, optional secrets).
-DECL = re.compile(r'secretPath\s+"([A-Za-z0-9._/-]+\.age)"')
-IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# OPS-967: only the exact null-attribute presence guard around one declaration
+# may omit an absent file. Present files and unguarded references stay enforced.
+sys.path.insert(0, os.path.join(repo, "tests", "lib"))
+from secret_declarations import host_recipient_failures, host_secret_references
+
+present_names = set(os.listdir(secrets_dir))
 rules_text = open(os.path.join(secrets_dir, "secrets.nix")).read()
 if os.path.exists(os.path.join(secrets_dir, "secrets-pq.nix")):
     rules_text += "\n" + open(os.path.join(secrets_dir, "secrets-pq.nix")).read()
@@ -200,22 +202,11 @@ for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     referenced: set[str] = set()
     for path in glob.glob(os.path.join(host_dir, "**", "*.nix"), recursive=True):
         with open(path, encoding="utf-8") as handle:
-            for line in handle:
-                if line.lstrip().startswith("#"):
-                    continue  # a commented-out declaration deploys nothing
-                referenced |= set(DECL.findall(line))
+            referenced |= host_secret_references(handle.read(), present_names)
     if host in WIRED_HOSTS and not referenced:
         failures.append(f"{host}: no secretPath declarations found; the wiring scan pattern drifted")
     total_referenced += len(referenced)
-    for name in sorted(referenced):
-        if name not in expressions:
-            failures.append(f"{host}: declares {name}, which secrets.nix does not list")
-            continue
-        if host not in set(IDENT.findall(expressions[name])):
-            failures.append(
-                f"{host}: declares {name} but is not among its recipients "
-                f"({expressions[name].strip()}) — activation on {host} would fail to decrypt it"
-            )
+    failures.extend(host_recipient_failures(host, referenced, expressions))
 
 if total_referenced < 100:
     failures.append(f"only {total_referenced} host declarations found (expected well over 100); the wiring scan pattern drifted")
