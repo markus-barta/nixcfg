@@ -3234,18 +3234,53 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(len(alarms), 1)  # one manual alarm, mac-lead only
 
     def test_clear_failed_resets_post_switch_infra_cap(self):
-        self.test_two_post_switch_infra_failures_tombstone()
+        from orchestrate import finish
+        # Exercise cap/clear/alarm receipts with completed executor results,
+        # like test_post_switch_infra_new_pair_resets_counter. Four full
+        # transactions made this test depend on unrelated wall-clock budgets:
+        # a slow checker could miss its 2s deadline and become a real failure
+        # before post_switch_infra existed. Switch/rollback and classification
+        # remain covered by test_infra_after_switch_rolls_back_retryable.
+        self.f.orchestrator["mode"] = "live"
+        self.f.save()
+        save_state(self.f.orchestrator, copy.deepcopy(self.f.live_state))
+
+        def infra_failure(token):
+            state = self.f.state()
+            result = {**self.pending_record(), "run_id": token * 32,
+                      "status": "failed", "phase": "complete", "completed_at": "fixture",
+                      "reason": "acceptance_failed_or_timeout", "switched": True,
+                      "rollback": "succeeded", "acceptance_infra_unavailable": True,
+                      "checker_verdict": "infra_unavailable"}
+            # Keep finish, report, delivery and the durable alarm receipts real;
+            # only external commands resolve to the fixture's offline PATH.
+            with mock.patch.dict(os.environ, self.f.env), mock.patch("orchestrate.acceptance_release"):
+                finish(self.f.orchestrator, state, result)
+
+        infra_failure("a")
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        self.assertEqual(self.f.state()["post_switch_infra"]["count"], 1)
+        self.assertFalse(self.f.state()["failed"])
+        infra_failure("b")
+        self.assertEqual(self.f.terminal()["reason"], "acceptance_infrastructure_failed_after_switch_twice")
+        self.assertEqual(self.f.state()["post_switch_infra"]["count"], 2)
+        self.assertIn(self.f.new_hnet, self.f.state()["failed"])
+        self.assertTrue(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
+        alarms = [e for e in self.f.events("mailbox") if
+                  "acceptance infrastructure failed after switch twice; manual" in e["text"]]
+        self.assertEqual(len(alarms), 1)
+        receipts = {path.name: path.read_bytes() for path in
+                    ledger(self.f.orchestrator, "alarms", "unused").parent.glob("*.json")}
         self.f.tick(args=("--clear-failed", self.f.new_hnet, "--reason", "inspected infrastructure"))
         self.assertNotIn("post_switch_infra", self.f.state())
-        self.f.tick()
+        self.assertEqual({path.name: path.read_bytes() for path in
+                          ledger(self.f.orchestrator, "alarms", "unused").parent.glob("*.json")}, receipts)
+        infra_failure("c")
         self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
         self.assertEqual(self.f.state()["post_switch_infra"]["count"], 1)
         self.assertFalse(self.f.state()["failed"])
         self.assertFalse(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
-        state = self.f.state()
-        state["evaluated"]["at"] -= 1801
-        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
-        self.f.tick()
+        infra_failure("d")
         self.assertEqual(self.f.terminal()["status"], "failed")
         self.assertEqual(self.f.state()["post_switch_infra"]["count"], 2)
         alarms = [e for e in self.f.events("mailbox") if
