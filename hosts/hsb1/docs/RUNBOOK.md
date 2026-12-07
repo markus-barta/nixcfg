@@ -22,9 +22,9 @@ ssh mba@hsb1.lan
 
 OPS-890 packages producer, page, scene source and bundle checker from the public
 lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
-beside its entry point. Contract v3 is fully wired but stays OFF behind the
-single `v3Enabled = false;` binding; the flip PR sets it to `true`, which sets
-`FARBSPIEL_V3_ENABLED=1`.
+beside its entry point. OPS-958 enables contract v3 with the single
+`v3Enabled = true;` binding, which sets `FARBSPIEL_V3_ENABLED=1` when activated.
+Preparing the configuration does not activate it on hsb1.
 The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
 and credential path. The unit sets no explicit broker host: the producer uses
 the credential file's loopback host on port 1883. V2 refuses the host's LAN
@@ -32,7 +32,7 @@ address that v1.1 also accepted; Docker DNATs it to a bridge destination blocked
 by the unit's egress allow-list. Credentials are never read during packaging
 or evaluation.
 
-### V3 wired, off until the flip (OPS-890)
+### V3 enabled in configuration (OPS-890 / OPS-958)
 
 On 2026-12-06 at 21:52, hsb1 generation 480 crash-looped with
 `startup failed; check service configuration` after enabling v3 and was rolled
@@ -42,7 +42,8 @@ paths. The earlier construction proof replaced that layout with plain temporary
 directories and missed the failure. The corrected config uses the private
 canonical prefix, asserts the unit's directory settings, and proves both
 successful construction and refusal of the old spelling with a symlinked state
-fixture. V3 remains disabled pending the existing rollout gates.
+fixture. OPS-958 sets `v3Enabled = true;` in the configuration; host
+activation still requires the existing rollout gates and an operator switch.
 
 The v3 Python modules and HA recovery-profile data are packaged at the same pin.
 `FARBSPIEL_V3_CONFIG_FILE` names `/run/farbspiel-v3/runtime.json`; its immutable
@@ -124,6 +125,20 @@ file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in it
 own directory. Later starts never overwrite the v3 snapshot; v2's file stays
 untouched for rollback. With v3 off, no v3 directory or snapshot is created.
 
+Before a flip, with the service stopped for a consistent comparison, verify any
+existing v3 seed matches the current v2 snapshot using the read-only command
+`sudo cmp -s /var/lib/private/farbspiel/settings.json /var/lib/private/farbspiel/v3/settings.json`.
+Exit 0 confirms equal bytes; exit 1 means they differ; other exits require
+investigating the comparison error. If the seed is stale, or an earlier failed
+v3 run left state to discard from the next attempt, move the **whole**
+`/var/lib/private/farbspiel/v3/` directory aside to a fresh sibling such as
+`v3.failed-<date>` while the service is stopped. Preserve it for recovery. This
+also moves aside the earlier bindings and route recovery journals; moving only
+`settings.json` would leave that state active. On the next v3 start, preStart
+re-creates the directory and re-seeds from current v2 settings only because the
+v3 snapshot is now missing. A missing seed with no earlier v3 state is seeded
+normally; an existing seed is never refreshed automatically.
+
 Before the v3 switch, after the PQC token deployment, run this value-free check
 from workstation bash/zsh against agenix's stable generation view. It must
 succeed and report `root 400 1` for the dereferenced file. This path exists before
@@ -186,22 +201,34 @@ PY
 `LIGHTYCON_LIBSSL` and `LIGHTYCON_LIBCRYPTO` point to `libssl.so.3` and
 `libcrypto.so.3` from the same Nix OpenSSL library output.
 
-Applying `v3Enabled = true;` in `hosts/hsb1/farbspiel.nix` changes the unit and
-restarts Farbspiel into v3. It adds both `FARBSPIEL_V3_ENABLED=1` and the HA
-identifier `LoadCredential`, stages MQTT and any supplied HA/Sky authority, and
-commissions recovery/seeds v3 settings once as described above. The agenix
+The configured `v3Enabled = true;` in `hosts/hsb1/farbspiel.nix` changes the unit
+and restarts Farbspiel into v3 when the operator activates it. It adds both
+`FARBSPIEL_V3_ENABLED=1` and the HA identifier `LoadCredential`, stages MQTT and
+any supplied HA/Sky authority, and commissions recovery/seeds v3 settings once
+as described above. The agenix
 activation updates the HA credential symlink path. Require **HNET-PLAN's signal**, inventory review and the existing
 rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
+
+Under v3, the built-in page at `:8766/` still speaks contract 2 only: it requires
+`contract_version === 2` from `/api/status` and sends `contract_version: 2` in
+its POST bodies. V3 status returns contract 3, so that page's status check fails
+and its version-2 POSTs are refused as `bad-request`. Use hausnetz as the v3 UI;
+this packaged-page mismatch is expected at this pin and is not a new regression.
 
 For the operator's HA-route check of the living-room Canvas via HA, use
 `<farbspielProducer>/bin/lightycon-ha-route-check` and the pinned lightycon README
 operations reference and custody/restoration instructions below. The operator
 selects only that Canvas explicitly; this change performs no device check.
 
-For v3→v2 rollback, set `v3Enabled = false;` and switch through the normal reviewed
-operator procedure. Farbspiel restarts on v2 with only the MQTT credential and
+For fast rollback, first identify the previous known-good system generation.
+If it enables v3 on an older lightycon pin (including `2b9c6c0`), stop Farbspiel
+and apply the recovery-journal reset below **before activating that generation**.
+Then switch back with `sudo nixos-rebuild switch --rollback`, or activate the
+recorded prior generation. Make the configuration rollback durable by setting
+`v3Enabled = false;` and switching through the normal reviewed operator
+procedure. Farbspiel restarts on v2 with only the MQTT credential and
 no v3 staging. The original v2 `settings.json` stays untouched. Library edits
 made under v3 do not flow back to v2 and are unavailable after rollback unless
 exported (gate LOW L-a). Preserve v3 state for recovery. If v3 later goes back
@@ -432,8 +459,21 @@ v3 flag; the enabled variant adds the flag and HA credential. CI also builds the
 checked production scene, producer and page, and checks the packaged sibling
 import, complete v3 import closure and real pinned Runtime construction/close for
 the five-row config without HA/Sky credentials, with the DynamicUser state
-symlink and a real RuntimeDirectory. Both build and local proofs reject the old
-noncanonical journal path. Scoped CI generates synthetic
+symlink and a real RuntimeDirectory. Both build and local proofs cover LAN,
+loopback and a distinct tailnet client with the configured listener's Host;
+accept browser-shaped same-origin GET/POST headers, then pass both requests through
+`v3_runtime.handle_http` to a mocked dispatch exactly once with the expected
+method/path and body. Header names retain browser casing; only the POST reads a
+stubbed `{}` body, and dispatch performs no state or device work. The proofs reject
+cross-site headers, foreign Hosts/peers and foreign POST Origins. They reject POSTs missing
+`X-Farbspiel: 1` at both `v3_runtime.handle_http` and `api_v3._handle`, without
+a body read or dispatch. T134 pins the production boundary hook's false literal
+and guard polarity even without an old source.
+Both proofs reject the old noncanonical journal path. Set
+`FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE` alongside the pinned source to run two
+old-source controls: LAN boundary refusal, then v1.1 seed-import refusal with
+boundary assertions bypassed only in a test script copy. The production
+derivation always runs the boundary assertions. Scoped CI generates synthetic
 private bindings from the pinned example (Sky port corrected to 4343), without
 literal device identifiers in this repository. For the offline Runtime proof,
 set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
@@ -445,7 +485,7 @@ host activation remains a separate operator action. The v2 page retains the
 the producer, library, scene and disabled-v3 service settings retain v2 behaviour.
 
 The v3 package includes Hue's lazy `hue_stream.py` and `hue_dtls.py` imports,
-using the existing absolute OpenSSL 3 library paths. Production v3 is still off;
+using the existing absolute OpenSSL 3 library paths. Production v3 is configured on;
 `LIGHTYCON_HUE_STREAM_COMMISSIONED` stays absent with either value of the v3
 switch. Packaging the transport does not commission Hue streaming.
 
