@@ -104,7 +104,7 @@ input, require `nix build --no-link
 .#nixosConfigurations.hsb1.config.system.build.farbspielV3Config` (or the hsb1
 toplevel). A green eval or synthetic VM does not satisfy this gate.
 
-At `6eaef9b`, two independent fingerprints include the device refs:
+At `eb767e7`, two independent fingerprints include the device refs:
 `v3_runtime.AdapterFactory._binding` in `v3/lights/pendant/binding.json`, and
 `PendantAdapter._journal` in `v3/pendant-recovery/recovery.json`. A binding
 mismatch refuses Runtime construction and crash-loops; a nonempty journal with
@@ -557,7 +557,7 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
-At lightycon `6eaef9b`, the built-in page at `:8766/` still controls contract 2.
+At lightycon `eb767e7`, the built-in page at `:8766/` still controls contract 2.
 If `/api/status` reports contract 3, it replaces its controls with a German
 notice directing the reader to the house dashboard, cancels polling and painting,
 and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
@@ -861,24 +861,27 @@ Recovery may be the initial empty object or the real tick's idle journal, with
 no commands, quarantine or recovery history.
 After the real preStart stages credentials and config, a VM-only preStart
 extension marks the four other rows listed-only without changing their bindings
-or credentials. This keeps only the pendant schedulable because this pin's
-scheduler logs omit light IDs and an inactive HA adapter with absent authority
-could emit the same refusal; the build-time proof still constructs all five adapters.
+or credentials. This keeps only the pendant schedulable, so an inactive HA
+adapter with absent authority cannot emit a refusal into the guard window; the
+build-time proof still constructs all five adapters.
 Other adapters remain inert, playback stays stopped and no Z2M responder runs.
-Any `v3-scheduler-refused` or `startup failed` in the guard journal fails the test;
-this pin's scheduler logs omit light IDs, so the refusal check covers the whole unit.
+Any `v3-scheduler-refused` or `startup failed` in the guard journal fails the test.
+Since lightycon `eb767e7` the line reads
+`v3-scheduler-refused light=<id> surface=<surface> error=<word>`. On hsb1,
+`light=vr-sky … error=needs-secret` about once a minute is expected until the
+Sky key is paired; production guards must not treat that line as a failure.
 
 The public-only launcher selects root `flake.lock` input `nixpkgs`, also used by
 hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. Lightycon `6eaef9b` admits exactly
+without changing the production dependency set. Lightycon `eb767e7` admits exactly
 Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
 active SOCKS integration produce the fixed value-free warning
 `pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
-refusals report `pendant.not-paired check=missing|custody|parse` once per adapter
-start. The VM's `v1/mqtt-connected`, `v2/mqtt-connected`, broker-evidence and
+refusals report `pendant.not-paired check=missing|custody|parse` once per failure
+episode. The VM's `v1/mqtt-connected`, `v2/mqtt-connected`, broker-evidence and
 scheduler-journal checks must still pass with the same production Paho in Linux
 CI; offline version admission and synthetic credential parsing do not prove a
 live broker connection. V3 is enabled in this configuration.
@@ -894,7 +897,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/eb767e7fdb1b2171a29796452aed59f9384caa12/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;
