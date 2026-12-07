@@ -896,11 +896,28 @@ in
       set -eu
       if [ "''${FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x}" = x ]; then
         ${pythonEnv}/bin/python3 - <<'PY'
+      import json
       import os
       from pathlib import Path
       import shutil
       import stat
       import tempfile
+
+      def object_fields(pairs):
+          fields = dict(pairs)
+          if len(fields) != len(pairs):
+              raise ValueError("duplicate config field")
+          return fields
+
+      def identical(left, right):
+          # JSON booleans must not compare equal to numbers (False == 0).
+          if type(left) is not type(right):
+              return False
+          if isinstance(left, dict):
+              return left.keys() == right.keys() and all(identical(left[key], right[key]) for key in left)
+          if isinstance(left, list):
+              return len(left) == len(right) and all(identical(a, b) for a, b in zip(left, right))
+          return left == right
 
       pending = None
       try:
@@ -923,11 +940,23 @@ in
                       pending = Path(staged.name)
                       os.fchmod(staged.fileno(), 0o600)
                       shutil.copyfileobj(source, staged)
+                      # Compare the exact staged bytes, never reopen the candidate.
+                      staged.seek(0)
+                      proposed = json.load(staged, object_pairs_hook=object_fields)
+                      with open("${v3Config}", "rb") as deployed:
+                          expected = json.load(deployed, object_pairs_hook=object_fields)
+                      canvas, = (row for row in expected["lights"] if row["id"] == "wz-canvas")
+                      options = canvas.setdefault("options", {})
+                      if options.get("verified_canvas", False) is not False:
+                          raise ValueError("candidate has no verification change")
+                      options["verified_canvas"] = True
+                      if not identical(proposed, expected):
+                          raise ValueError("candidate content")
                   os.replace(pending, Path(os.environ["RUNTIME_DIRECTORY"]) / "nanoleaf-orientation-check.json")
                   pending = None
           finally:
               os.close(directory)
-      except (OSError, ValueError):
+      except (OSError, ValueError, TypeError, KeyError):
           if pending is not None:
               pending.unlink(missing_ok=True)
           raise SystemExit("orientation-candidate-refused") from None

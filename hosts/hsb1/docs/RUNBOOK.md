@@ -338,6 +338,9 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    flags are excluded from the upstream binding fingerprint; endpoints,
    identities, routes and panel IDs stay identical. The candidate is never the
    producer's config and the tool never confirms orientation.
+   The wrapper compares the staged candidate structurally with the immutable
+   deployed config and refuses before the tool runs unless this is the sole
+   change; an unchanged candidate or an already-verified deployment also refuses.
 
    On hsb1, as root in Bash, the agent saves the following private baseline and
    candidate **while Farbspiel still runs**. Both files are regular 0600 under
@@ -397,6 +400,11 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    when its top-level owner changes), including the private candidate. This
    avoids depending on a UID saved before the producer stopped. Do not print
    the candidate or use the service's command-line arguments to select it.
+   On first use, confirm that starting the one-shot re-owns the root-created
+   candidate directory and file to its service user, retaining 0700/0600 modes;
+   this systemd behavior is not proven offline. The wrapper checks that ownership
+   and refuses with `orientation-candidate-refused` before invoking the tool if
+   the re-owning did not occur.
 
    ```bash
    systemctl stop farbspiel.service
@@ -448,6 +456,8 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    change is preserved. Unconfirmed restoration may leave the pattern visible;
    preserve recovery/quarantine evidence and resolve the result before resuming.
    Never retry uncertain writes or clear quarantine to rerun this test.
+   An interrupted candidate copy may leave a temporary file in `/run/farbspiel-v3`,
+   removed at the producer's next stop.
    Before resuming, remove **only this session's** runtime drop-in using the
    approved trash/cleanup path and run `systemctl daemon-reload`; do not use
    `systemctl revert` (it could remove unrelated overrides). After result

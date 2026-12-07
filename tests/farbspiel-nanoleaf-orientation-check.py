@@ -136,7 +136,7 @@ def tool(source, argv):
         assert private not in text, "private fixture data escaped"
     assert fake.auth_requests == 0, "orientation check never pairs"
     assert canvas.get("options", {}).get("orientation_confirmed", False) is False
-    if scenario == "candidate":
+    if scenario.startswith("candidate"):
         assert canvas["options"]["verified_canvas"] is True
     assert json.loads(config_path.read_text()) == config, "check never confirms orientation"
     if scenario in ("locked", "ha", "listed"):
@@ -161,7 +161,7 @@ def tool(source, argv):
         assert {pid for pid, rgb in pixels.items() if rgb == (0, 255, 0)} == {18, 19}
         assert {pid for pid, rgb in pixels.items() if rgb == (24, 24, 24)} == {12, 13, 15, 16}
         assert abs(sum(held) - 20) < .001, "hold uses the declared 20 seconds"
-        if scenario in ("passed", "off", "candidate"):
+        if scenario in ("passed", "off", "candidate", "candidate-absent"):
             assert code == 0 and result["verdict"] == "passed" and result["restored"], result
             assert (fake.state, fake.current) == before
             restore, = (command for command in fake.commands if command.operation == "effect")
@@ -189,9 +189,13 @@ def verify(source, generated):
     cases = (("passed", 0, "passed"), ("off", 0, "passed"), ("locked", 2, "refused"),
              ("ha", 2, "refused"), ("listed", 2, "refused"), ("unpaired", 2, "refused"),
              ("foreign", 3, "changed-by-someone-else"), ("restore-failed", 1, "failed"),
-             ("default-unverified", 2, "refused"), ("candidate", 0, "passed"))
+             ("default-unverified", 2, "refused"), ("candidate", 0, "passed"),
+             ("candidate-absent", 0, "passed"))
     invalid = ("empty", "relative", "outside", "traversal", "missing", "symlink",
-               "directory", "fifo", "mode", "unreadable", "hardlink", "root-mode", "root-symlink")
+               "directory", "fifo", "mode", "unreadable", "hardlink", "root-mode", "root-symlink",
+               "other-light", "light-order", "light-set", "canvas-field", "canvas-option",
+               "bool-type", "unchanged-false", "unchanged-absent", "already-verified",
+               "invalid-json", "duplicate-field")
     cases += tuple(("invalid-" + name, 1, None) for name in invalid)
     for scenario, code, verdict in cases:
         with tempfile.TemporaryDirectory(prefix="ops979-orientation-") as temporary:
@@ -219,8 +223,13 @@ def verify(source, generated):
             # Future commissioning exists only in this temporary synthetic copy.
             if scenario != "ha":
                 canvas["route"] = "direct"
-                canvas["options"] = dict(verified_canvas=scenario not in ("candidate", "default-unverified"),
+                canvas["options"] = dict(verified_canvas=not (scenario.startswith(("candidate", "invalid-"))
+                                                            or scenario == "default-unverified"),
                                          panels=list(range(11, 20)), orientation_confirmed=False)
+                if scenario in ("candidate-absent", "invalid-unchanged-absent"):
+                    canvas["options"].pop("verified_canvas")
+                elif scenario == "invalid-already-verified":
+                    canvas["options"]["verified_canvas"] = True
             canvas["listed_only"] = scenario == "listed"
             immutable = root / "immutable-config.json"
             immutable.write_text(json.dumps(config))
@@ -257,13 +266,35 @@ def verify(source, generated):
             selected_config = immutable
             candidate_metadata = None
             candidate_root = runtime / "orientation-candidates"
-            if scenario == "candidate" or scenario.startswith("invalid-"):
+            if scenario.startswith(("candidate", "invalid-")):
                 candidate_root.mkdir(mode=0o700)
                 selected_config = candidate_root / "candidate.json"
                 proposed = deepcopy(config)
                 proposed_canvas, = (row for row in proposed["lights"] if row["id"] == "wz-canvas")
                 proposed_canvas["options"]["verified_canvas"] = True
-                selected_config.write_text(json.dumps(proposed))
+                kind = scenario.removeprefix("invalid-")
+                if kind == "other-light":
+                    other = next(row for row in proposed["lights"] if row["id"] != "wz-canvas")
+                    other["listed_only"] = not other.get("listed_only", False)
+                elif kind == "light-order":
+                    proposed["lights"].reverse()
+                elif kind == "light-set":
+                    proposed["lights"] = [proposed_canvas]
+                elif kind == "canvas-field":
+                    proposed_canvas["listed_only"] = True
+                elif kind == "canvas-option":
+                    proposed_canvas["options"]["panels"].reverse()
+                elif kind == "bool-type":
+                    proposed_canvas["options"]["orientation_confirmed"] = 0
+                elif kind in ("unchanged-false", "unchanged-absent"):
+                    proposed = deepcopy(config)
+                # Different whitespace/object-key order must not affect acceptance.
+                payload = json.dumps(proposed, sort_keys=True, indent=2)
+                if kind == "invalid-json":
+                    payload = "not JSON"
+                elif kind == "duplicate-field":
+                    payload = payload[:-1] + ', "lights": ' + json.dumps(proposed["lights"]) + "}"
+                selected_config.write_text(payload)
                 selected_config.chmod(0o600)
                 candidate_metadata = metadata(selected_config)
                 environment["FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG"] = str(selected_config)
@@ -271,8 +302,8 @@ def verify(source, generated):
                     # Preserve a stale output: invalid input must never fall back
                     # to it or invoke even the offline tool wrapper.
                     (runtime / "nanoleaf-orientation-check.json").write_bytes(b"stale-config")
-                    kind = scenario.removeprefix("invalid-")
                     bad = candidate_root / "bad"
+                    value = str(selected_config)
                     if kind == "empty":
                         value = ""
                     elif kind == "relative":
@@ -340,11 +371,11 @@ def verify(source, generated):
                 "--state-directory", str(state / "v3"), "--hold", "20"]
             staged = runtime / "nanoleaf-orientation-check.json"
             assert {path.name for path in runtime.iterdir()} == ({staged.name, candidate_root.name}
-                                                               if scenario == "candidate" else {staged.name})
+                                                               if scenario.startswith("candidate") else {staged.name})
             assert staged.read_bytes() == selected_config.read_bytes()
-            if scenario == "candidate":
+            if scenario.startswith("candidate"):
                 assert metadata(selected_config) == candidate_metadata
-                assert json.loads(immutable.read_text()) == config and canvas["options"]["verified_canvas"] is False
+                assert json.loads(immutable.read_text()) == config and canvas["options"].get("verified_canvas", False) is False
             info = staged.lstat()
             assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
             assert info.st_uid == os.getuid() and info.st_nlink == 1 and info.st_ino != selected_config.stat().st_ino
@@ -353,7 +384,7 @@ def verify(source, generated):
             if binding_before is not None:
                 assert json.loads((state / "v3/lights/wz-canvas/binding.json").read_text())["binding"] == binding_before
     print("T134: pinned orientation CLI through declared staging/argv: 20-second pattern/restoration (on/off), runtime-lock/HA/listed/unpaired refusals, foreign-change preservation and unconfirmed restore; fake-only Nanoleaf, no HA authority, safe JSON, state custody preserved")
-    print("T134: default deployed config unchanged; verified_canvas candidate passes using existing paired binding; 13 invalid candidates refuse before tool invocation, without stale/default fallback or path disclosure")
+    print("T134: default deployed config unchanged; exact verified_canvas-only candidates pass from false/absent using existing paired binding despite JSON formatting/key order; 24 invalid custody/content/no-op candidates refuse before tool invocation, without stale/default fallback or path disclosure")
 
 
 if __name__ == "__main__":
