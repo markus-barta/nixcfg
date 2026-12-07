@@ -155,9 +155,9 @@ reset binding files, recovery ledgers, settings or credentials for this switch.
    results, so unpaired refresh `not-paired` does not reach the scheduler's
    refusal logger (`service/adapters/nanoleaf.py:1960-2007`,
    `service/v3_runtime.py:1357-1416`). Refusals for other lights, other Sky
-   errors and malformed refusal lines also fail. Failure stops the procedure
-   before physical pairing. Inspect an uncertain POST using GET status; never
-   blindly repeat a write.
+   errors and malformed refusal lines also fail. Any `v3-scheduler-error` line
+   fails in either direction. Failure stops the procedure before physical
+   pairing. Inspect an uncertain POST using GET status; never blindly repeat a write.
 
 Substitute the two paths at the top. The same block supports the reverse
 direction described below; forward uses `target_mode=direct`.
@@ -341,7 +341,7 @@ try:
                 "--since", sys.argv[3], "-o", "cat"], capture_output=True, text=True,
                 timeout=max(.001, min(2, deadline - time.monotonic())))
             checks["journal_clean"] = logs.returncode == 0 and not any(word in logs.stdout.lower()
-                for word in ("saved state invalid", "pendant.not-paired", "startup failed")) and all(
+                for word in ("saved state invalid", "pendant.not-paired", "startup failed", "v3-scheduler-error")) and all(
                     re.fullmatch(r"v3-scheduler-refused light=vr-sky surface=[a-z][a-z-]* error=needs-secret", line.strip())
                     for line in logs.stdout.splitlines() if "v3-scheduler-refused" in line.lower())
             if all(checks.values()):
@@ -371,7 +371,8 @@ window. The service validates and durably stores the token itself; no token is
 entered, displayed, copied or uploaded. Pairing does not start playback or
 commission geometry, orientation, temporary-display behavior or house output.
 
-After pairing, make this read-only HA Canvas state check on hsb1. It uses the
+A few minutes after pairing, make this read-only HA Canvas state check on hsb1:
+HA marks an entity unavailable only after its next failed poll. It uses the
 existing host-local HA token at the credstore path described below and selects
 only Canvas's `ha_entities` from the private inventory. It makes GET requests
 only and reports a boolean, never the token, entity IDs or state values.
