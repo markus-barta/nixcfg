@@ -22,9 +22,9 @@ ssh mba@hsb1.lan
 
 OPS-890 packages producer, page, scene source and bundle checker from the public
 lightycon pin in `hosts/hsb1/farbspiel.nix`. The producer keeps `library.py`
-beside its entry point. Contract v3 is fully wired but stays OFF behind the
-single `v3Enabled = false;` binding; the flip PR sets it to `true`, which sets
-`FARBSPIEL_V3_ENABLED=1`.
+beside its entry point. OPS-958 enables contract v3 with the single
+`v3Enabled = true;` binding, which sets `FARBSPIEL_V3_ENABLED=1` when activated.
+Preparing the configuration does not activate it on hsb1.
 The unit preserves its hardening, LAN/tailnet request boundary, two MQTT topics
 and credential path. The unit sets no explicit broker host: the producer uses
 the credential file's loopback host on port 1883. V2 refuses the host's LAN
@@ -32,7 +32,7 @@ address that v1.1 also accepted; Docker DNATs it to a bridge destination blocked
 by the unit's egress allow-list. Credentials are never read during packaging
 or evaluation.
 
-### V3 wired, off until the flip (OPS-890)
+### V3 enabled in configuration (OPS-890 / OPS-958)
 
 On 2026-12-06 at 21:52, hsb1 generation 480 crash-looped with
 `startup failed; check service configuration` after enabling v3 and was rolled
@@ -42,7 +42,8 @@ paths. The earlier construction proof replaced that layout with plain temporary
 directories and missed the failure. The corrected config uses the private
 canonical prefix, asserts the unit's directory settings, and proves both
 successful construction and refusal of the old spelling with a symlinked state
-fixture. V3 remains disabled pending the existing rollout gates.
+fixture. OPS-958 sets `v3Enabled = true;` in the configuration; host
+activation still requires the existing rollout gates and an operator switch.
 
 The v3 Python modules and HA recovery-profile data are packaged at the same pin.
 `FARBSPIEL_V3_CONFIG_FILE` names `/run/farbspiel-v3/runtime.json`; its immutable
@@ -200,10 +201,11 @@ PY
 `LIGHTYCON_LIBSSL` and `LIGHTYCON_LIBCRYPTO` point to `libssl.so.3` and
 `libcrypto.so.3` from the same Nix OpenSSL library output.
 
-Applying `v3Enabled = true;` in `hosts/hsb1/farbspiel.nix` changes the unit and
-restarts Farbspiel into v3. It adds both `FARBSPIEL_V3_ENABLED=1` and the HA
-identifier `LoadCredential`, stages MQTT and any supplied HA/Sky authority, and
-commissions recovery/seeds v3 settings once as described above. The agenix
+The configured `v3Enabled = true;` in `hosts/hsb1/farbspiel.nix` changes the unit
+and restarts Farbspiel into v3 when the operator activates it. It adds both
+`FARBSPIEL_V3_ENABLED=1` and the HA identifier `LoadCredential`, stages MQTT and
+any supplied HA/Sky authority, and commissions recovery/seeds v3 settings once
+as described above. The agenix
 activation updates the HA credential symlink path. Require **HNET-PLAN's signal**, inventory review and the existing
 rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
@@ -522,10 +524,10 @@ refusals report `pendant.not-paired check=missing|custody|parse` once per adapte
 start. The VM's `v1/mqtt-connected`, `v2/mqtt-connected`, broker-evidence and
 scheduler-journal checks must still pass with the same production Paho in Linux
 CI; offline version admission and synthetic credential parsing do not prove a
-live broker connection. V3 remains disabled in this configuration.
+live broker connection. V3 is enabled in this configuration.
 
 The v3 package includes Hue's lazy `hue_stream.py` and `hue_dtls.py` imports,
-using the existing absolute OpenSSL 3 library paths. Production v3 is still off;
+using the existing absolute OpenSSL 3 library paths. Production v3 is configured on;
 `LIGHTYCON_HUE_STREAM_COMMISSIONED` stays absent with either value of the v3
 switch. Packaging the transport does not commission Hue streaming.
 
