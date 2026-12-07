@@ -99,7 +99,6 @@ This table is derived from the AdGuard lease list + LanScan comments — **IPs a
 | 192.168.1.104 | `gs4-esp32`        | KG-WR    | ESP32 sensor node                |
 | 192.168.1.105 | `bz-rasierer-zb`   | DG-BZ    | Shaver + ZB (Zigbee)             |
 | 192.168.1.106 | `kg-waschmaschine` | KG-WR    | Washing machine sensor           |
-| 192.168.1.107 | `gs7`              | ?        | Tasmota plug; lease unverified   |
 | 192.168.1.134 | `kg-br-akku-lader` | KG-BR    | Battery chargers                 |
 | 192.168.1.159 | `dg-di-pixxoo`     | DG-DI    | Pixxoo display                   |
 | 192.168.1.240 | `dg-db-esp32-1`    | DG-DB    | ESP32 sensor node                |
@@ -120,7 +119,7 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). 
 
 ## Snapmaker U1 (3D printer)
 
-On Wi-Fi (Moonraker reports only `wlan0`). Older notes put it at `.107`; on 2026-12-07 `.107` answered as Tasmota plug `gs7` and the U1 answered at `.226`, inside the dynamic pool. Its lease type and any reservation are not yet checked in AdGuard. Find the current IP in the hsb8 AdGuard UI or LanScan. Firmware is Klipper + Moonraker + Fluidd (Moonraker hostname `lava`).
+On Wi-Fi (on 2026-12-07 Moonraker listed only `wlan0`). Older notes put it at `.107`; on 2026-12-07 `.107` answered as Tasmota plug `gs7` and the U1 answered at `.226`, inside the dynamic pool. Its lease type and any reservation are not yet checked in AdGuard. Find the current IP in the hsb8 AdGuard UI or LanScan. On 2026-12-07 it reported firmware 2.1.2, Moonraker hostname `lava`, and a Fluidd web UI on port 80.
 
 Read-only checks from hsb8 (on 2026-12-07 these needed no credentials; the `logs` root included `moonraker.log` and `mosquitto.log`):
 
@@ -136,7 +135,7 @@ curl -fsS "http://$U1:7125/server/files/logs/moonraker.log" | grep -aF "$SLICER_
 **Observed in the printer logs (printer fw 2.1.2, slicer Snapmaker Orca on the Mac):**
 
 - 2026-12-06, Orca version reported as 2.4.0: the broker logged a client connection on port `1884`, then one on `8883`; the `8883` client disconnected about 2 h 10 min later.
-- 2026-12-07, Orca versions reported as 2.4.1 and 2.4.2: the broker logged two connections on `1884` that closed before MQTT `CONNECT`, and no `8883` connection from the Mac. Moonraker logged websocket connections from the Mac on the same day. Reported symptom: Orca lists the printer but says "not connected".
+- 2026-12-07, Orca versions reported as 2.4.1 and 2.4.2: the broker logged two connections on `1884` that closed without an MQTT session being logged, and no `8883` connection from the Mac. Moonraker logged websocket connections from the Mac on the same day. Reported symptom: Orca lists the printer but says "not connected".
 
 Next steps, in order: re-add the printer in the newer Orca and re-check the broker log; otherwise go back to the version reported as 2.4.0, which connected on 2026-12-06. Tracked in OPS-977.
 
