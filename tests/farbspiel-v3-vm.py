@@ -5,6 +5,7 @@ import shlex
 
 
 results = {}
+oneshot_results = {}
 
 
 def check(name, operation):
@@ -100,6 +101,115 @@ def check_unpaired():
     hsb1like.succeed("test ! -s /var/lib/ops890/endpoint-connections")
 
 
+def check_idle():
+    require(all(not light["playback"]["running"] for light in local_status()["lights"]),
+            "one-shot quiet-slot precondition: a light is running")
+
+
+def oneshot_diagnostics(unit):
+    print(hsb1like.succeed(
+        "systemctl show farbspiel.service " + shlex.quote(unit)
+        + " -p User -p Group -p DynamicUser -p MainPID -p RuntimeDirectory"
+        + " -p RuntimeDirectoryPreserve -p StateDirectory"
+    ))
+    print(hsb1like.succeed("python3 /etc/ops890/support.py oneshot-root-diagnostics"))
+    print(hsb1like.succeed(
+        "journalctl -b --no-pager -o cat -u farbspiel.service"
+        " --grep='OPS971-DIAG|uid=' --lines=2"
+    ))
+
+
+def check_oneshot(name):
+    unit = name + ".service"
+    record = oneshot_results.setdefault(name, {})
+    check_idle()
+    hsb1like.succeed("systemctl stop farbspiel.service")
+    try:
+        hsb1like.fail("systemctl is-active --quiet farbspiel.service")
+        oneshot_diagnostics(unit)
+        code, output = hsb1like.execute("systemctl start " + shlex.quote(unit))
+        record.update(systemctl_exit=code, systemctl_output=output)
+        hsb1like.succeed("journalctl --sync")
+        properties = hsb1like.succeed(
+            "systemctl show " + shlex.quote(unit) + " -p Result -p ExecMainCode -p ExecMainStatus"
+        )
+        record["properties"] = dict(line.split("=", 1) for line in properties.splitlines())
+        raw = hsb1like.succeed("journalctl -b --no-pager -o json -u " + shlex.quote(unit))
+        record["journal"] = [json.loads(line) for line in raw.splitlines() if line]
+        messages = [row.get("MESSAGE", "") for row in record["journal"]]
+        # Diagnostic lines carry a prefix: the actual CLI must still emit its
+        # single JSON line. Do not hide a second CLI result or parse systemd text.
+        cli_lines = [line for line in messages if line.startswith("{")]
+        record["cli_lines"] = cli_lines
+        print("OPS971-ONESHOT " + json.dumps(record))
+        if code != 0:
+            oneshot_diagnostics(unit)
+        require(len(cli_lines) == 1, unit + " did not emit exactly one JSON line")
+        result = json.loads(cli_lines[0])
+        record["result"] = result
+        probes = [json.loads(line.removeprefix("OPS971-CONFIG ")) for line in messages
+                  if line.startswith("OPS971-CONFIG ")]
+        require(len(probes) == 1, unit + " missing exact-sandbox load_config diagnostic")
+        record["configuration_probe"] = probes[0]
+        require(probes[0]["configuration"] == "validated",
+                unit + " configuration refused: " + json.dumps(probes[0]))
+        status = record["properties"]
+        require(status["ExecMainCode"] == "1", unit + " did not exit normally")
+        if name == "farbspiel-ha-route-check":
+            require(code == 0 and status["ExecMainStatus"] == "0" and status["Result"] == "success",
+                    unit + " failed: " + cli_lines[0])
+            require(result["verdict"] == "passed", "HA check did not pass")
+            steps = {step["step"]: step for step in result["steps"]}
+            for step, outcome in (("configuration", "validated"), ("snapshot", "recorded"),
+                                  ("apply", "accepted"), ("hold", "completed"),
+                                  ("restore", "accepted"), ("restore-readback", "confirmed")):
+                require(steps.get(step, {}).get("outcome") == outcome,
+                        "HA check missing " + step + ": " + cli_lines[0])
+            require(steps["hold"]["seconds"] >= 3, "HA hold was shortened")
+            evidence = json.loads(hsb1like.succeed("cat /var/lib/ops890/ha-evidence.json"))
+            record["ha_evidence"] = evidence
+            require(evidence["violations"] == 0, "HA fake rejected an unexpected request")
+            require(len(evidence["calls"]) == 2, "HA apply/restore calls missing or repeated")
+            require(evidence["calls"][0] != evidence["calls"][1], "HA look did not change controls")
+            require(evidence["current"] == evidence["baseline"], "HA baseline was not restored")
+            requests = evidence["requests"]
+            writes = [i for i, request in enumerate(requests) if request["method"] == "POST"]
+            require(len(writes) == 2 and writes[0] > 0 and writes[1] > writes[0] + 1
+                    and writes[1] < len(requests) - 1, "missing independent HA readbacks")
+            require(requests[writes[1]]["monotonic"] - requests[writes[0]]["monotonic"] >= 3,
+                    "fake observed no three-second hold")
+        else:
+            require(code != 0 and status["ExecMainStatus"] == "2" and status["Result"] == "exit-code",
+                    unit + " must return its expected refusal")
+            if name == "farbspiel-nanoleaf-orientation-check":
+                require(result["verdict"] == "refused" and result["steps"][-1].get("message") == "not-direct",
+                        "orientation must refuse the HA route after config loading: " + cli_lines[0])
+            elif name == "farbspiel-hue-binding-readout":
+                require(result == {"error": "not-paired"}, "Hue must refuse missing pairing: " + cli_lines[0])
+            else:
+                require(result.get("error") == "not-direct"
+                        or result.get("steps", [{}])[-1].get("message") == "not-direct",
+                        "panel readout must refuse the HA route: " + cli_lines[0])
+    except Exception:
+        oneshot_diagnostics(unit)
+        raise
+    finally:
+        # A red reproduction must still exercise the documented recovery and
+        # leave the synthetic baseline checked; no production unit is patched.
+        check(name + "/restart-baseline", restart_baseline)
+
+
+def restart_baseline():
+    hsb1like.succeed("systemctl start farbspiel.service")
+    hsb1like.wait_for_open_port(8766, addr="127.0.0.1", timeout=60)
+    check_unit()
+    check_seed("v2")
+    check_idle()
+    check_unpaired()
+    evidence = json.loads(hsb1like.succeed("cat /var/lib/ops890/ha-evidence.json"))
+    require(evidence["current"] == evidence["baseline"], "HA baseline changed after producer restart")
+
+
 start_all()
 client.wait_for_unit("multi-user.target")
 client.wait_until_succeeds("ip -4 address show dev eth1 | grep -q 'inet 192.168.1.'")
@@ -154,8 +264,30 @@ for version, sky_present in (("v1", False), ("v1", True), ("v2", False), ("v2", 
     check(case + "/other-adapters-inert", check_unpaired)
     check(case + "/1-unit-after-checks", check_unit)
 
+# OPS-971: use systemctl and the real declared scripts only after every original
+# v3 case. No replacement checker, alternate UID or relaxed sandbox can pass it.
+hsb1like.succeed("systemctl stop farbspiel.service")
+hsb1like.succeed("python3 /etc/ops890/support.py prepare-oneshots")
+hsb1like.succeed("systemctl restart ops890-endpoint-guard.service")
+hsb1like.succeed("systemctl start ops971-ha.service")
+hsb1like.wait_for_file("/run/ops971-ha-ready")
+check("oneshots/initial-baseline", restart_baseline)
+declared = json.loads(hsb1like.succeed("cat /etc/ops890/oneshots.json"))
+require({"farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check"} <= declared.keys(),
+        "required production one-shot declaration missing")
+for name in ("farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
+             "farbspiel-hue-binding-readout", "farbspiel-nanoleaf-panel-readout"):
+    if name not in declared:
+        print("OPS971: unit absent on this base: " + name)
+        continue
+    check("oneshots/" + name, lambda name=name: check_oneshot(name))
+
+hsb1like.succeed("printf '%s\\n' " + shlex.quote(json.dumps(oneshot_results, indent=2))
+                + " > /var/lib/ops890/oneshots.json")
+hsb1like.copy_from_machine("/var/lib/ops890/oneshots.json")
+hsb1like.copy_from_machine("/var/lib/ops890/ha-evidence.json")
 hsb1like.succeed("printf '%s\\n' " + shlex.quote(json.dumps(results, indent=2))
                 + " > /var/lib/ops890/results.json")
 hsb1like.copy_from_machine("/var/lib/ops890/results.json")
 failed = [name for name, result in results.items() if result != "PASS"]
-assert not failed, "OPS-890/OPS-958 VM regressions: " + ", ".join(failed)
+assert not failed, "OPS-890/OPS-958/OPS-971 VM regressions: " + ", ".join(failed)

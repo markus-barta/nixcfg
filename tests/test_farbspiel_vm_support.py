@@ -1,11 +1,15 @@
-"""Exercise synthetic Sky fixture transitions without a VM or real /run access."""
+"""Synthetic fixture transitions and VM-driver failure handling, without a VM."""
 
+import ast
+from contextlib import redirect_stdout
 import errno
 import importlib.util
+import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -76,6 +80,66 @@ class SkyTransitions(unittest.TestCase):
         with self.assertRaises(AssertionError):
             support.set_sky(False)
         self.assertEqual(alias.resolve(strict=True), other)
+
+
+class OneShotDriver(unittest.TestCase):
+    def setUp(self):
+        # Load the driver's definitions, stopping before its guest boot. These
+        # checks prove failure handling, never systemd identity or VM behaviour.
+        path = Path(__file__).with_name("farbspiel-v3-vm.py")
+        tree = ast.parse(path.read_text(), filename=str(path))
+        definitions = []
+        for node in tree.body:
+            if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name) and node.value.func.id == "start_all"):
+                break
+            definitions.append(node)
+        self.driver = {}
+        exec(compile(ast.Module(body=definitions, type_ignores=[]), str(path), "exec"), self.driver)
+        self.restart = Mock()
+        self.driver.update(check_idle=Mock(), oneshot_diagnostics=Mock(), restart_baseline=self.restart)
+
+    def run_result(self, name, result, probe, *, code=2, status="2"):
+        messages = [json.dumps(result), "OPS971-CONFIG " + json.dumps(probe)]
+
+        def succeed(command):
+            if command.startswith("systemctl show "):
+                return "ExecMainCode=1\nExecMainStatus=" + status + "\nResult=exit-code\n"
+            if command.startswith("journalctl -b "):
+                return "\n".join(json.dumps(dict(MESSAGE=message)) for message in messages)
+            return ""
+
+        machine = Mock()
+        machine.succeed.side_effect = succeed
+        machine.execute.return_value = (code, "synthetic systemctl result")
+        self.driver["hsb1like"] = machine
+        with redirect_stdout(io.StringIO()):
+            self.driver["check"]("subject", lambda: self.driver["check_oneshot"](name))
+        self.restart.assert_called_once_with()
+        return self.driver["results"]["subject"]
+
+    def test_config_refusal_keeps_field_check_and_restarts(self):
+        probe = dict(configuration="refused", field="pendant_recovery_file", check="owner")
+        verdict = self.run_result("farbspiel-ha-route-check", dict(verdict="refused"), probe)
+        self.assertIn("configuration refused", verdict)
+        self.assertIn("pendant_recovery_file", verdict)
+        self.assertIn("owner", verdict)
+        evidence = self.driver["oneshot_results"]["farbspiel-ha-route-check"]
+        self.assertEqual(evidence["systemctl_exit"], 2)
+        self.assertEqual(evidence["configuration_probe"], probe)
+        self.assertEqual(len(evidence["journal"]), 2)
+
+    def test_generic_orientation_failure_cannot_pass_as_route_refusal(self):
+        verdict = self.run_result("farbspiel-nanoleaf-orientation-check",
+                                  dict(verdict="refused", steps=[dict(message="operation-failed")]),
+                                  dict(configuration="validated"))
+        self.assertIn("must refuse the HA route", verdict)
+
+    def test_specific_orientation_refusal_passes_and_restarts(self):
+        verdict = self.run_result("farbspiel-nanoleaf-orientation-check",
+                                  dict(verdict="refused", steps=[dict(message="not-direct")]),
+                                  dict(configuration="validated"))
+        self.assertEqual(verdict, "PASS")
 
 
 if __name__ == "__main__":
