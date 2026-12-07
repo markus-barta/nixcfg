@@ -235,6 +235,24 @@ assert inherited and set(inherited[1].split()) == {
     "ProtectKernelLogs", "ProtectControlGroups", "NoNewPrivileges", "LockPersonality", "RestrictRealtime",
     "RestrictSUIDSGID", "RestrictAddressFamilies", "SystemCallArchitectures", "IPAddressDeny", "IPAddressAllow",
 }, "same service sandbox and state custody"
+ha_check = re.search(r'^  systemd.services.farbspiel-ha-route-check = \{(.*?)^  \};', packaging, re.M | re.S)
+assert ha_check, "declared manual HA route check"
+ha_script = re.search(r"^    script = ''(.*?)^    '';", ha_check[1], re.M | re.S)
+assert ha_script and 'set -eu' in ha_script[1]
+assert 'after = [ "farbspiel.service" ];' in ha_check[1]
+for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'RuntimeDirectoryPreserve = "yes";',
+                'LoadCredential = [ "hsb1-lightycon-ha-token" ];',
+                'TimeoutStartSec = 480;', 'TimeoutStopSec = 480;'):
+    assert setting in ha_check[1], setting
+assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|Restart|RemainAfterExit)\s*=', ha_check[1]), "manual only; no automatic producer changes"
+assert 'systemd.timers.farbspiel-ha-route-check' not in packaging
+ha_inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', ha_check[1], re.S)
+assert ha_inherited and ha_inherited[1].split() == inherited[1].split(), "exact readout sandbox/state inheritance"
+assert 'install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"' in ha_script[1]
+assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in ha_script[1]
+assert not re.search(r'\bif\b|\bsource\b|\bcat\b|\bsystemctl\b', ha_script[1]), "fresh mandatory credential staging; no producer changes"
+assert '--config "$RUNTIME_DIRECTORY/ha-route-check.json" --light wz-canvas' in ha_script[1]
+assert '--state-directory "$v3StateDirectory" --hold 3' in ha_script[1]
 with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     scratch = Path(temporary).resolve()
     state = scratch / "var/lib/private/farbspiel"
@@ -417,7 +435,36 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     assert (readout_runtime / "hue-readout.json").read_bytes() == generated.read_bytes()
     assert list(readout_runtime.iterdir()) == [readout_runtime / "hue-readout.json"], "readout stages config only"
     assert unchanged_metadata(candidate) == candidate_metadata, "staging never overwrites candidates"
+    # Exact argv and fresh custody after a synthetic stop; only HA is supplied.
+    ha_runtime, ha_credentials = (scratch / name for name in ("ha-runtime", "ha-credentials"))
+    for directory in (ha_runtime, ha_credentials):
+        directory.mkdir(mode=0o700)
+    ha_environment = dict(process_environment, STATE_DIRECTORY=str(alias),
+                          RUNTIME_DIRECTORY=str(ha_runtime), CREDENTIALS_DIRECTORY=str(ha_credentials))
+    ha_command = render(ha_script[1]).replace('${producer}/bin/lightycon-ha-route-check',
+                   shlex.quote(str(readout_probe)) + ' ' + shlex.quote(str(result)))
+    # A missing credstore lookup must fail even with stale authority on disk.
+    stale = ha_runtime / "ha-authority"
+    stale.write_bytes(b"synthetic-stale-authority")
+    stale.chmod(0o600)
+    result.unlink()
+    refused = subprocess.run(["bash", "-eu", "-c", ha_command], env=ha_environment,
+                             capture_output=True, text=True)
+    assert refused.returncode != 0 and not result.exists(), "missing HA credential never invokes the checker"
+    authority = ha_credentials / "hsb1-lightycon-ha-token"
+    authority.write_bytes(b"synthetic-ha-route-authority")
+    authority.chmod(0o400)
+    subprocess.run(["bash", "-eu", "-c", ha_command], env=ha_environment, check=True)
+    assert json.loads(result.read_text()) == ["--config", str(ha_runtime / "ha-route-check.json"),
+        "--light", "wz-canvas", "--state-directory", str(state / "v3"), "--hold", "3"]
+    assert {path.name for path in ha_runtime.iterdir()} == {"ha-route-check.json", "ha-authority"}
+    for path in ha_runtime.iterdir():
+        private_file(path)
+    assert (ha_runtime / "ha-route-check.json").read_bytes() == generated.read_bytes()
+    assert stale.read_bytes() == authority.read_bytes() and stale.stat().st_ino != authority.stat().st_ino
+    assert unchanged_metadata(candidate) == candidate_metadata
 print("T134: manual Hue readout stages private config after stop, preserves shared runtime files and inherits the service sandbox/state custody")
+print("T134: manual Canvas HA checker inherits readout custody/sandbox, stages fresh 0600 config/authority, refuses missing credentials and fixes exact argv")
 print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
 
 # Run the actual config derivation's Python with the actual scoped-CI fixture.
@@ -574,6 +621,8 @@ if source:
         assert canvas["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
         assert canvas["routes"][1]["ha"]["reviewed"] is True
+        subprocess.run([sys.executable, str(repo / "tests/farbspiel-ha-route-check.py"),
+                        str(repo), str(source), str(generated)], check=True)
         assert sky["route"] == "direct" and sky["credential_file"] == "/run/farbspiel-v3/sky-key" and "ha" not in sky
         assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
@@ -891,6 +940,24 @@ def verify(result, *, v3_enabled, sky_present):
     assert '--output "$v3StateDirectory/hue-recovery/binding-candidates.json"' in readout["script"]
     assert "Type=oneshot" in readout["unit"] and "User=farbspiel" in readout["unit"]
     assert "RuntimeDirectoryPreserve=yes" in readout["unit"]
+    ha_check = result["haCheck"]
+    ha_tool = ha_check["serviceConfig"]
+    assert ha_tool["Type"] == "oneshot" and ha_tool["User"] == "farbspiel"
+    assert ha_tool["TimeoutStartSec"] == 480 and ha_tool["TimeoutStopSec"] == 480
+    assert ha_tool["LoadCredential"] == ["hsb1-lightycon-ha-token"]
+    assert ha_tool["RuntimeDirectoryPreserve"] == "yes"
+    assert not any(key in ha_tool for key in ("Restart", "RemainAfterExit"))
+    assert all(ha_check[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
+    assert ha_check["after"] == ["farbspiel.service"] and not ha_check["timer"]
+    assert all(ha_tool[key] == value for key, value in tool.items()
+               if key not in ("ExecStart", "TimeoutStartSec")), "exact readout sandbox/state inheritance"
+    assert '--light wz-canvas' in ha_check["script"]
+    assert '--state-directory "$v3StateDirectory" --hold 3' in ha_check["script"]
+    assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in ha_check["script"]
+    assert 'install -m 0600 ' + result["v3Config"] + ' "$RUNTIME_DIRECTORY/ha-route-check.json"' in ha_check["script"]
+    for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectoryPreserve=yes",
+                    "LoadCredential=hsb1-lightycon-ha-token\n", "After=farbspiel.service"):
+        assert setting in ha_check["unit"], setting
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"
@@ -992,6 +1059,12 @@ else:
           serviceConfig script wantedBy requiredBy wants requires conflicts;
         unit = system.config.systemd.units."farbspiel-hue-binding-readout.service".text;
         timer = system.config.systemd.timers ? farbspiel-hue-binding-readout;
+      };
+      haCheck = {
+        inherit (system.config.systemd.services.farbspiel-ha-route-check)
+          serviceConfig script after wantedBy requiredBy wants requires conflicts;
+        unit = system.config.systemd.units."farbspiel-ha-route-check.service".text;
+        timer = system.config.systemd.timers ? farbspiel-ha-route-check;
       };
       producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
       operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;

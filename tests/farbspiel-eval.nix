@@ -90,6 +90,7 @@ let
   };
   service = system.config.systemd.services.farbspiel;
   readout = system.config.systemd.services.farbspiel-hue-binding-readout;
+  haCheck = system.config.systemd.services.farbspiel-ha-route-check;
   source = system.config.system.build.farbspielProducer.src;
   expectedEnvironment = {
     PYTHONUNBUFFERED = "1";
@@ -209,6 +210,33 @@ assert builtins.all (name: readout.serviceConfig.${name} == service.serviceConfi
 assert pkgs.lib.hasInfix "--light wz-hue-area" readout.script;
 assert pkgs.lib.hasInfix ''--output "$v3StateDirectory/hue-recovery/binding-candidates.json"''
   readout.script;
+assert haCheck.after == [ "farbspiel.service" ];
+assert haCheck.wantedBy == [ ] && haCheck.requiredBy == [ ];
+assert haCheck.wants == [ ] && haCheck.requires == [ ] && haCheck.conflicts == [ ];
+assert !(system.config.systemd.timers ? farbspiel-ha-route-check);
+assert haCheck.serviceConfig.Type == "oneshot";
+assert haCheck.serviceConfig.User == "farbspiel";
+assert haCheck.serviceConfig.LoadCredential == [ "hsb1-lightycon-ha-token" ];
+assert haCheck.serviceConfig.TimeoutStartSec == 480 && haCheck.serviceConfig.TimeoutStopSec == 480;
+assert haCheck.serviceConfig.RuntimeDirectoryPreserve == "yes";
+assert !(haCheck.serviceConfig ? Restart) && !(haCheck.serviceConfig ? RemainAfterExit);
+# Exact readout hardening, plus this tool's own credential and staging.
+assert builtins.all (name: haCheck.serviceConfig.${name} == readout.serviceConfig.${name}) (
+  builtins.attrNames (
+    builtins.removeAttrs readout.serviceConfig [
+      "ExecStart"
+      "TimeoutStartSec"
+    ]
+  )
+);
+assert pkgs.lib.hasInfix
+  ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"''
+  haCheck.script;
+assert pkgs.lib.hasInfix
+  ''install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
+  haCheck.script;
+assert pkgs.lib.hasInfix "--light wz-canvas" haCheck.script;
+assert pkgs.lib.hasInfix ''--state-directory "$v3StateDirectory" --hold 3'' haCheck.script;
 # The layout guard is a module assertion (an assert inside v3Config recursed
 # through serviceConfig, gen-480 follow-up; T134 checks it statically). Check
 # its four conditions directly (StateDirectory, RuntimeDirectory, Preserve and
@@ -280,6 +308,20 @@ else
         ;
       unit = system.config.systemd.units."farbspiel-hue-binding-readout.service".text;
       timer = system.config.systemd.timers ? farbspiel-hue-binding-readout;
+    };
+    haCheck = {
+      inherit (haCheck)
+        serviceConfig
+        script
+        after
+        wantedBy
+        requiredBy
+        wants
+        requires
+        conflicts
+        ;
+      unit = system.config.systemd.units."farbspiel-ha-route-check.service".text;
+      timer = system.config.systemd.timers ? farbspiel-ha-route-check;
     };
     service = {
       inherit (system.config.systemd.services.farbspiel)
