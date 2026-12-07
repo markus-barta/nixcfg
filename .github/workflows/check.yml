@@ -71,20 +71,25 @@ jobs:
 
           def check_watched_inputs():
               # Conservatively include existing repository files, even in comments.
-              # Nix paths resolve beside the source; shell paths from the repo root;
-              # Python can use either. Follow all three languages recursively.
+              # Nix paths resolve beside the source; shell/Python paths can use
+              # the repo root or source directory. Follow all three recursively.
               # Runtime/store paths that do not name repository files are ignored.
               root = Path.cwd().resolve()
               pending = {root / "tests" / ("farbspiel-v3-vm" + suffix)
                          for suffix in (".nix", ".sh")}
               seen = set()
+              directories = set()
               while pending:
                   path = pending.pop().resolve()
                   relative = path.relative_to(root).as_posix()
-                  if path in seen:
+                  if path in seen or path in directories:
                       continue
                   if not relevant_path(os.fsencode(relative)):
                       raise RuntimeError("VM input missing from watched paths: " + relative)
+                  if path.is_dir():
+                      directories.add(path)
+                      pending.update(path.iterdir())
+                      continue
                   if not path.is_file():
                       raise RuntimeError("VM input must be a literal file: " + relative)
                   seen.add(path)
@@ -94,7 +99,7 @@ jobs:
                   references = set(re.findall(r"(?<![\w./+-])[\w.+-]*/[\w./+-]+", source))
                   bases = (path.parent,)
                   if path.suffix in (".sh", ".py"):
-                      bases = (root, path.parent) if path.suffix == ".py" else (root,)
+                      bases = (root, path.parent)
                   if path.suffix == ".sh":
                       # Include quoted values inside assignments and decoded words.
                       literals = re.findall(r''''[^']*'|"(?:\\.|[^"\\])*"''', source)
@@ -104,16 +109,55 @@ jobs:
                       references.update(words)
                   if path.suffix == ".py":
                       # Decode Python literals too (escapes, adjacent/triple quotes).
-                      references.update(node.value for node in ast.walk(ast.parse(source))
+                      tree = ast.parse(source)
+                      references.update(node.value for node in ast.walk(tree)
                                         if isinstance(node, ast.Constant)
                                         and isinstance(node.value, str))
+
+                      def path_parts(node):
+                          if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                              return [node.value]
+                          if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                              return path_parts(node.left) + path_parts(node.right)
+                          if isinstance(node, ast.Call):
+                              return [part for arg in node.args for part in path_parts(arg)]
+                          if isinstance(node, ast.Attribute):
+                              return path_parts(node.value)
+                          return []
+
+                      # Include pathlib division chains and os.path.join arguments.
+                      for node in ast.walk(tree):
+                          if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+                                  or isinstance(node, ast.Call)
+                                  and isinstance(node.func, ast.Attribute)
+                                  and node.func.attr == "join"):
+                              parts = path_parts(node)
+                              if len(parts) > 1:
+                                  references.add("/".join(parts))
+                  expanded = set()
                   for ref in references:
-                      if "\0" in ref:
+                      # Follow $repo/x, ${dir}/x, $(dirname ...)/x and Nix suffixes.
+                      suffix = re.sub(r'^(?:\$\{[^}]*\}|\$\([^)]*\)|\$\w+|[^/]*\))/', '', ref)
+                      expanded.update((ref, suffix, ref.lstrip("/"), suffix.lstrip("/")))
+                  for ref in expanded:
+                      if "\0" in ref or not ref:
                           continue
                       for base in bases:
                           candidate = base / ref
-                          resolved = candidate.resolve()
-                          if resolved.is_relative_to(root) and resolved.is_file():
+                          try:
+                              resolved = candidate.resolve(strict=True)
+                          except (OSError, RuntimeError):
+                              continue
+                          if not resolved.is_relative_to(root):
+                              continue
+                          if resolved.is_dir():
+                              if "/" not in ref or (path.suffix == ".sh" and resolved == root):
+                                  continue
+                              # A directory needs a subtree watch, including future files.
+                              directory = resolved.relative_to(root).as_posix()
+                              if not relevant_path(os.fsencode(directory + "/")):
+                                  raise RuntimeError("VM input is a repository directory: " + directory)
+                          if resolved.is_file() or resolved.is_dir():
                               # Watch a symlink's spelling as well as its target.
                               lexical = Path(os.path.abspath(candidate))
                               if (lexical.is_relative_to(root)
