@@ -28,8 +28,8 @@ let
     inputs = { };
     secretPath = rel: "/private-secrets/${rel}";
   };
-  # Synthetic identities come from the pinned upstream example, never literals
-  # in this public repo. Production uses the private nixcfg-secrets file instead.
+  # Synthetic MAC identities come from the pinned upstream example; pendant IEEE
+  # refs are synthetic too. Production uses the private nixcfg-secrets file.
   testDevices =
     pkgs.runCommand "farbspiel-v3-test-devices" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
@@ -42,6 +42,8 @@ let
         rows = {row["id"]: row for row in json.loads(Path(sys.argv[1]).read_text())["lights"]}
         panels, sky, strip = (rows[name] for name in ("panels", "sky", "strip"))
         devices = {
+            "pendant": {"ieee": {"ensis-up": "0x00124b0000000001",
+                                 "ensis-down": "0x00124b0000000002"}},
             "wz-hue-area": {"mac": rows["panels-listed"]["devices"][0]["mac"]},
             "wz-canvas": {"mac": panels["devices"][0]["mac"],
                           "direct_endpoint": panels["endpoint"], "ha_entities": ["light.synthetic_canvas"]},

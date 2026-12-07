@@ -54,6 +54,11 @@ ID or serial is authored here. The private file also supplies the Canvas HA
 entity list and Canvas/Sky direct endpoints. Missing bindings refuse the build;
 the coordinator must provision and pin that file before Linux CI or activation.
 No example device or documentation endpoint is substituted for an unknown.
+OPS-965 also requires `pendant.ieee` with exactly the topic leaf keys
+`ensis-up` and `ensis-down`. Both values must be distinct lowercase canonical
+IEEE addresses (`0x` plus 16 hex digits). The generated pendant DeviceRefs follow
+`pendant_topics` order, upper then lower; they replace the former topic-derived
+Z2M refs. Physical outputs, topics and credential paths stay the same.
 
 The five rows are `ensis-pendant`, `wz-hue-area`, `wz-canvas`, `vr-sky` and
 `ez-wz-wled-column`; children's devices are omitted. The pinned registry reserves
@@ -83,6 +88,89 @@ the root prefix of every absolute config path into a temporary host layout:
 fail even though it reaches the same valid file. The proof forbids Runtime.start,
 DNS and network connections, and fails the build if construction fails. It does
 not certify pairing or physical device behavior.
+
+For the OPS-965 device-ref switch, first have the coordinator merge and pin the
+private devices file; this change deliberately leaves both input pins unchanged.
+Record the current known-good generation and confirm Farbspiel is idle before
+stopping it. At `6eaef9b`, `v3_runtime.AdapterFactory._binding` includes the ordered
+device refs in the persistent fingerprint; `directory` raises `BindingMismatch`
+when they change. For pendant this refuses Runtime construction. An idle binding
+does not migrate automatically.
+
+There is a second, independent binding: `PendantAdapter._journal` fingerprints
+the device refs inside `pendant-recovery/recovery.json`, and `_load` quarantines
+a nonempty journal whose fingerprint differs, even when it records no pending
+commands. Moving `lights/pendant` alone therefore permits readiness only with
+the explicit commissioning journal `{}` or a journal already bound to the new
+refs. Do not clear, rewrite or move that journal for this switch. If it still
+belongs to the old refs, stop here: a separately reviewed LIGHTY recovery
+migration is required before activation. Idle playback alone does not satisfy
+this prerequisite. Apply the same check before rollback if the forward
+generation has persisted an IEEE-bound recovery journal.
+
+Once that prerequisite is satisfied, with the service stopped, preserve only
+its runtime-owned binding directory before the separately authorized switch:
+
+```bash
+sudo systemctl stop farbspiel.service
+sudo bash -euo pipefail <<'SH'
+{
+  binding=/var/lib/private/farbspiel/v3/lights/pendant
+  saved="${binding}.pre-ieee-$(date -u +%Y%m%dT%H%M%SZ)"
+  test -d "$binding" && test ! -L "$binding"
+  test ! -e "$saved" && test ! -L "$saved"
+  mv -T -- "$binding" "$saved"
+  printf 'Preserved pendant binding: %s\n' "$saved"
+}
+SH
+```
+
+Record the printed backup path. Leave `v3/pendant-recovery/` and its journal
+untouched, including any uncertain-command evidence; leave the other light
+bindings and settings untouched. Activate the reviewed generation through the
+normal operator procedure. After it starts, run this value-free guard on hsb1,
+substituting the private devices file's path. Compare in-process; never dump the
+private inventory or `/api/status` into logs:
+
+```bash
+sudo python3 - /path/to/private/lightycon-v3-devices.json <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+import urllib.request
+
+try:
+    ieee = json.loads(Path(sys.argv[1]).read_text())["pendant"]["ieee"]
+    leaves = ("ensis-up", "ensis-down")
+    assert set(ieee) == set(leaves)
+    assert all(isinstance(value, str) and re.fullmatch(r"0x[0-9a-f]{16}", value)
+               for value in ieee.values())
+    assert len(set(ieee.values())) == 2
+    expected = [{"ieee": ieee[leaf]} for leaf in leaves]
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open("http://127.0.0.1:8766/api/status", timeout=10) as response:
+        status = json.loads(response.read(1_048_577))
+    pendant, = [light for light in status["lights"] if light["id"] == "pendant"]
+    assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+    assert pendant["devices"] == expected and pendant["state"] == "ready"
+except Exception:
+    raise SystemExit("Farbspiel pendant IEEE check: mismatch") from None
+print("Farbspiel pendant IEEE check: match")
+PY
+```
+
+Rollback selects the recorded previous generation. Keep Farbspiel stopped while
+activating it (use a temporary runtime service mask if activation would start it).
+Before running that old generation, preserve any newly created IEEE
+`v3/lights/pendant` directory at a fresh sibling path and restore the recorded
+`pendant.pre-ieee-<date>` directory to `v3/lights/pendant`. The old Z2M-ref
+configuration otherwise also mismatches the IEEE fingerprint and fails closed.
+If the forward generation never created a binding, restore the saved directory
+directly. Retain both copies; never overwrite a destination. Remove any temporary
+mask, start the previous generation's service and check readiness/MQTT. This
+same-pin binding rollback leaves `pendant-recovery/` untouched; the older-pin
+recovery-journal procedure below applies only to its separate downgrade case.
 
 Only when the Nix binding `v3Enabled` is true, systemd loads the existing HA token
 by identifier: `LoadCredential=hsb1-lightycon-ha-token`, with no absolute path.
@@ -476,8 +564,12 @@ Both proofs reject the old noncanonical journal path. Set
 old-source controls: LAN boundary refusal, then v1.1 seed-import refusal with
 boundary assertions bypassed only in a test script copy. The production
 derivation always runs the boundary assertions. Scoped CI generates synthetic
-private bindings from the pinned example (Sky port corrected to 4343), without
-literal device identifiers in this repository. For the offline Runtime proof,
+private bindings from the pinned example (Sky port corrected to 4343), plus two
+synthetic pendant IEEE refs. The proof checks their exact topic order in the
+constructed Runtime's registry and status without starting it. T134 rejects
+swapped generated refs, uppercase hex, duplicates, missing/extra topic leaf keys
+and a missing pendant entry; reordering JSON map keys preserves topic order.
+No real device identifiers enter this repository. For the offline Runtime proof,
 set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
 that exact pin when running T134; otherwise local-only reports the proof skipped.
 Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
@@ -494,6 +586,8 @@ direct on the final sample, with no sampled disconnection or request/parse failu
 after first connection. Polls start at 0.5-second intervals when requests finish
 within that interval; each uses a fixed two-second timeout, and a request sent
 before the deadline counts even when its response arrives after it.
+Pendant is selected by ID; its devices must equal the two synthetic IEEE refs
+in upper/lower order, compared in-process with only match/mismatch reported.
 Mosquitto must log an authenticated loopback client for the synthetic
 user during that same invocation's window; an earlier seed cannot satisfy it.
 Anonymous and wrong-password CONNECT probes must receive authentication refusals.
