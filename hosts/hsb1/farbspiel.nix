@@ -126,8 +126,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "8fed699c01b3cd71ecdf66ed507f6adee28112d2";
-    hash = "sha256-GAGOn2mLO19mtF0ezKNg/ZRMNc6lZdKwptj8EmL3ljQ=";
+    rev = "525dba59ed6e3db5ef7d1f5e8cc6a38181a53010";
+    hash = "sha256-uEgbnjB6+TI4knBkyENgAAr6PHT1Tut8BgWbvRN91E4=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -166,6 +166,8 @@ let
     "scripts/ha-route-check.py"
     "service/hue_binding_readout.py"
     "scripts/hue-binding-readout.py"
+    "service/nanoleaf_orientation_check.py"
+    "scripts/nanoleaf-orientation-check.py"
   ];
   # Non-secret identities/bindings belong only in the private flake input.
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
@@ -542,6 +544,11 @@ let
           --set PYTHONDONTWRITEBYTECODE 1 \
           --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
           --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-orientation-check" \
+          --add-flags "$out/scripts/nanoleaf-orientation-check.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
         PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$out" python3 - <<'PY'
         import importlib
         import json
@@ -552,7 +559,7 @@ let
         root = Path(os.environ["out"])
         expected = set(${builtins.toJSON runtimeFiles})
         operator_files = set(${builtins.toJSON operatorFiles})
-        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout"}
+        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout", "bin/lightycon-nanoleaf-orientation-check"}
         importlib.import_module("service.farbspiel")
         assert "service.v3_runtime" not in sys.modules
         for path in sorted(expected):
@@ -560,6 +567,7 @@ let
                 importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
         assert "service.ha_route_check" not in sys.modules
         assert "service.hue_binding_readout" not in sys.modules
+        assert "service.nanoleaf_orientation_check" not in sys.modules
         command = [str(root / "bin/lightycon-ha-route-check")]
         subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
@@ -570,6 +578,11 @@ let
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
+        command = [str(root / "bin/lightycon-nanoleaf-orientation-check")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
         from service import v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
         assert not v3_runtime.enabled({})
@@ -840,6 +853,126 @@ in
       LoadCredential = [ "hsb1-lightycon-ha-token" ];
       # HA health/readback budgets and bounded retries can exceed the readout's
       # 30 seconds; retain the upstream eight-minute cleanup allowance on stop.
+      TimeoutStartSec = 480;
+      TimeoutStopSec = 480;
+      RuntimeDirectoryPreserve = "yes";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        RuntimeDirectory
+        RuntimeDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
+    };
+  };
+  # OPS-979: manual, paired DIRECT Canvas check. The producer's stop removes
+  # runtime.json, so stage our own fresh config. Nanoleaf authority stays in
+  # v3/lights/wz-canvas/credentials/authority; no HA credential is needed.
+  # A root-only runtime drop-in may select a candidate via the environment;
+  # validate/stage it as the service user, never accept a service argv override.
+  # Future panel-readout one-shot: same custody/sandbox/manual-only pattern,
+  # separate staged config, Preserve=yes; declare only after the OPS-980 pin.
+  systemd.services.farbspiel-nanoleaf-orientation-check = {
+    description = "Canvas direct orientation check and restore-as-found (OPS-979)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      if [ "''${FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x}" = x ]; then
+        ${pythonEnv}/bin/python3 - <<'PY'
+      import json
+      import os
+      from pathlib import Path
+      import shutil
+      import stat
+      import tempfile
+
+      def object_fields(pairs):
+          fields = dict(pairs)
+          if len(fields) != len(pairs):
+              raise ValueError("duplicate config field")
+          return fields
+
+      def identical(left, right):
+          # JSON booleans must not compare equal to numbers (False == 0).
+          if type(left) is not type(right):
+              return False
+          if isinstance(left, dict):
+              return left.keys() == right.keys() and all(identical(left[key], right[key]) for key in left)
+          if isinstance(left, list):
+              return len(left) == len(right) and all(identical(a, b) for a, b in zip(left, right))
+          return left == right
+
+      pending = None
+      try:
+          root = Path("/run/farbspiel-v3/orientation-candidates")
+          candidate = Path(os.environ["FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG"])
+          if not candidate.is_absolute() or candidate.parent != root or root.resolve(strict=True) != root:
+              raise ValueError("candidate path")
+          directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+          try:
+              info = os.fstat(directory)
+              if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                  raise ValueError("candidate directory custody")
+              descriptor = os.open(candidate.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+              with os.fdopen(descriptor, "rb") as source:
+                  info = os.fstat(source.fileno())
+                  if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                          or info.st_uid != os.getuid() or info.st_nlink != 1):
+                      raise ValueError("candidate file custody")
+                  with tempfile.NamedTemporaryFile(dir=os.environ["RUNTIME_DIRECTORY"], delete=False) as staged:
+                      pending = Path(staged.name)
+                      os.fchmod(staged.fileno(), 0o600)
+                      shutil.copyfileobj(source, staged)
+                      # Compare the exact staged bytes, never reopen the candidate.
+                      staged.seek(0)
+                      proposed = json.load(staged, object_pairs_hook=object_fields)
+                      with open("${v3Config}", "rb") as deployed:
+                          expected = json.load(deployed, object_pairs_hook=object_fields)
+                      canvas, = (row for row in expected["lights"] if row["id"] == "wz-canvas")
+                      options = canvas.setdefault("options", {})
+                      if options.get("verified_canvas", False) is not False:
+                          raise ValueError("candidate has no verification change")
+                      options["verified_canvas"] = True
+                      if not identical(proposed, expected):
+                          raise ValueError("candidate content")
+                  os.replace(pending, Path(os.environ["RUNTIME_DIRECTORY"]) / "nanoleaf-orientation-check.json")
+                  pending = None
+          finally:
+              os.close(directory)
+      except (OSError, ValueError, TypeError, KeyError, RecursionError):
+          if pending is not None:
+              pending.unlink(missing_ok=True)
+          raise SystemExit("orientation-candidate-refused") from None
+      PY
+      else
+        ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"
+      fi
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      exec ${producer}/bin/lightycon-nanoleaf-orientation-check \
+        --config "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json" --light wz-canvas \
+        --state-directory "$v3StateDirectory" --hold 20
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      # Cover the 20-second display, bounded reads/retries and restoration.
       TimeoutStartSec = 480;
       TimeoutStopSec = 480;
       RuntimeDirectoryPreserve = "yes";

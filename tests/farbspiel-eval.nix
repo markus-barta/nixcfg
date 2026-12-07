@@ -92,6 +92,7 @@ let
   service = system.config.systemd.services.farbspiel;
   readout = system.config.systemd.services.farbspiel-hue-binding-readout;
   haCheck = system.config.systemd.services.farbspiel-ha-route-check;
+  orientationCheck = system.config.systemd.services.farbspiel-nanoleaf-orientation-check;
   source = system.config.system.build.farbspielProducer.src;
   expectedEnvironment = {
     PYTHONUNBUFFERED = "1";
@@ -138,13 +139,15 @@ let
     "scripts/ha-route-check.py"
     "service/hue_binding_readout.py"
     "scripts/hue-binding-readout.py"
+    "service/nanoleaf_orientation_check.py"
+    "scripts/nanoleaf-orientation-check.py"
   ];
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   skySecret = host.age.secrets.hsb1-lightycon-lametric-sky-key or null;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "8fed699c01b3cd71ecdf66ed507f6adee28112d2";
-assert source.outputHash == "sha256-GAGOn2mLO19mtF0ezKNg/ZRMNc6lZdKwptj8EmL3ljQ=";
+assert source.rev == "525dba59ed6e3db5ef7d1f5e8cc6a38181a53010";
+assert source.outputHash == "sha256-uEgbnjB6+TI4knBkyENgAAr6PHT1Tut8BgWbvRN91E4=";
 assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
@@ -238,6 +241,34 @@ assert pkgs.lib.hasInfix
   haCheck.script;
 assert pkgs.lib.hasInfix "--light wz-canvas" haCheck.script;
 assert pkgs.lib.hasInfix ''--state-directory "$v3StateDirectory" --hold 3'' haCheck.script;
+# Direct authority survives the producer stop in private state; stage no HA token.
+assert orientationCheck.after == [ "farbspiel.service" ];
+assert orientationCheck.wantedBy == [ ] && orientationCheck.requiredBy == [ ];
+assert
+  orientationCheck.wants == [ ]
+  && orientationCheck.requires == [ ]
+  && orientationCheck.conflicts == [ ];
+assert !(system.config.systemd.timers ? farbspiel-nanoleaf-orientation-check);
+assert !(orientationCheck.serviceConfig ? LoadCredential);
+assert
+  !(orientationCheck.serviceConfig ? Restart) && !(orientationCheck.serviceConfig ? RemainAfterExit);
+assert
+  builtins.removeAttrs orientationCheck.serviceConfig [ "ExecStart" ]
+  == builtins.removeAttrs haCheck.serviceConfig [
+    "ExecStart"
+    "LoadCredential"
+  ];
+assert pkgs.lib.hasInfix
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"'')
+  orientationCheck.script;
+assert pkgs.lib.hasInfix "FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x" orientationCheck.script;
+assert pkgs.lib.hasInfix ''Path("/run/farbspiel-v3/orientation-candidates")''
+  orientationCheck.script;
+assert pkgs.lib.hasInfix "orientation-candidate-refused" orientationCheck.script;
+assert pkgs.lib.hasInfix "--light wz-canvas" orientationCheck.script;
+assert pkgs.lib.hasInfix ''--state-directory "$v3StateDirectory" --hold 20''
+  orientationCheck.script;
+assert !(pkgs.lib.hasInfix "CREDENTIALS_DIRECTORY" orientationCheck.script);
 # The layout guard is a module assertion (an assert inside v3Config recursed
 # through serviceConfig, gen-480 follow-up; T134 checks it statically). Check
 # its four conditions directly (StateDirectory, RuntimeDirectory, Preserve and
@@ -325,6 +356,20 @@ else
         ;
       unit = system.config.systemd.units."farbspiel-ha-route-check.service".text;
       timer = system.config.systemd.timers ? farbspiel-ha-route-check;
+    };
+    orientationCheck = {
+      inherit (orientationCheck)
+        serviceConfig
+        script
+        after
+        wantedBy
+        requiredBy
+        wants
+        requires
+        conflicts
+        ;
+      unit = system.config.systemd.units."farbspiel-nanoleaf-orientation-check.service".text;
+      timer = system.config.systemd.timers ? farbspiel-nanoleaf-orientation-check;
     };
     service = {
       inherit (system.config.systemd.services.farbspiel)
