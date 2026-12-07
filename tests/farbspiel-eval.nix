@@ -148,10 +148,33 @@ let
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   skySecret = host.age.secrets.hsb1-lightycon-lametric-sky-key or null;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
+  v3ConfigCommand = system.config.system.build.farbspielV3Config.buildCommand;
 in
 assert source.rev == "cfa75cbfb8913334226ac9c95389de2c5b9d6728";
 assert source.outputHash == "sha256-oGAf/ZyLQf4HqFMl+i7T6RLN7JC5udSrUe6yFTepksA=";
 assert builtins.length v3BindingLines == 1;
+# Config rows are generated at build time from private inputs, without IFD.
+# Bind evaluation to the direct default and the real parsed/runtime proofs;
+# T134 executes these proofs and checks all four generated variants offline.
+assert pkgs.lib.hasInfix
+  ''row("wz-canvas", "nanoleaf", listed_only=False, route="direct", routes=[''
+  v3ConfigCommand;
+assert pkgs.lib.hasInfix ''[route.route for route in canvas_row.routes] == ["direct", "ha"]''
+  v3ConfigCommand;
+assert pkgs.lib.hasInfix ''canvas_row.routes[1].endpoint.origin() == "http://127.0.0.1:8123"''
+  v3ConfigCommand;
+assert pkgs.lib.hasInfix "canvas_row.credential is None and canvas_row.routes[0].credential is None"
+  v3ConfigCommand;
+assert pkgs.lib.hasInfix
+  ''type(rt.registry.get("wz-canvas").adapter).__name__ == "NanoleafAdapter"''
+  v3ConfigCommand;
+assert
+  builtins.attrNames system.config.system.build.farbspielOneShotConfigs == [
+    "farbspiel-ha-route-check"
+    "farbspiel-hue-binding-readout"
+    "farbspiel-nanoleaf-orientation-check"
+    "farbspiel-nanoleaf-panel-readout"
+  ];
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
 assert !(service.environment ? FARBSPIEL_MQTT_HOST);

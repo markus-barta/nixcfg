@@ -1,6 +1,7 @@
 """Synthetic fixture transitions and VM-driver failure handling, without a VM."""
 
 import ast
+from copy import deepcopy
 from contextlib import redirect_stdout
 import errno
 import importlib.util
@@ -82,6 +83,51 @@ class SkyTransitions(unittest.TestCase):
         self.assertEqual(alias.resolve(strict=True), other)
 
 
+class CanvasConfigurationProbe(unittest.TestCase):
+    def setUp(self):
+        self.runtime = Path("/run/farbspiel-ha-route-check")
+        self.canvas = dict(id="wz-canvas", route="direct", routes=[
+            dict(route="direct", endpoint=dict(address="127.0.0.1", port=80, tls=False)),
+            dict(route="ha", endpoint=dict(address="127.0.0.1", port=8123, tls=False),
+                 credential_file=str(self.runtime / "ha-authority"),
+                 ha=dict(entities=["light.synthetic_canvas"], reviewed=True,
+                         profile="nanoleaf", user="lightycon"))])
+
+    def probe(self, canvas):
+        return support.canvas_configuration_probe(dict(lights=[canvas]), self.runtime)
+
+    def test_staged_selection_and_order_are_observed_without_projection(self):
+        expected = dict(route="direct", routes=["direct", "ha"], ha_entry_intact=True)
+        self.assertEqual(self.probe(self.canvas), expected)
+        self.canvas["route"] = "ha"
+        self.assertEqual(self.probe(self.canvas), expected | dict(route="ha"))
+        self.canvas["routes"].reverse()
+        self.assertEqual(self.probe(self.canvas)["routes"], ["ha", "direct"])
+
+    def test_every_ha_binding_field_must_match_the_synthetic_fixture(self):
+        changes = (
+            lambda route: route.pop("endpoint"),
+            lambda route: route["endpoint"].update(address="127.0.0.2"),
+            lambda route: route["endpoint"].update(port=8124),
+            lambda route: route["endpoint"].update(tls=True),
+            lambda route: route.pop("credential_file"),
+            lambda route: route.update(credential_file="/run/farbspiel-v3/ha-authority"),
+            lambda route: route["ha"].update(entities=[]),
+            lambda route: route["ha"].update(entities=["light.other_canvas"]),
+            lambda route: route["ha"].update(reviewed=False),
+            lambda route: route["ha"].update(profile="unknown"),
+            lambda route: route["ha"].update(user="other"),
+            lambda route: route.update(unexpected=True),
+        )
+        for index, change in enumerate(changes):
+            with self.subTest(change=index):
+                canvas = deepcopy(self.canvas)
+                change(canvas["routes"][1])
+                self.assertFalse(self.probe(canvas)["ha_entry_intact"])
+        self.canvas["routes"].pop()
+        self.assertFalse(self.probe(self.canvas)["ha_entry_intact"])
+
+
 class OneShotDriver(unittest.TestCase):
     def setUp(self):
         # Load the driver's definitions, stopping before its guest boot. These
@@ -107,6 +153,14 @@ class OneShotDriver(unittest.TestCase):
                 ("farbspiel-hue-binding-readout", "farbspiel-hue-readout"),
                 ("farbspiel-nanoleaf-panel-readout", "farbspiel-panel-readout"))}
 
+    @staticmethod
+    def orientation_refusal(running=False):
+        steps = ([dict(step="health", outcome="not-sent", error="not-paired")]
+                 if not running else [])
+        steps.append(dict(step="result", outcome="refused",
+                          message="v3-runtime-must-be-off" if running else "adapter-refused"))
+        return dict(verdict="refused", steps=steps)
+
     def run_result(self, name, result, probe, *, code=2, status="2", producer_running=False,
                    cursor_output="-- No entries --\n-- cursor: synthetic-cursor\n",
                    calls_before=0, calls_after=None, requests_after=0, endpoints_after="", runtime_during=None,
@@ -117,6 +171,8 @@ class OneShotDriver(unittest.TestCase):
             calls_after = calls_before
         probe = dict(exit_code="exited", exit_status=status,
                      service_result="success" if status == "0" else "exit-code") | probe
+        if probe.get("configuration") == "validated":
+            probe = dict(canvas=dict(route="direct", routes=["direct", "ha"], ha_entry_intact=True)) | probe
         messages = [json.dumps(result), "OPS971-CONFIG " + json.dumps(probe)]
         messages += ["OPS971-RUNTIME " + json.dumps(dict(
             phase=phase, real_directory=True, mode="0700", owned_by_dynamic_uid=True,
@@ -179,7 +235,7 @@ class OneShotDriver(unittest.TestCase):
         self.assertEqual(len(evidence["journal"]), 4)
 
     def test_stored_journal_keeps_only_messages(self):
-        result = dict(verdict="refused", steps=[dict(message="not-direct")])
+        result = self.orientation_refusal()
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check", result,
                                   dict(configuration="validated"))
         self.assertEqual(verdict, "PASS")
@@ -189,7 +245,7 @@ class OneShotDriver(unittest.TestCase):
             self.assertEqual(set(row), {"MESSAGE"})
         self.assertEqual(json.loads(rows[0]["MESSAGE"]), result)
 
-    def successful_ha(self, **overrides):
+    def successful_ha(self, probe=None, **overrides):
         result = dict(verdict="passed", steps=[
             dict(step=step, outcome=outcome, **(dict(seconds=3) if step == "hold" else {}))
             for step, outcome in (("configuration", "validated"), ("snapshot", "recorded"),
@@ -203,7 +259,18 @@ class OneShotDriver(unittest.TestCase):
                          ha_evidence=evidence)
         arguments.update(overrides)
         return self.run_result("farbspiel-ha-route-check", result,
-                               dict(configuration="validated"), **arguments)
+                               dict(configuration="validated") | (probe or {}), **arguments)
+
+    def test_ha_pass_requires_staged_direct_default_and_complete_ordered_fallback(self):
+        expected = dict(route="direct", routes=["direct", "ha"], ha_entry_intact=True)
+        for canvas in (None, {}, expected | dict(route="ha"),
+                       expected | dict(routes=["ha", "direct"]),
+                       expected | dict(routes=["direct"]),
+                       expected | dict(ha_entry_intact=False)):
+            with self.subTest(canvas=canvas):
+                self.restart.reset_mock()
+                verdict = self.successful_ha(probe=dict(canvas=canvas))
+                self.assertIn("staged Canvas must select direct", verdict)
 
     def test_successful_ha_survives_garbage_collected_unit_properties(self):
         self.assertEqual(self.successful_ha(), "PASS")
@@ -231,9 +298,8 @@ class OneShotDriver(unittest.TestCase):
                 success = name == "farbspiel-ha-route-check" and not running
                 result = (dict(verdict="passed") if success else
                           dict(error="v3-runtime-must-be-off" if running else "not-paired")
-                          if name == "farbspiel-hue-binding-readout" else
-                          dict(error="not-direct") if name == "farbspiel-nanoleaf-panel-readout" else
-                          dict(verdict="refused", steps=[dict(message="not-direct")]))
+                          if name in ("farbspiel-hue-binding-readout", "farbspiel-nanoleaf-panel-readout") else
+                          self.orientation_refusal(running))
                 self.snapshot.return_value = dict(present=running)
                 for field, invalid_values in (
                         ("exit_code", (None, "killed")),
@@ -254,9 +320,8 @@ class OneShotDriver(unittest.TestCase):
                 if name == "farbspiel-ha-route-check" and not running:
                     continue
                 result = (dict(error="v3-runtime-must-be-off" if running else "not-paired")
-                          if name == "farbspiel-hue-binding-readout" else
-                          dict(error="not-direct") if name == "farbspiel-nanoleaf-panel-readout" else
-                          dict(verdict="refused", steps=[dict(message="not-direct")]))
+                          if name in ("farbspiel-hue-binding-readout", "farbspiel-nanoleaf-panel-readout") else
+                          self.orientation_refusal(running))
                 self.snapshot.return_value = dict(present=running)
                 self.restart.reset_mock()
                 with self.subTest(running=running, name=name):
@@ -267,12 +332,12 @@ class OneShotDriver(unittest.TestCase):
     def test_duplicate_exit_probe_cannot_pass(self):
         verdict = self.run_result(
             "farbspiel-nanoleaf-orientation-check",
-            dict(verdict="refused", steps=[dict(message="not-direct")]),
+            self.orientation_refusal(),
             dict(configuration="validated"), extra_messages=["OPS971-CONFIG {}"])
         self.assertIn("missing exact-sandbox load_config diagnostic", verdict)
 
     def test_long_and_non_text_journal_messages_are_retained_as_strings(self):
-        result = dict(verdict="refused", steps=[dict(message="not-direct")], detail="ü" * 5000)
+        result = self.orientation_refusal() | dict(detail="ü" * 5000)
         verdict = self.run_result(
             "farbspiel-nanoleaf-orientation-check", result, dict(configuration="validated"),
             extra_messages=[None, list("synthetic ü".encode()) + [255], 123])
@@ -282,7 +347,7 @@ class OneShotDriver(unittest.TestCase):
         self.assertEqual([row["MESSAGE"] for row in rows[-3:]], ["", "synthetic ü\ufffd", "123"])
 
     def test_byte_array_cli_message_decodes_before_verdict_parsing(self):
-        result = dict(verdict="refused", steps=[dict(message="not-direct")])
+        result = self.orientation_refusal()
         # A second valid CLI line must remain visible after byte decoding.
         verdict = self.run_result(
             "farbspiel-nanoleaf-orientation-check", result, dict(configuration="validated"),
@@ -324,25 +389,41 @@ class OneShotDriver(unittest.TestCase):
         machine.succeed.assert_not_called()
         machine.execute.assert_not_called()
 
-    def test_generic_orientation_failure_cannot_pass_as_route_refusal(self):
+    def test_generic_orientation_failure_cannot_pass_as_pairing_refusal(self):
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check",
                                   dict(verdict="refused", steps=[dict(message="operation-failed")]),
                                   dict(configuration="validated"))
-        self.assertIn("must refuse the HA route", verdict)
+        self.assertIn("must refuse missing pairing", verdict)
 
     def test_specific_orientation_refusal_passes_and_restarts(self):
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check",
-                                  dict(verdict="refused", steps=[dict(message="not-direct")]),
+                                  self.orientation_refusal(),
                                   dict(configuration="validated"))
         self.assertEqual(verdict, "PASS")
 
+    def test_orientation_pairing_refusal_requires_exact_health_and_final_words(self):
+        for result in (
+                dict(verdict="refused", steps=[dict(message="not-direct")]),
+                dict(verdict="refused", steps=[dict(message="not-paired")]),
+                dict(verdict="refused", steps=[dict(message="adapter-refused")]),
+                dict(verdict="refused", steps=[dict(step="layout", outcome="not-sent", error="not-paired"),
+                                              dict(message="adapter-refused")]),
+                dict(verdict="refused", steps=[dict(step="health", outcome="not-sent", error="operation-failed"),
+                                              dict(message="adapter-refused")])):
+            with self.subTest(result=result):
+                self.restart.reset_mock()
+                verdict = self.run_result("farbspiel-nanoleaf-orientation-check", result,
+                                          dict(configuration="validated"))
+                self.assertIn("must refuse missing pairing", verdict)
+
     def test_panel_refusal_requires_exact_result_and_exit_2(self):
         for result, code, status, expected in (
-                (dict(error="not-direct"), 2, "2", "PASS"),
-                (dict(error="operation-failed"), 2, "2", "must refuse the HA route"),
-                (dict(verdict="refused", steps=[dict(message="not-direct")]), 2, "2", "must refuse the HA route"),
-                (dict(error="not-direct"), 0, "0", "must return its expected refusal"),
-                (dict(error="not-direct"), 1, "1", "must return its expected refusal")):
+                (dict(error="not-paired"), 2, "2", "PASS"),
+                (dict(error="not-direct"), 2, "2", "must refuse missing pairing"),
+                (dict(error="operation-failed"), 2, "2", "must refuse missing pairing"),
+                (self.orientation_refusal(), 2, "2", "must refuse missing pairing"),
+                (dict(error="not-paired"), 0, "0", "must return its expected refusal"),
+                (dict(error="not-paired"), 1, "1", "must return its expected refusal")):
             with self.subTest(result=result, code=code, status=status):
                 self.restart.reset_mock()
                 verdict = self.run_result("farbspiel-nanoleaf-panel-readout", result,
@@ -357,42 +438,44 @@ class OneShotDriver(unittest.TestCase):
                 (dict(requests_after=1), "performed device I/O"),
                 (dict(endpoints_after="80\n"), "performed device I/O")):
             with self.subTest(changes=changes):
-                verdict = self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="not-direct"),
+                verdict = self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="v3-runtime-must-be-off"),
                                           dict(configuration="validated"), producer_running=True, **changes)
                 self.assertIn(expected, verdict)
 
     def test_panel_live_refusal_requires_exact_result_and_exit_2(self):
         self.snapshot.return_value = dict(present=True)
         for result, code, status in ((dict(error="operation-failed"), 2, "2"),
+                                     (dict(error="not-direct"), 2, "2"),
+                                     (dict(error="not-paired"), 2, "2"),
                                      (dict(verdict="refused"), 2, "2"),
-                                     (dict(error="not-direct"), 0, "0"),
-                                     (dict(error="not-direct"), 1, "1")):
+                                     (dict(error="v3-runtime-must-be-off"), 0, "0"),
+                                     (dict(error="v3-runtime-must-be-off"), 1, "1")):
             with self.subTest(result=result, code=code, status=status):
                 verdict = self.run_result("farbspiel-nanoleaf-panel-readout", result,
                                           dict(configuration="validated"), producer_running=True,
                                           code=code, status=status)
                 self.assertNotEqual(verdict, "PASS")
 
-    def test_panel_configuration_refusal_cannot_pass_as_route_refusal(self):
-        verdict = self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="not-direct"),
+    def test_panel_configuration_refusal_cannot_pass_as_pairing_refusal(self):
+        verdict = self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="not-paired"),
                                   dict(configuration="refused", stage="config-file", check="symlink"))
         self.assertIn("configuration refused", verdict)
 
     def test_panel_stopped_refusal_requires_no_device_io(self):
-        verdict = self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="not-direct"),
+        verdict = self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="not-paired"),
                                   dict(configuration="validated"), endpoints_after="80\n")
         self.assertIn("performed device I/O", verdict)
 
     def test_panel_runtime_mutation_fails_isolation(self):
         self.snapshot.side_effect = [dict(present=False), dict(present=True)]
-        self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="not-direct"),
+        self.run_result("farbspiel-nanoleaf-panel-readout", dict(error="not-paired"),
                         dict(configuration="validated"))
         self.assertIn("changed the producer runtime directory", self.driver["results"][
             "farbspiel-nanoleaf-panel-readout/runtime-isolation"])
 
     def test_quiet_cursor_without_preamble_also_passes(self):
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check",
-                                  dict(verdict="refused", steps=[dict(message="not-direct")]),
+                                  self.orientation_refusal(),
                                   dict(configuration="validated"),
                                   cursor_output="-- cursor: synthetic-cursor\n")
         self.assertEqual(verdict, "PASS")
@@ -410,7 +493,7 @@ class OneShotDriver(unittest.TestCase):
         # Before/after root snapshots both say absent; the in-unit probe still
         # catches a directory that appeared during the actual invocation.
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check",
-                                  dict(verdict="refused", steps=[dict(message="not-direct")]),
+                                  self.orientation_refusal(),
                                   dict(configuration="validated"), runtime_during=True)
         self.assertIn("changed producer runtime presence during the one-shot", verdict)
 
@@ -426,7 +509,7 @@ class OneShotDriver(unittest.TestCase):
     def test_stopped_producer_runtime_creation_fails_isolation(self):
         self.snapshot.side_effect = [dict(present=False), dict(present=True)]
         self.run_result("farbspiel-nanoleaf-orientation-check",
-                        dict(verdict="refused", steps=[dict(message="not-direct")]),
+                        self.orientation_refusal(),
                         dict(configuration="validated"))
         self.assertIn("changed the producer runtime directory", self.driver["results"][
             "farbspiel-nanoleaf-orientation-check/runtime-isolation"])
@@ -476,7 +559,7 @@ class OneShotDriver(unittest.TestCase):
 
     def test_live_orientation_refusal_requires_no_device_io(self):
         self.snapshot.return_value = dict(present=True)
-        result = dict(verdict="refused", steps=[dict(message="not-direct")])
+        result = self.orientation_refusal(running=True)
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check", result,
                                   dict(configuration="validated"), producer_running=True)
         self.assertEqual(verdict, "PASS")

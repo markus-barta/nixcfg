@@ -174,9 +174,9 @@ def verify(source, generated):
 
             config = paths(json.loads(generated.read_text()))
             canvas, = (row for row in config["lights"] if row["id"] == "wz-canvas")
-            assert canvas["route"] == "ha" and "options" not in canvas
-            if scenario != "ha":
-                canvas["route"] = "direct"
+            assert canvas["route"] == "direct" and "options" not in canvas
+            if scenario == "ha":
+                canvas["route"] = "ha"
             canvas["listed_only"] = scenario == "listed"
             immutable = root / "immutable-config.json"
             immutable.write_text(json.dumps(config))

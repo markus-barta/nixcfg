@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -50,6 +51,8 @@ def tool(source, argv):
     (root / "argv.json").write_text(json.dumps(argv))
     config = json.loads(config_path.read_text())
     canvas, = (row for row in config["lights"] if row["id"] == "wz-canvas")
+    assert canvas["route"] == "direct", "HA checker must project the retained HA route from the direct default"
+    assert [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
     route, = (route for route in canvas["routes"] if route["route"] == "ha")
     core = FakeHA(tuple(route["ha"]["entities"]))
     clock = Clock()
@@ -103,15 +106,16 @@ def tool(source, argv):
         "synthetic-ha-route-authority", route["endpoint"]["address"],
         route["ha"]["user"], route["credential_file"], *route["ha"]["entities"]))
     assert core.violations == 0
-    if scenario == "locked":
+    if scenario in ("locked", "direct-busy"):
         assert code == 2 and result["verdict"] == "refused"
-        assert result["steps"][-1]["message"] == "v3-runtime-must-be-off"
+        assert result["steps"][-1]["message"] == (
+            "v3-runtime-must-be-off" if scenario == "locked" else "operation-failed")
         assert not core.calls and not core.reads and not opened
     else:
         assert opened == [True], "read the freshly staged authority exactly once"
         assert any(row[0] == "health" for row in core.reads)
         assert any(row[0] == "services" for row in core.reads)
-        if scenario == "passed":
+        if scenario in ("passed", "direct-idle"):
             assert code == 0 and result["verdict"] == "passed"
             assert len(core.calls) == 2
             assert all(check.control(core._states[e]) == check.control(s) for e, s in original.items())
@@ -129,6 +133,8 @@ def tool(source, argv):
 
 def verify(source, generated):
     repo = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(source))
+    from service import v3_runtime as v3
 
     def unchanged_metadata(path):
         info = path.stat()
@@ -141,6 +147,7 @@ def verify(source, generated):
     unit = re.search(r"^  systemd.services.farbspiel-ha-route-check = \{(.*?)^  \};", module, re.M | re.S)
     script = re.search(r"^    script = ''(.*?)^    '';", unit[1], re.M | re.S)[1]
     for scenario, code, verdict in (("passed", 0, "passed"), ("locked", 2, "refused"),
+                                    ("direct-idle", 0, "passed"), ("direct-busy", 2, "refused"),
                                     ("foreign", 3, "changed-by-someone-else"), ("restore-failed", 1, "failed")):
         with tempfile.TemporaryDirectory(prefix="ops971-ha-") as temporary:
             root = Path(temporary).resolve()
@@ -175,6 +182,40 @@ def verify(source, generated):
 
             config = root / "immutable-config.json"
             config.write_text(json.dumps(paths(json.loads(generated.read_text()))))
+            config.chmod(0o444)
+            direct = None
+            if scenario.startswith("direct-"):
+                # Seed the commissioned ledger from a private runtime copy,
+                # just as the unit stages its immutable config with install.
+                # Keep the checker's runtime empty until its own script runs.
+                setup_runtime = root / "setup-runtime"
+                setup_runtime.mkdir(mode=0o700)
+                setup_config = setup_runtime / "runtime.json"
+                subprocess.run(["install", "-m", "0600", str(config), str(setup_config)], check=True)
+                loaded = v3.load_config({v3.SWITCH: "1", v3.CONFIG: str(setup_config), v3.STATE: str(state / "v3")})
+                selected, = (row for row in loaded.lights if row.public.adapter.light == "wz-canvas")
+                resources = []
+                factory = v3.AdapterFactory(SimpleNamespace(config=loaded, clock=v3.clock,
+                    resources=resources, journal_context=None, foreign=lambda *a, **k: None))
+                with patch("socket.create_connection", side_effect=AssertionError("network forbidden")):
+                    adapter = factory.nanoleaf(selected)
+                    try:
+                        adapter._persist()
+                    finally:
+                        adapter.close()
+                        for close in reversed(resources):
+                            close()
+                direct = state / "v3/lights/wz-canvas/routes/direct/recovery.json"
+                value = json.loads(direct.read_text())
+                assert factory._idle_recovery(selected, "direct", value)
+                if scenario == "direct-busy":
+                    # Preserve a non-idle quarantine record; do not clear it to
+                    # make the HA check run. No direct adapter is dispatched.
+                    value.update(ordinal=1, epoch_number=1,
+                                 epoch=dict(number=1, through=1, kinds=["power"]))
+                    direct.write_text(json.dumps(value))
+                    assert not factory._idle_recovery(selected, "direct", value)
+                direct_before = direct.read_bytes(), unchanged_metadata(direct)
             authority = credentials / "hsb1-lightycon-ha-token"
             authority.write_text("synthetic-ha-route-authority")
             authority.chmod(0o400)
@@ -212,9 +253,11 @@ def verify(source, generated):
             assert journal.read_bytes() == b"{}" and unchanged_metadata(journal) == journal_metadata
             assert settings.read_bytes() == b'{"synthetic": "preserve favourites"}'
             assert unchanged_metadata(settings) == settings_metadata
-            if scenario != "locked":
+            if direct is not None:
+                assert (direct.read_bytes(), unchanged_metadata(direct)) == direct_before
+            if scenario not in ("locked", "direct-busy"):
                 assert (state / "v3/lights/wz-canvas/routes/ha/recovery.json").is_file()
-    print("T134: pinned Canvas CLI through declared staging/argv: passed/restored, lock refusal, foreign-change preservation and unconfirmed restore; socketpair-only HA, one credential read, safe JSON")
+    print("T134: pinned Canvas CLI projects retained HA from direct default: passed/restored with absent/idle direct ledger, busy direct ledger and live lock refuse before HA I/O; direct ledger preserved; foreign-change preservation and unconfirmed restore; socketpair-only HA, one credential read, safe JSON")
 
 
 if __name__ == "__main__":

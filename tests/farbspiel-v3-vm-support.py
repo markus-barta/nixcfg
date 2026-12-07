@@ -364,10 +364,33 @@ def oneshot_diagnostics(after=False):
     try:
         v3.load_config(source)
         result["configuration"] = "validated"
+        # Inspect the actual staged file, before systemd removes it. Only fixed
+        # route labels and a fixture-equality boolean leave the unit sandbox.
+        config_file = runtime / {
+            "farbspiel-ha-route-check": "ha-route-check.json",
+            "farbspiel-orientation-check": "nanoleaf-orientation-check.json",
+            "farbspiel-hue-readout": "hue-readout.json",
+            "farbspiel-panel-readout": "nanoleaf-panel-readout.json",
+        }[runtime.name]
+        assert str(config_file) == source[v3.CONFIG]
+        result["canvas"] = canvas_configuration_probe(json.loads(config_file.read_text()), runtime)
     except v3.ConfigurationError as error:
         result.update(configuration="refused", stage=error.stage, light=error.light,
                       field=error.field, check=error.check)
     print("OPS971-CONFIG " + json.dumps(result), flush=True)
+
+
+def canvas_configuration_probe(config, runtime):
+    """Value-free evidence for this VM's synthetic retained HA binding."""
+    canvas, = (row for row in config["lights"] if row["id"] == "wz-canvas")
+    routes = canvas["routes"]
+    ha = [route for route in routes if route["route"] == "ha"]
+    return dict(route=canvas["route"], routes=[route["route"] for route in routes],
+                ha_entry_intact=ha == [dict(
+                    route="ha", endpoint=dict(address="127.0.0.1", port=8123, tls=False),
+                    credential_file=str(runtime / "ha-authority"),
+                    ha=dict(entities=["light.synthetic_canvas"], reviewed=True,
+                            profile="nanoleaf", user="lightycon"))])
 
 
 def producer_runtime_snapshot():
