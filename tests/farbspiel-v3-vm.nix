@@ -1,6 +1,7 @@
 # OPS-890: the real hsb1 unit, including its DynamicUser sandbox and launcher.
 # Linux/KVM only: bash tests/farbspiel-v3-vm.sh. Never evaluate on macOS.
 {
+  # Native hosted x86_64-linux in CI; never fix this to an ARM runner's system.
   pkgs ? import <nixpkgs> { system = builtins.currentSystem; },
 }:
 let
@@ -25,8 +26,11 @@ let
     }).system.build.farbspielProducer.src;
   python = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   fixtures = pkgs.runCommand "farbspiel-v3-vm-fixtures" { } ''
+    # Fixed builder-local names: the helper accepts actions, never path arguments.
+    ln -s ${source} lightycon-source
     PYTHONDONTWRITEBYTECODE=1 ${python}/bin/python3 \
-      ${./farbspiel-v3-vm-support.py} make-fixtures ${source} "$out"
+      ${./farbspiel-v3-vm-support.py} make-fixtures
+    mv fixtures "$out"
   '';
 in
 pkgs.testers.runNixOSTest {

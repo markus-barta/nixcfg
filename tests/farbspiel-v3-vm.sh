@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# OPS-890: existing ci-vm guest daemon and KVM; public inputs only.
+# OPS-890: Linux/KVM with public inputs only (hosted x86_64 in CI).
 set -euo pipefail
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+  printf '%s: bash %s is too old -- set -e does not abort on a failing [[ ]], so this test would FALSELY PASS. Run under bash 5: nix run nixpkgs#bash -- %s\n' \
+    "${0##*/}" "$BASH_VERSION" "$0" >&2
+  exit 2
+fi
 if [[ $(uname -s) != Linux ]]; then
   printf 'Farbspiel VM: Linux/KVM only; no NixOS evaluation on macOS\n' >&2
   exit 2
 fi
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
-  printf 'Farbspiel VM: the existing CI runner must have read/write KVM access\n' >&2
+  printf 'Farbspiel VM: the CI runner must have read/write KVM access\n' >&2
   exit 2
 fi
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

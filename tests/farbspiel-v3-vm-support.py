@@ -12,8 +12,12 @@ import sys
 import threading
 
 
-def make_fixtures(source, destination):
+def make_fixtures():
     """Use only the production pin's public example and its real v2 reader."""
+    # The Nix builder supplies these fixed workspace entries. No CLI value is
+    # used as a path or import root (CodeQL py/path-injection).
+    source = Path("lightycon-source").resolve(strict=True)
+    destination = Path("fixtures")
     sys.path.insert(0, str(source))
     from service import farbspiel, library
 
@@ -171,9 +175,11 @@ def check_custody(in_service_mount=False):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        raise SystemExit("expected one OPS-890 fixture action; no path arguments")
     action = sys.argv[1]
     if action == "make-fixtures":
-        make_fixtures(Path(sys.argv[2]), Path(sys.argv[3]))
+        make_fixtures()
     else:
         require_vm()
         if action == "provision":

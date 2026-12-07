@@ -21,14 +21,81 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # OPS-890: reuse services.ciVm's ARM64 Linux/KVM guest and dispatcher.
-  # Maintainer enrollment: repositories.nixcfg.repository = "markus-barta/nixcfg"
-  # with its own personal-context runner credentials. No host configuration or
-  # enrollment is changed here. Never execute fork PR code on this runner.
+  # OPS-890: public-only hosted jobs also cover fork PRs. Unknown diff bases
+  # run the VM; only a successful classification can deliberately skip it.
+  farbspiel-v3-vm-changes:
+    name: Classify Farbspiel v3 VM changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      relevant: ${{ steps.changes.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changes to the VM and its public inputs
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          import re
+          import subprocess
+          import sys
+
+          # Local files read/imported by the VM, production module and launcher;
+          # flake.lock covers external Nix sources. Inventory by directory/name
+          # so T113 does not mistake watched filenames for executed scripts.
+          relevant_files = {
+              b"hosts/hsb1": {b"farbspiel.nix"},
+              b"tests": {b"farbspiel-eval.nix"},
+              b"": {b"flake.lock"},
+              b".github/workflows": {b"check.yml"},
+              b"scripts": {b"pharos-ci-nix.py"},
+          }
+
+          def relevant_path(path):
+              directory, _, name = path.rpartition(b"/")
+              return (name in relevant_files.get(directory, ())
+                      or path.startswith(b"tests/farbspiel-v3-vm"))
+
+          def relevant_changes():
+              event = os.environ.get("EVENT_NAME", "")
+              if event == "workflow_dispatch":
+                  return True
+              if event not in ("pull_request", "push", "merge_group"):
+                  return True
+              base, head = (os.environ.get(key, "") for key in ("BASE_SHA", "HEAD_SHA"))
+              if any(not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == "0" * 40
+                     for sha in (base, head)):
+                  print("No usable diff base/head; running the VM", file=sys.stderr)
+                  return True
+              try:
+                  # Disabling renames reports the old name of moved dependencies.
+                  # NUL separation handles unusual filenames exactly.
+                  changed = subprocess.check_output(
+                      ["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"],
+                      stderr=subprocess.PIPE,
+                  ).split(b"\0")
+              except (OSError, subprocess.CalledProcessError):
+                  print("Diff unavailable; running the VM", file=sys.stderr)
+                  return True
+              return any(relevant_path(path) for path in changed)
+
+          print("relevant=" + str(relevant_changes()).lower())
+          PY
+
   farbspiel-v3-vm:
     name: Farbspiel v3 real hsb1 VM
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, ARM64, nixcfg, kvm]
+    needs: [farbspiel-v3-vm-changes]
+    if: needs.farbspiel-v3-vm-changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -36,23 +103,41 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Enable KVM for the hosted runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install Nix without a mutable channel
+        uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
       - name: Boot the real v3 service with synthetic authority and legacy state
         run: bash tests/farbspiel-v3-vm.sh
 
-  # Stable required context: failures, cancellation and skipped fork runs fail
-  # closed. Require this check in repository protection before the next v3 flip.
+  # Stable required context: only a passed VM or a successful irrelevant diff
+  # with a deliberately skipped VM passes. All other results fail closed.
   farbspiel-v3-vm-gate:
     name: Farbspiel v3 VM gate
-    needs: [farbspiel-v3-vm]
+    needs: [farbspiel-v3-vm-changes, farbspiel-v3-vm]
     if: always()
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: Require the VM test to pass
+      - name: Require a passed VM or a deliberate irrelevant-change skip
         env:
+          CHANGES_RESULT: ${{ needs.farbspiel-v3-vm-changes.result }}
+          RELEVANT: ${{ needs.farbspiel-v3-vm-changes.outputs.relevant }}
           VM_RESULT: ${{ needs.farbspiel-v3-vm.result }}
-        run: test "$VM_RESULT" = success
+        run: |
+          test "$CHANGES_RESULT" = success
+          if [ "$VM_RESULT" = success ]; then
+            exit 0
+          fi
+          test "$RELEVANT" = false
+          test "$VM_RESULT" = skipped
 
   janus-flow-mounts:
     name: Janus Flow private mount lifecycle

@@ -1,4 +1,2 @@
-self-hosted-runner:
-  labels:
-    - nixcfg
-    - kvm
+# All jobs use GitHub-hosted runners; no custom runner labels are needed.
+{}

@@ -56,6 +56,8 @@ assert host_key in Path('scripts/aeon-pin-gate.py').read_text()
 # Scan every workflow and recursively inspect referenced local scripts/actions.
 # These jobs run standalone expressions/tools, never the repository flake.
 standalone = {
+    ('check.yml', 'farbspiel-v3-vm'):
+        'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
     # T125 parses modules and evaluates hausnetz-cd-eval.nix with stubbed inputs;
     # its PATH-fake transactions/mutants never evaluate the repository flake.
     **{('check.yml', 'pharos-hausnetz-cd-' + mode):
