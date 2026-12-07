@@ -137,7 +137,12 @@ class OneShotDriver(unittest.TestCase):
                 # Model the possible non-quiet preamble as a robustness case.
                 return cursor_output
             if command.startswith("journalctl -b "):
-                return "\n".join(json.dumps(dict(MESSAGE=message)) for message in messages)
+                return "\n".join(json.dumps(dict(
+                    MESSAGE=message, SYSLOG_IDENTIFIER="synthetic", UNIT=name + ".service",
+                    __CURSOR="synthetic-cursor", _BOOT_ID="synthetic-boot",
+                    _MACHINE_ID="synthetic-machine", _PID="123",
+                    __REALTIME_TIMESTAMP="123456789", __MONOTONIC_TIMESTAMP="123456"))
+                                 for message in messages)
             return ""
 
         machine = Mock()
@@ -163,6 +168,38 @@ class OneShotDriver(unittest.TestCase):
         self.assertEqual(evidence["systemctl_exit"], 2)
         self.assertEqual(evidence["configuration_probe"], probe)
         self.assertEqual(len(evidence["journal"]), 4)
+
+    def test_stored_journal_keeps_only_messages(self):
+        result = dict(verdict="refused", steps=[dict(message="not-direct")])
+        verdict = self.run_result("farbspiel-nanoleaf-orientation-check", result,
+                                  dict(configuration="validated"))
+        self.assertEqual(verdict, "PASS")
+        rows = self.driver["oneshot_results"]["farbspiel-nanoleaf-orientation-check"]["journal"]
+        self.assertEqual(len(rows), 4)
+        for row in rows:
+            self.assertEqual(set(row), {"MESSAGE"})
+        self.assertEqual(json.loads(rows[0]["MESSAGE"]), result)
+
+    def test_large_json_evidence_uses_host_file(self):
+        payload = dict(journal=[dict(MESSAGE="synthetic '\n\\ ü " * 20000)])
+        self.assertGreater(len(json.dumps(payload).encode()), 128 * 1024)
+        machine = Mock()
+        self.driver["hsb1like"] = machine
+        sources = []
+
+        def copy_from_host(source, destination):
+            sources.append(Path(source))
+            self.assertEqual(destination, expected_destination)
+            self.assertEqual(json.loads(Path(source).read_text(encoding="utf-8")), payload)
+
+        machine.copy_from_host.side_effect = copy_from_host
+        for name in ("oneshots", "results"):
+            expected_destination = "/var/lib/ops890/" + name + ".json"
+            self.driver["copy_json_to_machine"](payload, expected_destination)
+            self.assertFalse(sources[-1].exists())
+        self.assertEqual(machine.copy_from_host.call_count, 2)
+        machine.succeed.assert_not_called()
+        machine.execute.assert_not_called()
 
     def test_generic_orientation_failure_cannot_pass_as_route_refusal(self):
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check",

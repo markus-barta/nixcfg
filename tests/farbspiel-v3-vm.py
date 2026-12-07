@@ -2,10 +2,19 @@
 
 import json
 import shlex
+import tempfile
 
 
 results = {}
 oneshot_results = {}
+
+
+def copy_json_to_machine(data, destination):
+    # Transfer evidence as a file: journal messages can exceed MAX_ARG_STRLEN.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json") as source:
+        json.dump(data, source, indent=2)
+        source.flush()
+        hsb1like.copy_from_host(source.name, destination)
 
 
 def check(name, operation):
@@ -168,7 +177,9 @@ def check_oneshot(name, producer_running=False):
         record["properties"] = dict(line.split("=", 1) for line in properties.splitlines())
         raw = hsb1like.succeed("journalctl -b --no-pager -o json --after-cursor="
                                + shlex.quote(cursor) + " -u " + shlex.quote(unit))
-        record["journal"] = [json.loads(line) for line in raw.splitlines() if line]
+        # Assertions and diagnostics use messages only, never journal metadata.
+        record["journal"] = [dict(MESSAGE=json.loads(line).get("MESSAGE", ""))
+                             for line in raw.splitlines() if line]
         messages = [row.get("MESSAGE", "") for row in record["journal"]]
         # Diagnostic lines carry a prefix: the actual CLI must still emit its
         # single JSON line. Do not hide a second CLI result or parse systemd text.
@@ -356,12 +367,10 @@ for name in ("farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
     check("oneshots/" + name + "/producer-running",
           lambda name=name: check_oneshot(name, producer_running=True))
 
-hsb1like.succeed("printf '%s\\n' " + shlex.quote(json.dumps(oneshot_results, indent=2))
-                + " > /var/lib/ops890/oneshots.json")
+copy_json_to_machine(oneshot_results, "/var/lib/ops890/oneshots.json")
 hsb1like.copy_from_machine("/var/lib/ops890/oneshots.json")
 hsb1like.copy_from_machine("/var/lib/ops890/ha-evidence.json")
-hsb1like.succeed("printf '%s\\n' " + shlex.quote(json.dumps(results, indent=2))
-                + " > /var/lib/ops890/results.json")
+copy_json_to_machine(results, "/var/lib/ops890/results.json")
 hsb1like.copy_from_machine("/var/lib/ops890/results.json")
 failed = [name for name, result in results.items() if result != "PASS"]
 assert not failed, "OPS-890/OPS-958/OPS-971 VM regressions: " + ", ".join(failed)
