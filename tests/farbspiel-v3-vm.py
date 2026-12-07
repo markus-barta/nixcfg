@@ -205,6 +205,9 @@ def check_oneshot(name, producer_running=False):
         record["configuration_probe"] = probes[0]
         require(probes[0]["configuration"] == "validated",
                 unit + " configuration refused: " + json.dumps(probes[0]))
+        require(probes[0].get("canvas") == dict(
+            route="direct", routes=["direct", "ha"], ha_entry_intact=True),
+            unit + " staged Canvas must select direct and retain the complete ordered HA fallback")
         custody = [json.loads(line.removeprefix("OPS971-RUNTIME ")) for line in messages
                    if line.startswith("OPS971-RUNTIME ")]
         require(len(custody) == 2 and {row["phase"] for row in custody} == {"before", "after"}
@@ -230,10 +233,9 @@ def check_oneshot(name, producer_running=False):
                 require(result == {"error": "v3-runtime-must-be-off"},
                         "Hue must refuse the live producer lock: " + cli_lines[0])
             elif name == "farbspiel-nanoleaf-panel-readout":
-                # The VM retains the deployed HA route, so the real panel CLI
-                # refuses it before reaching the stopped-runtime lock.
-                require(result == {"error": "not-direct"},
-                        "panel readout must refuse the HA route: " + cli_lines[0])
+                # Direct selection reaches the runtime lock before pairing.
+                require(result == {"error": "v3-runtime-must-be-off"},
+                        "panel readout must refuse the live producer lock: " + cli_lines[0])
             else:
                 require(result.get("verdict") == "refused",
                         unit + " did not refuse the running producer: " + cli_lines[0])
@@ -271,13 +273,18 @@ def check_oneshot(name, producer_running=False):
                     and status.get("service_result") == "exit-code",
                     unit + " must return its expected refusal")
             if name == "farbspiel-nanoleaf-orientation-check":
-                require(result["verdict"] == "refused" and result["steps"][-1].get("message") == "not-direct",
-                        "orientation must refuse the HA route after config loading: " + cli_lines[0])
+                # cfa75cb's Check.step records the adapter's not-paired error
+                # at health, then raises its fixed adapter-refused result.
+                require(result["verdict"] == "refused"
+                        and result["steps"][-1].get("message") == "adapter-refused"
+                        and any(step.get("step") == "health" and step.get("outcome") == "not-sent"
+                                and step.get("error") == "not-paired" for step in result["steps"]),
+                        "orientation must refuse missing pairing after config loading: " + cli_lines[0])
             elif name == "farbspiel-hue-binding-readout":
                 require(result == {"error": "not-paired"}, "Hue must refuse missing pairing: " + cli_lines[0])
             elif name == "farbspiel-nanoleaf-panel-readout":
-                require(result == {"error": "not-direct"},
-                        "panel readout must refuse the HA route: " + cli_lines[0])
+                require(result == {"error": "not-paired"},
+                        "panel readout must refuse missing pairing: " + cli_lines[0])
             else:
                 raise AssertionError("unexpected one-shot: " + name)
     except Exception:

@@ -146,7 +146,10 @@ def tool(source, argv):
         assert not factories and not fake.requests and not fake.commands and not opened
     elif scenario == "unpaired":
         assert code == 2 and result["verdict"] == "refused", result
-        assert not fake.commands and not held
+        assert result["steps"][-1]["message"] == "adapter-refused", result
+        assert any(step.get("step") == "health" and step.get("outcome") == "not-sent"
+                   and step.get("error") == "not-paired" for step in result["steps"]), result
+        assert not fake.requests and not fake.commands and not held
     elif scenario == "default-unverified":
         assert canvas["options"]["verified_canvas"] is False
         assert code == 2 and result["verdict"] == "refused", result

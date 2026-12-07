@@ -152,7 +152,10 @@ At the pinned lightycon, the checker uses only the reviewed Canvas HA
 binding. The immutable variant keeps Canvas's direct default: the checker
 selects the retained `ha` route and projects a `home-assistant` row internally,
 without changing the producer config or its saved selection. Direct selection
-alone does not refuse the check. It still refuses a running producer; a busy,
+alone does not refuse the check. Baseline and recovery compare Canvas's
+state, mode, pairing and connection truth in whichever mode it already uses;
+only the connection's observation timestamp (`checked_at`) is excluded.
+It still refuses a running producer; a busy,
 unreadable or incompatible direct recovery ledger also refuses before HA I/O
 (`verdict:refused`, exit 2, fixed `operation-failed` result for a binding mismatch).
 An idle/absent direct ledger permits the normal HA snapshot/look/restore check;
@@ -173,7 +176,8 @@ does not prove physical visibility: observe the Canvas during the quiet slot.
 
 1. Run this from the workstation. It saves a private 0600 baseline under `/run`,
    compares the pendant's status refs with the deployed private config **in
-   process**, verifies idle/ready status, stops Farbspiel, starts the check once,
+   process**, verifies the ready pendant and idle lights, records Canvas's current
+   state/mode/connection/paired row, stops Farbspiel, starts the check once,
    and reads only this unit's value-free journal. It deliberately leaves the
    producer stopped for result review. Retain the printed baseline path for
    the next step; no private config, token, entities or device refs are printed.
@@ -205,15 +209,16 @@ try:
     assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"]) for ref in refs)
     assert status["contract_version"] == 3 and status["mqtt"] == "connected"
     assert rows["pendant"]["state"] == "ready" and rows["pendant"]["devices"] == refs
-    assert rows["wz-canvas"]["state"] == "ready"
-    assert rows["wz-canvas"]["connection"]["active"] == "home-assistant"
+    canvas = {key: rows["wz-canvas"][key] for key in ("state", "mode", "paired")}
+    canvas["connection"] = {key: value for key, value in rows["wz-canvas"]["connection"].items()
+                            if key != "checked_at"}
     hue = {key: rows["wz-hue-area"][key] for key in ("state", "paired")}
     assert all(row["playback"]["running"] is False for row in rows.values())
     favourites = {lid: row["playback"]["favourites"] for lid, row in rows.items()}
     assert all(isinstance(value, list) for value in favourites.values())
     Path(sys.argv[1]).write_text(json.dumps(dict(
         since=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        refs=refs, favourites=favourites, hue=hue)))
+        refs=refs, favourites=favourites, hue=hue, canvas=canvas)))
 except Exception:
     raise SystemExit("Baseline refused; leave Farbspiel running") from None
 print("baseline-ready-idle-ieee-match")
@@ -254,8 +259,10 @@ EOF2
 4. After reviewing the result (including failures), restore the originally
    running producer with the next block. Substitute the retained baseline path
    **on hsb1**. The guard polls for up to 60 seconds and prints booleans only:
-   contract 3, MQTT connected, pendant ready with matching IEEE refs, Canvas
-   ready via HA, Hue's state and paired flag unchanged, every favourites list
+   contract 3, MQTT connected, pendant ready with matching IEEE refs, Canvas's
+   state/mode/connection/paired truth unchanged from baseline (any active route,
+   excluding only `connection.checked_at`),
+   Hue's state and paired flag unchanged, every favourites list
    exactly unchanged, and no `v3-scheduler-error` since the baseline. A failed guard is not a
    successful recovery; preserve evidence and escalate through the owning
    ticket. Retain the private baseline until review; `/run` is lost on reboot.
@@ -281,20 +288,22 @@ opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 deadline = time.monotonic() + 60
 while time.monotonic() < deadline:
     checks = {name: False for name in (
-        "contract3", "mqtt", "pendant_ready_ieee_match", "canvas_ready_ha",
+        "contract3", "mqtt", "pendant_ready_ieee_match", "canvas_unchanged",
         "hue_unchanged", "favourites_unchanged", "journal_clean")}
     try:
         with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
             assert response.status == 200
             status = json.loads(response.read(1_048_577))
         rows = {row["id"]: row for row in status["lights"]}
+        canvas = {key: rows["wz-canvas"][key] for key in ("state", "mode", "paired")}
+        canvas["connection"] = {key: value for key, value in rows["wz-canvas"]["connection"].items()
+                                if key != "checked_at"}
         checks.update(
             contract3=status["contract_version"] == 3,
             mqtt=status["mqtt"] == "connected",
             pendant_ready_ieee_match=rows["pendant"]["state"] == "ready"
             and rows["pendant"]["devices"] == baseline["refs"],
-            canvas_ready_ha=rows["wz-canvas"]["state"] == "ready"
-            and rows["wz-canvas"]["connection"]["active"] == "home-assistant",
+            canvas_unchanged=canvas == baseline["canvas"],
             hue_unchanged={key: rows["wz-hue-area"][key] for key in ("state", "paired")}
             == baseline["hue"],
             favourites_unchanged={lid: row["playback"]["favourites"] for lid, row in rows.items()}
@@ -479,6 +488,10 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
      }
      trap restart_unswitched EXIT
      systemctl stop farbspiel.service </dev/null
+     case "$(systemctl is-active farbspiel.service)" in
+       inactive|failed) ;;
+       *) printf 'Producer still active; do not switch\n' >&2; exit 1 ;;
+     esac
      if [ "$target_mode" = direct ]; then
        idle=$(python3 -B - 2>/dev/null <<'PY'
    import json, time
