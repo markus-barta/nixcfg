@@ -105,8 +105,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "eb767e7fdb1b2171a29796452aed59f9384caa12";' in packaging, "producer revision"
-assert 'hash = "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";' in packaging, "producer hash"
+assert 'rev = "c5d5155aedfb08061323b5aaaaab9a384354de61";' in packaging, "producer revision"
+assert 'hash = "sha256-OZS5J/cA46ZBsTBZaW1AdPFe4PVG5LnfTzQ3pFKc49k=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -446,7 +446,72 @@ if source:
         positive = subprocess.run(generate, input=generator, text=True, capture_output=True)
         if positive.returncode:
             assert not positive.stdout
-            raise SystemExit("T134: OPS-969 DRAFT: bridge-only Runtime construction failed; requires the final OPS-966 pin (eb767e7 rejects the entire v3 inventory)")
+            raise SystemExit("T134: pinned-source bridge-only Runtime construction/offline proof failed")
+        # Drive the real scheduler synchronously: no Runtime.start, executor
+        # submissions or network. Cover six health periods / 31 pairing ticks.
+        scheduler_proof = textwrap.dedent('''\
+            scheduler = rt.scheduler
+            assert "wz-hue-area" in scheduler.hue_bridge_only
+            initial = rt.clock()
+            elapsed = [0.0]
+            selected = []
+            choose_surface = scheduler._surface
+            def surface(lid, adapter, now):
+                result = choose_surface(lid, adapter, now)
+                if result is not None:
+                    selected.append((lid, result, round(now - initial.mono, 6)))
+                return result
+            with patch.object(rt, "clock", lambda: v3_runtime.Moment(initial.wall + elapsed[0], initial.mono + elapsed[0])), \\
+                 patch.object(scheduler, "_surface", side_effect=surface), \\
+                 patch.object(hue_adapter.bridge, "poll_pairing", wraps=hue_adapter.bridge.poll_pairing) as polls, \\
+                 patch.object(hue_adapter.bridge._transport, "request", side_effect=AssertionError("offline scheduler bridge request")) as requests:
+                for tick in range(121):
+                    elapsed[0] = tick / 2
+                    scheduler.work("wz-hue-area")
+                assert selected == [("wz-hue-area", "pairing", float(tick)) for tick in range(0, 61, 2)]
+                assert polls.call_count == 31, "pairing cadence changed"
+                requests.assert_not_called()
+            assert scheduler.errors == 0
+            assert set(scheduler.last_attempt) == {("wz-hue-area", "pairing")}
+            assert set(scheduler.due) == {("wz-hue-area", "pairing")}
+            assert not any("light=wz-hue-area " in call.args[0] and
+                           any(code in call.args[0] for code in ("v3-scheduler-refused", "v3-scheduler-error"))
+                           for call in warning.call_args_list), "unpaired Hue scheduler noise"
+            assert hue_adapter.truth().state == "unpaired" and hue_adapter.bridge._adapters == []
+            # The unit stages config only. With the same UID and canonical
+            # state, the final tool must refuse a live Runtime, then reach
+            # not-paired after stop even without staged MQTT/HA/Sky authority.
+            from service.hue_binding_readout import execute as readout
+            readout_args = SimpleNamespace(config=str(private_config), light="wz-hue-area",
+                state_directory=str(state), output=str(state / "hue-recovery/binding-candidates.json"))
+            assert readout(readout_args, environ={}) == ({"error": "v3-runtime-must-be-off"}, 2)
+        ''')
+        scheduler_marker = '                assert rt.registry.get("ez-wz-wled-column").adapter.truth().state == "listed-only"'
+        assert generator.count(scheduler_marker) == 1
+        scheduler_generator = generator.replace(scheduler_marker,
+            textwrap.indent(scheduler_proof, " " * 16) + scheduler_marker, 1)
+        stopped_marker = '            assert rt.closed and rt.shutdown_errors == 0'
+        assert scheduler_generator.count(stopped_marker) == 1
+        scheduler_generator = scheduler_generator.replace(stopped_marker, stopped_marker + '''
+            (runtime / "mqtt").unlink()
+            assert readout(readout_args, environ={}) == ({"error": "not-paired"}, 2)
+            assert not Path(readout_args.output).exists()''', 1)
+        scheduled = subprocess.run(generate, input=scheduler_generator, text=True, capture_output=True)
+        assert scheduled.returncode == 0 and not scheduled.stdout and not scheduled.stderr, "pinned Hue scheduler proof"
+        print("T134: pinned Hue scheduler: 60 mock seconds, only 31 pairing polls, no refused/error diagnostics or bridge requests")
+        print("T134: final Hue readout: live Runtime lock refused; stopped config-only staging reaches not-paired without MQTT/HA/Sky copies or output")
+        # Explicit eb767e7 control: fail at missing options.binding, independently
+        # of its absent readout script and the older LAN/seed controls below.
+        hue_negative = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_HUE_NEGATIVE_SOURCE")
+        if hue_negative:
+            diagnostic = 'raise SystemExit("farbspiel: private v3 bindings or generated configuration invalid") from None'
+            assert generator.count(diagnostic) == 1
+            refused = subprocess.run([sys.executable, "-", str(Path(hue_negative).resolve()),
+                                      str(bindings), str(scratch / "hue-negative.json")],
+                                     input=generator.replace(diagnostic, "raise", 1), text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout
+            assert "ConfigurationError: invalid v3 configuration field=binding check=missing" in refused.stderr, "old Hue source must reject absent binding"
+            print("T134: eb767e7 negative control refused the bridge-only row at missing options.binding")
         old_source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE")
         if old_source:
             # The input is synthetic. Expose only the assertion internally so
@@ -672,8 +737,6 @@ assert reviewed_profile("nanoleaf") is not None
     print("T134: isolated pinned runtime imports/profile, separate HA/Hue tool CLIs and v2 lightycon title verified")
     print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; Hue unpaired/not-paired/link-button with no outputs, WLED listed-only, HA/Sky needs-secret, no network or Runtime.start")
 else:
-    if 'rev = "eb767e7fdb1b2171a29796452aed59f9384caa12";' in packaging:
-        raise SystemExit("T134: OPS-969 DRAFT: module pin eb767e7 lacks bridge-only Hue support; merge only with OPS-966. Set FARBSPIEL_TEST_LIGHTYCON_SOURCE for provisional offline proof.")
     print("T134: local Runtime proof requires FARBSPIEL_TEST_LIGHTYCON_SOURCE; Linux producer/config builds always check the pin")
 
 assert 'cp ${lightycon}/service/farbspiel-page.html "$out"' in packaging, "production v2 page"
@@ -758,8 +821,8 @@ def verify(result, *, v3_enabled, sky_present):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "eb767e7fdb1b2171a29796452aed59f9384caa12",
-        "outputHash": "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=",
+        "rev": "c5d5155aedfb08061323b5aaaaab9a384354de61",
+        "outputHash": "sha256-OZS5J/cA46ZBsTBZaW1AdPFe4PVG5LnfTzQ3pFKc49k=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []) +

@@ -1,7 +1,7 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
 # OPS-890/OPS-958: pin producer + page + checked scene together; contract v3 on.
-# OPS-969 DRAFT: merge ONLY with the final OPS-966 bridge-only/readout pin and
-# the private Hue direct_endpoint change. eb767e7 rejects the whole new config.
+# OPS-969: final OPS-966 bridge-only/readout source; merge with the private
+# Hue direct_endpoint change. Host activation remains separately authorized.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -126,8 +126,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "eb767e7fdb1b2171a29796452aed59f9384caa12";
-    hash = "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";
+    rev = "c5d5155aedfb08061323b5aaaaab9a384354de61";
+    hash = "sha256-OZS5J/cA46ZBsTBZaW1AdPFe4PVG5LnfTzQ3pFKc49k=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.

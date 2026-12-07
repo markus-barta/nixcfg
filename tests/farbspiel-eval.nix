@@ -141,8 +141,8 @@ let
   skySecret = host.age.secrets.hsb1-lightycon-lametric-sky-key or null;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "eb767e7fdb1b2171a29796452aed59f9384caa12";
-assert source.outputHash == "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";
+assert source.rev == "c5d5155aedfb08061323b5aaaaab9a384354de61";
+assert source.outputHash == "sha256-OZS5J/cA46ZBsTBZaW1AdPFe4PVG5LnfTzQ3pFKc49k=";
 assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
