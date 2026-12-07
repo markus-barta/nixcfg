@@ -123,14 +123,18 @@ v3_files = {
 }
 files = re.search(r"v3RuntimeFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == v3_files, "v3 runtime closure"
-operator_files = {"service/ha_route_check.py", "scripts/ha-route-check.py"}
+operator_files = {"service/ha_route_check.py", "scripts/ha-route-check.py",
+                  "service/hue_binding_readout.py", "scripts/hue-binding-readout.py"}
 files = re.search(r"operatorFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == operator_files, "standalone operations tool"
 assert 'for file in ${lib.escapeShellArgs (v3RuntimeFiles ++ operatorFiles)}; do' in packaging
 assert 'install -Dm444 "${lightycon}/$file" "$out/$file"' in packaging
 assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-ha-route-check"' in packaging
 assert '--add-flags "$out/scripts/ha-route-check.py"' in packaging
-assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "tool stays outside service imports"
+assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "HA tool stays outside service imports"
+assert 'assert "service.hue_binding_readout" not in sys.modules' in packaging, "Hue tool stays outside service imports"
+assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-hue-binding-readout"' in packaging
+assert '--add-flags "$out/scripts/hue-binding-readout.py"' in packaging
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
 assert 'assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}' in packaging, "closed private inventory"
@@ -196,13 +200,16 @@ assert 'if [ -f "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" ]; then' in pre
 assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in prestart[1]
 assert 'if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then' in prestart[1]
 assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"' in prestart[1]
-assert not re.search(r"\b(?:ExecStartPre|PermissionsStartOnly|User)\s*=", packaging), "use the service's default unprivileged preStart"
+main_unit = re.search(r'^  systemd.services.farbspiel = \{(.*?)^  \};', packaging, re.M | re.S)
+assert main_unit and not re.search(r"\b(?:ExecStartPre|PermissionsStartOnly|User)\s*=", main_unit[1]), "use the service's default unprivileged preStart"
 assert '/run/farbspiel-v3' not in prestart[1], "one systemd runtime directory for staged files"
 assert 'bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"' in packaging, "canonical separate v3 state"
 assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in prestart[1]
 assert 'install -m 0600 "$FARBSPIEL_STATE_DIRECTORY/settings.json" "$v3StateDirectory/settings.json"' in prestart[1]
 assert 'if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then' in prestart[1]
 assert '/bin/mkdir -m 0700 "$v3StateDirectory/pendant-recovery"' in prestart[1]
+assert 'if [ ! -e "$v3StateDirectory/hue-recovery" ]; then' in prestart[1]
+assert '/bin/mkdir -m 0700 "$v3StateDirectory/hue-recovery"' in prestart[1]
 assert 'if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then' in prestart[1]
 assert "( umask 077; set -C; printf '{}' > \"$v3StateDirectory/pendant-recovery/recovery.json\" )" in prestart[1]
 
@@ -210,6 +217,21 @@ assert "( umask 077; set -C; printf '{}' > \"$v3StateDirectory/pendant-recovery/
 # never start the producer, read real credentials or open a network connection.
 launcher = re.search(r'launcher = pkgs.writeShellScript "farbspiel-start" \'\'(.*?)^  \'\';', packaging, re.M | re.S)
 assert launcher, "conditional launcher"
+readout = re.search(r'^  systemd.services.farbspiel-hue-binding-readout = \{(.*?)^  \};', packaging, re.M | re.S)
+assert readout, "declared manual Hue readout"
+readout_script = re.search(r"^    script = ''(.*?)^    '';", readout[1], re.M | re.S)
+assert readout_script and 'set -eu' in readout_script[1]
+assert 'Type = "oneshot";' in readout[1] and 'User = "farbspiel";' in readout[1]
+assert 'TimeoutStopSec = 480;' in readout[1]
+assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|LoadCredential|Restart|RemainAfterExit)\s*=', readout[1]), "manual only, no authority provisioning or automatic producer changes"
+assert 'systemd.timers.farbspiel-hue-binding-readout' not in packaging
+inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', readout[1], re.S)
+assert inherited and set(inherited[1].split()) == {
+    "DynamicUser", "StateDirectory", "StateDirectoryMode", "RuntimeDirectory", "RuntimeDirectoryMode", "UMask",
+    "PrivateTmp", "PrivateDevices", "ProtectHome", "ProtectSystem", "ProtectKernelTunables", "ProtectKernelModules",
+    "ProtectKernelLogs", "ProtectControlGroups", "NoNewPrivileges", "LockPersonality", "RestrictRealtime",
+    "RestrictSUIDSGID", "RestrictAddressFamilies", "SystemCallArchitectures", "IPAddressDeny", "IPAddressAllow",
+}, "same service sandbox and state custody"
 with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     scratch = Path(temporary).resolve()
     state = scratch / "var/lib/private/farbspiel"
@@ -277,7 +299,11 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
             assert (state / "v3").stat().st_mode & 0o777 == 0o700
             snapshot = state / "v3/settings.json"
             recovery = state / "v3/pendant-recovery/recovery.json"
-            assert set((state / "v3").iterdir()) == {snapshot, recovery.parent}
+            hue_recovery = state / "v3/hue-recovery"
+            assert set((state / "v3").iterdir()) == {snapshot, recovery.parent, hue_recovery}
+            private_directory(hue_recovery)
+            assert list(hue_recovery.iterdir()) == []
+            hue_recovery_metadata = unchanged_metadata(hue_recovery)
             assert list(recovery.parent.iterdir()) == [recovery]
             private_directory(recovery.parent)
             recovery_directory_metadata = unchanged_metadata(recovery.parent)
@@ -304,7 +330,13 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
             subprocess.run(["bash", "-eu", "-c", render(prestart[1])], env=process_environment, check=True)
             assert recovery.read_bytes() == b"{}" and unchanged_metadata(recovery) == recovery_metadata
             assert unchanged_metadata(recovery.parent) == recovery_directory_metadata, "restart never replaces or changes the recovery directory"
+            assert unchanged_metadata(hue_recovery) == hue_recovery_metadata, "restart preserves the Hue recovery directory"
             assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata, "restart never overwrites existing v3 settings"
+            candidate = hue_recovery / "binding-candidates.json"
+            candidate.write_bytes(b'{"bindings": []}')
+            candidate.chmod(0o600)
+            candidate_metadata = unchanged_metadata(candidate)
+            hue_recovery_metadata = unchanged_metadata(hue_recovery)
             recovery.write_bytes(b'{"synthetic": "uncertain pendant command"}')
             recovery_bytes, recovery_metadata = recovery.read_bytes(), unchanged_metadata(recovery)
             # Model systemd removing/recreating the runtime dir on each restart;
@@ -336,6 +368,10 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
                 assert recovery.read_bytes() == recovery_bytes and unchanged_metadata(recovery) == recovery_metadata, "restart preserves uncertain-command journal"
                 assert unchanged_metadata(recovery.parent) == recovery_directory_metadata
                 private_directory(recovery.parent)
+                assert unchanged_metadata(hue_recovery) == hue_recovery_metadata
+                assert candidate.read_bytes() == b'{"bindings": []}' and unchanged_metadata(candidate) == candidate_metadata
+                private_directory(hue_recovery)
+                private_file(candidate)
                 private_file(recovery)
                 assert snapshot.read_bytes() == saved_bytes and unchanged_metadata(snapshot) == saved_metadata
             process_environment.pop("FARBSPIEL_V3_ENABLED")
@@ -351,11 +387,34 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     for script in (prestart[1], launcher[1]):
         subprocess.run(["bash", "-eu", "-c", render(script)], env=empty_environment, check=True)
     recovery = empty_state / "v3/pendant-recovery/recovery.json"
-    assert list((empty_state / "v3").iterdir()) == [recovery.parent], "only recovery is commissioned when the v2 source is absent"
+    hue_recovery = empty_state / "v3/hue-recovery"
+    assert set((empty_state / "v3").iterdir()) == {recovery.parent, hue_recovery}, "only recovery directories are commissioned without v2 state"
+    private_directory(hue_recovery)
+    assert list(hue_recovery.iterdir()) == []
     assert list(recovery.parent.iterdir()) == [recovery]
     private_directory(recovery.parent)
     assert recovery.read_bytes() == b"{}"
     private_file(recovery)
+    # Execute the declared one-shot wiring after a synthetic stop discarded
+    # runtime copies. A probe records argv only; the upstream tool is tested below.
+    readout_runtime = scratch / "readout-runtime"
+    readout_runtime.mkdir(mode=0o700)
+    readout_probe = scratch / "readout-probe"
+    readout_probe.write_text('#!' + sys.executable + '\nimport json, sys\nfrom pathlib import Path\n'
+                             'Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]))\n')
+    readout_probe.chmod(0o700)
+    one_shot = render(readout_script[1]).replace('${producer}/bin/lightycon-hue-binding-readout',
+                   shlex.quote(str(readout_probe)) + ' ' + shlex.quote(str(result)))
+    subprocess.run(["bash", "-eu", "-c", one_shot], check=True,
+                   env=dict(process_environment, STATE_DIRECTORY=str(alias), RUNTIME_DIRECTORY=str(readout_runtime)))
+    assert json.loads(result.read_text()) == ["--config", str(readout_runtime / "hue-readout.json"),
+        "--light", "wz-hue-area", "--state-directory", str(state / "v3"),
+        "--output", str(state / "v3/hue-recovery/binding-candidates.json")]
+    private_file(readout_runtime / "hue-readout.json")
+    assert (readout_runtime / "hue-readout.json").read_bytes() == generated.read_bytes()
+    assert list(readout_runtime.iterdir()) == [readout_runtime / "hue-readout.json"], "readout stages config only"
+    assert unchanged_metadata(candidate) == candidate_metadata, "staging never overwrites candidates"
+print("T134: manual Hue readout stages private config after stop, uses canonical state/candidate paths and inherits the service sandbox")
 print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
 
 # Run the actual config derivation's Python with the actual scoped-CI fixture.
@@ -363,41 +422,8 @@ print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verifi
 source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE")
 if source:
     source = Path(source).resolve()
-    # Isolate the shipped file set: imports must not be rescued by the checkout.
-    # Optional adapters import lazily in production, so check each shipped module.
-    with tempfile.TemporaryDirectory(prefix="farbspiel-package-") as temporary:
-        scratch = Path(temporary).resolve()
-        packaged = scratch / "producer"
-        runtime_files = v3_files | {"service/farbspiel.py", "service/library.py"}
-        for name in runtime_files | operator_files:
-            target = packaged / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source / name, target)
-        probe = '''import importlib, json, sys
-importlib.import_module("service.farbspiel")
-assert not any(name.startswith("service.") and name != "service.farbspiel" for name in sys.modules), "v2 imports no v3 modules"
-assert "service.ha_route_check" not in sys.modules
-for path in json.loads(sys.argv[1]):
-    if path.endswith(".py"):
-        importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
-assert "service.ha_route_check" not in sys.modules
-from service.adapters.ha_profiles import reviewed_profile
-assert reviewed_profile("nanoleaf") is not None
-'''
-        package_environment = dict(os.environ, PYTHONPATH=str(packaged), PYTHONDONTWRITEBYTECODE="1")
-        subprocess.run([sys.executable, "-c", probe, json.dumps(sorted(runtime_files))],
-                       cwd=scratch, env=package_environment, check=True)
-        command = [sys.executable, str(packaged / "scripts/ha-route-check.py")]
-        subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
-                       check=True, capture_output=True)
-        refused = subprocess.run(command, cwd=scratch, env=package_environment,
-                                 capture_output=True, text=True)
-        assert refused.returncode == 2 and not refused.stderr
-        assert json.loads(refused.stdout)["verdict"] == "refused"
-        # Preserve the already-live v2 page relabel (OPS-931).
-        production_page = (source / "service/farbspiel-page.html").read_text()
-        assert "<title>lightycon</title>" in production_page and "<h1>lightycon</h1>" in production_page
-    print("T134: isolated pinned runtime imports/profile, separate HA tool CLI and v2 lightycon title verified")
+    # Prove the new row before packaging: an old pin must fail on Hue support,
+    # independently of whether that source also lacks the new operator script.
     build = re.search(r"python3 - \$\{lightycon\} .*? <<'PY'\n(.*?)^[ \t]+PY$", packaging, re.M | re.S)
     fixture_text = (repo / "tests/farbspiel-eval.nix").read_text()
     fixture = re.search(r"python3 - \$\{source\}/docs/v3-runtime.example.json .*? <<'PY'\n(.*?)^[ \t]+PY$", fixture_text, re.M | re.S)
@@ -414,21 +440,38 @@ assert reviewed_profile("nanoleaf") is not None
         assert generator.count(boundary_switch) == 1, "production boundary proof is always enabled"
         assert "TEST_SKIP_BOUNDARY = True" not in generator
         assert generator.count("if not TEST_SKIP_BOUNDARY:") == 1, "production boundary proof guard polarity"
-        subprocess.run(generate, input=generator, text=True, check=True)
+        positive = subprocess.run(generate, input=generator, text=True, capture_output=True)
+        if positive.returncode:
+            assert not positive.stdout
+            raise SystemExit("T134: OPS-969 DRAFT: bridge-only Runtime construction failed; requires the final OPS-966 pin (eb767e7 rejects the entire v3 inventory)")
         old_source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE")
         if old_source:
             # The input is synthetic. Expose only the assertion internally so
             # the negative control cannot pass because of an unrelated failure.
             diagnostic = 'raise SystemExit("farbspiel: private v3 bindings or generated configuration invalid") from None'
             assert generator.count(diagnostic) == 1
+            # Retain OPS-948/958 controls independently of the new bridge-only
+            # gate: only these old-source test copies use the legacy Hue row.
+            projection = 'checked = proof_paths(deepcopy(config))'
+            legacy_projection = projection + '''
+        checked["lights"][1] = {key: value for key, value in checked["lights"][1].items()
+                                if key not in ("options", "endpoint")}
+        checked["lights"][1]["listed_only"] = True'''
+            legacy_hue = generator.replace(projection, legacy_projection, 1)
+            hue_checks = re.search(r'^        assert hue.options ==.*?^        assert sky_row.credential', legacy_hue, re.M | re.S)
+            assert hue_checks
+            legacy_hue = legacy_hue[:hue_checks.start()] + '        assert sky_row.credential' + legacy_hue[hue_checks.end():]
+            hue_checks = re.search(r'^                hue_adapter =.*?^                assert rt.registry.get\("ez-wz-wled-column"\)', legacy_hue, re.M | re.S)
+            assert hue_checks
+            legacy_hue = legacy_hue[:hue_checks.start()] + '                assert rt.registry.get("ez-wz-wled-column")' + legacy_hue[hue_checks.end():]
             refused = subprocess.run([sys.executable, "-", str(Path(old_source).resolve()), str(bindings), str(scratch / "old.json")],
-                                     input=generator.replace(diagnostic, "raise"), text=True, capture_output=True)
+                                     input=legacy_hue.replace(diagnostic, "raise"), text=True, capture_output=True)
             assert refused.returncode != 0 and not refused.stdout
             assert "AssertionError: LAN boundary refused" in refused.stderr, "old source must fail at the production LAN boundary"
             print("T134: old-source negative control refused the production LAN reader at rt.api._boundary")
             # Bypass boundary assertions only in this test's script copy, so
             # the old producer independently reaches the v1.1 seed proof.
-            seed_control = generator.replace(boundary_switch, "TEST_SKIP_BOUNDARY = True", 1)
+            seed_control = legacy_hue.replace(boundary_switch, "TEST_SKIP_BOUNDARY = True", 1)
             refused = subprocess.run([sys.executable, "-", str(Path(old_source).resolve()), str(bindings), str(scratch / "old-seed.json")],
                                      input=seed_control.replace(diagnostic, "raise"), text=True, capture_output=True)
             assert refused.returncode != 0 and not refused.stdout
@@ -451,7 +494,13 @@ assert reviewed_profile("nanoleaf") is not None
             assert 'FARBSPIEL_TOPIC_' + lamp + ' = "' + topic + '";' in environment[1]
             assert ref == {"ieee": private_devices["pendant"]["ieee"][topic.rsplit("/", 1)[1]]}
         assert pendant["physical_outputs"] == pendant["options"]["pendant_topics"]
-        assert hue["listed_only"] and "options" not in hue
+        assert hue["listed_only"] is False and hue["route"] == "direct"
+        assert hue["endpoint"] == {"address": "192.0.2.10", "port": 443}
+        assert hue["devices"] == [{"mac": "00:17:88:00:00:01"}]
+        assert hue["physical_outputs"] == ["wz-hue-area"]
+        assert hue["options"] == {"bridge_mac": "00:17:88:00:00:01", "bridge_id": "001788fffe000001",
+                                  "recovery_directory": "/var/lib/private/farbspiel/v3/hue-recovery"}
+        assert "credential_file" not in hue and "binding" not in hue
         assert canvas["route"] == "ha" and [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
         assert canvas["routes"][1]["endpoint"] == dict(address="127.0.0.1", port=8123, tls=False)
         assert canvas["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
@@ -461,6 +510,42 @@ assert reviewed_profile("nanoleaf") is not None
         assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
         assert all(not row["house_enabled"] for row in rows[1:])
+        # Fail closed on private endpoint input and on accidentally emitted
+        # Hue authority/binding/options. Every run executes the production proof.
+        def refuse_hue(mutation, *, script=generator, private=None):
+            mutant_file = scratch / "hue-mutant-devices.json"
+            mutant_file.write_text(json.dumps(private_devices if private is None else private))
+            refused = subprocess.run([sys.executable, "-", str(source), str(mutant_file),
+                                      str(scratch / "hue-mutant-generated.json")],
+                                     input=script, text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout, mutation
+            assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid", mutation
+            print("T134: Hue mutant refused: " + mutation)
+        for mutation in ("uppercase-MAC", "missing-endpoint", "invalid-IPv4", "IPv6", "wrong-port", "boolean-port", "extra-tls"):
+            private = json.loads(bindings.read_text())
+            entry = private["wz-hue-area"]
+            if mutation == "uppercase-MAC":
+                entry["mac"] = "00:17:88:AA:BB:CC"
+            elif mutation == "missing-endpoint":
+                del entry["direct_endpoint"]
+            elif mutation in ("invalid-IPv4", "IPv6"):
+                entry["direct_endpoint"]["address"] = "999.0.2.10" if mutation == "invalid-IPv4" else "2001:db8::10"
+            elif mutation in ("wrong-port", "boolean-port"):
+                entry["direct_endpoint"]["port"] = 80 if mutation == "wrong-port" else True
+            else:
+                entry["direct_endpoint"]["tls"] = True
+            refuse_hue(mutation, private=private)
+        derivation = 'bridge_id = compact_mac[:6] + "fffe" + compact_mac[6:]'
+        assert generator.count(derivation) == 1
+        refuse_hue("wrong-bridge-id", script=generator.replace(derivation, 'bridge_id = compact_mac + "fffe"', 1))
+        recovery_option = '"recovery_directory": "/var/lib/private/farbspiel/v3/hue-recovery"}'
+        assert generator.count(recovery_option) == 1
+        for mutation, field in (("extra-option", '"unexpected": True'), ("binding-present", '"binding": {}')):
+            refuse_hue(mutation, script=generator.replace(recovery_option, recovery_option[:-1] + ', ' + field + '}', 1))
+        endpoint_field = 'listed_only=False, endpoint=hue_endpoint,'
+        assert generator.count(endpoint_field) == 1
+        refuse_hue("credential-file-present", script=generator.replace(endpoint_field,
+                   endpoint_field + ' credential_file="/run/farbspiel-v3/hue-authority",', 1))
         # Audit EVERY absolute config value, including any added nested routes.
         def absolute_paths(value):
             if isinstance(value, dict):
@@ -475,6 +560,7 @@ assert reviewed_profile("nanoleaf") is not None
             "/run/farbspiel-v3/mqtt", "/run/farbspiel-v3/ha-authority",
             "/run/farbspiel-v3/sky-key",
             "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json",
+            "/var/lib/private/farbspiel/v3/hue-recovery",
         )), "complete canonical config path inventory"
         # The production proof must reject a valid pair emitted in wrong order.
         ordered_refs = 'devices=[{"ieee": ieee[topic.rsplit("/", 1)[1]]} for topic in topics]'
@@ -538,9 +624,54 @@ assert reviewed_profile("nanoleaf") is not None
         refused = subprocess.run(generate, input=generator, text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
+    # Isolate shipped imports from the checkout, including lazy adapter modules.
+    with tempfile.TemporaryDirectory(prefix="farbspiel-package-") as temporary:
+        scratch = Path(temporary).resolve()
+        packaged = scratch / "producer"
+        runtime_files = v3_files | {"service/farbspiel.py", "service/library.py"}
+        for name in runtime_files | operator_files:
+            target = packaged / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / name, target)
+        probe = '''import importlib, json, sys
+importlib.import_module("service.farbspiel")
+assert not any(name.startswith("service.") and name != "service.farbspiel" for name in sys.modules), "v2 imports no v3 modules"
+assert "service.ha_route_check" not in sys.modules
+assert "service.hue_binding_readout" not in sys.modules
+for path in json.loads(sys.argv[1]):
+    if path.endswith(".py"):
+        importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
+assert "service.ha_route_check" not in sys.modules
+assert "service.hue_binding_readout" not in sys.modules
+from service.adapters.ha_profiles import reviewed_profile
+assert reviewed_profile("nanoleaf") is not None
+'''
+        package_environment = dict(os.environ, PYTHONPATH=str(packaged), PYTHONDONTWRITEBYTECODE="1")
+        subprocess.run([sys.executable, "-c", probe, json.dumps(sorted(runtime_files))],
+                       cwd=scratch, env=package_environment, check=True)
+        command = [sys.executable, str(packaged / "scripts/ha-route-check.py")]
+        subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
+                       check=True, capture_output=True)
+        refused = subprocess.run(command, cwd=scratch, env=package_environment,
+                                 capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
+        command = [sys.executable, str(packaged / "scripts/hue-binding-readout.py")]
+        subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
+                       check=True, capture_output=True)
+        refused = subprocess.run(command, cwd=scratch, env=package_environment,
+                                 capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
+        # Preserve the already-live v2 page relabel (OPS-931).
+        production_page = (source / "service/farbspiel-page.html").read_text()
+        assert "<title>lightycon</title>" in production_page and "<h1>lightycon</h1>" in production_page
+    print("T134: isolated pinned runtime imports/profile, separate HA/Hue tool CLIs and v2 lightycon title verified")
+    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; Hue unpaired/not-paired/link-button with no outputs, WLED listed-only, HA/Sky needs-secret, no network or Runtime.start")
 else:
-    print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
+    if 'rev = "eb767e7fdb1b2171a29796452aed59f9384caa12";' in packaging:
+        raise SystemExit("T134: OPS-969 DRAFT: module pin eb767e7 lacks bridge-only Hue support; merge only with OPS-966. Set FARBSPIEL_TEST_LIGHTYCON_SOURCE for provisional offline proof.")
+    print("T134: local Runtime proof requires FARBSPIEL_TEST_LIGHTYCON_SOURCE; Linux producer/config builds always check the pin")
 
 assert 'cp ${lightycon}/service/farbspiel-page.html "$out"' in packaging, "production v2 page"
 assert '${./farbspiel.py}' not in packaging and 'args.farbspielPage' not in packaging
@@ -658,7 +789,8 @@ def verify(result, *, v3_enabled, sky_present):
         "__init__", "base", "ha_profiles", "ha_recovery", "home_assistant", "hue", "hue_dtls", "hue_stream", "lametric_sky",
         "lametric_sky_ha", "nanoleaf", "pendant", "wled", "wled_io"))
     assert set(result["producerFiles"]) == required, "production runtime closure"
-    assert set(result["operatorFiles"]) == {"service/ha_route_check.py", "scripts/ha-route-check.py"}
+    assert set(result["operatorFiles"]) == {"service/ha_route_check.py", "scripts/ha-route-check.py",
+                                            "service/hue_binding_readout.py", "scripts/hue-binding-readout.py"}
     assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
     assert result["v3Config"].endswith("-farbspiel-v3-config.json")
     assert result["v3Config"] in service["preStart"]
@@ -669,11 +801,28 @@ def verify(result, *, v3_enabled, sky_present):
     assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"' in service["preStart"]
     assert 'if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then' in service["preStart"]
     assert 'mkdir -m 0700 "$v3StateDirectory/pendant-recovery"' in service["preStart"]
+    assert 'if [ ! -e "$v3StateDirectory/hue-recovery" ]; then' in service["preStart"]
+    assert 'mkdir -m 0700 "$v3StateDirectory/hue-recovery"' in service["preStart"]
     assert 'if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then' in service["preStart"]
     assert "( umask 077; set -C; printf '{}' > \"$v3StateDirectory/pendant-recovery/recovery.json\" )" in service["preStart"]
     assert '"$RUNTIME_DIRECTORY/runtime.json"' in service["preStart"]
     assert 'set -eu' in service["preStart"]
     assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in service["preStart"]
+    readout = result["readout"]
+    tool = readout["serviceConfig"]
+    assert tool["Type"] == "oneshot" and tool["User"] == "farbspiel"
+    assert tool["TimeoutStartSec"] == 30 and tool["TimeoutStopSec"] == 480
+    assert all(readout[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
+    assert not readout["timer"]
+    for key in ("DynamicUser", "StateDirectory", "StateDirectoryMode", "RuntimeDirectory", "RuntimeDirectoryMode",
+                "UMask", "PrivateTmp", "PrivateDevices", "ProtectHome", "ProtectSystem", "ProtectKernelTunables",
+                "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "NoNewPrivileges",
+                "LockPersonality", "RestrictRealtime", "RestrictSUIDSGID", "RestrictAddressFamilies",
+                "SystemCallArchitectures", "IPAddressDeny", "IPAddressAllow"):
+        assert tool[key] == unit[key], key
+    assert "--light wz-hue-area" in readout["script"]
+    assert '--output "$v3StateDirectory/hue-recovery/binding-candidates.json"' in readout["script"]
+    assert "Type=oneshot" in readout["unit"] and "User=farbspiel" in readout["unit"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"
@@ -770,6 +919,12 @@ else:
       source = { inherit (system.config.system.build.farbspielProducer.src) rev outputHash; };
       service = { inherit (system.config.systemd.services.farbspiel)
         serviceConfig environment wants after wantedBy preStart; };
+      readout = {
+        inherit (system.config.systemd.services.farbspiel-hue-binding-readout)
+          serviceConfig script wantedBy requiredBy wants requires conflicts;
+        unit = system.config.systemd.units."farbspiel-hue-binding-readout.service".text;
+        timer = system.config.systemd.timers ? farbspiel-hue-binding-readout;
+      };
       producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
       operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
       v3Config = toString system.config.system.build.farbspielV3Config;

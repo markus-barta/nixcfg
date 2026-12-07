@@ -45,7 +45,9 @@ def make_fixtures():
     devices = {
         "pendant": {"ieee": {"ensis-up": "0x00124b0000000001",
                              "ensis-down": "0x00124b0000000002"}},
-        "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
+        # Build-time proof only; inert_adapters removes the Hue endpoint/options.
+        "wz-hue-area": {"mac": "00:17:88:00:00:01",
+                        "direct_endpoint": {"address": "192.0.2.10", "port": 443}},
         "wz-canvas": {
             "mac": rows[2]["devices"][0]["mac"],
             "direct_endpoint": {"address": "127.0.0.1", "port": 80, "tls": False},
@@ -205,6 +207,9 @@ def inert_adapters():
     for light in config["lights"]:
         if light["id"] != "pendant":
             light["listed_only"] = True
+        if light["id"] == "wz-hue-area":
+            light.pop("endpoint")
+            light.pop("options")
     path.write_text(json.dumps(config))
 
 
@@ -251,7 +256,8 @@ def check_custody(in_service_mount=False):
         assert stat.S_ISREG(info.st_mode) and info.st_uid == uid
         assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
     for directory in (Path("/run/farbspiel-v3"),
-                      Path("/var/lib/private/farbspiel/v3/pendant-recovery")):
+                      Path("/var/lib/private/farbspiel/v3/pendant-recovery"),
+                      Path("/var/lib/private/farbspiel/v3/hue-recovery")):
         info = directory.lstat()
         assert stat.S_ISDIR(info.st_mode) and info.st_uid == uid
         assert stat.S_IMODE(info.st_mode) == 0o700
@@ -260,6 +266,9 @@ def check_custody(in_service_mount=False):
     assert stat.S_ISREG(info.st_mode) and info.st_uid == uid
     assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
     check_idle_recovery(recovery.read_bytes())
+    runtime_config = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+    hue = next(row for row in runtime_config["lights"] if row["id"] == "wz-hue-area")
+    assert hue["listed_only"] is True and not {"endpoint", "options", "credential_file"}.intersection(hue)
     assert Path("/var/lib/farbspiel").is_symlink(), "real DynamicUser state alias required"
     assert Path("/var/lib/farbspiel").resolve() == Path("/var/lib/private/farbspiel")
     print("value-free credential and recovery custody: OK")

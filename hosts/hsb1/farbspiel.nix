@@ -1,5 +1,7 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
 # OPS-890/OPS-958: pin producer + page + checked scene together; contract v3 on.
+# OPS-969 DRAFT: merge ONLY with the final OPS-966 bridge-only/readout pin and
+# the private Hue direct_endpoint change. eb767e7 rejects the whole new config.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -162,6 +164,8 @@ let
   operatorFiles = [
     "service/ha_route_check.py"
     "scripts/ha-route-check.py"
+    "service/hue_binding_readout.py"
+    "scripts/hue-binding-readout.py"
   ];
   # Non-secret identities/bindings belong only in the private flake input.
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
@@ -176,6 +180,7 @@ let
         PYTHONDONTWRITEBYTECODE=1 python3 - ${lightycon} ${lib.escapeShellArg v3DevicesFile} "$out" <<'PY'
         from copy import deepcopy
         from email.message import Message
+        import ipaddress
         import json
         from pathlib import Path
         import re
@@ -204,6 +209,17 @@ let
                 binding = devices[identity]
                 assert isinstance(binding["mac"], str) and binding["mac"]
             canvas, sky = devices["wz-canvas"], devices["vr-sky"]
+            hue = devices["wz-hue-area"]
+            bridge_mac = hue["mac"]
+            assert re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bridge_mac)
+            compact_mac = bridge_mac.replace(":", "")
+            bridge_id = compact_mac[:6] + "fffe" + compact_mac[6:]
+            assert re.fullmatch(r"[0-9a-f]{16}", bridge_id)
+            hue_endpoint = hue["direct_endpoint"]
+            assert set(hue_endpoint) == {"address", "port"}
+            assert isinstance(hue_endpoint["address"], str)
+            ipaddress.IPv4Address(hue_endpoint["address"])
+            assert type(hue_endpoint["port"]) is int and hue_endpoint["port"] == 443
             assert canvas["ha_entities"] and all(isinstance(e, str) for e in canvas["ha_entities"])
             for binding in (canvas, sky):
                 assert isinstance(binding["direct_endpoint"]["address"], str)
@@ -231,7 +247,9 @@ let
                                     "pendant_recovery_file": "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"})
             config = {"lights": [
                 pendant,
-                row("wz-hue-area", "hue", listed_only=True),
+                row("wz-hue-area", "hue", listed_only=False, endpoint=hue_endpoint,
+                    options={"bridge_mac": bridge_mac, "bridge_id": bridge_id,
+                             "recovery_directory": "/var/lib/private/farbspiel/v3/hue-recovery"}),
                 row("wz-canvas", "nanoleaf", listed_only=False, route="ha", routes=[
                     {"route": "direct", "endpoint": canvas["direct_endpoint"]},
                     {"route": "ha", "endpoint": {"address": "127.0.0.1", "port": 8123, "tls": False},
@@ -247,7 +265,13 @@ let
             assert len(pendant["devices"]) == len({ref["ieee"] for ref in pendant["devices"]}) == 2
             assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"])
                        for ref in pendant["devices"])
-            assert "options" not in config["lights"][1]
+            hue_row = config["lights"][1]
+            assert hue_row["listed_only"] is False and hue_row["route"] == "direct"
+            assert hue_row["endpoint"] == hue_endpoint and "tls" not in hue_row["endpoint"]
+            assert hue_row["devices"] == [{"mac": bridge_mac}]
+            assert hue_row["physical_outputs"] == ["wz-hue-area"]
+            assert set(hue_row["options"]) == {"bridge_mac", "bridge_id", "recovery_directory"}
+            assert "binding" not in hue_row and "credential_file" not in hue_row
             # Prove parser AND every real adapter constructor at the pinned source.
             # Model systemd's DynamicUser state alias and real RuntimeDirectory.
             # Change ONLY the root prefix; never normalize away a bad symlink path.
@@ -292,6 +316,7 @@ let
                 recovery.parent.mkdir(mode=0o700)
                 recovery.write_bytes(b"{}")
                 recovery.chmod(0o600)
+                (state / "hue-recovery").mkdir(mode=0o700)
                 private_config = runtime / "runtime.json"
                 private_config.write_text(json.dumps(checked))
                 private_config.chmod(0o600)
@@ -301,7 +326,9 @@ let
                 assert [light.public.adapter.light for light in loaded.lights] == [
                     "pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"]
                 hue, sky_row = loaded.lights[1], loaded.lights[3]
-                assert not hue.options and hue.public.adapter.listed_only
+                assert hue.options == proof_paths(hue_row["options"])
+                assert not hue.public.adapter.listed_only and hue.credential is None
+                assert hue.endpoint.address == hue_endpoint["address"] and hue.endpoint.port == 443
                 assert sky_row.credential.path == runtime / "sky-key" and not sky_row.public.adapter.house_enabled
                 assert [route.route for route in sky_row.routes] == ["direct"]
                 assert loaded.lights[2].endpoint.origin() == "http://127.0.0.1:8123"
@@ -432,6 +459,15 @@ let
                         assert [ref.public() for ref in rt.registry.get("pendant").config.devices] == expected_pendant_devices
                         pendant_status = next(light for light in rt.api.status()["lights"] if light["id"] == "pendant")
                         assert pendant_status["devices"] == expected_pendant_devices, "pendant status IEEE refs changed"
+                        hue_adapter = rt.registry.get("wz-hue-area").adapter
+                        assert type(hue_adapter).__name__ == "HueBridgeOnlyAdapter"
+                        assert hue_adapter.bridge._adapters == [], "bridge-only row enrolled outputs"
+                        hue_status = next(light for light in rt.api.status()["lights"] if light["id"] == "wz-hue-area")
+                        assert hue_status["state"] == "unpaired" and hue_status["paired"] is False
+                        assert hue_status["connection"]["blocked"] == "not-paired"
+                        assert hue_status["capabilities"]["pairing"] == "link-button"
+                        assert not any(hue_status["capabilities"][key] for key in ("on_off", "colour", "effects", "spatial"))
+                        assert rt.registry.get("ez-wz-wled-column").adapter.truth().state == "listed-only"
                         assert type(rt.registry.get("vr-sky").adapter).__name__ == "LaMetricSkyAdapter"
                         assert type(rt.registry.get("wz-canvas").adapter).__name__ == "HomeAssistantAdapter"
                         for identity in ("wz-canvas", "vr-sky"):
@@ -501,6 +537,11 @@ let
           --set PYTHONDONTWRITEBYTECODE 1 \
           --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
           --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-hue-binding-readout" \
+          --add-flags "$out/scripts/hue-binding-readout.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
         PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$out" python3 - <<'PY'
         import importlib
         import json
@@ -511,18 +552,24 @@ let
         root = Path(os.environ["out"])
         expected = set(${builtins.toJSON runtimeFiles})
         operator_files = set(${builtins.toJSON operatorFiles})
-        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check"}
+        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout"}
         importlib.import_module("service.farbspiel")
         assert "service.v3_runtime" not in sys.modules
         for path in sorted(expected):
             if path.endswith(".py"):
                 importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
         assert "service.ha_route_check" not in sys.modules
+        assert "service.hue_binding_readout" not in sys.modules
         command = [str(root / "bin/lightycon-ha-route-check")]
         subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout)["verdict"] == "refused"
+        command = [str(root / "bin/lightycon-hue-binding-readout")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
         from service import v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
         assert not v3_runtime.enabled({})
@@ -540,7 +587,14 @@ let
         assert config["lights"][0]["options"]["pendant_recovery_file"] == "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"
         assert "pendant_recovery_profile" not in config["lights"][0]["options"]
         assert config["lights"][3]["credential_file"] == "/run/farbspiel-v3/sky-key"
-        assert "options" not in config["lights"][1]
+        hue = config["lights"][1]
+        assert hue["listed_only"] is False and hue["route"] == "direct"
+        assert set(hue["endpoint"]) == {"address", "port"} and hue["endpoint"]["port"] == 443
+        assert set(hue["options"]) == {"bridge_mac", "bridge_id", "recovery_directory"}
+        assert hue["devices"] == [{"mac": hue["options"]["bridge_mac"]}]
+        assert hue["physical_outputs"] == ["wz-hue-area"]
+        assert hue["options"]["recovery_directory"] == "/var/lib/private/farbspiel/v3/hue-recovery"
+        assert "binding" not in hue and "credential_file" not in hue
         PY
       '';
   launcher = pkgs.writeShellScript "farbspiel-start" ''
@@ -650,6 +704,9 @@ in
         if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then
           ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/pendant-recovery"
         fi
+        if [ ! -e "$v3StateDirectory/hue-recovery" ]; then
+          ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/hue-recovery"
+        fi
         # Persistent uncertain-command journal: commission once, never replace.
         if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then
           ( umask 077; set -C; printf '{}' > "$v3StateDirectory/pendant-recovery/recovery.json" )
@@ -709,6 +766,52 @@ in
         "192.168.1.0/24"
         "100.64.0.0/10"
       ];
+    };
+  };
+  # Manual only. Mirror the documented HA checker DynamicUser pattern: the
+  # same identity/managed state and fresh private runtime staging. The upstream
+  # runtime lock refuses a live producer; this unit never stops or starts it.
+  systemd.services.farbspiel-hue-binding-readout = {
+    description = "Private Hue binding candidates for review (OPS-969)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/hue-readout.json"
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      exec ${producer}/bin/lightycon-hue-binding-readout \
+        --config "$RUNTIME_DIRECTORY/hue-readout.json" --light wz-hue-area \
+        --state-directory "$v3StateDirectory" \
+        --output "$v3StateDirectory/hue-recovery/binding-candidates.json"
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      TimeoutStartSec = 30;
+      TimeoutStopSec = 480;
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        RuntimeDirectory
+        RuntimeDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
     };
   };
 }
