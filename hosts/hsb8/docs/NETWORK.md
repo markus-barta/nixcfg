@@ -101,12 +101,13 @@ This table is derived from the AdGuard lease list + LanScan comments — **IPs a
 | 192.168.1.106 | `kg-waschmaschine` | KG-WR    | Washing machine sensor           |
 | 192.168.1.134 | `kg-br-akku-lader` | KG-BR    | Battery chargers                 |
 | 192.168.1.159 | `dg-di-pixxoo`     | DG-DI    | Pixxoo display                   |
+| 192.168.1.170 | `snapmaker-u1`     | ?        | Snapmaker U1 3D printer (Wi-Fi)  |
 | 192.168.1.240 | `dg-db-esp32-1`    | DG-DB    | ESP32 sensor node                |
 | 192.168.1.241 | `p4-1-eth`         | DG-WR    | Raspberry Pi (wired)             |
 
 **Dynamic range `192.168.1.225–254`** is handed out to phones, tablets, laptops, visitors, and any device without a static lease. Actual addresses rotate — check LanScan or hsb8 AdGuard UI for the current mapping.
 
-Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
+Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (28 entries). Edit with `agenix -e static-leases-hsb8.age` (Gerhard only — requires SSH key + editor).
 
 > ⚠️ Known stale statics (MACs no longer match the real device — device currently gets a dynamic lease instead):
 >
@@ -119,13 +120,13 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). 
 
 ## Snapmaker U1 (3D printer)
 
-On Wi-Fi (on 2026-12-07 Moonraker listed only `wlan0`). Older notes put it at `.107`; on 2026-12-07 `.107` answered as Tasmota plug `gs7` and the U1 answered at `.226`, inside the dynamic pool. Its lease type and any reservation are not yet checked in AdGuard. Find the current IP in the hsb8 AdGuard UI or LanScan. On 2026-12-07 it reported firmware 2.1.2, Moonraker hostname `lava`, and a Fluidd web UI on port 80.
+On Wi-Fi (on 2026-12-07 Moonraker listed only `wlan0`). Static lease **`.170` `snapmaker-u1`** since 2026-12-07 (OPS-985). Before that it ran on a dynamic lease (`.226`); older notes put it at `.107`, which is the static lease of Tasmota plug `gs7`. On 2026-12-07 it reported firmware 2.1.2, Moonraker hostname `lava`, and a Fluidd web UI on port 80.
 
 Read-only checks from hsb8 (on 2026-12-07 these needed no credentials; the `logs` root included `moonraker.log` and `mosquitto.log`):
 
 ```bash
 ssh mba@hsb8.lan
-U1=192.168.1.226          # IP observed 2026-12-07; check AdGuard for the current one
+U1=192.168.1.170          # static lease since 2026-12-07 (OPS-985)
 SLICER_IP=192.168.1.168   # computer running the slicer
 curl -fsS "http://$U1:7125/printer/info"   # result.state "ready" = Klippy ready
 curl -fsS "http://$U1:7125/server/files/logs/mosquitto.log" | grep -aF -A1 "$SLICER_IP" | tail -20   # broker log, UTC; -A1 shows the close lines
