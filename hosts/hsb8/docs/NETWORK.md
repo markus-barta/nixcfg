@@ -120,13 +120,13 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (28 entries). 
 
 ## Snapmaker U1 (3D printer)
 
-On Wi-Fi (on 2026-12-07 Moonraker listed only `wlan0`). Static lease **`.170` `snapmaker-u1`** since 2026-12-07 (OPS-985). Before that it ran on a dynamic lease (`.226`); older notes put it at `.107`, which is the static lease of Tasmota plug `gs7`. On 2026-12-07 it reported firmware 2.1.2, Moonraker hostname `lava`, and a Fluidd web UI on port 80.
+On Wi-Fi (on 2026-12-07 Moonraker listed only `wlan0`). Static lease **`.170` `snapmaker-u1`** added 2026-12-07 (OPS-985); it takes effect once hsb8 is switched, AdGuard has reloaded the leases and the printer renews its DHCP lease. Before that the printer was observed at `.226`, inside the dynamic pool; older notes put it at `.107`, which is the static lease of Tasmota plug `gs7`. On 2026-12-07 it reported firmware 2.1.2, Moonraker hostname `lava`, and a Fluidd web UI on port 80.
 
 Read-only checks from hsb8 (on 2026-12-07 these needed no credentials; the `logs` root included `moonraker.log` and `mosquitto.log`):
 
 ```bash
 ssh mba@hsb8.lan
-U1=192.168.1.170          # static lease since 2026-12-07 (OPS-985)
+U1=192.168.1.170          # static lease (OPS-985); if silent, check AdGuard for the current IP
 SLICER_IP=192.168.1.168   # computer running the slicer
 curl -fsS "http://$U1:7125/printer/info"   # result.state "ready" = Klippy ready
 curl -fsS "http://$U1:7125/server/files/logs/mosquitto.log" | grep -aF -A1 "$SLICER_IP" | tail -20   # broker log, UTC; -A1 shows the close lines
