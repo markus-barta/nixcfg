@@ -104,11 +104,11 @@ not certify pairing or physical device behavior.
 
 ### Hue pairing day (OPS-969)
 
-The final OPS-966 lightycon pin is `c5d5155`. Its real Runtime accepts the
+OPS-966 landed in lightycon `c5d5155`; the current pin `8fed699` adds OPS-970 and OPS-972. Its real Runtime accepts the
 bridge-only row; the offline proof requires Hue unpaired with no outputs and
 quiet pairing-only scheduling. Merge this change together with the private Hue
 endpoint change, after the private entry merges and the Linux config/package
-gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/c5d5155aedfb08061323b5aaaaab9a384354de61/README.md#hue-bridge-only-pairing-and-binding-readout).
+gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/8fed699c01b3cd71ecdf66ed507f6adee28112d2/README.md#hue-bridge-only-pairing-and-binding-readout).
 Retain the protected pre-switch backup and previous generation for rollback.
 
 1. After those gates, perform the separately authorized host switch. Compare the
@@ -690,7 +690,7 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
-At lightycon `c5d5155`, the built-in page at `:8766/` still controls contract 2.
+At lightycon `8fed699`, the built-in page at `:8766/` still controls contract 2.
 If `/api/status` reports contract 3, it replaces its controls with a German
 notice directing the reader to the house dashboard, cancels polling and painting,
 and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
@@ -970,7 +970,7 @@ and a missing pendant entry; reordering JSON map keys preserves topic order.
 Hue guards additionally reject uppercase MAC, missing endpoint, malformed IPv4,
 IPv6, wrong/boolean port, extra TLS, wrong bridge-ID derivation, extra option,
 supplied binding and credential file. T134 constructs the real Runtime with
-the new row at `c5d5155` and drives its real scheduler for 60 mock seconds:
+the new row at the pinned source and drives its real scheduler for 60 mock seconds:
 only 31 pairing polls, no Hue scheduler-refused/error diagnostic and no bridge
 requests. Set `FARBSPIEL_TEST_LIGHTYCON_HUE_NEGATIVE_SOURCE` to an extracted
 `eb767e7` source to prove its independent rejection of missing `options.binding`.
@@ -1026,7 +1026,7 @@ hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. Lightycon `c5d5155` admits exactly
+without changing the production dependency set. Lightycon `8fed699` admits exactly
 Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
 active SOCKS integration produce the fixed value-free warning
 `pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
@@ -1047,7 +1047,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/c5d5155aedfb08061323b5aaaaab9a384354de61/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/8fed699c01b3cd71ecdf66ed507f6adee28112d2/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;
