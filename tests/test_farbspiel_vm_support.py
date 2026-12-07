@@ -108,22 +108,28 @@ class OneShotDriver(unittest.TestCase):
 
     def run_result(self, name, result, probe, *, code=2, status="2", producer_running=False,
                    cursor_output="-- No entries --\n-- cursor: synthetic-cursor\n",
-                   calls_before=0, calls_after=None, requests_after=0, endpoints_after="", runtime_during=None):
+                   calls_before=0, calls_after=None, requests_after=0, endpoints_after="", runtime_during=None,
+                   properties=None, properties_code=0, extra_messages=(), ha_evidence=None):
         if runtime_during is None:
             runtime_during = producer_running
         if calls_after is None:
             calls_after = calls_before
+        probe = dict(exit_code="exited", exit_status=status,
+                     service_result="success" if status == "0" else "exit-code") | probe
         messages = [json.dumps(result), "OPS971-CONFIG " + json.dumps(probe)]
         messages += ["OPS971-RUNTIME " + json.dumps(dict(
             phase=phase, real_directory=True, mode="0700", owned_by_dynamic_uid=True,
             producer_runtime_present=runtime_during))
                      for phase in ("before", "after")]
+        messages.extend(extra_messages)
         io_reads = 0
 
         def succeed(command):
             nonlocal io_reads
             if command == "cat /var/lib/ops890/ha-evidence.json":
                 io_reads += 1
+                if io_reads > 1 and ha_evidence is not None:
+                    return json.dumps(ha_evidence)
                 return json.dumps(dict(calls=[{}] * (calls_after if io_reads > 1 else calls_before),
                                        requests=[{}] * (requests_after if io_reads > 1 else 0),
                                        violations=0))
@@ -131,8 +137,6 @@ class OneShotDriver(unittest.TestCase):
                 return endpoints_after if io_reads > 1 else ""
             if command == "systemctl show farbspiel.service -p NRestarts --value":
                 return "0\n"
-            if command.startswith("systemctl show "):
-                return "ExecMainCode=1\nExecMainStatus=" + status + "\nResult=exit-code\n"
             if command == "journalctl -q -b -n 0 --show-cursor":
                 # Model the possible non-quiet preamble as a robustness case.
                 return cursor_output
@@ -147,7 +151,10 @@ class OneShotDriver(unittest.TestCase):
 
         machine = Mock()
         machine.succeed.side_effect = succeed
-        machine.execute.return_value = (code, "synthetic systemctl result")
+        machine.execute.side_effect = lambda command: (
+            (properties_code, properties if properties is not None else
+             "ExecMainCode=1\nExecMainStatus=" + status + "\nResult=exit-code\n")
+            if command.startswith("systemctl show ") else (code, "synthetic systemctl result"))
         self.driver["hsb1like"] = machine
         with redirect_stdout(io.StringIO()):
             self.driver["check"]("subject", lambda: self.driver["check_oneshot"](
@@ -166,7 +173,8 @@ class OneShotDriver(unittest.TestCase):
         self.assertIn("owner", verdict)
         evidence = self.driver["oneshot_results"]["farbspiel-ha-route-check"]
         self.assertEqual(evidence["systemctl_exit"], 2)
-        self.assertEqual(evidence["configuration_probe"], probe)
+        self.assertEqual(evidence["configuration_probe"], dict(
+            exit_code="exited", exit_status="2", service_result="exit-code") | probe)
         self.assertEqual(len(evidence["journal"]), 4)
 
     def test_stored_journal_keeps_only_messages(self):
@@ -180,7 +188,119 @@ class OneShotDriver(unittest.TestCase):
             self.assertEqual(set(row), {"MESSAGE"})
         self.assertEqual(json.loads(rows[0]["MESSAGE"]), result)
 
+    def successful_ha(self, **overrides):
+        result = dict(verdict="passed", steps=[
+            dict(step=step, outcome=outcome, **(dict(seconds=3) if step == "hold" else {}))
+            for step, outcome in (("configuration", "validated"), ("snapshot", "recorded"),
+                                  ("apply", "accepted"), ("hold", "completed"),
+                                  ("restore", "accepted"), ("restore-readback", "confirmed"))])
+        evidence = dict(violations=0, calls=[dict(state="applied"), dict(state="baseline")],
+                        current=dict(state="baseline"), baseline=dict(state="baseline"),
+                        requests=[dict(method=method, monotonic=timestamp) for method, timestamp in
+                                  (("GET", 0), ("POST", 1), ("GET", 2), ("POST", 4), ("GET", 5))])
+        arguments = dict(code=0, status="0", properties="ExecMainCode=0\nExecMainStatus=0\nResult=success\n",
+                         ha_evidence=evidence)
+        arguments.update(overrides)
+        return self.run_result("farbspiel-ha-route-check", result,
+                               dict(configuration="validated"), **arguments)
+
+    def test_successful_ha_survives_garbage_collected_unit_properties(self):
+        self.assertEqual(self.successful_ha(), "PASS")
+        evidence = self.driver["oneshot_results"]["farbspiel-ha-route-check"]
+        self.assertEqual(evidence["properties"]["ExecMainCode"], "0")
+        self.assertEqual(evidence["configuration_probe"]["exit_code"], "exited")
+        self.assertEqual(len(evidence["ha_evidence"]["calls"]), 2)
+
+    def test_successful_ha_does_not_require_available_unit_properties(self):
+        self.assertEqual(self.successful_ha(properties="Unit unavailable", properties_code=1), "PASS")
+        evidence = self.driver["oneshot_results"]["farbspiel-ha-route-check"]
+        self.assertEqual(evidence["properties"], {})
+        self.assertEqual(evidence["properties_exit"], 1)
+
+    def test_successful_journal_cannot_override_failed_systemctl(self):
+        self.assertIn("failed:", self.successful_ha(code=1))
+
+    def test_ha_pass_requires_apply_and_restore_evidence(self):
+        evidence = dict(violations=0, calls=[], requests=[])
+        self.assertIn("HA apply/restore calls missing", self.successful_ha(ha_evidence=evidence))
+
+    def test_exit_probe_is_authoritative_for_success_and_both_refusal_modes(self):
+        for running in (False, True):
+            for name in self.driver["declared"]:
+                success = name == "farbspiel-ha-route-check" and not running
+                result = (dict(verdict="passed") if success else
+                          dict(error="v3-runtime-must-be-off" if running else "not-paired")
+                          if name == "farbspiel-hue-binding-readout" else
+                          dict(verdict="refused", steps=[dict(message="not-direct")]))
+                self.snapshot.return_value = dict(present=running)
+                for field, invalid_values in (
+                        ("exit_code", (None, "killed")),
+                        ("exit_status", (None, "2" if success else "0")),
+                        ("service_result", (None, "exit-code" if success else "success"))):
+                    for invalid in invalid_values:
+                        with self.subTest(running=running, name=name, field=field, invalid=invalid):
+                            self.restart.reset_mock()
+                            verdict = self.run_result(
+                                name, result, dict(configuration="validated") | {field: invalid},
+                                code=0 if success else 2, status="0" if success else "2",
+                                producer_running=running)
+                            self.assertNotEqual(verdict, "PASS")
+
+    def test_refusals_also_ignore_later_unit_properties(self):
+        for running in (False, True):
+            for name in self.driver["declared"]:
+                if name == "farbspiel-ha-route-check" and not running:
+                    continue
+                result = (dict(error="v3-runtime-must-be-off" if running else "not-paired")
+                          if name == "farbspiel-hue-binding-readout" else
+                          dict(verdict="refused", steps=[dict(message="not-direct")]))
+                self.snapshot.return_value = dict(present=running)
+                self.restart.reset_mock()
+                with self.subTest(running=running, name=name):
+                    self.assertEqual(self.run_result(
+                        name, result, dict(configuration="validated"), producer_running=running,
+                        properties="ExecMainCode=0\nExecMainStatus=0\nResult=success\n"), "PASS")
+
+    def test_duplicate_exit_probe_cannot_pass(self):
+        verdict = self.run_result(
+            "farbspiel-nanoleaf-orientation-check",
+            dict(verdict="refused", steps=[dict(message="not-direct")]),
+            dict(configuration="validated"), extra_messages=["OPS971-CONFIG {}"])
+        self.assertIn("missing exact-sandbox load_config diagnostic", verdict)
+
+    def test_long_and_non_text_journal_messages_are_retained_as_strings(self):
+        result = dict(verdict="refused", steps=[dict(message="not-direct")], detail="ü" * 5000)
+        verdict = self.run_result(
+            "farbspiel-nanoleaf-orientation-check", result, dict(configuration="validated"),
+            extra_messages=[None, list("synthetic ü".encode()) + [255], 123])
+        self.assertEqual(verdict, "PASS")
+        rows = self.driver["oneshot_results"]["farbspiel-nanoleaf-orientation-check"]["journal"]
+        self.assertEqual(json.loads(rows[0]["MESSAGE"]), result)
+        self.assertEqual([row["MESSAGE"] for row in rows[-3:]], ["", "synthetic ü\ufffd", "123"])
+
+    def test_byte_array_cli_message_decodes_before_verdict_parsing(self):
+        result = dict(verdict="refused", steps=[dict(message="not-direct")])
+        # A second valid CLI line must remain visible after byte decoding.
+        verdict = self.run_result(
+            "farbspiel-nanoleaf-orientation-check", result, dict(configuration="validated"),
+            extra_messages=[list(json.dumps(result).encode())])
+        self.assertIn("did not emit exactly one JSON line", verdict)
+
     def test_large_json_evidence_uses_host_file(self):
+        path = Path(__file__).with_name("farbspiel-v3-vm.py")
+        tree = ast.parse(path.read_text(), filename=str(path))
+        transfers = [node.value for node in tree.body
+                     if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                     and isinstance(node.value.func, ast.Name)
+                     and node.value.func.id == "copy_json_to_machine"]
+        self.assertEqual([(call.args[0].id, ast.literal_eval(call.args[1])) for call in transfers],
+                         [("oneshot_results", "/var/lib/ops890/oneshots.json"),
+                          ("results", "/var/lib/ops890/results.json")])
+        # Inspect the real driver too: a safe helper cannot protect a call site
+        # that still embeds JSON in printf/echo arguments.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                self.assertNotRegex(node.value, r"\b(?:printf|echo)\b")
         payload = dict(journal=[dict(MESSAGE="synthetic '\n\\ ü " * 20000)])
         self.assertGreater(len(json.dumps(payload).encode()), 128 * 1024)
         machine = Mock()
@@ -220,7 +340,7 @@ class OneShotDriver(unittest.TestCase):
                                   cursor_output="-- cursor: synthetic-cursor\n")
         self.assertEqual(verdict, "PASS")
         self.driver["hsb1like"].succeed.assert_any_call(
-            "journalctl -b --no-pager -o json --after-cursor=synthetic-cursor"
+            "journalctl -b --no-pager --all -o json --after-cursor=synthetic-cursor"
             " -u farbspiel-nanoleaf-orientation-check.service")
 
     def test_missing_cursor_cannot_select_an_unbounded_journal(self):

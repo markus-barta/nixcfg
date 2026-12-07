@@ -17,6 +17,13 @@ def copy_json_to_machine(data, destination):
         hsb1like.copy_from_host(source.name, destination)
 
 
+def journal_message(row):
+    message = row.get("MESSAGE")
+    if isinstance(message, list):
+        return bytes(message).decode("utf-8", errors="replace")
+    return "" if message is None else str(message)
+
+
 def check(name, operation):
     try:
         operation()
@@ -171,14 +178,15 @@ def check_oneshot(name, producer_running=False):
         # after systemd has completed that hook, including failed starts.
         hsb1like.wait_until_succeeds(runtime_absent, timeout=30)
         hsb1like.succeed("journalctl --sync")
-        properties = hsb1like.succeed(
+        properties_code, properties = hsb1like.execute(
             "systemctl show " + shlex.quote(unit) + " -p Result -p ExecMainCode -p ExecMainStatus"
         )
-        record["properties"] = dict(line.split("=", 1) for line in properties.splitlines())
-        raw = hsb1like.succeed("journalctl -b --no-pager -o json --after-cursor="
+        record["properties_exit"] = properties_code
+        record["properties"] = dict(line.split("=", 1) for line in properties.splitlines() if "=" in line)
+        raw = hsb1like.succeed("journalctl -b --no-pager --all -o json --after-cursor="
                                + shlex.quote(cursor) + " -u " + shlex.quote(unit))
         # Assertions and diagnostics use messages only, never journal metadata.
-        record["journal"] = [dict(MESSAGE=json.loads(line).get("MESSAGE", ""))
+        record["journal"] = [dict(MESSAGE=journal_message(json.loads(line)))
                              for line in raw.splitlines() if line]
         messages = [row.get("MESSAGE", "") for row in record["journal"]]
         # Diagnostic lines carry a prefix: the actual CLI must still emit its
@@ -209,10 +217,14 @@ def check_oneshot(name, producer_running=False):
         require(all(row["producer_runtime_present"] == producer_running for row in custody),
                 unit + " changed producer runtime presence during the one-shot")
         record["device_io_after"] = device_io_snapshot()
-        status = record["properties"]
-        require(status["ExecMainCode"] == "1", unit + " did not exit normally")
+        # A successful inactive oneshot may already be garbage-collected when
+        # systemctl show runs. ExecStopPost recorded this invocation's exit
+        # before collection; the later properties are diagnostics only.
+        status = record["configuration_probe"]
+        require(status.get("exit_code") == "exited", unit + " did not exit normally")
         if producer_running:
-            require(code != 0 and status["ExecMainStatus"] == "2" and status["Result"] == "exit-code",
+            require(code != 0 and status.get("exit_status") == "2"
+                    and status.get("service_result") == "exit-code",
                     unit + " must refuse the running producer with exit status 2")
             if name == "farbspiel-hue-binding-readout":
                 require(result == {"error": "v3-runtime-must-be-off"},
@@ -224,7 +236,8 @@ def check_oneshot(name, producer_running=False):
                     unit + " performed device I/O while the producer was running")
             return
         if name == "farbspiel-ha-route-check":
-            require(code == 0 and status["ExecMainStatus"] == "0" and status["Result"] == "success",
+            require(code == 0 and status.get("exit_status") == "0"
+                    and status.get("service_result") == "success",
                     unit + " failed: " + cli_lines[0])
             require(result["verdict"] == "passed", "HA check did not pass")
             steps = {step["step"]: step for step in result["steps"]}
@@ -249,7 +262,8 @@ def check_oneshot(name, producer_running=False):
         else:
             require(record["device_io_after"] == record["device_io_before"],
                     unit + " performed device I/O before its expected refusal")
-            require(code != 0 and status["ExecMainStatus"] == "2" and status["Result"] == "exit-code",
+            require(code != 0 and status.get("exit_status") == "2"
+                    and status.get("service_result") == "exit-code",
                     unit + " must return its expected refusal")
             if name == "farbspiel-nanoleaf-orientation-check":
                 require(result["verdict"] == "refused" and result["steps"][-1].get("message") == "not-direct",
