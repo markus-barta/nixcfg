@@ -125,7 +125,8 @@ files = re.search(r"v3RuntimeFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == v3_files, "v3 runtime closure"
 operator_files = {"service/ha_route_check.py", "scripts/ha-route-check.py",
                   "service/hue_binding_readout.py", "scripts/hue-binding-readout.py",
-                  "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py"}
+                  "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py",
+                  "service/nanoleaf_panel_readout.py", "scripts/nanoleaf-panel-readout.py"}
 files = re.search(r"operatorFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == operator_files, "standalone operations tool"
 assert 'for file in ${lib.escapeShellArgs (v3RuntimeFiles ++ operatorFiles)}; do' in packaging
@@ -139,6 +140,9 @@ assert '--add-flags "$out/scripts/hue-binding-readout.py"' in packaging
 assert 'assert "service.nanoleaf_orientation_check" not in sys.modules' in packaging, "orientation tool stays outside service imports"
 assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-orientation-check"' in packaging
 assert '--add-flags "$out/scripts/nanoleaf-orientation-check.py"' in packaging
+assert 'assert "service.nanoleaf_panel_readout" not in sys.modules' in packaging, "panel tool stays outside service imports"
+assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-panel-readout"' in packaging
+assert '--add-flags "$out/scripts/nanoleaf-panel-readout.py"' in packaging
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
 assert 'assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}' in packaging, "closed private inventory"
@@ -287,6 +291,28 @@ for guard in ('Path("/run/farbspiel-orientation-check/orientation-candidates")',
 assert '--config "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json" --light wz-canvas' in orientation_script[1]
 assert '--state-directory "$v3StateDirectory" --hold 20' in orientation_script[1]
 assert not re.search(r'CREDENTIALS_DIRECTORY|ha-authority|\bsystemctl\b', orientation_script[1]), "stored direct authority only"
+panel_readout = re.search(r'^  systemd.services.farbspiel-nanoleaf-panel-readout = \{(.*?)^  \};', packaging, re.M | re.S)
+assert panel_readout, "declared manual panel readout"
+panel_script = re.search(r"^    script = ''(.*?)^    '';", panel_readout[1], re.M | re.S)
+assert panel_script and 'set -eu' in panel_script[1]
+assert 'after = [ "farbspiel.service" ];' in panel_readout[1]
+for setting in ('Type = "oneshot";', 'User = "farbspiel";',
+                'RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-nanoleaf-panel-readout;',
+                'RuntimeDirectoryMode = "0700";',
+                'TimeoutStartSec = 480;', 'TimeoutStopSec = 480;'):
+    assert setting in panel_readout[1], setting
+assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|Restart|RemainAfterExit|LoadCredential)\s*=', panel_readout[1])
+assert 'systemd.timers.farbspiel-nanoleaf-panel-readout' not in packaging
+panel_inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', panel_readout[1], re.S)
+assert panel_inherited and panel_inherited[1].split() == orientation_inherited[1].split()
+assert 'RuntimeDirectoryPreserve' not in panel_readout[1]
+assert 'install -m 0600 ${v3OneShotConfigs.farbspiel-nanoleaf-panel-readout} "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json"' in panel_script[1]
+assert 'if [ ! -e "$v3StateDirectory/canvas-review" ]; then' in panel_script[1]
+assert '/bin/mkdir -m 0700 "$v3StateDirectory/canvas-review"' in panel_script[1]
+assert '--config "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json" --light wz-canvas' in panel_script[1]
+assert '--state-directory "$v3StateDirectory"' in panel_script[1]
+assert '--output "$v3StateDirectory/canvas-review/wz-canvas-panels.json"' in panel_script[1]
+assert not re.search(r'CREDENTIALS_DIRECTORY|ha-authority|FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG|\bsystemctl\b', panel_script[1])
 oneshot_builder = re.search(r"python3 - \$\{v3Config\} .*? <<'PY'\n(.*?)^[ \t]+PY$", packaging, re.M | re.S)
 assert oneshot_builder, "immutable one-shot variant derives from producer output, without IFD"
 assert 'system.build.farbspielOneShotConfigs = v3OneShotConfigs;' in packaging
@@ -295,8 +321,9 @@ runtime_directories = {
     "farbspiel-ha-route-check": "farbspiel-ha-route-check",
     "farbspiel-nanoleaf-orientation-check": "farbspiel-orientation-check",
     "farbspiel-hue-binding-readout": "farbspiel-hue-readout",
+    "farbspiel-nanoleaf-panel-readout": "farbspiel-panel-readout",
 }
-assert len(set(runtime_directories.values())) == 3 and "farbspiel-v3" not in runtime_directories.values()
+assert len(set(runtime_directories.values())) == 4 and "farbspiel-v3" not in runtime_directories.values()
 for name, runtime in runtime_directories.items():
     assert f'{name} = "{runtime}";' in packaging
 
@@ -355,7 +382,7 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     variants = {name: scratch / (runtime + ".json") for name, runtime in runtime_directories.items()}
     for name, runtime in runtime_directories.items():
         generate_oneshot_config(generated, variants[name], runtime)
-    assert len({path.read_bytes() for path in variants.values()} | {generated.read_bytes()}) == 4
+    assert len({path.read_bytes() for path in variants.values()} | {generated.read_bytes()}) == 5
     result = scratch / "result.json"
     probe = scratch / "probe.py"
     probe.write_text('import json, os\nfrom pathlib import Path\n'
@@ -559,7 +586,25 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     private_file(orientation_runtime / "nanoleaf-orientation-check.json")
     assert (orientation_runtime / "nanoleaf-orientation-check.json").read_bytes() == variants["farbspiel-nanoleaf-orientation-check"].read_bytes(), "stage the exact per-unit variant"
     assert unchanged_metadata(candidate) == candidate_metadata
+    panel_runtime = scratch / "run/farbspiel-panel-readout"
+    panel_runtime.mkdir(mode=0o700)
+    producer_runtime_before = unchanged_metadata(staging), {
+        path.name: (path.read_bytes(), unchanged_metadata(path)) for path in staging.iterdir()}
+    panel_command = render(panel_script[1]).replace('${producer}/bin/lightycon-nanoleaf-panel-readout',
+                   shlex.quote(str(readout_probe)) + ' ' + shlex.quote(str(result)))
+    subprocess.run(["bash", "-eu", "-c", panel_command], check=True,
+                   env=dict(process_environment, STATE_DIRECTORY=str(alias), RUNTIME_DIRECTORY=str(panel_runtime)))
+    assert json.loads(result.read_text()) == ["--config", str(panel_runtime / "nanoleaf-panel-readout.json"),
+        "--light", "wz-canvas", "--state-directory", str(state / "v3"),
+        "--output", str(state / "v3/canvas-review/wz-canvas-panels.json")]
+    assert list(panel_runtime.iterdir()) == [panel_runtime / "nanoleaf-panel-readout.json"]
+    private_file(panel_runtime / "nanoleaf-panel-readout.json")
+    private_directory(state / "v3/canvas-review")
+    assert (panel_runtime / "nanoleaf-panel-readout.json").read_bytes() == variants["farbspiel-nanoleaf-panel-readout"].read_bytes(), "stage the exact per-unit variant"
+    assert producer_runtime_before == (unchanged_metadata(staging), {
+        path.name: (path.read_bytes(), unchanged_metadata(path)) for path in staging.iterdir()})
 print("T134: direct orientation check inherits HA-check sandbox/state, stages only fresh 0600 config and fixes exact argv")
+print("T134: panel readout stages its exact private per-unit variant and argv without touching producer runtime")
 print("T134: manual Hue readout stages private config in its own disposable runtime directory and inherits the service sandbox/state custody")
 print("T134: manual Canvas HA checker inherits readout custody/sandbox, stages fresh 0600 config/authority, refuses missing credentials and fixes exact argv")
 print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
@@ -719,7 +764,8 @@ if source:
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
         assert canvas["routes"][1]["ha"]["reviewed"] is True
         for name, script in (("farbspiel-ha-route-check", "farbspiel-ha-route-check.py"),
-                             ("farbspiel-nanoleaf-orientation-check", "farbspiel-nanoleaf-orientation-check.py")):
+                             ("farbspiel-nanoleaf-orientation-check", "farbspiel-nanoleaf-orientation-check.py"),
+                             ("farbspiel-nanoleaf-panel-readout", "farbspiel-nanoleaf-panel-readout.py")):
             oneshot_generated = scratch / (name + ".json")
             generate_oneshot_config(generated, oneshot_generated, runtime_directories[name])
             subprocess.run([sys.executable, str(repo / "tests" / script),
@@ -857,12 +903,14 @@ assert not any(name.startswith("service.") and name != "service.farbspiel" for n
 assert "service.ha_route_check" not in sys.modules
 assert "service.hue_binding_readout" not in sys.modules
 assert "service.nanoleaf_orientation_check" not in sys.modules
+assert "service.nanoleaf_panel_readout" not in sys.modules
 for path in json.loads(sys.argv[1]):
     if path.endswith(".py"):
         importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
 assert "service.ha_route_check" not in sys.modules
 assert "service.hue_binding_readout" not in sys.modules
 assert "service.nanoleaf_orientation_check" not in sys.modules
+assert "service.nanoleaf_panel_readout" not in sys.modules
 from service.adapters.ha_profiles import reviewed_profile
 assert reviewed_profile("nanoleaf") is not None
 '''
@@ -890,10 +938,17 @@ assert reviewed_profile("nanoleaf") is not None
                                  capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout)["verdict"] == "refused"
+        command = [sys.executable, str(packaged / "scripts/nanoleaf-panel-readout.py")]
+        subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
+                       check=True, capture_output=True)
+        refused = subprocess.run(command, cwd=scratch, env=package_environment,
+                                 capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
         # Preserve the already-live v2 page relabel (OPS-931).
         production_page = (source / "service/farbspiel-page.html").read_text()
         assert "<title>lightycon</title>" in production_page and "<h1>lightycon</h1>" in production_page
-    print("T134: isolated pinned runtime imports/profile, separate HA/Hue/orientation tool CLIs and v2 lightycon title verified")
+    print("T134: isolated pinned runtime imports/profile, separate HA/Hue/orientation/panel tool CLIs and v2 lightycon title verified")
     print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; Hue unpaired/not-paired/link-button with no outputs, WLED listed-only, HA/Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local Runtime proof requires FARBSPIEL_TEST_LIGHTYCON_SOURCE; Linux producer/config builds always check the pin")
@@ -1019,7 +1074,8 @@ def verify(result, *, v3_enabled, sky_present):
     assert set(result["producerFiles"]) == required, "production runtime closure"
     assert set(result["operatorFiles"]) == {"service/ha_route_check.py", "scripts/ha-route-check.py",
                                             "service/hue_binding_readout.py", "scripts/hue-binding-readout.py",
-                                            "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py"}
+                                            "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py",
+                                            "service/nanoleaf_panel_readout.py", "scripts/nanoleaf-panel-readout.py"}
     assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
     assert result["v3Config"].endswith("-farbspiel-v3-config.json")
     assert result["v3Config"] in service["preStart"]
@@ -1052,7 +1108,7 @@ def verify(result, *, v3_enabled, sky_present):
                 "SystemCallArchitectures", "IPAddressDeny", "IPAddressAllow"):
         assert tool[key] == unit[key], key
     assert 'install -m 0600 ' + result["oneShotConfigs"]["farbspiel-hue-binding-readout"] + ' "$RUNTIME_DIRECTORY/hue-readout.json"' in readout["script"]
-    assert len(set(result["oneShotConfigs"].values())) == 3
+    assert len(set(result["oneShotConfigs"].values())) == 4
     assert "--light wz-hue-area" in readout["script"]
     assert '--output "$v3StateDirectory/hue-recovery/binding-candidates.json"' in readout["script"]
     assert "Type=oneshot" in readout["unit"] and "User=farbspiel" in readout["unit"]
@@ -1095,6 +1151,25 @@ def verify(result, *, v3_enabled, sky_present):
     for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectory=farbspiel-orientation-check", "After=farbspiel.service"):
         assert setting in orientation["unit"], setting
     assert "LoadCredential=" not in orientation["unit"]
+    panel = result["panelReadout"]
+    panel_tool = panel["serviceConfig"]
+    assert {key: value for key, value in panel_tool.items() if key not in ("ExecStart", "RuntimeDirectory")} == {
+        key: value for key, value in orientation_tool.items() if key not in ("ExecStart", "RuntimeDirectory")}
+    assert panel_tool["RuntimeDirectory"] == "farbspiel-panel-readout" and panel_tool["RuntimeDirectoryMode"] == "0700"
+    assert "RuntimeDirectoryPreserve" not in panel_tool
+    assert all(panel[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
+    assert panel["after"] == ["farbspiel.service"] and not panel["timer"]
+    assert 'install -m 0600 ' + result["oneShotConfigs"]["farbspiel-nanoleaf-panel-readout"] + ' "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json"' in panel["script"]
+    assert 'if [ ! -e "$v3StateDirectory/canvas-review" ]; then' in panel["script"]
+    assert 'mkdir -m 0700 "$v3StateDirectory/canvas-review"' in panel["script"]
+    assert '--light wz-canvas' in panel["script"]
+    assert '--state-directory "$v3StateDirectory"' in panel["script"]
+    assert '--output "$v3StateDirectory/canvas-review/wz-canvas-panels.json"' in panel["script"]
+    assert not re.search(r'CREDENTIALS_DIRECTORY|FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG|\bsystemctl\b', panel["script"])
+    for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectory=farbspiel-panel-readout", "After=farbspiel.service"):
+        assert setting in panel["unit"], setting
+    assert "LoadCredential=" not in panel["unit"]
+    assert "RuntimeDirectoryPreserve=yes" not in panel["unit"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"
@@ -1208,6 +1283,12 @@ else:
           serviceConfig script after wantedBy requiredBy wants requires conflicts;
         unit = system.config.systemd.units."farbspiel-nanoleaf-orientation-check.service".text;
         timer = system.config.systemd.timers ? farbspiel-nanoleaf-orientation-check;
+      };
+      panelReadout = {
+        inherit (system.config.systemd.services.farbspiel-nanoleaf-panel-readout)
+          serviceConfig script after wantedBy requiredBy wants requires conflicts;
+        unit = system.config.systemd.units."farbspiel-nanoleaf-panel-readout.service".text;
+        timer = system.config.systemd.timers ? farbspiel-nanoleaf-panel-readout;
       };
       producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
       operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
