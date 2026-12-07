@@ -44,7 +44,7 @@ def metadata(path):
 
 def tool(source, argv):
     root = Path.cwd()
-    config_path = root / "run/farbspiel-v3/nanoleaf-panel-readout.json"
+    config_path = root / "run/farbspiel-panel-readout/nanoleaf-panel-readout.json"
     state = root / "var/lib/private/farbspiel/v3"
     output_path = state / "canvas-review/wz-canvas-panels.json"
     assert argv == ["--config", str(config_path), "--light", "wz-canvas",
@@ -144,6 +144,8 @@ def tool(source, argv):
 
 def verify(source, generated):
     repo = Path(__file__).resolve().parents[1]
+    assert "/run/farbspiel-v3" not in generated.read_text()
+    assert "/run/farbspiel-panel-readout/" in generated.read_text()
     sys.path.insert(0, str(source))
     from service import v3_runtime as v3
     module = (repo / "hosts/hsb1/farbspiel.nix").read_text()
@@ -155,8 +157,9 @@ def verify(source, generated):
             root = Path(temporary).resolve()
             root.chmod(0o700)
             state = root / "var/lib/private/farbspiel"
-            runtime = root / "run/farbspiel-v3"
-            for directory in (state, runtime, state / "v3", state / "v3/pendant-recovery",
+            runtime = root / "run/farbspiel-panel-readout"
+            producer_runtime = root / "run/farbspiel-v3"
+            for directory in (state, runtime, producer_runtime, state / "v3", state / "v3/pendant-recovery",
                               state / "v3/hue-recovery"):
                 directory.mkdir(mode=0o700, parents=True)
             alias = root / "var/lib/farbspiel"
@@ -181,10 +184,11 @@ def verify(source, generated):
             preserved = []
             for target, content in ((state / "v3/settings.json", b'{"synthetic":"favourites"}'),
                                     (state / "v3/pendant-recovery/recovery.json", b"{}"),
-                                    (runtime / "mqtt", b"synthetic-shared-runtime")):
+                                    (producer_runtime / "mqtt", b"synthetic-shared-runtime")):
                 target.write_bytes(content)
                 target.chmod(0o600)
                 preserved.append((target, content, metadata(target)))
+            producer_runtime_metadata = metadata(producer_runtime)
             binding_before = None
             if scenario != "unpaired":
                 loaded = v3.load_config({v3.SWITCH: "1", v3.CONFIG: str(immutable),
@@ -222,7 +226,8 @@ def verify(source, generated):
             rendered = textwrap.dedent(script).replace("''${", "${")
             rendered = re.sub(r"\$\{pkgs.coreutils\}/bin/(install|mkdir|readlink)",
                               lambda match: shlex.quote(shutil.which(match[1])), rendered)
-            rendered = rendered.replace("${v3Config}", shlex.quote(str(immutable)))
+            rendered = rendered.replace("${v3OneShotConfigs.farbspiel-nanoleaf-panel-readout}",
+                                        shlex.quote(str(immutable)))
             rendered = rendered.replace("${producer}/bin/lightycon-nanoleaf-panel-readout",
                 shlex.join([sys.executable, str(Path(__file__).resolve()), "--tool", str(source)]))
             lock = None
@@ -242,7 +247,9 @@ def verify(source, generated):
             info = staged.lstat()
             assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
             assert info.st_uid == os.getuid() and info.st_ino != immutable.stat().st_ino
-            assert {p.name for p in runtime.iterdir()} == {staged.name, "mqtt"}
+            assert list(runtime.iterdir()) == [staged]
+            assert list(producer_runtime.iterdir()) == [producer_runtime / "mqtt"]
+            assert metadata(producer_runtime) == producer_runtime_metadata
             if directory_before is not None:
                 info = review.stat()
                 assert (info.st_ino, info.st_uid, info.st_mode) == directory_before
@@ -253,7 +260,7 @@ def verify(source, generated):
             if binding_before is not None:
                 assert json.loads((state / "v3/lights/wz-canvas/binding.json").read_text())["binding"] == binding_before
     print("T134: pinned panel CLI through declared staging/argv: GET-only health/layout, emitting control square included, accessory excluded, rotations 0/90/other, counts-only stdout, private 0600 output in service-owned 0700 review directory")
-    print("T134: runtime-lock/existing-output/HA/listed/unpaired/unsafe-directory refusals; fresh deployed config, no candidate override or authority staging, shared runtime/settings/binding/authority and prior output preserved")
+    print("T134: runtime-lock/existing-output/HA/listed/unpaired/unsafe-directory refusals; fresh per-unit config variant, no candidate override or authority staging, producer runtime/settings/binding/authority and prior output preserved")
 
 
 if __name__ == "__main__":

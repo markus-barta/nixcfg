@@ -149,8 +149,8 @@ let
   skySecret = host.age.secrets.hsb1-lightycon-lametric-sky-key or null;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "1da3d70a4a00f2a34d0f950bdd160d2ec2b059e1";
-assert source.outputHash == "sha256-mLK/LQbuH+l+5dXE9QnbQ90cifQYEp5pldA+hku8oHY=";
+assert source.rev == "cfa75cbfb8913334226ac9c95389de2c5b9d6728";
+assert source.outputHash == "sha256-oGAf/ZyLQf4HqFMl+i7T6RLN7JC5udSrUe6yFTepksA=";
 assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
@@ -189,12 +189,13 @@ assert !(system.config.systemd.timers ? farbspiel-hue-binding-readout);
 assert readout.serviceConfig.Type == "oneshot";
 assert readout.serviceConfig.User == "farbspiel";
 assert readout.serviceConfig.TimeoutStopSec == 480;
-assert readout.serviceConfig.RuntimeDirectoryPreserve == "yes";
+assert readout.serviceConfig.RuntimeDirectory == "farbspiel-hue-readout";
+assert readout.serviceConfig.RuntimeDirectoryMode == "0700";
+assert !(readout.serviceConfig ? RuntimeDirectoryPreserve);
 assert builtins.all (name: readout.serviceConfig.${name} == service.serviceConfig.${name}) [
   "DynamicUser"
   "StateDirectory"
   "StateDirectoryMode"
-  "RuntimeDirectory"
   "RuntimeDirectoryMode"
   "UMask"
   "PrivateTmp"
@@ -214,6 +215,9 @@ assert builtins.all (name: readout.serviceConfig.${name} == service.serviceConfi
   "IPAddressDeny"
   "IPAddressAllow"
 ];
+assert pkgs.lib.hasInfix
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielOneShotConfigs.farbspiel-hue-binding-readout} "$RUNTIME_DIRECTORY/hue-readout.json"'')
+  readout.script;
 assert pkgs.lib.hasInfix "--light wz-hue-area" readout.script;
 assert pkgs.lib.hasInfix ''--output "$v3StateDirectory/hue-recovery/binding-candidates.json"''
   readout.script;
@@ -225,7 +229,8 @@ assert haCheck.serviceConfig.Type == "oneshot";
 assert haCheck.serviceConfig.User == "farbspiel";
 assert haCheck.serviceConfig.LoadCredential == [ "hsb1-lightycon-ha-token" ];
 assert haCheck.serviceConfig.TimeoutStartSec == 480 && haCheck.serviceConfig.TimeoutStopSec == 480;
-assert haCheck.serviceConfig.RuntimeDirectoryPreserve == "yes";
+assert haCheck.serviceConfig.RuntimeDirectory == "farbspiel-ha-route-check";
+assert !(haCheck.serviceConfig ? RuntimeDirectoryPreserve);
 assert !(haCheck.serviceConfig ? Restart) && !(haCheck.serviceConfig ? RemainAfterExit);
 # Exact readout hardening, plus this tool's own credential and staging.
 assert builtins.all (name: haCheck.serviceConfig.${name} == readout.serviceConfig.${name}) (
@@ -233,11 +238,12 @@ assert builtins.all (name: haCheck.serviceConfig.${name} == readout.serviceConfi
     builtins.removeAttrs readout.serviceConfig [
       "ExecStart"
       "TimeoutStartSec"
+      "RuntimeDirectory"
     ]
   )
 );
 assert pkgs.lib.hasInfix
-  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"'')
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielOneShotConfigs.farbspiel-ha-route-check} "$RUNTIME_DIRECTORY/ha-route-check.json"'')
   haCheck.script;
 assert pkgs.lib.hasInfix
   ''install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
@@ -252,20 +258,24 @@ assert
   && orientationCheck.requires == [ ]
   && orientationCheck.conflicts == [ ];
 assert !(system.config.systemd.timers ? farbspiel-nanoleaf-orientation-check);
+assert orientationCheck.serviceConfig.RuntimeDirectory == "farbspiel-orientation-check";
 assert !(orientationCheck.serviceConfig ? LoadCredential);
 assert
   !(orientationCheck.serviceConfig ? Restart) && !(orientationCheck.serviceConfig ? RemainAfterExit);
 assert
-  builtins.removeAttrs orientationCheck.serviceConfig [ "ExecStart" ]
-  == builtins.removeAttrs haCheck.serviceConfig [
+  builtins.removeAttrs orientationCheck.serviceConfig [
+    "ExecStart"
+    "RuntimeDirectory"
+  ] == builtins.removeAttrs haCheck.serviceConfig [
     "ExecStart"
     "LoadCredential"
+    "RuntimeDirectory"
   ];
 assert pkgs.lib.hasInfix
-  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"'')
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielOneShotConfigs.farbspiel-nanoleaf-orientation-check} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"'')
   orientationCheck.script;
 assert pkgs.lib.hasInfix "FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x" orientationCheck.script;
-assert pkgs.lib.hasInfix ''Path("/run/farbspiel-v3/orientation-candidates")''
+assert pkgs.lib.hasInfix ''Path("/run/farbspiel-orientation-check/orientation-candidates")''
   orientationCheck.script;
 assert pkgs.lib.hasInfix "orientation-candidate-refused" orientationCheck.script;
 assert pkgs.lib.hasInfix "--light wz-canvas" orientationCheck.script;
@@ -276,13 +286,21 @@ assert panelReadout.after == [ "farbspiel.service" ];
 assert panelReadout.wantedBy == [ ] && panelReadout.requiredBy == [ ];
 assert panelReadout.wants == [ ] && panelReadout.requires == [ ] && panelReadout.conflicts == [ ];
 assert !(system.config.systemd.timers ? farbspiel-nanoleaf-panel-readout);
+assert panelReadout.serviceConfig.RuntimeDirectory == "farbspiel-panel-readout";
+assert panelReadout.serviceConfig.RuntimeDirectoryMode == "0700";
+assert !(panelReadout.serviceConfig ? RuntimeDirectoryPreserve);
 assert !(panelReadout.serviceConfig ? LoadCredential);
 assert !(panelReadout.serviceConfig ? Restart) && !(panelReadout.serviceConfig ? RemainAfterExit);
 assert
-  builtins.removeAttrs panelReadout.serviceConfig [ "ExecStart" ]
-  == builtins.removeAttrs orientationCheck.serviceConfig [ "ExecStart" ];
+  builtins.removeAttrs panelReadout.serviceConfig [
+    "ExecStart"
+    "RuntimeDirectory"
+  ] == builtins.removeAttrs orientationCheck.serviceConfig [
+    "ExecStart"
+    "RuntimeDirectory"
+  ];
 assert pkgs.lib.hasInfix
-  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json"'')
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielOneShotConfigs.farbspiel-nanoleaf-panel-readout} "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json"'')
   panelReadout.script;
 assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/canvas-review" ]; then''
   panelReadout.script;
@@ -424,6 +442,9 @@ else
     producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
     operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
     v3Config = "${system.config.system.build.farbspielV3Config}";
+    oneShotConfigs = pkgs.lib.mapAttrs (
+      _: value: "${value}"
+    ) system.config.system.build.farbspielOneShotConfigs;
     haSecret = {
       inherit (haSecret)
         path

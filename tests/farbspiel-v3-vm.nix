@@ -18,17 +18,45 @@ let
     );
   # Read the production derivation's source lazily, without any host evaluation,
   # flake input resolution, private input, or separately maintained source pin.
-  producer =
-    (import ../hosts/hsb1/farbspiel.nix {
-      inherit pkgs lib;
-      config = { };
-      inputs.nixcfg-secrets = fixtures;
-    }).system.build.farbspielProducer;
+  production = import ../hosts/hsb1/farbspiel.nix {
+    inherit pkgs lib;
+    config = { };
+    inputs.nixcfg-secrets = fixtures;
+  };
+  producer = production.system.build.farbspielProducer;
   source = producer.src;
   # OPS-958: use the module's interpreter, never a parallel test dependency set.
   # The launcher selects root nixpkgs, also used by flake.nix's hsb1 nixosSystem;
   # its overlays do not replace Python/Paho. No private flake input is resolved.
   python = producer.pythonEnv;
+  # Instrument only units actually declared by this base. Keep their scripts,
+  # identities, credentials, managed directories and sandbox settings intact.
+  oneShotFiles = lib.filterAttrs (name: _: builtins.hasAttr name production.systemd.services) {
+    farbspiel-ha-route-check = "ha-route-check.json";
+    farbspiel-nanoleaf-orientation-check = "nanoleaf-orientation-check.json";
+    farbspiel-hue-binding-readout = "hue-readout.json";
+    farbspiel-nanoleaf-panel-readout = "nanoleaf-panel-readout.json";
+  };
+  oneShots = lib.mapAttrs (name: configFile: {
+    inherit configFile;
+    runtimeDirectory = production.systemd.services.${name}.serviceConfig.RuntimeDirectory;
+  }) oneShotFiles;
+  diagnostics = {
+    systemd.services = lib.mapAttrs (_: unit: {
+      environment.OPS971_CONFIG_FILE = "/run/${unit.runtimeDirectory}/${unit.configFile}";
+      serviceConfig = {
+        # No privileged '+' prefix: id/stat and load_config see this unit's
+        # actual UID, idmapped mounts and sandbox. The post probe observes the
+        # config staged by the real script, including after a refusal.
+        ExecStartPre = lib.mkAfter [
+          "${python}/bin/python3 /etc/ops890/support.py oneshot-before"
+        ];
+        ExecStopPost = lib.mkAfter [
+          "${python}/bin/python3 /etc/ops890/support.py oneshot-after"
+        ];
+      };
+    }) oneShots;
+  };
   fixtures = pkgs.runCommand "farbspiel-v3-vm-fixtures" { } ''
     # Fixed builder-local names: the helper accepts actions, never path arguments.
     ln -s ${source} lightycon-source
@@ -52,7 +80,10 @@ pkgs.testers.runNixOSTest {
     hsb1like =
       { lib, ... }:
       {
-        imports = [ variantModule ];
+        imports = [
+          variantModule
+          diagnostics
+        ];
         options.age.secrets.hsb1-mqtt-client-env.path = lib.mkOption {
           type = lib.types.str;
           default = "/run/agenix/hsb1-mqtt-client-env";
@@ -77,6 +108,9 @@ pkgs.testers.runNixOSTest {
           environment.etc."ops890/support.py".source = ./farbspiel-v3-vm-support.py;
           environment.etc."ops890/fixtures".source = fixtures;
           environment.etc."ops890/python-executable".text = "${python}/bin/python3";
+          environment.etc."ops890/producer".text = "${producer}";
+          environment.etc."ops890/lightycon-source".source = source;
+          environment.etc."ops890/oneshots.json".text = builtins.toJSON oneShots;
           environment.systemPackages = [
             pkgs.python3
             pkgs.util-linux
@@ -117,6 +151,15 @@ pkgs.testers.runNixOSTest {
               TimeoutStartSec = 10;
             };
           };
+          systemd.services.ops971-ha = {
+            after = [ "ops890-fixture.service" ];
+            requires = [ "ops890-fixture.service" ];
+            serviceConfig = {
+              ExecStart = "${python}/bin/python3 /etc/ops890/support.py synthetic-ha";
+              ExecStartPost = "${pkgs.runtimeShell} -c 'while [ ! -e /run/ops971-ha-ready ]; do ${pkgs.coreutils}/bin/sleep 0.1; done'";
+              TimeoutStartSec = 10;
+            };
+          };
           systemd.services.farbspiel = {
             # Start explicitly for each seed so guest boot time cannot consume
             # the 60 s MQTT guard. Keep the real launcher and credential staging.
@@ -126,6 +169,7 @@ pkgs.testers.runNixOSTest {
             # copy; missing HA authority would otherwise log unrelated refusals.
             preStart = lib.mkAfter ''
               ${pkgs.python3}/bin/python3 /etc/ops890/support.py inert-adapters
+              ${python}/bin/python3 /etc/ops890/support.py producer-identity
             '';
             after = [
               "ops890-fixture.service"
