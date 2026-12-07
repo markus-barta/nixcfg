@@ -103,8 +103,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "f881d03c88ba2e052edf67498814bf4d49fee301";' in packaging, "producer revision"
-assert 'hash = "sha256-hJr09iL13xM84HkMB/s6nJhzy04N5ghaeOiuA1OkzEY=";' in packaging, "producer hash"
+assert 'rev = "6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93";' in packaging, "producer revision"
+assert 'hash = "sha256-Wq1Lihy5bdywH2GsieQZdFh3+osEB/6klxg8BtyNlE8=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -392,6 +392,10 @@ assert reviewed_profile("nanoleaf") is not None
         generate = [sys.executable, "-", str(source), str(bindings), str(generated)]
         # Render the same non-secret attrset Nix supplies to the build proof.
         generator = textwrap.dedent(build[1]).replace("${builtins.toJSON boundaryEnvironment}", json.dumps(boundary_environment))
+        boundary_switch = "TEST_SKIP_BOUNDARY = False"
+        assert generator.count(boundary_switch) == 1, "production boundary proof is always enabled"
+        assert "TEST_SKIP_BOUNDARY = True" not in generator
+        assert generator.count("if not TEST_SKIP_BOUNDARY:") == 1, "production boundary proof guard polarity"
         subprocess.run(generate, input=generator, text=True, check=True)
         old_source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE")
         if old_source:
@@ -404,6 +408,14 @@ assert reviewed_profile("nanoleaf") is not None
             assert refused.returncode != 0 and not refused.stdout
             assert "AssertionError: LAN boundary refused" in refused.stderr, "old source must fail at the production LAN boundary"
             print("T134: old-source negative control refused the production LAN reader at rt.api._boundary")
+            # Bypass boundary assertions only in this test's script copy, so
+            # the old producer independently reaches the v1.1 seed proof.
+            seed_control = generator.replace(boundary_switch, "TEST_SKIP_BOUNDARY = True", 1)
+            refused = subprocess.run([sys.executable, "-", str(Path(old_source).resolve()), str(bindings), str(scratch / "old-seed.json")],
+                                     input=seed_control.replace(diagnostic, "raise"), text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout
+            assert "AssertionError: v1.1 seed import refused" in refused.stderr, "old source must independently fail the v1.1 seed import"
+            print("T134: second old-source negative control refused v1.1 seed import with test-only boundary bypass")
         rows = json.loads(generated.read_text())["lights"]
         assert len(rows) == 5
         pendant, hue, canvas, sky, wled = rows
@@ -468,7 +480,7 @@ assert reviewed_profile("nanoleaf") is not None
         refused = subprocess.run(generate, input=generator, text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback allowed, foreign Host/peer refused; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
+    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
 
@@ -520,8 +532,8 @@ def verify(result, *, v3_enabled):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "f881d03c88ba2e052edf67498814bf4d49fee301",
-        "outputHash": "sha256-hJr09iL13xM84HkMB/s6nJhzy04N5ghaeOiuA1OkzEY=",
+        "rev": "6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93",
+        "outputHash": "sha256-Wq1Lihy5bdywH2GsieQZdFh3+osEB/6klxg8BtyNlE8=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []))

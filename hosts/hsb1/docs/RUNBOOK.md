@@ -124,6 +124,20 @@ file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in it
 own directory. Later starts never overwrite the v3 snapshot; v2's file stays
 untouched for rollback. With v3 off, no v3 directory or snapshot is created.
 
+Before a flip, with the service stopped for a consistent comparison, verify any
+existing v3 seed matches the current v2 snapshot using the read-only command
+`sudo cmp -s /var/lib/private/farbspiel/settings.json /var/lib/private/farbspiel/v3/settings.json`.
+Exit 0 confirms equal bytes; exit 1 means they differ; other exits require
+investigating the comparison error. If the seed is stale, or an earlier failed
+v3 run left state to discard from the next attempt, move the **whole**
+`/var/lib/private/farbspiel/v3/` directory aside to a fresh sibling such as
+`v3.failed-<date>` while the service is stopped. Preserve it for recovery. This
+also moves aside the earlier bindings and route recovery journals; moving only
+`settings.json` would leave that state active. On the next v3 start, preStart
+re-creates the directory and re-seeds from current v2 settings only because the
+v3 snapshot is now missing. A missing seed with no earlier v3 state is seeded
+normally; an existing seed is never refreshed automatically.
+
 Before the v3 switch, after the PQC token deployment, run this value-free check
 from workstation bash/zsh against agenix's stable generation view. It must
 succeed and report `root 400 1` for the dereferenced file. This path exists before
@@ -195,13 +209,24 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
+At lightycon `6eaef9b`, the built-in page at `:8766/` still controls contract 2.
+If `/api/status` reports contract 3, it replaces its controls with a German
+notice directing the reader to the house dashboard, cancels polling and painting,
+and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
+With v3 off, the existing v2 controls and contract remain unchanged.
+
 For the operator's HA-route check of the living-room Canvas via HA, use
 `<farbspielProducer>/bin/lightycon-ha-route-check` and the pinned lightycon README
 operations reference and custody/restoration instructions below. The operator
 selects only that Canvas explicitly; this change performs no device check.
 
-For v3→v2 rollback, set `v3Enabled = false;` and switch through the normal reviewed
-operator procedure. Farbspiel restarts on v2 with only the MQTT credential and
+For fast rollback, first identify the previous known-good system generation.
+If it enables v3 on an older lightycon pin (including `2b9c6c0`), stop Farbspiel
+and apply the recovery-journal reset below **before activating that generation**.
+Then switch back with `sudo nixos-rebuild switch --rollback`, or activate the
+recorded prior generation. Make the configuration rollback durable by setting
+`v3Enabled = false;` and switching through the normal reviewed operator
+procedure. Farbspiel restarts on v2 with only the MQTT credential and
 no v3 staging. The original v2 `settings.json` stays untouched. Library edits
 made under v3 do not flow back to v2 and are unavailable after rollback unless
 exported (gate LOW L-a). Preserve v3 state for recovery. If v3 later goes back
@@ -432,8 +457,23 @@ v3 flag; the enabled variant adds the flag and HA credential. CI also builds the
 checked production scene, producer and page, and checks the packaged sibling
 import, complete v3 import closure and real pinned Runtime construction/close for
 the five-row config without HA/Sky credentials, with the DynamicUser state
-symlink and a real RuntimeDirectory. Both build and local proofs reject the old
-noncanonical journal path. Scoped CI generates synthetic
+symlink and a real RuntimeDirectory. Both build and local proofs cover LAN,
+loopback and a distinct tailnet client with the configured listener's Host;
+accept browser-shaped same-origin GET/POST headers, then pass both requests through
+`v3_runtime.handle_http` to a mocked dispatch exactly once with the expected
+method/path and body. Header names retain browser casing; only the POST reads a
+stubbed `{}` body, and dispatch performs no state or device work. The proofs reject
+cross-site headers, foreign Hosts/peers and foreign POST Origins. They reject POSTs missing
+`X-Farbspiel: 1` at both `v3_runtime.handle_http` and `api_v3._handle`, without
+a body read or dispatch. A valid header set with a JSON array reaches the real
+`parse_body` once and is refused before operation counters, locks, library,
+adapters or state writes. T134 pins the production boundary hook's false literal
+and guard polarity even without an old source.
+Both proofs reject the old noncanonical journal path. Set
+`FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE` alongside the pinned source to run two
+old-source controls: LAN boundary refusal, then v1.1 seed-import refusal with
+boundary assertions bypassed only in a test script copy. The production
+derivation always runs the boundary assertions. Scoped CI generates synthetic
 private bindings from the pinned example (Sky port corrected to 4343), without
 literal device identifiers in this repository. For the offline Runtime proof,
 set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
@@ -474,10 +514,15 @@ hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. At lightycon `f881d03`, Paho
-2.2.0 is refused as unsupported before CONNECT: `v1/mqtt-connected` and
-`v2/mqtt-connected` fail, alongside broker-evidence and scheduler-journal checks.
-The OPS-961 producer fix must pass these checks with the same production Paho.
+without changing the production dependency set. Lightycon `6eaef9b` admits exactly
+Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
+active SOCKS integration produce the fixed value-free warning
+`pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
+refusals report `pendant.not-paired check=missing|custody|parse` once per adapter
+start. The VM's `v1/mqtt-connected`, `v2/mqtt-connected`, broker-evidence and
+scheduler-journal checks must still pass with the same production Paho in Linux
+CI; offline version admission and synthetic credential parsing do not prove a
+live broker connection. V3 remains disabled in this configuration.
 
 The v3 package includes Hue's lazy `hue_stream.py` and `hue_dtls.py` imports,
 using the existing absolute OpenSSL 3 library paths. Production v3 is still off;
@@ -490,7 +535,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/f881d03c88ba2e052edf67498814bf4d49fee301/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;

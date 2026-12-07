@@ -124,8 +124,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "f881d03c88ba2e052edf67498814bf4d49fee301";
-    hash = "sha256-hJr09iL13xM84HkMB/s6nJhzy04N5ghaeOiuA1OkzEY=";
+    rev = "6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93";
+    hash = "sha256-Wq1Lihy5bdywH2GsieQZdFh3+osEB/6klxg8BtyNlE8=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -175,17 +175,23 @@ let
       ''
         PYTHONDONTWRITEBYTECODE=1 python3 - ${lightycon} ${lib.escapeShellArg v3DevicesFile} "$out" <<'PY'
         from copy import deepcopy
+        from email.message import Message
         import json
         from pathlib import Path
         import shutil
         import sys
         import tempfile
-        from unittest.mock import patch
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
 
         source, devices_file, destination = map(Path, sys.argv[1:])
         sys.path.insert(0, str(source))
-        from service import farbspiel, v3_runtime
+        from service import api_v3, farbspiel, v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
+
+        # T134 changes only its in-memory copy for the old-source seed control.
+        # The production derivation always checks every boundary assertion.
+        TEST_SKIP_BOUNDARY = False
 
         def generate():
             boundary_environment = ${builtins.toJSON boundaryEnvironment}
@@ -298,12 +304,110 @@ let
                      patch.object(v3_runtime.Runtime, "start", side_effect=AssertionError("offline proof started runtime")) as start:
                     rt = v3_runtime.Runtime(loaded, producer=farbspiel, allowed_hosts=boundary_options["hosts"])
                     try:
-                        def boundary(peer, host):
-                            return rt.api._boundary({"peer": peer, "headers": [("Host", host)], "method": "GET"})
-                        assert boundary("192.168.1.50", "hsb1.lan:8766"), "LAN boundary refused"
-                        assert boundary("192.168.1.50", "evil.example") is False, "foreign Host accepted"
-                        assert boundary("198.51.100.50", "hsb1.lan:8766") is False, "foreign peer accepted"
-                        assert boundary("127.0.0.1", "127.0.0.1:8766"), "loopback boundary refused"
+                        if not TEST_SKIP_BOUNDARY:
+                            def boundary(peer, host, method="GET", headers=()):
+                                return rt.api._boundary({"peer": peer, "headers": [("Host", host), *headers], "method": method})
+                            assert boundary("192.168.1.50", "hsb1.lan:8766"), "LAN boundary refused"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766",
+                                            headers=[("Sec-Fetch-Site", "same-origin")]), "same-origin GET boundary refused"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766",
+                                            headers=[("Sec-Fetch-Site", "cross-site")]) is False, "cross-site GET accepted"
+                            assert boundary("192.168.1.50", "evil.example") is False, "foreign Host accepted"
+                            assert boundary("198.51.100.50", "hsb1.lan:8766") is False, "foreign peer accepted"
+                            assert boundary("127.0.0.1", "127.0.0.1:8766"), "loopback boundary refused"
+                            assert boundary("100.64.0.20", "100.64.0.7:8766"), "tailnet boundary refused"
+                            assert boundary("100.64.0.20", "evil.example") is False, "tailnet foreign Host accepted"
+                            post_headers = [("Host", "hsb1.lan:8766"), ("Origin", "http://hsb1.lan:8766"),
+                                            ("Sec-Fetch-Site", "same-origin")]
+                            assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
+                                            post_headers[1:] + [("X-Farbspiel", "1")]), "same-origin POST boundary refused"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
+                                            [("Origin", "http://evil.example"), ("Sec-Fetch-Site", "same-origin"),
+                                             ("X-Farbspiel", "1")]) is False, "foreign Origin POST accepted"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
+                                            [("Origin", "http://hsb1.lan:8766"), ("Sec-Fetch-Site", "cross-site"),
+                                             ("X-Farbspiel", "1")]) is False, "cross-site POST accepted"
+                            # HTTPMessage.raw_items() preserves browser header
+                            # casing; the real boundary normalizes the keys.
+                            # Valid requests must reach the mocked dispatch once.
+                            for method, path, headers, body in (
+                                ("GET", "/api/status", [("Host", "hsb1.lan:8766"),
+                                 ("Sec-Fetch-Site", "same-origin")], b""),
+                                ("POST", "/api/start", post_headers + [("X-Farbspiel", "1"),
+                                 ("Content-Type", "application/json"), ("Content-Length", "2")], b"{}"),
+                            ):
+                                replies = []
+                                response = {"ok": True}
+                                handler = SimpleNamespace(command=method, path=path, client_address=("192.168.1.50", 12345),
+                                    headers=Message(), reply_v3=lambda value, code, **kwargs: replies.append((value, code, kwargs)),
+                                    connection=SimpleNamespace(settimeout=Mock()),
+                                    rfile=SimpleNamespace(read=Mock(return_value=body)))
+                                for name, value in headers:
+                                    handler.headers[name] = value
+                                with patch.object(rt, "handle", return_value=(200, response)) as dispatch:
+                                    v3_runtime.handle_http(handler, rt)
+                                    assert dispatch.call_count == 1, f"HTTP same-origin {method} did not dispatch"
+                                    request = dispatch.call_args.args[0]
+                                    assert (request["method"], request["path"]) == (method, path), "HTTP dispatch method/path changed"
+                                    assert request["peer"] == "192.168.1.50" and request["headers"] == headers, "HTTP dispatch boundary changed"
+                                    assert request["body"] == body, "HTTP dispatch body changed"
+                                    assert len(replies) == 1 and replies[0][:2] == (response, 200), "HTTP dispatch reply changed"
+                                if method == "POST":
+                                    handler.connection.settimeout.assert_called_once_with(3)
+                                    handler.rfile.read.assert_called_once_with(len(body))
+                                else:
+                                    handler.connection.settimeout.assert_not_called()
+                                    handler.rfile.read.assert_not_called()
+                            # handle_http enforces X-Farbspiel first, before a
+                            # body read or Runtime.handle. Exercise it with no IO.
+                            replies = []
+                            handler = SimpleNamespace(command="POST", path="/api/start", client_address=("192.168.1.50", 12345),
+                                headers=Message(), reply_v3=lambda value, code, **kwargs: replies.append((value, code, kwargs)),
+                                connection=SimpleNamespace(settimeout=Mock(side_effect=AssertionError("offline proof set timeout"))),
+                                rfile=SimpleNamespace(read=Mock(side_effect=AssertionError("offline proof read body"))))
+                            for name, value in post_headers + [("Content-Type", "application/json"), ("Content-Length", "2")]:
+                                handler.headers[name] = value
+                            with patch.object(rt, "handle", side_effect=AssertionError("offline proof dispatched")) as dispatch:
+                                v3_runtime.handle_http(handler, rt)
+                                assert replies == [({"error": "bad-request"}, 403, {})], "HTTP POST without X-Farbspiel accepted"
+                                dispatch.assert_not_called()
+                            handler.connection.settimeout.assert_not_called()
+                            handler.rfile.read.assert_not_called()
+                            # api_v3._handle independently enforces the second
+                            # gate before body parsing or state-changing dispatch.
+                            assert rt.api._handle({"peer": "192.168.1.50", "method": "POST", "path": "/api/start",
+                                                   "headers": post_headers}) == (
+                                                       403, {"error": "bad-request"}), "POST without X-Farbspiel accepted"
+                            # A JSON array passes the header/length gates, then
+                            # the real parser refuses it before counters/locks.
+                            # A version-2 object would reach those before refusal.
+                            state_files = {path.relative_to(state): path.read_bytes()
+                                           for path in state.rglob("*") if path.is_file()}
+                            counters = deepcopy(rt.api.operations.clients)
+                            with patch.object(api_v3, "parse_body", wraps=api_v3.parse_body) as parse_body, \
+                                 patch.object(rt.api.operations, "consume", side_effect=AssertionError("offline proof consumed counter")) as consume, \
+                                 patch.object(rt.api, "_permit", side_effect=AssertionError("offline proof took state lock")) as permit, \
+                                 patch.object(rt.api, "operation_lock") as operation_lock, \
+                                 patch.object(rt.api, "lock") as state_lock, \
+                                 patch.object(rt.api, "library") as library, \
+                                 patch.object(rt.api, "registry") as registry:
+                                try:
+                                    rt.api._handle({"peer": "192.168.1.50", "method": "POST", "path": "/api/start",
+                                                    "headers": post_headers + [("X-Farbspiel", "1"),
+                                                        ("Content-Type", "application/json"), ("Content-Length", "2")],
+                                                    "body": b"[]"})
+                                except api_v3.AdapterError as error:
+                                    assert (error.word, error.status) == ("bad-request", 400), "API POST parser refusal changed"
+                                else:
+                                    raise AssertionError("API same-origin POST did not reach body parser")
+                                parse_body.assert_called_once_with(b"[]", limit=api_v3.body_limit("/api/start"), empty=True)
+                                consume.assert_not_called()
+                                permit.assert_not_called()
+                                for guard in (operation_lock, state_lock, library, registry):
+                                    assert not guard.mock_calls, "API POST touched locks, library or adapters"
+                            assert rt.api.operations.clients == counters, "API POST changed counters"
+                            assert {path.relative_to(state): path.read_bytes()
+                                    for path in state.rglob("*") if path.is_file()} == state_files, "API POST wrote state"
                         assert not rt.library.invalid, "v1.1 seed import refused"
                         restored = rt.library.runtime()["pendant"]
                         assert restored["settings"] == dict(seed["settings"], light="pendant", end="default",
