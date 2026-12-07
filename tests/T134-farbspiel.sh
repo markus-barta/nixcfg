@@ -146,7 +146,7 @@ assert 'docs/v3-runtime.example.json' not in packaging, "no production example r
 assert 'system.build.farbspielV3Config = v3Config;' in packaging, "config artifact"
 v3_bindings = re.findall(r"^[ \t]*v3Enabled = (true|false);$", packaging, re.M)
 assert len(v3_bindings) == 1, "one production switch"
-assert v3_bindings[0] == "false", "production v3 stays off until the flip PR"
+assert v3_bindings[0] == "true", "production v3 enabled by OPS-958"
 assert "LIGHTYCON_HUE_STREAM_COMMISSIONED" not in packaging, "Hue streaming remains uncommissioned"
 boundary = re.search(r'^  boundaryEnvironment = \{(.*?)^  \};', packaging, re.M | re.S)
 assert boundary, "shared production boundary environment"
@@ -392,6 +392,9 @@ assert reviewed_profile("nanoleaf") is not None
         generate = [sys.executable, "-", str(source), str(bindings), str(generated)]
         # Render the same non-secret attrset Nix supplies to the build proof.
         generator = textwrap.dedent(build[1]).replace("${builtins.toJSON boundaryEnvironment}", json.dumps(boundary_environment))
+        boundary_switch = "TEST_SKIP_BOUNDARY = False"
+        assert generator.count(boundary_switch) == 1, "production boundary proof is always enabled"
+        assert "TEST_SKIP_BOUNDARY = True" not in generator
         subprocess.run(generate, input=generator, text=True, check=True)
         old_source = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE")
         if old_source:
@@ -404,6 +407,14 @@ assert reviewed_profile("nanoleaf") is not None
             assert refused.returncode != 0 and not refused.stdout
             assert "AssertionError: LAN boundary refused" in refused.stderr, "old source must fail at the production LAN boundary"
             print("T134: old-source negative control refused the production LAN reader at rt.api._boundary")
+            # Bypass boundary assertions only in this test's script copy, so
+            # the old producer independently reaches the v1.1 seed proof.
+            seed_control = generator.replace(boundary_switch, "TEST_SKIP_BOUNDARY = True", 1)
+            refused = subprocess.run([sys.executable, "-", str(Path(old_source).resolve()), str(bindings), str(scratch / "old-seed.json")],
+                                     input=seed_control.replace(diagnostic, "raise"), text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout
+            assert "AssertionError: v1.1 seed import refused" in refused.stderr, "old source must independently fail the v1.1 seed import"
+            print("T134: second old-source negative control refused v1.1 seed import with test-only boundary bypass")
         rows = json.loads(generated.read_text())["lights"]
         assert len(rows) == 5
         pendant, hue, canvas, sky, wled = rows
@@ -468,7 +479,7 @@ assert reviewed_profile("nanoleaf") is not None
         refused = subprocess.run(generate, input=generator, text=True, capture_output=True)
         assert refused.returncode != 0 and not refused.stdout
         assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
-    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback allowed, foreign Host/peer refused; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
+    print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet allowed, foreign Host/peer refused; same-origin POST allowed, foreign Origin and missing X-Farbspiel refused; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; HA/Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local pinned-parser proof skipped; set FARBSPIEL_TEST_LIGHTYCON_SOURCE (Linux config build always checks)")
 

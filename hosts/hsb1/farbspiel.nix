@@ -1,5 +1,5 @@
 # OPS-805: explicitly started colour play for the two dining-room Zigbee lamps.
-# OPS-890: pin producer + page + checked scene together; contract v3 wired, off.
+# OPS-890/OPS-958: pin producer + page + checked scene together; contract v3 on.
 # Rollout gate: two consecutive reader releases must support v1.1 + v2, and
 # protect a pre-rollout state backup before the operator switches generations.
 # The first format-changing save keeps settings-v1.json in the same state
@@ -113,7 +113,7 @@
 }:
 let
   # One switch for the runtime flag and its v3-only startup credential.
-  v3Enabled = false;
+  v3Enabled = true;
   # One source for the service boundary and its offline construction proof.
   boundaryEnvironment = {
     FARBSPIEL_LISTEN_ADDRESSES = "127.0.0.1,192.168.1.101,100.64.0.7";
@@ -186,6 +186,10 @@ let
         sys.path.insert(0, str(source))
         from service import farbspiel, v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
+
+        # T134 changes only its in-memory copy for the old-source seed control.
+        # The production derivation always checks every boundary assertion.
+        TEST_SKIP_BOUNDARY = False
 
         def generate():
             boundary_environment = ${builtins.toJSON boundaryEnvironment}
@@ -298,12 +302,24 @@ let
                      patch.object(v3_runtime.Runtime, "start", side_effect=AssertionError("offline proof started runtime")) as start:
                     rt = v3_runtime.Runtime(loaded, producer=farbspiel, allowed_hosts=boundary_options["hosts"])
                     try:
-                        def boundary(peer, host):
-                            return rt.api._boundary({"peer": peer, "headers": [("Host", host)], "method": "GET"})
-                        assert boundary("192.168.1.50", "hsb1.lan:8766"), "LAN boundary refused"
-                        assert boundary("192.168.1.50", "evil.example") is False, "foreign Host accepted"
-                        assert boundary("198.51.100.50", "hsb1.lan:8766") is False, "foreign peer accepted"
-                        assert boundary("127.0.0.1", "127.0.0.1:8766"), "loopback boundary refused"
+                        if not TEST_SKIP_BOUNDARY:
+                            def boundary(peer, host, method="GET", headers=()):
+                                return rt.api._boundary({"peer": peer, "headers": [("Host", host), *headers], "method": method})
+                            assert boundary("192.168.1.50", "hsb1.lan:8766"), "LAN boundary refused"
+                            assert boundary("192.168.1.50", "evil.example") is False, "foreign Host accepted"
+                            assert boundary("198.51.100.50", "hsb1.lan:8766") is False, "foreign peer accepted"
+                            assert boundary("127.0.0.1", "127.0.0.1:8766"), "loopback boundary refused"
+                            assert boundary("100.64.0.7", "100.64.0.7:8766"), "tailnet boundary refused"
+                            assert boundary("100.64.0.7", "evil.example") is False, "tailnet foreign Host accepted"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
+                                            [("Origin", "http://hsb1.lan:8766"), ("X-Farbspiel", "1")]), "same-origin POST boundary refused"
+                            assert boundary("192.168.1.50", "hsb1.lan:8766", "POST",
+                                            [("Origin", "http://evil.example"), ("X-Farbspiel", "1")]) is False, "foreign Origin POST accepted"
+                            # The producer enforces X-Farbspiel after _boundary,
+                            # before body parsing or any state-changing dispatch.
+                            assert rt.api._handle({"peer": "192.168.1.50", "method": "POST", "path": "/api/start",
+                                                   "headers": [("Host", "hsb1.lan:8766"), ("Origin", "http://hsb1.lan:8766")]}) == (
+                                                       403, {"error": "bad-request"}), "POST without X-Farbspiel accepted"
                         assert not rt.library.invalid, "v1.1 seed import refused"
                         restored = rt.library.runtime()["pendant"]
                         assert restored["settings"] == dict(seed["settings"], light="pendant", end="default",
