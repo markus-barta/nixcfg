@@ -105,8 +105,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "8fed699c01b3cd71ecdf66ed507f6adee28112d2";' in packaging, "producer revision"
-assert 'hash = "sha256-GAGOn2mLO19mtF0ezKNg/ZRMNc6lZdKwptj8EmL3ljQ=";' in packaging, "producer hash"
+assert 'rev = "525dba59ed6e3db5ef7d1f5e8cc6a38181a53010";' in packaging, "producer revision"
+assert 'hash = "sha256-uEgbnjB6+TI4knBkyENgAAr6PHT1Tut8BgWbvRN91E4=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -124,7 +124,8 @@ v3_files = {
 files = re.search(r"v3RuntimeFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == v3_files, "v3 runtime closure"
 operator_files = {"service/ha_route_check.py", "scripts/ha-route-check.py",
-                  "service/hue_binding_readout.py", "scripts/hue-binding-readout.py"}
+                  "service/hue_binding_readout.py", "scripts/hue-binding-readout.py",
+                  "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py"}
 files = re.search(r"operatorFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == operator_files, "standalone operations tool"
 assert 'for file in ${lib.escapeShellArgs (v3RuntimeFiles ++ operatorFiles)}; do' in packaging
@@ -135,6 +136,9 @@ assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "HA to
 assert 'assert "service.hue_binding_readout" not in sys.modules' in packaging, "Hue tool stays outside service imports"
 assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-hue-binding-readout"' in packaging
 assert '--add-flags "$out/scripts/hue-binding-readout.py"' in packaging
+assert 'assert "service.nanoleaf_orientation_check" not in sys.modules' in packaging, "orientation tool stays outside service imports"
+assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-orientation-check"' in packaging
+assert '--add-flags "$out/scripts/nanoleaf-orientation-check.py"' in packaging
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
 assert 'assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}' in packaging, "closed private inventory"
@@ -253,6 +257,22 @@ assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTI
 assert not re.search(r'\bif\b|\bsource\b|\bcat\b|\bsystemctl\b', ha_script[1]), "fresh mandatory credential staging; no producer changes"
 assert '--config "$RUNTIME_DIRECTORY/ha-route-check.json" --light wz-canvas' in ha_script[1]
 assert '--state-directory "$v3StateDirectory" --hold 3' in ha_script[1]
+orientation_check = re.search(r'^  systemd.services.farbspiel-nanoleaf-orientation-check = \{(.*?)^  \};', packaging, re.M | re.S)
+assert orientation_check, "declared manual direct orientation check"
+orientation_script = re.search(r"^    script = ''(.*?)^    '';", orientation_check[1], re.M | re.S)
+assert orientation_script and 'set -eu' in orientation_script[1]
+assert 'after = [ "farbspiel.service" ];' in orientation_check[1]
+for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'RuntimeDirectoryPreserve = "yes";',
+                'TimeoutStartSec = 480;', 'TimeoutStopSec = 480;'):
+    assert setting in orientation_check[1], setting
+assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|Restart|RemainAfterExit|LoadCredential)\s*=', orientation_check[1])
+assert 'systemd.timers.farbspiel-nanoleaf-orientation-check' not in packaging
+orientation_inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', orientation_check[1], re.S)
+assert orientation_inherited and orientation_inherited[1].split() == ha_inherited[1].split()
+assert 'install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation_script[1]
+assert '--config "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json" --light wz-canvas' in orientation_script[1]
+assert '--state-directory "$v3StateDirectory" --hold 20' in orientation_script[1]
+assert not re.search(r'CREDENTIALS_DIRECTORY|ha-authority|\bsystemctl\b', orientation_script[1]), "stored direct authority only"
 with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     scratch = Path(temporary).resolve()
     state = scratch / "var/lib/private/farbspiel"
@@ -463,6 +483,19 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     assert (ha_runtime / "ha-route-check.json").read_bytes() == generated.read_bytes()
     assert stale.read_bytes() == authority.read_bytes() and stale.stat().st_ino != authority.stat().st_ino
     assert unchanged_metadata(candidate) == candidate_metadata
+    orientation_runtime = scratch / "orientation-runtime"
+    orientation_runtime.mkdir(mode=0o700)
+    orientation_command = render(orientation_script[1]).replace('${producer}/bin/lightycon-nanoleaf-orientation-check',
+                   shlex.quote(str(readout_probe)) + ' ' + shlex.quote(str(result)))
+    subprocess.run(["bash", "-eu", "-c", orientation_command], check=True,
+                   env=dict(process_environment, STATE_DIRECTORY=str(alias), RUNTIME_DIRECTORY=str(orientation_runtime)))
+    assert json.loads(result.read_text()) == ["--config", str(orientation_runtime / "nanoleaf-orientation-check.json"),
+        "--light", "wz-canvas", "--state-directory", str(state / "v3"), "--hold", "20"]
+    assert list(orientation_runtime.iterdir()) == [orientation_runtime / "nanoleaf-orientation-check.json"]
+    private_file(orientation_runtime / "nanoleaf-orientation-check.json")
+    assert (orientation_runtime / "nanoleaf-orientation-check.json").read_bytes() == generated.read_bytes()
+    assert unchanged_metadata(candidate) == candidate_metadata
+print("T134: direct orientation check inherits HA-check sandbox/state, stages only fresh 0600 config and fixes exact argv")
 print("T134: manual Hue readout stages private config after stop, preserves shared runtime files and inherits the service sandbox/state custody")
 print("T134: manual Canvas HA checker inherits readout custody/sandbox, stages fresh 0600 config/authority, refuses missing credentials and fixes exact argv")
 print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
@@ -623,6 +656,8 @@ if source:
         assert canvas["routes"][1]["ha"]["reviewed"] is True
         subprocess.run([sys.executable, str(repo / "tests/farbspiel-ha-route-check.py"),
                         str(source), str(generated)], check=True)
+        subprocess.run([sys.executable, str(repo / "tests/farbspiel-nanoleaf-orientation-check.py"),
+                        str(source), str(generated)], check=True)
         assert sky["route"] == "direct" and sky["credential_file"] == "/run/farbspiel-v3/sky-key" and "ha" not in sky
         assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
@@ -755,11 +790,13 @@ importlib.import_module("service.farbspiel")
 assert not any(name.startswith("service.") and name != "service.farbspiel" for name in sys.modules), "v2 imports no v3 modules"
 assert "service.ha_route_check" not in sys.modules
 assert "service.hue_binding_readout" not in sys.modules
+assert "service.nanoleaf_orientation_check" not in sys.modules
 for path in json.loads(sys.argv[1]):
     if path.endswith(".py"):
         importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
 assert "service.ha_route_check" not in sys.modules
 assert "service.hue_binding_readout" not in sys.modules
+assert "service.nanoleaf_orientation_check" not in sys.modules
 from service.adapters.ha_profiles import reviewed_profile
 assert reviewed_profile("nanoleaf") is not None
 '''
@@ -780,10 +817,17 @@ assert reviewed_profile("nanoleaf") is not None
                                  capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
+        command = [sys.executable, str(packaged / "scripts/nanoleaf-orientation-check.py")]
+        subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
+                       check=True, capture_output=True)
+        refused = subprocess.run(command, cwd=scratch, env=package_environment,
+                                 capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
         # Preserve the already-live v2 page relabel (OPS-931).
         production_page = (source / "service/farbspiel-page.html").read_text()
         assert "<title>lightycon</title>" in production_page and "<h1>lightycon</h1>" in production_page
-    print("T134: isolated pinned runtime imports/profile, separate HA/Hue tool CLIs and v2 lightycon title verified")
+    print("T134: isolated pinned runtime imports/profile, separate HA/Hue/orientation tool CLIs and v2 lightycon title verified")
     print("T134: real pinned Runtime constructs/closes five rows in symlinked state layout; LAN/loopback/tailnet client allowed, foreign Host/peer refused; browser same-origin GET/POST reach mocked HTTP dispatch exactly once with expected method/path and body; foreign Origin and cross-site refused; missing X-Farbspiel refused at HTTP and API gates without body read or dispatch; v1.1 seed imported without invalid-state diagnostic or save; old noncanonical path refused; Hue unpaired/not-paired/link-button with no outputs, WLED listed-only, HA/Sky needs-secret, no network or Runtime.start")
 else:
     print("T134: local Runtime proof requires FARBSPIEL_TEST_LIGHTYCON_SOURCE; Linux producer/config builds always check the pin")
@@ -873,8 +917,8 @@ def verify(result, *, v3_enabled, sky_present):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "8fed699c01b3cd71ecdf66ed507f6adee28112d2",
-        "outputHash": "sha256-GAGOn2mLO19mtF0ezKNg/ZRMNc6lZdKwptj8EmL3ljQ=",
+        "rev": "525dba59ed6e3db5ef7d1f5e8cc6a38181a53010",
+        "outputHash": "sha256-uEgbnjB6+TI4knBkyENgAAr6PHT1Tut8BgWbvRN91E4=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []) +
@@ -908,7 +952,8 @@ def verify(result, *, v3_enabled, sky_present):
         "lametric_sky_ha", "nanoleaf", "pendant", "wled", "wled_io"))
     assert set(result["producerFiles"]) == required, "production runtime closure"
     assert set(result["operatorFiles"]) == {"service/ha_route_check.py", "scripts/ha-route-check.py",
-                                            "service/hue_binding_readout.py", "scripts/hue-binding-readout.py"}
+                                            "service/hue_binding_readout.py", "scripts/hue-binding-readout.py",
+                                            "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py"}
     assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
     assert result["v3Config"].endswith("-farbspiel-v3-config.json")
     assert result["v3Config"] in service["preStart"]
@@ -961,6 +1006,20 @@ def verify(result, *, v3_enabled, sky_present):
     for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectoryPreserve=yes",
                     "LoadCredential=hsb1-lightycon-ha-token\n", "After=farbspiel.service"):
         assert setting in ha_check["unit"], setting
+    orientation = result["orientationCheck"]
+    orientation_tool = orientation["serviceConfig"]
+    assert {key: value for key, value in orientation_tool.items() if key != "ExecStart"} == {
+        key: value for key, value in ha_tool.items() if key not in ("ExecStart", "LoadCredential")}
+    assert "LoadCredential" not in orientation_tool
+    assert all(orientation[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
+    assert orientation["after"] == ["farbspiel.service"] and not orientation["timer"]
+    assert 'install -m 0600 ' + result["v3Config"] + ' "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation["script"]
+    assert '--light wz-canvas' in orientation["script"]
+    assert '--state-directory "$v3StateDirectory" --hold 20' in orientation["script"]
+    assert "CREDENTIALS_DIRECTORY" not in orientation["script"]
+    for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectoryPreserve=yes", "After=farbspiel.service"):
+        assert setting in orientation["unit"], setting
+    assert "LoadCredential=" not in orientation["unit"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"
@@ -1068,6 +1127,12 @@ else:
           serviceConfig script after wantedBy requiredBy wants requires conflicts;
         unit = system.config.systemd.units."farbspiel-ha-route-check.service".text;
         timer = system.config.systemd.timers ? farbspiel-ha-route-check;
+      };
+      orientationCheck = {
+        inherit (system.config.systemd.services.farbspiel-nanoleaf-orientation-check)
+          serviceConfig script after wantedBy requiredBy wants requires conflicts;
+        unit = system.config.systemd.units."farbspiel-nanoleaf-orientation-check.service".text;
+        timer = system.config.systemd.timers ? farbspiel-nanoleaf-orientation-check;
       };
       producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
       operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
