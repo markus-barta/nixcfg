@@ -23,26 +23,34 @@ _OPTIONAL_DECLARATION = re.compile(
 
 def host_secret_references(source: str, present_names: set[str]) -> set[str]:
     """T47 host references, omitting only absent, precisely guarded declarations."""
-    # Preserve strings and their positions; blank comments so they cannot make
-    # a guard or a declaration appear live (including multiline comments).
-    source = re.sub(
+    # Keep T47's conservative line scan: inline/block comments and Nix strings
+    # must never hide references. Only full-line # comments are skipped.
+    references = {}
+    offset = 0
+    for line in source.splitlines(keepends=True):
+        if not line.lstrip().startswith("#"):
+            for match in _DECLARATION.finditer(line):
+                references[(offset + match.start(), offset + match.end())] = match[1]
+        offset += len(line)
+    # This length-preserving comment view is only for finding optional guards.
+    # Keep offsets aligned so only the matched guard's reference is exempted.
+    guard_source = re.sub(
         r'"(?:\\.|[^"\\])*"|#[^\n]*|/\*.*?\*/',
         lambda match: match[0] if match[0].startswith('"') else " " * len(match[0]),
         source,
         flags=re.DOTALL,
     )
     optional_spans = set()
-    for guard in _OPTIONAL_DECLARATION.finditer(source):
+    for guard in _OPTIONAL_DECLARATION.finditer(guard_source):
         name, body = guard["name"], guard["body"]
-        references = list(_DECLARATION.finditer(body))
+        body_references = list(_DECLARATION.finditer(body))
         if (name not in present_names and guard["attribute"] + ".age" == name
-                and len(references) == 1 and references[0][1] == name
+                and len(body_references) == 1 and body_references[0][1] == name
                 and re.search(r'\bfile\s*=\s*secretPath\s+"' + re.escape(name) + r'"\s*;', body)):
-            reference = references[0]
+            reference = body_references[0]
             start = guard.start("body")
             optional_spans.add((start + reference.start(), start + reference.end()))
-    return {match[1] for match in _DECLARATION.finditer(source)
-            if match.span() not in optional_spans}
+    return {name for span, name in references.items() if span not in optional_spans}
 
 
 def host_recipient_failures(host: str, references: set[str], expressions: dict[str, str]) -> list[str]:

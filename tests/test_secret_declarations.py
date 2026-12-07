@@ -128,11 +128,41 @@ class HostReferences(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(len(self.failures(source)), 1)
 
-    def test_comments_cannot_supply_a_guard_or_reference(self):
-        self.assertEqual(self.failures("/*" + self.declaration + "*/"), [])
+    def test_block_comments_cannot_supply_a_guard_but_references_stay_enforced(self):
+        self.assertEqual(len(self.failures("/*" + self.declaration + "*/")), 1)
         self.assertEqual(len(self.failures("/*" + self.declaration + "*/\n"
                                          'file = secretPath "hsb1-fixture.age";')), 1)
+
+    def test_full_line_comments_do_not_supply_a_guard_or_reference(self):
+        commented = "\n".join("  # " + line for line in self.declaration.splitlines())
+        self.assertEqual(self.failures(commented), [])
+        self.assertEqual(len(self.failures(commented + '\nfile = secretPath "hsb1-fixture.age";')), 1)
         self.assertEqual(self.failures('# file = secretPath "hsb1-fixture.age";'), [])
+
+    def test_indented_script_globs_cannot_hide_a_missing_rule(self):
+        source = """
+script = '' rm -f /var/tmp/a/* '';
+age.secrets.foo.file = secretPath "foo-missing.age";
+script = '' for d in /nix/store/*/bin; do :; done '';
+"""
+        self.assertEqual(self.failures(source), [
+            "hsb1: declares foo-missing.age, which secrets.nix does not list",
+        ])
+
+    def test_nested_interpolation_quotes_cannot_hide_a_missing_rule(self):
+        source = 'x = "a${"#"}b"; age.secrets.bar.file = secretPath "bar-missing.age";'
+        self.assertEqual(self.failures(source), [
+            "hsb1: declares bar-missing.age, which secrets.nix does not list",
+        ])
+
+    def test_indented_script_double_quote_cannot_hide_a_missing_rule(self):
+        source = """
+script = '' printf '"' '';
+t = "#"; age.secrets.baz.file = secretPath "baz-missing.age";
+"""
+        self.assertEqual(self.failures(source), [
+            "hsb1: declares baz-missing.age, which secrets.nix does not list",
+        ])
 
 
 class CommandLine(unittest.TestCase):
