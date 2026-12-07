@@ -229,12 +229,15 @@ readout_script = re.search(r"^    script = ''(.*?)^    '';", readout[1], re.M | 
 assert readout_script and 'set -eu' in readout_script[1]
 assert 'Type = "oneshot";' in readout[1] and 'User = "farbspiel";' in readout[1]
 assert 'TimeoutStopSec = 480;' in readout[1]
-assert 'RuntimeDirectoryPreserve = "yes";' in readout[1], "readout stop/refusal must preserve the live producer's runtime files"
+assert 'RuntimeDirectory = "farbspiel-oneshot";' in readout[1]
+assert 'RuntimeDirectoryMode = "0700";' in readout[1]
+assert 'RuntimeDirectoryPreserve' not in readout[1], "one-shot runtime must be real and removed on stop"
+assert 'install -m 0600 ${v3OneShotConfig} "$RUNTIME_DIRECTORY/hue-readout.json"' in readout_script[1]
 assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|LoadCredential|Restart|RemainAfterExit)\s*=', readout[1]), "manual only, no authority provisioning or automatic producer changes"
 assert 'systemd.timers.farbspiel-hue-binding-readout' not in packaging
 inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', readout[1], re.S)
 assert inherited and set(inherited[1].split()) == {
-    "DynamicUser", "StateDirectory", "StateDirectoryMode", "RuntimeDirectory", "RuntimeDirectoryMode", "UMask",
+    "DynamicUser", "StateDirectory", "StateDirectoryMode", "UMask",
     "PrivateTmp", "PrivateDevices", "ProtectHome", "ProtectSystem", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectKernelLogs", "ProtectControlGroups", "NoNewPrivileges", "LockPersonality", "RestrictRealtime",
     "RestrictSUIDSGID", "RestrictAddressFamilies", "SystemCallArchitectures", "IPAddressDeny", "IPAddressAllow",
@@ -244,7 +247,8 @@ assert ha_check, "declared manual HA route check"
 ha_script = re.search(r"^    script = ''(.*?)^    '';", ha_check[1], re.M | re.S)
 assert ha_script and 'set -eu' in ha_script[1]
 assert 'after = [ "farbspiel.service" ];' in ha_check[1]
-for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'RuntimeDirectoryPreserve = "yes";',
+for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'RuntimeDirectory = "farbspiel-oneshot";',
+                'RuntimeDirectoryMode = "0700";',
                 'LoadCredential = [ "hsb1-lightycon-ha-token" ];',
                 'TimeoutStartSec = 480;', 'TimeoutStopSec = 480;'):
     assert setting in ha_check[1], setting
@@ -252,7 +256,8 @@ assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|Restart
 assert 'systemd.timers.farbspiel-ha-route-check' not in packaging
 ha_inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', ha_check[1], re.S)
 assert ha_inherited and ha_inherited[1].split() == inherited[1].split(), "exact readout sandbox/state inheritance"
-assert 'install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"' in ha_script[1]
+assert 'RuntimeDirectoryPreserve' not in ha_check[1]
+assert 'install -m 0600 ${v3OneShotConfig} "$RUNTIME_DIRECTORY/ha-route-check.json"' in ha_script[1]
 assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in ha_script[1]
 assert not re.search(r'\bif\b|\bsource\b|\bcat\b|\bsystemctl\b', ha_script[1]), "fresh mandatory credential staging; no producer changes"
 assert '--config "$RUNTIME_DIRECTORY/ha-route-check.json" --light wz-canvas' in ha_script[1]
@@ -262,16 +267,18 @@ assert orientation_check, "declared manual direct orientation check"
 orientation_script = re.search(r"^    script = ''(.*?)^    '';", orientation_check[1], re.M | re.S)
 assert orientation_script and 'set -eu' in orientation_script[1]
 assert 'after = [ "farbspiel.service" ];' in orientation_check[1]
-for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'RuntimeDirectoryPreserve = "yes";',
+for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'RuntimeDirectory = "farbspiel-oneshot";',
+                'RuntimeDirectoryMode = "0700";',
                 'TimeoutStartSec = 480;', 'TimeoutStopSec = 480;'):
     assert setting in orientation_check[1], setting
 assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|Restart|RemainAfterExit|LoadCredential)\s*=', orientation_check[1])
 assert 'systemd.timers.farbspiel-nanoleaf-orientation-check' not in packaging
 orientation_inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', orientation_check[1], re.S)
 assert orientation_inherited and orientation_inherited[1].split() == ha_inherited[1].split()
-assert 'install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation_script[1]
+assert 'RuntimeDirectoryPreserve' not in orientation_check[1]
+assert 'install -m 0600 ${v3OneShotConfig} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation_script[1]
 assert 'FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x' in orientation_script[1], "explicit empty override must refuse"
-for guard in ('Path("/run/farbspiel-v3/orientation-candidates")', 'candidate.is_absolute()',
+for guard in ('Path("/run/farbspiel-oneshot/orientation-candidates")', 'candidate.is_absolute()',
               'candidate.parent != root', 'root.resolve(strict=True) != root',
               'os.O_NOFOLLOW | os.O_NONBLOCK', 'stat.S_ISREG(info.st_mode)',
               'stat.S_IMODE(info.st_mode) != 0o600', 'info.st_uid != os.getuid()',
@@ -280,6 +287,26 @@ for guard in ('Path("/run/farbspiel-v3/orientation-candidates")', 'candidate.is_
 assert '--config "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json" --light wz-canvas' in orientation_script[1]
 assert '--state-directory "$v3StateDirectory" --hold 20' in orientation_script[1]
 assert not re.search(r'CREDENTIALS_DIRECTORY|ha-authority|\bsystemctl\b', orientation_script[1]), "stored direct authority only"
+oneshot_builder = re.search(r"python3 - \$\{v3Config\} .*? <<'PY'\n(.*?)^[ \t]+PY$", packaging, re.M | re.S)
+assert oneshot_builder, "immutable one-shot variant derives from producer output, without IFD"
+assert 'system.build.farbspielOneShotConfig = v3OneShotConfig;' in packaging
+def generate_oneshot_config(original, destination):
+    subprocess.run([sys.executable, "-", str(original), str(destination)],
+                   input=textwrap.dedent(oneshot_builder[1]), text=True, check=True)
+
+with tempfile.TemporaryDirectory(prefix="farbspiel-oneshot-config-") as temporary:
+    root = Path(temporary)
+    original, variant = root / "producer.json", root / "oneshot.json"
+    original.write_text(json.dumps({"lights": [{"credential_file": "/run/farbspiel-v3/mqtt",
+        "routes": [{"credential_file": "/run/farbspiel-v3/ha-authority"}],
+        "options": {"state": "/var/lib/private/farbspiel/v3/recovery.json",
+                    "unchanged": "prefix/run/farbspiel-v3/keep", "enabled": False}}]}))
+    generate_oneshot_config(original, variant)
+    expected = json.loads(original.read_text())
+    expected["lights"][0]["credential_file"] = "/run/farbspiel-oneshot/mqtt"
+    expected["lights"][0]["routes"][0]["credential_file"] = "/run/farbspiel-oneshot/ha-authority"
+    assert json.loads(variant.read_text()) == expected
+
 with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     scratch = Path(temporary).resolve()
     state = scratch / "var/lib/private/farbspiel"
@@ -309,6 +336,7 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
         script = re.sub(r"\$\{pkgs.coreutils\}/bin/(install|mkdir|readlink)",
                         lambda match: shlex.quote(shutil.which(match[1])), script)
         return (script.replace("${v3Config}", shlex.quote(str(generated)))
+                .replace("${v3OneShotConfig}", shlex.quote(str(generated)))
                 .replace("${pythonEnv}/bin/python3", shlex.quote(sys.executable))
                 .replace("${producer}/service/farbspiel.py", shlex.quote(str(probe))))
     process_environment = dict(os.environ, FARBSPIEL_STATE_DIRECTORY=str(alias),
@@ -503,7 +531,7 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     assert (orientation_runtime / "nanoleaf-orientation-check.json").read_bytes() == generated.read_bytes()
     assert unchanged_metadata(candidate) == candidate_metadata
 print("T134: direct orientation check inherits HA-check sandbox/state, stages only fresh 0600 config and fixes exact argv")
-print("T134: manual Hue readout stages private config after stop, preserves shared runtime files and inherits the service sandbox/state custody")
+print("T134: manual Hue readout stages private config in its own disposable runtime directory and inherits the service sandbox/state custody")
 print("T134: manual Canvas HA checker inherits readout custody/sandbox, stages fresh 0600 config/authority, refuses missing credentials and fixes exact argv")
 print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
 
@@ -661,10 +689,12 @@ if source:
         assert canvas["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
         assert canvas["routes"][1]["ha"]["reviewed"] is True
+        oneshot_generated = scratch / "oneshot.json"
+        generate_oneshot_config(generated, oneshot_generated)
         subprocess.run([sys.executable, str(repo / "tests/farbspiel-ha-route-check.py"),
-                        str(source), str(generated)], check=True)
+                        str(source), str(oneshot_generated)], check=True)
         subprocess.run([sys.executable, str(repo / "tests/farbspiel-nanoleaf-orientation-check.py"),
-                        str(source), str(generated)], check=True)
+                        str(source), str(oneshot_generated)], check=True)
         assert sky["route"] == "direct" and sky["credential_file"] == "/run/farbspiel-v3/sky-key" and "ha" not in sky
         assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
@@ -982,10 +1012,11 @@ def verify(result, *, v3_enabled, sky_present):
     tool = readout["serviceConfig"]
     assert tool["Type"] == "oneshot" and tool["User"] == "farbspiel"
     assert tool["TimeoutStartSec"] == 30 and tool["TimeoutStopSec"] == 480
-    assert tool.get("RuntimeDirectoryPreserve", "no") == "yes", "readout must preserve shared runtime files on stop/refusal"
+    assert tool["RuntimeDirectory"] == "farbspiel-oneshot" and tool["RuntimeDirectoryMode"] == "0700"
+    assert "RuntimeDirectoryPreserve" not in tool, "no DynamicUser runtime symlink or preservation"
     assert all(readout[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
     assert not readout["timer"]
-    for key in ("DynamicUser", "StateDirectory", "StateDirectoryMode", "RuntimeDirectory", "RuntimeDirectoryMode",
+    for key in ("DynamicUser", "StateDirectory", "StateDirectoryMode", "RuntimeDirectoryMode",
                 "UMask", "PrivateTmp", "PrivateDevices", "ProtectHome", "ProtectSystem", "ProtectKernelTunables",
                 "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "NoNewPrivileges",
                 "LockPersonality", "RestrictRealtime", "RestrictSUIDSGID", "RestrictAddressFamilies",
@@ -994,13 +1025,15 @@ def verify(result, *, v3_enabled, sky_present):
     assert "--light wz-hue-area" in readout["script"]
     assert '--output "$v3StateDirectory/hue-recovery/binding-candidates.json"' in readout["script"]
     assert "Type=oneshot" in readout["unit"] and "User=farbspiel" in readout["unit"]
-    assert "RuntimeDirectoryPreserve=yes" in readout["unit"]
+    assert "RuntimeDirectory=farbspiel-oneshot" in readout["unit"]
+    assert "RuntimeDirectoryPreserve=yes" not in readout["unit"]
     ha_check = result["haCheck"]
     ha_tool = ha_check["serviceConfig"]
     assert ha_tool["Type"] == "oneshot" and ha_tool["User"] == "farbspiel"
     assert ha_tool["TimeoutStartSec"] == 480 and ha_tool["TimeoutStopSec"] == 480
     assert ha_tool["LoadCredential"] == ["hsb1-lightycon-ha-token"]
-    assert ha_tool["RuntimeDirectoryPreserve"] == "yes"
+    assert ha_tool["RuntimeDirectory"] == "farbspiel-oneshot"
+    assert "RuntimeDirectoryPreserve" not in ha_tool
     assert not any(key in ha_tool for key in ("Restart", "RemainAfterExit"))
     assert all(ha_check[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
     assert ha_check["after"] == ["farbspiel.service"] and not ha_check["timer"]
@@ -1009,8 +1042,8 @@ def verify(result, *, v3_enabled, sky_present):
     assert '--light wz-canvas' in ha_check["script"]
     assert '--state-directory "$v3StateDirectory" --hold 3' in ha_check["script"]
     assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"' in ha_check["script"]
-    assert 'install -m 0600 ' + result["v3Config"] + ' "$RUNTIME_DIRECTORY/ha-route-check.json"' in ha_check["script"]
-    for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectoryPreserve=yes",
+    assert 'install -m 0600 ' + result["oneShotConfig"] + ' "$RUNTIME_DIRECTORY/ha-route-check.json"' in ha_check["script"]
+    for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectory=farbspiel-oneshot",
                     "LoadCredential=hsb1-lightycon-ha-token\n", "After=farbspiel.service"):
         assert setting in ha_check["unit"], setting
     orientation = result["orientationCheck"]
@@ -1020,14 +1053,14 @@ def verify(result, *, v3_enabled, sky_present):
     assert "LoadCredential" not in orientation_tool
     assert all(orientation[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
     assert orientation["after"] == ["farbspiel.service"] and not orientation["timer"]
-    assert 'install -m 0600 ' + result["v3Config"] + ' "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation["script"]
+    assert 'install -m 0600 ' + result["oneShotConfig"] + ' "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"' in orientation["script"]
     assert 'FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x' in orientation["script"]
-    assert 'Path("/run/farbspiel-v3/orientation-candidates")' in orientation["script"]
+    assert 'Path("/run/farbspiel-oneshot/orientation-candidates")' in orientation["script"]
     assert 'orientation-candidate-refused' in orientation["script"]
     assert '--light wz-canvas' in orientation["script"]
     assert '--state-directory "$v3StateDirectory" --hold 20' in orientation["script"]
     assert "CREDENTIALS_DIRECTORY" not in orientation["script"]
-    for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectoryPreserve=yes", "After=farbspiel.service"):
+    for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectory=farbspiel-oneshot", "After=farbspiel.service"):
         assert setting in orientation["unit"], setting
     assert "LoadCredential=" not in orientation["unit"]
     assert unit["DynamicUser"] is True
@@ -1147,6 +1180,7 @@ else:
       producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
       operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
       v3Config = toString system.config.system.build.farbspielV3Config;
+      oneShotConfig = toString system.config.system.build.farbspielOneShotConfig;
       haSecret = {
         inherit (system.config.age.secrets.hsb1-lightycon-ha-token) path owner mode symlink;
         fileName = builtins.baseNameOf system.config.age.secrets.hsb1-lightycon-ha-token.file;

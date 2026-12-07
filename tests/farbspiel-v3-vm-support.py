@@ -298,11 +298,12 @@ def synthetic_ha():
 
 def custody_diagnostics(phase):
     """Metadata only, in either the guest root view or the real unit sandbox."""
-    paths = [Path("/run/farbspiel-v3"), Path("/var/lib/farbspiel"),
+    paths = [Path("/run/farbspiel-v3"), Path("/run/farbspiel-oneshot"), Path("/var/lib/farbspiel"),
              Path("/var/lib/private/farbspiel"), Path("/var/lib/private/farbspiel/v3")]
     state = paths[-1]
     paths += [state / "runtime.lock", state / "pendant-recovery", state / "hue-recovery"]
-    for directory in (Path("/run/farbspiel-v3"), state / "pendant-recovery", state / "hue-recovery"):
+    for directory in (Path("/run/farbspiel-v3"), Path("/run/farbspiel-oneshot"),
+                      state / "pendant-recovery", state / "hue-recovery"):
         try:
             paths.extend(sorted(directory.iterdir()))
         except OSError as error:
@@ -326,15 +327,27 @@ def custody_diagnostics(phase):
 def oneshot_diagnostics(after=False):
     """ExecStartPre/ExecStopPost: no credential reads, no ownership repair."""
     custody_diagnostics("after" if after else "before")
+    runtime = Path("/run/farbspiel-oneshot")
+    info = runtime.lstat()
+    assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() != 0
+    assert stat.S_IMODE(info.st_mode) == 0o700 and runtime.resolve(strict=True) == runtime
+    print("OPS971-RUNTIME " + json.dumps(dict(
+        phase="after" if after else "before", real_directory=True,
+        mode="0700", owned_by_dynamic_uid=True)), flush=True)
     if not after:
         return
     sys.path.insert(0, Path("/etc/ops890/producer").read_text().strip())
     from service import v3_runtime as v3
     source = dict(os.environ)
+    # Never construct a filesystem path from environment data (CodeQL). The
+    # declared StateDirectory has exactly this alias, with this canonical root.
+    state = Path("/var/lib/private/farbspiel/v3")
+    assert os.environ["STATE_DIRECTORY"] == "/var/lib/farbspiel"
+    assert Path("/var/lib/farbspiel").resolve(strict=True) == state.parent
     # Match the real script's CLI overrides exactly. load_config itself is
     # read-only; ExecStopPost retains the managed directories and unit sandbox.
     source.update({v3.SWITCH: "1", v3.CONFIG: os.environ["OPS971_CONFIG_FILE"],
-                   v3.STATE: str(Path(os.environ["STATE_DIRECTORY"]).resolve() / "v3")})
+                   v3.STATE: str(state)})
     result = dict(service_result=os.environ.get("SERVICE_RESULT"),
                   exit_code=os.environ.get("EXIT_CODE"), exit_status=os.environ.get("EXIT_STATUS"))
     try:
@@ -344,6 +357,27 @@ def oneshot_diagnostics(after=False):
         result.update(configuration="refused", stage=error.stage, light=error.light,
                       field=error.field, check=error.check)
     print("OPS971-CONFIG " + json.dumps(result), flush=True)
+
+
+def producer_runtime_snapshot():
+    """Value-free metadata/listing; never open a producer credential or config."""
+    runtime = Path("/run/farbspiel-v3")
+    try:
+        info = runtime.lstat()
+    except FileNotFoundError:
+        print(json.dumps(dict(present=False)))
+        return
+
+    def metadata(info):
+        return dict(inode=info.st_ino, device=info.st_dev, mode=info.st_mode,
+                    uid=info.st_uid, gid=info.st_gid, links=info.st_nlink,
+                    size=info.st_size, mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+    # If a regression creates a symlink, lstat still records it without hiding
+    # the difference. Listing names and custody cannot disclose file contents.
+    print(json.dumps(dict(present=True, metadata=metadata(info),
+                          listing={entry.name: metadata(entry.lstat())
+                                   for entry in sorted(runtime.iterdir())})))
 
 
 def check_idle_recovery(raw):
@@ -570,5 +604,7 @@ if __name__ == "__main__":
             synthetic_ha()
         elif action == "oneshot-root-diagnostics":
             custody_diagnostics("guest-root")
+        elif action == "producer-runtime-snapshot":
+            producer_runtime_snapshot()
         else:
             raise SystemExit("unknown OPS-890 fixture action")

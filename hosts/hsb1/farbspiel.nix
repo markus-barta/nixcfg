@@ -513,6 +513,51 @@ let
         PY
         chmod 0444 "$out"
       '';
+  # OPS-971: derive the immutable one-shot config from the exact producer rows.
+  # Those rows are generated at build time (private bindings, no IFD), so the
+  # structural equivalence proof runs here too, before publishing the variant.
+  v3OneShotConfig =
+    pkgs.runCommand "farbspiel-oneshot-config.json" { nativeBuildInputs = [ pkgs.python3 ]; }
+      ''
+        python3 - ${v3Config} "$out" <<'PY'
+        import json
+        from pathlib import Path
+        import sys
+
+        source, destination = map(Path, sys.argv[1:])
+        original = json.loads(source.read_text())
+        old, new = "/run/farbspiel-v3/", "/run/farbspiel-oneshot/"
+
+        def rewrite(value):
+            if isinstance(value, dict):
+                return {key: rewrite(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [rewrite(item) for item in value]
+            if isinstance(value, str) and value.startswith(old):
+                return new + value[len(old):]
+            return value
+
+        def equivalent(before, after):
+            assert type(before) is type(after), "one-shot config type changed"
+            if isinstance(before, dict):
+                assert before.keys() == after.keys(), "one-shot config fields changed"
+                for key in before:
+                    equivalent(before[key], after[key])
+            elif isinstance(before, list):
+                assert len(before) == len(after), "one-shot config rows changed"
+                for left, right in zip(before, after):
+                    equivalent(left, right)
+            elif isinstance(before, str) and before.startswith(old):
+                assert after == new + before[len(old):], "one-shot runtime prefix changed"
+            else:
+                assert before == after, "one-shot non-runtime value changed"
+
+        variant = rewrite(original)
+        equivalent(original, variant)
+        destination.write_text(json.dumps(variant, ensure_ascii=False, indent=2) + "\n")
+        PY
+        chmod 0444 "$out"
+      '';
   # The v2 sibling import remains unchanged; the v3 package import adds its
   # parent to sys.path only after the explicit runtime switch is enabled.
   producer =
@@ -661,12 +706,29 @@ in
         && (config.systemd.services.farbspiel.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
       message = "farbspiel v3 canonical paths require DynamicUser, StateDirectory=farbspiel, RuntimeDirectory=farbspiel-v3 and RuntimeDirectoryPreserve=no";
     }
-  ];
+  ]
+  ++
+    map
+      (name: {
+        assertion =
+          config.systemd.services.${name}.serviceConfig.DynamicUser
+          && config.systemd.services.${name}.serviceConfig.StateDirectory == "farbspiel"
+          && config.systemd.services.${name}.serviceConfig.RuntimeDirectory == "farbspiel-oneshot"
+          && config.systemd.services.${name}.serviceConfig.RuntimeDirectoryMode == "0700"
+          && (config.systemd.services.${name}.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
+        message = "${name} requires its own real 0700 runtime directory with preservation off";
+      })
+      [
+        "farbspiel-hue-binding-readout"
+        "farbspiel-ha-route-check"
+        "farbspiel-nanoleaf-orientation-check"
+      ];
   # CI builds this asset alone, without building any host system.
   system.build.farbspielScene = scene;
   system.build.farbspielProducer = producer;
   system.build.farbspielPage = page;
   system.build.farbspielV3Config = v3Config;
+  system.build.farbspielOneShotConfig = v3OneShotConfig;
   systemd.services.farbspiel = {
     description = "LAN Zigbee colour play (OPS-805)";
     wantedBy = [ "multi-user.target" ];
@@ -782,15 +844,15 @@ in
     };
   };
   # Manual only. Mirror the documented HA checker DynamicUser pattern: the
-  # same identity/managed state and shared private runtime staging. The upstream
+  # same identity/managed state and separate private runtime staging. The upstream
   # runtime lock refuses concurrent access; this unit never stops or starts the
-  # producer, and must preserve its runtime copies even when the tool refuses.
+  # producer and never touches its runtime directory, even when the tool refuses.
   systemd.services.farbspiel-hue-binding-readout = {
     description = "Private Hue binding candidates for review (OPS-969)";
     after = [ "farbspiel.service" ];
     script = ''
       set -eu
-      ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/hue-readout.json"
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3OneShotConfig} "$RUNTIME_DIRECTORY/hue-readout.json"
       v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
       exec ${producer}/bin/lightycon-hue-binding-readout \
         --config "$RUNTIME_DIRECTORY/hue-readout.json" --light wz-hue-area \
@@ -802,14 +864,13 @@ in
       User = "farbspiel";
       TimeoutStartSec = 30;
       TimeoutStopSec = 480;
-      # The producer owns cleanup. A refused readout must leave its files intact.
-      RuntimeDirectoryPreserve = "yes";
+      # Preserve=no keeps this a real directory, removed after the one-shot.
+      RuntimeDirectory = "farbspiel-oneshot";
+      RuntimeDirectoryMode = "0700";
       inherit (config.systemd.services.farbspiel.serviceConfig)
         DynamicUser
         StateDirectory
         StateDirectoryMode
-        RuntimeDirectory
-        RuntimeDirectoryMode
         UMask
         PrivateTmp
         PrivateDevices
@@ -831,15 +892,15 @@ in
     };
   };
   # OPS-971: manual Canvas fallback check, in an announced quiet slot with the
-  # producer stopped. Stage fresh private copies: its normal stop removes them.
+  # producer stopped. Stage fresh private copies in this one-shot's own directory.
   # As with the readout, the runtime lock refuses concurrent light control and
-  # the producer owns runtime cleanup. No automatic producer stop/start here.
+  # each unit owns its runtime cleanup. No automatic producer stop/start here.
   systemd.services.farbspiel-ha-route-check = {
     description = "Canvas HA route check and restore-as-found (OPS-971)";
     after = [ "farbspiel.service" ];
     script = ''
       set -eu
-      ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3OneShotConfig} "$RUNTIME_DIRECTORY/ha-route-check.json"
       # Identifier lookup may omit a missing credential: never reuse a stale copy.
       ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"
       v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
@@ -855,13 +916,12 @@ in
       # 30 seconds; retain the upstream eight-minute cleanup allowance on stop.
       TimeoutStartSec = 480;
       TimeoutStopSec = 480;
-      RuntimeDirectoryPreserve = "yes";
+      RuntimeDirectory = "farbspiel-oneshot";
+      RuntimeDirectoryMode = "0700";
       inherit (config.systemd.services.farbspiel.serviceConfig)
         DynamicUser
         StateDirectory
         StateDirectoryMode
-        RuntimeDirectory
-        RuntimeDirectoryMode
         UMask
         PrivateTmp
         PrivateDevices
@@ -882,13 +942,13 @@ in
         ;
     };
   };
-  # OPS-979: manual, paired DIRECT Canvas check. The producer's stop removes
-  # runtime.json, so stage our own fresh config. Nanoleaf authority stays in
+  # OPS-979: manual, paired DIRECT Canvas check. Stage our own fresh config in
+  # the one-shot directory. Nanoleaf authority stays in
   # v3/lights/wz-canvas/credentials/authority; no HA credential is needed.
   # A root-only runtime drop-in may select a candidate via the environment;
   # validate/stage it as the service user, never accept a service argv override.
   # Future panel-readout one-shot: same custody/sandbox/manual-only pattern,
-  # separate staged config, Preserve=yes; declare only after the OPS-980 pin.
+  # separate staged config/runtime directory; declare only after the OPS-980 pin.
   systemd.services.farbspiel-nanoleaf-orientation-check = {
     description = "Canvas direct orientation check and restore-as-found (OPS-979)";
     after = [ "farbspiel.service" ];
@@ -921,7 +981,7 @@ in
 
       pending = None
       try:
-          root = Path("/run/farbspiel-v3/orientation-candidates")
+          root = Path("/run/farbspiel-oneshot/orientation-candidates")
           candidate = Path(os.environ["FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG"])
           if not candidate.is_absolute() or candidate.parent != root or root.resolve(strict=True) != root:
               raise ValueError("candidate path")
@@ -943,7 +1003,7 @@ in
                       # Compare the exact staged bytes, never reopen the candidate.
                       staged.seek(0)
                       proposed = json.load(staged, object_pairs_hook=object_fields)
-                      with open("${v3Config}", "rb") as deployed:
+                      with open("${v3OneShotConfig}", "rb") as deployed:
                           expected = json.load(deployed, object_pairs_hook=object_fields)
                       canvas, = (row for row in expected["lights"] if row["id"] == "wz-canvas")
                       options = canvas.setdefault("options", {})
@@ -962,7 +1022,7 @@ in
           raise SystemExit("orientation-candidate-refused") from None
       PY
       else
-        ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"
+        ${pkgs.coreutils}/bin/install -m 0600 ${v3OneShotConfig} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"
       fi
       v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
       exec ${producer}/bin/lightycon-nanoleaf-orientation-check \
@@ -975,13 +1035,12 @@ in
       # Cover the 20-second display, bounded reads/retries and restoration.
       TimeoutStartSec = 480;
       TimeoutStopSec = 480;
-      RuntimeDirectoryPreserve = "yes";
+      RuntimeDirectory = "farbspiel-oneshot";
+      RuntimeDirectoryMode = "0700";
       inherit (config.systemd.services.farbspiel.serviceConfig)
         DynamicUser
         StateDirectory
         StateDirectoryMode
-        RuntimeDirectory
-        RuntimeDirectoryMode
         UMask
         PrivateTmp
         PrivateDevices

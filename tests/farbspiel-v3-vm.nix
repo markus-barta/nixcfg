@@ -39,7 +39,7 @@ let
   };
   diagnostics = {
     systemd.services = lib.mapAttrs (_: configFile: {
-      environment.OPS971_CONFIG_FILE = "/run/farbspiel-v3/${configFile}";
+      environment.OPS971_CONFIG_FILE = "/run/farbspiel-oneshot/${configFile}";
       serviceConfig = {
         # No privileged '+' prefix: id/stat and load_config see this unit's
         # actual UID, idmapped mounts and sandbox. The post probe observes the

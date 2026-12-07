@@ -119,22 +119,43 @@ def oneshot_diagnostics(unit):
     ))
 
 
-def check_oneshot(name):
+def producer_runtime_snapshot():
+    return json.loads(hsb1like.succeed("python3 /etc/ops890/support.py producer-runtime-snapshot"))
+
+
+def check_oneshot(name, producer_running=False):
     unit = name + ".service"
-    record = oneshot_results.setdefault(name, {})
+    record_name = name + ("/producer-running" if producer_running else "")
+    record = oneshot_results.setdefault(record_name, {})
     check_idle()
-    hsb1like.succeed("systemctl stop farbspiel.service")
+    if not producer_running:
+        hsb1like.succeed("systemctl stop farbspiel.service")
+    before = producer_runtime_snapshot()
+    record["producer_runtime_before"] = before
+    restarts = hsb1like.succeed("systemctl show farbspiel.service -p NRestarts --value").strip()
     try:
-        hsb1like.fail("systemctl is-active --quiet farbspiel.service")
+        if producer_running:
+            hsb1like.succeed("systemctl is-active --quiet farbspiel.service")
+            require(before["present"], "running producer has no runtime directory")
+        else:
+            hsb1like.fail("systemctl is-active --quiet farbspiel.service")
         oneshot_diagnostics(unit)
+        cursor = hsb1like.succeed("journalctl -b -n 0 --show-cursor").strip()
+        require(cursor.startswith("-- cursor: "), "missing one-shot journal cursor")
+        cursor = cursor.removeprefix("-- cursor: ")
         code, output = hsb1like.execute("systemctl start " + shlex.quote(unit))
         record.update(systemctl_exit=code, systemctl_output=output)
+        # ExecStopPost still observes the managed directory; test cleanup only
+        # after systemd has completed that hook, including failed starts.
+        hsb1like.wait_until_succeeds(
+            "test ! -e /run/farbspiel-oneshot && test ! -L /run/farbspiel-oneshot", timeout=30)
         hsb1like.succeed("journalctl --sync")
         properties = hsb1like.succeed(
             "systemctl show " + shlex.quote(unit) + " -p Result -p ExecMainCode -p ExecMainStatus"
         )
         record["properties"] = dict(line.split("=", 1) for line in properties.splitlines())
-        raw = hsb1like.succeed("journalctl -b --no-pager -o json -u " + shlex.quote(unit))
+        raw = hsb1like.succeed("journalctl -b --no-pager -o json --after-cursor="
+                               + shlex.quote(cursor) + " -u " + shlex.quote(unit))
         record["journal"] = [json.loads(line) for line in raw.splitlines() if line]
         messages = [row.get("MESSAGE", "") for row in record["journal"]]
         # Diagnostic lines carry a prefix: the actual CLI must still emit its
@@ -153,8 +174,19 @@ def check_oneshot(name):
         record["configuration_probe"] = probes[0]
         require(probes[0]["configuration"] == "validated",
                 unit + " configuration refused: " + json.dumps(probes[0]))
+        custody = [json.loads(line.removeprefix("OPS971-RUNTIME ")) for line in messages
+                   if line.startswith("OPS971-RUNTIME ")]
+        require(len(custody) == 2 and {row["phase"] for row in custody} == {"before", "after"}
+                and all(row["real_directory"] and row["mode"] == "0700"
+                        and row["owned_by_dynamic_uid"] for row in custody),
+                unit + " missing real, private DynamicUser runtime custody")
+        record["runtime_custody"] = custody
         status = record["properties"]
         require(status["ExecMainCode"] == "1", unit + " did not exit normally")
+        if producer_running:
+            # The shared upstream lock decides the tool verdict. Config loading
+            # and isolation must hold even when that lock refuses a live producer.
+            return
         if name == "farbspiel-ha-route-check":
             require(code == 0 and status["ExecMainStatus"] == "0" and status["Result"] == "success",
                     unit + " failed: " + cli_lines[0])
@@ -194,9 +226,22 @@ def check_oneshot(name):
         oneshot_diagnostics(unit)
         raise
     finally:
-        # A red reproduction must still exercise the documented recovery and
-        # leave the synthetic baseline checked; no production unit is patched.
-        check(name + "/restart-baseline", restart_baseline)
+        def untouched():
+            after = producer_runtime_snapshot()
+            record["producer_runtime_after"] = after
+            require(after == before, unit + " changed the producer runtime directory")
+            hsb1like.succeed("test ! -e /run/farbspiel-oneshot && test ! -L /run/farbspiel-oneshot")
+            if producer_running:
+                hsb1like.succeed("systemctl is-active --quiet farbspiel.service")
+                require(hsb1like.succeed("systemctl show farbspiel.service -p NRestarts --value").strip()
+                        == restarts, unit + " restarted the producer")
+            else:
+                hsb1like.fail("systemctl is-active --quiet farbspiel.service")
+
+        check(record_name + "/runtime-isolation", untouched)
+        if not producer_running:
+            # A red reproduction must still exercise the documented recovery.
+            check(name + "/restart-baseline", restart_baseline)
 
 
 def restart_baseline():
@@ -281,6 +326,8 @@ for name in ("farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
         print("OPS971: unit absent on this base: " + name)
         continue
     check("oneshots/" + name, lambda name=name: check_oneshot(name))
+    check("oneshots/" + name + "/producer-running",
+          lambda name=name: check_oneshot(name, producer_running=True))
 
 hsb1like.succeed("printf '%s\\n' " + shlex.quote(json.dumps(oneshot_results, indent=2))
                 + " > /var/lib/ops890/oneshots.json")

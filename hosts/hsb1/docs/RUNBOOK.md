@@ -111,21 +111,25 @@ hsb1. Announce a quiet slot: stopping Farbspiel pauses **all** light control,
 including the pendant. Canvas and every other light must be idle. Exclude
 concurrent operator/service starts until the checker exits; `After=` orders
 jobs but does not stop or interlock the producer. The shared runtime lock
-refuses a running producer, but staging precedes that lock, so never start this
-unit while Farbspiel is running.
-Starting it while Farbspiel runs overwrites the producer's token copy with
-identical content before refusing; this procedure forbids that start.
+refuses a running producer. Keep this procedure's stop-first order; staging now
+uses the one-shot's own directory and never touches the producer's runtime files.
 
 The unit mirrors the Hue readout's `DynamicUser=yes`, `User=farbspiel`, managed
-state/runtime directories, sandbox and network restrictions. It preserves the
-runtime directory on stop/refusal; the producer still owns normal cleanup.
-It independently stages the immutable config as `ha-route-check.json` (0600)
+state directory, sandbox and network restrictions. Its own real 0700 runtime
+directory is `/run/farbspiel-oneshot`, with preservation off and removal on
+stop/refusal. It never creates, alters or removes `/run/farbspiel-v3`.
+It independently stages the immutable one-shot config as `ha-route-check.json` (0600)
 and the identifier-only `LoadCredential=hsb1-lightycon-ha-token` as
-`/run/farbspiel-v3/ha-authority` (0600). Missing authority fails staging even if
+`/run/farbspiel-oneshot/ha-authority` (0600). Missing authority fails staging even if
 an older copy exists. It stages no MQTT/Sky authority and never relies on the
 stopped producer's runtime files. It resolves `$STATE_DIRECTORY` to the canonical
 private state path and runs exactly `--light wz-canvas --hold 3` with that
 config and v3 state. It does not initialize or replace recovery journals.
+The immutable variant derives from the producer's exact rows: every string
+starting with `/run/farbspiel-v3/` uses `/run/farbspiel-oneshot/` instead. A
+build-time structural assertion proves that no other value or structure changes;
+private rows are generated at build time without IFD. Canonical persistent state
+paths remain under `/var/lib/private/farbspiel/v3`.
 The start and stop timeouts are each 480 seconds: HA's bounded reads/retries and
 restoration can exceed the readout's 30-second start budget.
 
@@ -315,7 +319,7 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    one-shot for `scripts/nanoleaf-panel-readout.py`; then restart Farbspiel and
    check the baseline. Its intended shape is the orientation unit's manual-only
    identity/sandbox/state, independent fresh 0600 config, runtime lock and
-   `RuntimeDirectoryPreserve=yes`, with no automatic producer stop or boot
+   its own disposable runtime directory, with no automatic producer stop or boot
    activation. **This unit is not declared yet; do not start a nonexistent
    unit or invent its arguments.** After that pin and unit's review, use its
    exact packaged command. The first-panels acceptance is a one-time upstream
@@ -333,13 +337,14 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    devices file has no effect: today's generator does not forward it.
 4. **Orientation check against a private candidate.** The deployed config now
    has the exact panel list but deliberately remains unverified. The agent
-   makes a candidate from the deployed `/run/farbspiel-v3/runtime.json`, changing
-   **only** `wz-canvas.options.verified_canvas` to true. These commissioning
+   makes a candidate from the deployed `/run/farbspiel-v3/runtime.json`, applies
+   the one-shot runtime-prefix rewrite, then changes **only**
+   `wz-canvas.options.verified_canvas` to true. These commissioning
    flags are excluded from the upstream binding fingerprint; endpoints,
    identities, routes and panel IDs stay identical. The candidate is never the
    producer's config and the tool never confirms orientation.
    The wrapper compares the staged candidate structurally with the immutable
-   deployed config and refuses before the tool runs unless this is the sole
+   deployed one-shot config and refuses before the tool runs unless this is the sole
    change; an unchanged candidate or an already-verified deployment also refuses.
 
    On hsb1, as root in Bash, the agent saves the following private baseline and
@@ -375,7 +380,16 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
        canvas = rows["wz-canvas"]
        assert canvas["paired"] is True and canvas["connection"]["active"] == "direct"
        deployed = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
-       candidate = deepcopy(deployed)
+       def oneshot_paths(value):
+           if isinstance(value, dict):
+               return {key: oneshot_paths(item) for key, item in value.items()}
+           if isinstance(value, list):
+               return [oneshot_paths(item) for item in value]
+           prefix = "/run/farbspiel-v3/"
+           if isinstance(value, str) and value.startswith(prefix):
+               return "/run/farbspiel-oneshot/" + value[len(prefix):]
+           return value
+       candidate = oneshot_paths(deepcopy(deployed))
        row, = (row for row in candidate["lights"] if row["id"] == "wz-canvas")
        assert row["route"] == "direct" and row.get("listed_only", False) is False
        options = row["options"]
@@ -394,8 +408,9 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    ```
 
    Continue only if the guard exits zero. Keep `work` in that shell. Stop
-   Farbspiel, verify it stopped, then recreate its now-removed RuntimeDirectory
-   as root and install the candidate beneath it. On one-shot start, systemd
+   Farbspiel, verify it stopped, then create the separate one-shot RuntimeDirectory
+   as root and install the candidate beneath it. Leave `/run/farbspiel-v3` alone.
+   On one-shot start, systemd
    assigns that runtime tree to the unit's `farbspiel` DynamicUser (recursively
    when its top-level owner changes), including the private candidate. This
    avoids depending on a UID saved before the producer stopped. Do not print
@@ -412,13 +427,13 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
      inactive|failed) ;;
      *) printf 'Producer still active; do not start the check\n' >&2; exit 1 ;;
    esac
-   if [ -e /run/farbspiel-v3/orientation-candidates ] || [ -L /run/farbspiel-v3/orientation-candidates ]; then
-     printf 'Existing candidate directory; preserve and inspect before continuing\n' >&2
+   if [ -e /run/farbspiel-oneshot ] || [ -L /run/farbspiel-oneshot ]; then
+     printf 'Existing one-shot directory; preserve and inspect before continuing\n' >&2
      exit 1
    fi
-   install -d -m 0700 -o root -g root /run/farbspiel-v3
-   install -d -m 0700 -o root -g root /run/farbspiel-v3/orientation-candidates
-   install -m 0600 "$work/candidate.json" /run/farbspiel-v3/orientation-candidates/candidate.json
+   install -d -m 0700 -o root -g root /run/farbspiel-oneshot
+   install -d -m 0700 -o root -g root /run/farbspiel-oneshot/orientation-candidates
+   install -m 0600 "$work/candidate.json" /run/farbspiel-oneshot/orientation-candidates/candidate.json
    install -d -m 0755 /run/systemd/system/farbspiel-nanoleaf-orientation-check.service.d
    ```
 
@@ -429,7 +444,7 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
 
    ```ini
    [Service]
-   Environment=FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG=/run/farbspiel-v3/orientation-candidates/candidate.json
+   Environment=FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG=/run/farbspiel-oneshot/orientation-candidates/candidate.json
    ```
 
    Run `systemctl daemon-reload`, then start only the declared check. Markus
@@ -456,8 +471,9 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    change is preserved. Unconfirmed restoration may leave the pattern visible;
    preserve recovery/quarantine evidence and resolve the result before resuming.
    Never retry uncertain writes or clear quarantine to rerun this test.
-   An interrupted candidate copy may leave a temporary file in `/run/farbspiel-v3`,
-   removed at the producer's next stop.
+   The one-shot's stop/refusal removes `/run/farbspiel-oneshot`, including the
+   candidate and any interrupted staging copy; preserve the root-only `work`
+   baseline/candidate for review. The producer's directory is never touched.
    Before resuming, remove **only this session's** runtime drop-in using the
    approved trash/cleanup path and run `systemctl daemon-reload`; do not use
    `systemctl revert` (it could remove unrelated overrides). After result
@@ -496,20 +512,22 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
 The orientation service mirrors the HA check's `DynamicUser=yes`,
 `User=farbspiel`, sandbox, network limits, canonical state and 480-second
 start/stop timeouts. It has no boot target, timer, restart policy or `Conflicts=`.
-Its staging defaults to the immutable deployed config when the override is
+Its staging defaults to the immutable one-shot config when the override is
 **absent**. An override must name an absolute direct child of the fixed
-`/run/farbspiel-v3/orientation-candidates` root. The root must be service-owned
+`/run/farbspiel-oneshot/orientation-candidates` root. The root must be service-owned
 0700 and resolve without symlinks; the file must be service-owned, readable,
 regular, single-link 0600, opened without following symlinks. Empty, missing or
 invalid overrides stop with the fixed `orientation-candidate-refused` message
 **before tool invocation**, without falling back to an old/default config.
 Candidate bytes are copied into a fresh regular 0600 file at
-`/run/farbspiel-v3/nanoleaf-orientation-check.json`; the source is unchanged.
+`/run/farbspiel-oneshot/nanoleaf-orientation-check.json`; the source is unchanged
+until systemd removes the entire one-shot runtime directory on stop.
 
 The tool's arguments always select that staged config, `--light wz-canvas`,
 `--state-directory /var/lib/private/farbspiel/v3` and `--hold 20`.
-`RuntimeDirectoryPreserve=yes` preserves shared runtime files on completion or
-refusal; the producer owns normal cleanup. Direct authority remains under
+The real 0700 `RuntimeDirectory=farbspiel-oneshot` uses default preservation off
+and is removed on completion or refusal. `/run/farbspiel-v3` is never touched.
+Direct authority remains under
 `/var/lib/private/farbspiel/v3/lights/wz-canvas/credentials/authority`. There is
 no LoadCredential or HA/MQTT/Sky staging for this tool. Do not copy, print or
 replace stored authority, binding or recovery records.
@@ -540,15 +558,16 @@ Retain the protected pre-switch backup and previous generation for rollback.
    `state:unsupported`, blocked `unsupported`, with output capabilities false.
 3. Stop `farbspiel.service`, then manually start
    `farbspiel-hue-binding-readout.service`. It has no boot target or timer. It
-   uses `DynamicUser=yes`, `User=farbspiel`, the same managed state/runtime
-   directories and inherited Farbspiel sandbox. It stages the immutable config
+   uses `DynamicUser=yes`, `User=farbspiel`, the same managed state directory
+   and inherited Farbspiel sandbox, plus its own real 0700
+   `/run/farbspiel-oneshot`. It stages the immutable one-shot config
    as 0600 after stop removed the prior runtime copies; it loads only the stored
    Hue authority and takes the upstream runtime lock. If a producer already
    holds that lock, the readout refuses. Systemd can still accept a separate
    Farbspiel start request during the readout; keep Farbspiel stopped until it
-   finishes. The readout alone sets
-   `RuntimeDirectoryPreserve=yes`, so its stop or refusal leaves the shared
-   runtime files intact. Farbspiel keeps its normal cleanup on stop. The readout
+   finishes. Default preservation off removes the readout's runtime directory
+   on stop or refusal. It never creates, alters or removes the producer's
+   `/run/farbspiel-v3`. Farbspiel keeps its normal cleanup on stop. The readout
    never automatically stops or starts it.
 4. The readout creates
    `/var/lib/private/farbspiel/v3/hue-recovery/binding-candidates.json`, mode
@@ -1463,10 +1482,11 @@ the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
 [operations instructions](https://github.com/markus-barta/lightycon/blob/1da3d70a4a00f2a34d0f950bdd160d2ec2b059e1/README.md#one-shot-ha-route-check):
-stop v3 first, use its service UID, existing private config and canonical v3 state,
-and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
-(directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;
-an operator check needs its own credential delivery and runtime-directory custody.
+use the declared `farbspiel-ha-route-check.service` and the OPS-971 quiet-slot
+procedure above: stop v3 first, then let the unit stage its immutable one-shot
+config and HA authority as the service UID in `/run/farbspiel-oneshot`, mode
+0600 (directory 0700), with canonical v3 state. Its `LoadCredential` and runtime
+copies disappear on stop; the producer's runtime directory is never touched.
 Config remains private, service-owned 0600, and state remains service-owned 0700.
 The wrapper supplies neither credentials nor config/state paths and starts no
 unit. The check takes the runtime lock and changes one explicitly selected light;

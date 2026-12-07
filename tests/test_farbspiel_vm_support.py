@@ -97,14 +97,23 @@ class OneShotDriver(unittest.TestCase):
         self.driver = {}
         exec(compile(ast.Module(body=definitions, type_ignores=[]), str(path), "exec"), self.driver)
         self.restart = Mock()
-        self.driver.update(check_idle=Mock(), oneshot_diagnostics=Mock(), restart_baseline=self.restart)
+        self.snapshot = Mock(return_value=dict(present=False))
+        self.driver.update(check_idle=Mock(), oneshot_diagnostics=Mock(), restart_baseline=self.restart,
+                           producer_runtime_snapshot=self.snapshot)
 
-    def run_result(self, name, result, probe, *, code=2, status="2"):
+    def run_result(self, name, result, probe, *, code=2, status="2", producer_running=False):
         messages = [json.dumps(result), "OPS971-CONFIG " + json.dumps(probe)]
+        messages += ["OPS971-RUNTIME " + json.dumps(dict(
+            phase=phase, real_directory=True, mode="0700", owned_by_dynamic_uid=True))
+                     for phase in ("before", "after")]
 
         def succeed(command):
+            if command == "systemctl show farbspiel.service -p NRestarts --value":
+                return "0\n"
             if command.startswith("systemctl show "):
                 return "ExecMainCode=1\nExecMainStatus=" + status + "\nResult=exit-code\n"
+            if command == "journalctl -b -n 0 --show-cursor":
+                return "-- cursor: synthetic-cursor\n"
             if command.startswith("journalctl -b "):
                 return "\n".join(json.dumps(dict(MESSAGE=message)) for message in messages)
             return ""
@@ -114,8 +123,12 @@ class OneShotDriver(unittest.TestCase):
         machine.execute.return_value = (code, "synthetic systemctl result")
         self.driver["hsb1like"] = machine
         with redirect_stdout(io.StringIO()):
-            self.driver["check"]("subject", lambda: self.driver["check_oneshot"](name))
-        self.restart.assert_called_once_with()
+            self.driver["check"]("subject", lambda: self.driver["check_oneshot"](
+                name, producer_running=producer_running))
+        if producer_running:
+            self.restart.assert_not_called()
+        else:
+            self.restart.assert_called_once_with()
         return self.driver["results"]["subject"]
 
     def test_config_refusal_keeps_field_check_and_restarts(self):
@@ -127,7 +140,7 @@ class OneShotDriver(unittest.TestCase):
         evidence = self.driver["oneshot_results"]["farbspiel-ha-route-check"]
         self.assertEqual(evidence["systemctl_exit"], 2)
         self.assertEqual(evidence["configuration_probe"], probe)
-        self.assertEqual(len(evidence["journal"]), 2)
+        self.assertEqual(len(evidence["journal"]), 4)
 
     def test_generic_orientation_failure_cannot_pass_as_route_refusal(self):
         verdict = self.run_result("farbspiel-nanoleaf-orientation-check",
@@ -140,6 +153,29 @@ class OneShotDriver(unittest.TestCase):
                                   dict(verdict="refused", steps=[dict(message="not-direct")]),
                                   dict(configuration="validated"))
         self.assertEqual(verdict, "PASS")
+
+    def test_stopped_producer_runtime_creation_fails_isolation(self):
+        self.snapshot.side_effect = [dict(present=False), dict(present=True)]
+        self.run_result("farbspiel-nanoleaf-orientation-check",
+                        dict(verdict="refused", steps=[dict(message="not-direct")]),
+                        dict(configuration="validated"))
+        self.assertIn("changed the producer runtime directory", self.driver["results"][
+            "farbspiel-nanoleaf-orientation-check/runtime-isolation"])
+
+    def test_running_producer_is_checked_without_restart(self):
+        self.snapshot.return_value = dict(present=True, inode=1, mode="0700", listing=["runtime.json"])
+        verdict = self.run_result("farbspiel-ha-route-check", dict(verdict="refused"),
+                                  dict(configuration="validated"), producer_running=True)
+        self.assertEqual(verdict, "PASS")
+        self.assertEqual(self.driver["results"]["farbspiel-ha-route-check/producer-running/runtime-isolation"],
+                         "PASS")
+
+    def test_running_producer_runtime_mutation_fails_isolation(self):
+        self.snapshot.side_effect = [dict(present=True, inode=1), dict(present=True, inode=2)]
+        self.run_result("farbspiel-ha-route-check", dict(verdict="refused"),
+                        dict(configuration="validated"), producer_running=True)
+        self.assertIn("changed the producer runtime directory", self.driver["results"][
+            "farbspiel-ha-route-check/producer-running/runtime-isolation"])
 
 
 if __name__ == "__main__":

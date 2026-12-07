@@ -186,12 +186,13 @@ assert !(system.config.systemd.timers ? farbspiel-hue-binding-readout);
 assert readout.serviceConfig.Type == "oneshot";
 assert readout.serviceConfig.User == "farbspiel";
 assert readout.serviceConfig.TimeoutStopSec == 480;
-assert readout.serviceConfig.RuntimeDirectoryPreserve == "yes";
+assert readout.serviceConfig.RuntimeDirectory == "farbspiel-oneshot";
+assert readout.serviceConfig.RuntimeDirectoryMode == "0700";
+assert !(readout.serviceConfig ? RuntimeDirectoryPreserve);
 assert builtins.all (name: readout.serviceConfig.${name} == service.serviceConfig.${name}) [
   "DynamicUser"
   "StateDirectory"
   "StateDirectoryMode"
-  "RuntimeDirectory"
   "RuntimeDirectoryMode"
   "UMask"
   "PrivateTmp"
@@ -222,7 +223,8 @@ assert haCheck.serviceConfig.Type == "oneshot";
 assert haCheck.serviceConfig.User == "farbspiel";
 assert haCheck.serviceConfig.LoadCredential == [ "hsb1-lightycon-ha-token" ];
 assert haCheck.serviceConfig.TimeoutStartSec == 480 && haCheck.serviceConfig.TimeoutStopSec == 480;
-assert haCheck.serviceConfig.RuntimeDirectoryPreserve == "yes";
+assert haCheck.serviceConfig.RuntimeDirectory == "farbspiel-oneshot";
+assert !(haCheck.serviceConfig ? RuntimeDirectoryPreserve);
 assert !(haCheck.serviceConfig ? Restart) && !(haCheck.serviceConfig ? RemainAfterExit);
 # Exact readout hardening, plus this tool's own credential and staging.
 assert builtins.all (name: haCheck.serviceConfig.${name} == readout.serviceConfig.${name}) (
@@ -234,7 +236,7 @@ assert builtins.all (name: haCheck.serviceConfig.${name} == readout.serviceConfi
   )
 );
 assert pkgs.lib.hasInfix
-  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"'')
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielOneShotConfig} "$RUNTIME_DIRECTORY/ha-route-check.json"'')
   haCheck.script;
 assert pkgs.lib.hasInfix
   ''install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"''
@@ -259,10 +261,10 @@ assert
     "LoadCredential"
   ];
 assert pkgs.lib.hasInfix
-  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"'')
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielOneShotConfig} "$RUNTIME_DIRECTORY/nanoleaf-orientation-check.json"'')
   orientationCheck.script;
 assert pkgs.lib.hasInfix "FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG+x" orientationCheck.script;
-assert pkgs.lib.hasInfix ''Path("/run/farbspiel-v3/orientation-candidates")''
+assert pkgs.lib.hasInfix ''Path("/run/farbspiel-oneshot/orientation-candidates")''
   orientationCheck.script;
 assert pkgs.lib.hasInfix "orientation-candidate-refused" orientationCheck.script;
 assert pkgs.lib.hasInfix "--light wz-canvas" orientationCheck.script;
@@ -384,6 +386,7 @@ else
     producerFiles = system.config.system.build.farbspielProducer.runtimeFiles;
     operatorFiles = system.config.system.build.farbspielProducer.operatorFiles;
     v3Config = "${system.config.system.build.farbspielV3Config}";
+    oneShotConfig = "${system.config.system.build.farbspielOneShotConfig}";
     haSecret = {
       inherit (haSecret)
         path
