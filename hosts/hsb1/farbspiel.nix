@@ -186,7 +186,7 @@ let
 
         source, devices_file, destination = map(Path, sys.argv[1:])
         sys.path.insert(0, str(source))
-        from service import farbspiel, v3_runtime
+        from service import api_v3, farbspiel, v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
 
         # T134 changes only its in-memory copy for the old-source seed control.
@@ -378,6 +378,36 @@ let
                             assert rt.api._handle({"peer": "192.168.1.50", "method": "POST", "path": "/api/start",
                                                    "headers": post_headers}) == (
                                                        403, {"error": "bad-request"}), "POST without X-Farbspiel accepted"
+                            # A JSON array passes the header/length gates, then
+                            # the real parser refuses it before counters/locks.
+                            # A version-2 object would reach those before refusal.
+                            state_files = {path.relative_to(state): path.read_bytes()
+                                           for path in state.rglob("*") if path.is_file()}
+                            counters = deepcopy(rt.api.operations.clients)
+                            with patch.object(api_v3, "parse_body", wraps=api_v3.parse_body) as parse_body, \
+                                 patch.object(rt.api.operations, "consume", side_effect=AssertionError("offline proof consumed counter")) as consume, \
+                                 patch.object(rt.api, "_permit", side_effect=AssertionError("offline proof took state lock")) as permit, \
+                                 patch.object(rt.api, "operation_lock") as operation_lock, \
+                                 patch.object(rt.api, "lock") as state_lock, \
+                                 patch.object(rt.api, "library") as library, \
+                                 patch.object(rt.api, "registry") as registry:
+                                try:
+                                    rt.api._handle({"peer": "192.168.1.50", "method": "POST", "path": "/api/start",
+                                                    "headers": post_headers + [("X-Farbspiel", "1"),
+                                                        ("Content-Type", "application/json"), ("Content-Length", "2")],
+                                                    "body": b"[]"})
+                                except api_v3.AdapterError as error:
+                                    assert (error.word, error.status) == ("bad-request", 400), "API POST parser refusal changed"
+                                else:
+                                    raise AssertionError("API same-origin POST did not reach body parser")
+                                parse_body.assert_called_once_with(b"[]", limit=api_v3.body_limit("/api/start"), empty=True)
+                                consume.assert_not_called()
+                                permit.assert_not_called()
+                                for guard in (operation_lock, state_lock, library, registry):
+                                    assert not guard.mock_calls, "API POST touched locks, library or adapters"
+                            assert rt.api.operations.clients == counters, "API POST changed counters"
+                            assert {path.relative_to(state): path.read_bytes()
+                                    for path in state.rglob("*") if path.is_file()} == state_files, "API POST wrote state"
                         assert not rt.library.invalid, "v1.1 seed import refused"
                         restored = rt.library.runtime()["pendant"]
                         assert restored["settings"] == dict(seed["settings"], light="pendant", end="default",
