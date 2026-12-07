@@ -44,10 +44,12 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import ast
           import json
           import os
           from pathlib import Path
           import re
+          import shlex
           import subprocess
           import sys
 
@@ -68,10 +70,10 @@ jobs:
                       or path.startswith(b"tests/farbspiel-v3-vm"))
 
           def check_watched_inputs():
-              # Conservatively include literal relative paths, even in comments.
-              # Follow Nix imports/readFile inputs recursively; the shell runs
-              # from the repo root. References must name existing literal files;
-              # uncovered paths/directories fail instead of allowing a skip.
+              # Conservatively include existing repository files, even in comments.
+              # Nix paths resolve beside the source; shell paths from the repo root;
+              # Python can use either. Follow all three languages recursively.
+              # Runtime/store paths that do not name repository files are ignored.
               root = Path.cwd().resolve()
               pending = {root / "tests" / ("farbspiel-v3-vm" + suffix)
                          for suffix in (".nix", ".sh")}
@@ -86,13 +88,39 @@ jobs:
                   if not path.is_file():
                       raise RuntimeError("VM input must be a literal file: " + relative)
                   seen.add(path)
-                  if path.suffix == ".nix":
-                      references = re.findall(r"(?<![\w./])\.\.?/[\w./+-]*", path.read_text())
-                      pending.update(path.parent / ref for ref in references)
-                  elif path.suffix == ".sh":
-                      references = re.findall(r"(?<![\w./])(?:\.\.?/|(?:scripts|tests)/)[\w./+-]*",
-                                              path.read_text())
-                      pending.update(root / ref for ref in references)
+                  if path.suffix not in (".nix", ".sh", ".py"):
+                      continue
+                  source = path.read_text()
+                  references = set(re.findall(r"(?<![\w./+-])[\w.+-]*/[\w./+-]+", source))
+                  bases = (path.parent,)
+                  if path.suffix in (".sh", ".py"):
+                      bases = (root, path.parent) if path.suffix == ".py" else (root,)
+                  if path.suffix == ".sh":
+                      # Include quoted values inside assignments and decoded words.
+                      literals = re.findall(r''''[^']*'|"(?:\\.|[^"\\])*"''', source)
+                      references.update(literal[1:-1] for literal in literals)
+                      words = shlex.shlex(source, posix=True, punctuation_chars=True)
+                      words.whitespace_split = True
+                      references.update(words)
+                  if path.suffix == ".py":
+                      # Decode Python literals too (escapes, adjacent/triple quotes).
+                      references.update(node.value for node in ast.walk(ast.parse(source))
+                                        if isinstance(node, ast.Constant)
+                                        and isinstance(node.value, str))
+                  for ref in references:
+                      if "\0" in ref:
+                          continue
+                      for base in bases:
+                          candidate = base / ref
+                          resolved = candidate.resolve()
+                          if resolved.is_relative_to(root) and resolved.is_file():
+                              # Watch a symlink's spelling as well as its target.
+                              lexical = Path(os.path.abspath(candidate))
+                              if (lexical.is_relative_to(root)
+                                      and not relevant_path(os.fsencode(lexical.relative_to(root)))):
+                                  raise RuntimeError("VM input missing from watched paths: "
+                                                     + lexical.relative_to(root).as_posix())
+                              pending.add(resolved)
               print("VM watched-input consistency: " + str(len(seen)) + " files covered",
                     file=sys.stderr)
 
