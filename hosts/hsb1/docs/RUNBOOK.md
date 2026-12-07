@@ -102,6 +102,192 @@ report `state:unpaired`, `paired:false`, `connection.blocked:not-paired` and
 listed-only. It does
 not certify pairing or physical device behavior.
 
+### Canvas HA fallback quiet slot (OPS-971)
+
+After the reviewed configuration is activated, use only the declared manual
+`farbspiel-ha-route-check.service`; it has no boot target, timer, restart policy
+or `Conflicts=`. Do not use the upstream README's transient-unit examples on
+hsb1. Announce a quiet slot: stopping Farbspiel pauses **all** light control,
+including the pendant. Canvas and every other light must be idle. Exclude
+concurrent operator/service starts until the checker exits; `After=` orders
+jobs but does not stop or interlock the producer. The shared runtime lock
+refuses a running producer, but staging precedes that lock, so never start this
+unit while Farbspiel is running.
+Starting it while Farbspiel runs overwrites the producer's token copy with
+identical content before refusing; this procedure forbids that start.
+
+The unit mirrors the Hue readout's `DynamicUser=yes`, `User=farbspiel`, managed
+state/runtime directories, sandbox and network restrictions. It preserves the
+runtime directory on stop/refusal; the producer still owns normal cleanup.
+It independently stages the immutable config as `ha-route-check.json` (0600)
+and the identifier-only `LoadCredential=hsb1-lightycon-ha-token` as
+`/run/farbspiel-v3/ha-authority` (0600). Missing authority fails staging even if
+an older copy exists. It stages no MQTT/Sky authority and never relies on the
+stopped producer's runtime files. It resolves `$STATE_DIRECTORY` to the canonical
+private state path and runs exactly `--light wz-canvas --hold 3` with that
+config and v3 state. It does not initialize or replace recovery journals.
+The start and stop timeouts are each 480 seconds: HA's bounded reads/retries and
+restoration can exceed the readout's 30-second start budget.
+
+At the pinned lightycon, the checker uses only the reviewed Canvas HA
+binding. It reads the token once, performs HA health/service discovery
+(`GET /api/`, `/api/services`), reads only the bound entities
+(`GET /api/states/<bound-entity>`), and sends explicit entity-list light
+`turn_on`/`turn_off` calls for the temporary look and eligible restoration.
+The adapter may also use its authenticated HA websocket for fenced recovery
+observations; it never sends broad light/area targets or runs a scene/script.
+It takes the shared runtime lock, snapshots the lamp in memory, confirms the
+temporary power/brightness change, holds for three seconds, compares fresh
+controls, restores eligible unchanged entities and confirms the result. Three
+seconds is the hold, not the total visible interval. A lamp initially off is
+turned off again; hidden off-state settings cannot be compared. HA readback
+does not prove physical visibility: observe the Canvas during the quiet slot.
+
+1. Run this from the workstation. It saves a private 0600 baseline under `/run`,
+   compares the pendant's status refs with the deployed private config **in
+   process**, verifies idle/ready status, stops Farbspiel, starts the check once,
+   and reads only this unit's value-free journal. It deliberately leaves the
+   producer stopped for result review. Retain the printed baseline path for
+   the next step; no private config, token, entities or device refs are printed.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
+set -euo pipefail
+umask 077
+systemctl is-active --quiet farbspiel.service
+baseline=$(mktemp /run/farbspiel-ha-baseline.XXXXXX)
+python3 - "$baseline" <<'PY'
+import datetime
+import json
+from pathlib import Path
+import re
+import sys
+import urllib.request
+
+try:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+        assert response.status == 200
+        status = json.loads(response.read(1_048_577))
+    rows = {row["id"]: row for row in status["lights"]}
+    config = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+    pendant, = (row for row in config["lights"] if row["id"] == "pendant")
+    refs = pendant["devices"]
+    assert len(refs) == 2 and len({ref["ieee"] for ref in refs}) == 2
+    assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"]) for ref in refs)
+    assert status["contract_version"] == 3 and status["mqtt"] == "connected"
+    assert rows["pendant"]["state"] == "ready" and rows["pendant"]["devices"] == refs
+    assert rows["wz-canvas"]["state"] == "ready"
+    assert rows["wz-canvas"]["connection"]["active"] == "home-assistant"
+    hue = {key: rows["wz-hue-area"][key] for key in ("state", "paired")}
+    assert all(row["playback"]["running"] is False for row in rows.values())
+    favourites = {lid: row["playback"]["favourites"] for lid, row in rows.items()}
+    assert all(isinstance(value, list) for value in favourites.values())
+    Path(sys.argv[1]).write_text(json.dumps(dict(
+        since=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        refs=refs, favourites=favourites, hue=hue)))
+except Exception:
+    raise SystemExit("Baseline refused; leave Farbspiel running") from None
+print("baseline-ready-idle-ieee-match")
+PY
+printf 'baseline=%s\n' "$baseline"
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+systemctl stop farbspiel.service
+case "$(systemctl is-active farbspiel.service)" in
+  inactive|failed) ;;
+  *) printf 'Producer still active; do not start the check\n' >&2; exit 1 ;;
+esac
+check_status=0
+systemctl start farbspiel-ha-route-check.service || check_status=$?
+journalctl --no-pager -b -u farbspiel-ha-route-check.service --since "$since" -o cat
+printf 'check-start-status=%s; review restore evidence before restarting Farbspiel\n' "$check_status"
+EOF2
+```
+
+2. Record the single JSON result's verdict, `restore`/`restore-readback` outcomes
+   and timings privately. Stdout has only the public light ID, kind, route,
+   fixed diagnostic words and timing/step data. There is no separate report or
+   binding-candidate file. Binding/recovery records remain private under
+   `/var/lib/private/farbspiel/v3/lights/wz-canvas/`; never dump or reset them.
+   Exit codes are `0` passed/restored, `1` failed, `2` refused, `3` another actor's
+   change, and `129`/`130`/`143` a handled signal with restoration. Systemctl's
+   start status is not the tool's exit code; the journal verdict is decisive.
+   A pre-write signal is refused (`2`). `failed-restored` still exits `1`.
+3. If refused before a write, Canvas was not changed by this check. If
+   `changed-by-someone-else`, it preserves that actor's change rather than
+   forcing the snapshot. If restoration is unconfirmed, Canvas **may still
+   show the look**: inspect it and the value-free result before restarting.
+   Preserve recovery/quarantine evidence; do not rerun the probe, retry writes,
+   delete/reset journals or force a restore over someone else's change.
+   `failed-restored`/`interrupted-restored` confirms restoration but is not a
+   passing fallback test. Resolve the cause through the owning ticket.
+   The staged config and token copies remain in `/run` with the producer's same
+   custody until the producer next stops or the host reboots.
+4. After reviewing the result (including failures), restore the originally
+   running producer with the next block. Substitute the retained baseline path
+   **on hsb1**. The guard polls for up to 60 seconds and prints booleans only:
+   contract 3, MQTT connected, pendant ready with matching IEEE refs, Canvas
+   ready via HA, Hue's state and paired flag unchanged, every favourites list
+   exactly unchanged, and no `v3-scheduler-error` since the baseline. A failed guard is not a
+   successful recovery; preserve evidence and escalate through the owning
+   ticket. Retain the private baseline until review; `/run` is lost on reboot.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -s -- /run/farbspiel-ha-baseline.REPLACE' <<'EOF2'
+set -euo pipefail
+systemctl start farbspiel.service
+systemctl is-active --quiet farbspiel.service
+python3 - "$1" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+import urllib.request
+
+try:
+    baseline = json.loads(Path(sys.argv[1]).read_text())
+except Exception:
+    raise SystemExit("Private baseline unavailable; recovery is unverified") from None
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    checks = {name: False for name in (
+        "contract3", "mqtt", "pendant_ready_ieee_match", "canvas_ready_ha",
+        "hue_unchanged", "favourites_unchanged", "journal_clean")}
+    try:
+        with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+            assert response.status == 200
+            status = json.loads(response.read(1_048_577))
+        rows = {row["id"]: row for row in status["lights"]}
+        checks.update(
+            contract3=status["contract_version"] == 3,
+            mqtt=status["mqtt"] == "connected",
+            pendant_ready_ieee_match=rows["pendant"]["state"] == "ready"
+            and rows["pendant"]["devices"] == baseline["refs"],
+            canvas_ready_ha=rows["wz-canvas"]["state"] == "ready"
+            and rows["wz-canvas"]["connection"]["active"] == "home-assistant",
+            hue_unchanged={key: rows["wz-hue-area"][key] for key in ("state", "paired")}
+            == baseline["hue"],
+            favourites_unchanged={lid: row["playback"]["favourites"] for lid, row in rows.items()}
+            == baseline["favourites"])
+        logs = subprocess.run(["journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
+                               "--since", baseline["since"], "-o", "cat"],
+                              capture_output=True, text=True, timeout=2)
+        checks["journal_clean"] = logs.returncode == 0 and "v3-scheduler-error" not in logs.stdout
+    except Exception:
+        pass
+    if all(checks.values()):
+        print(json.dumps(checks, sort_keys=True))
+        break
+    time.sleep(2)
+else:
+    print(json.dumps(checks, sort_keys=True))
+    raise SystemExit(1)
+PY
+EOF2
+```
+
 ### Hue pairing day (OPS-969)
 
 OPS-966 landed in lightycon `c5d5155`; the current pin `8fed699` adds OPS-970 and OPS-972. Its real Runtime accepts the
@@ -697,9 +883,9 @@ and sends no further requests. Use hausnetz as the v3 UI after an authorized fli
 With v3 off, the existing v2 controls and contract remain unchanged.
 
 For the operator's HA-route check of the living-room Canvas via HA, use
-`<farbspielProducer>/bin/lightycon-ha-route-check` and the pinned lightycon README
-operations reference and custody/restoration instructions below. The operator
-selects only that Canvas explicitly; this change performs no device check.
+the declared unit and [quiet-slot procedure](#canvas-ha-fallback-quiet-slot-ops-971)
+above. It selects only `wz-canvas` explicitly; preparing the unit performs no
+device check.
 
 For fast rollback, first identify the previous known-good system generation.
 If the rollback changes pendant device refs, follow the
