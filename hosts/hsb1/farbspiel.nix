@@ -366,7 +366,7 @@ let
         v3ConfigFile = v3Config;
         passthru = {
           src = lightycon;
-          inherit runtimeFiles operatorFiles;
+          inherit runtimeFiles operatorFiles pythonEnv;
         };
       }
       ''

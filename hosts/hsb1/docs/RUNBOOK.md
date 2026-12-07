@@ -444,6 +444,36 @@ host activation remains a separate operator action. The v2 page retains the
 **lightycon** title and updated German playback labels (OPS-931);
 the producer, library, scene and disabled-v3 service settings retain v2 behaviour.
 
+OPS-958 strengthens the Linux/KVM test `bash tests/farbspiel-v3-vm.sh`: for
+each v1/v2 seed it explicitly starts the real unit and polls for 60 seconds
+from the guest's systemd process-start clock. `/api/status` must report top-level
+`mqtt=connected`, pendant `playback.mqtt=connected`, `state=ready`, paired and
+direct. Mosquitto must log an authenticated loopback client for the synthetic
+user during that same invocation's window; an earlier seed cannot satisfy it.
+Anonymous and wrong-password CONNECT probes must receive authentication refusals.
+Synthetic shell-format credentials pass the pinned v2/v3 `credentials()` reader
+and follow the real LoadCredential and unprivileged 0600 preStart copy. Existing
+ownership, link-count, recovery and endpoint tripwire checks remain in force.
+Recovery may be the initial empty object or the real tick's idle journal, with
+no commands, quarantine or recovery history.
+After the real preStart stages credentials and config, a VM-only preStart
+extension marks the four other rows listed-only without changing their bindings
+or credentials. This keeps only the pendant schedulable: an inactive HA adapter
+with absent authority could otherwise emit the same unlabelled refusal.
+Other adapters remain inert, playback stays stopped and no Z2M responder runs.
+Any `v3-scheduler-refused` or `startup failed` in the guard journal fails the test;
+this pin's scheduler logs omit light IDs, so the refusal check covers the whole unit.
+
+The public-only launcher selects root `flake.lock` input `nixpkgs`, also used by
+hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
+The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
+records its imported Paho version at fixture build time, then verifies the live
+service interpreter and imported version match. This catches dependency drift
+without changing the production dependency set. At lightycon `f881d03`, Paho
+2.2.0 is refused as unsupported before CONNECT: `v1/mqtt-connected` and
+`v2/mqtt-connected` fail, alongside broker-evidence and scheduler-journal checks.
+The OPS-961 producer fix must pass these checks with the same production Paho.
+
 The v3 package includes Hue's lazy `hue_stream.py` and `hue_dtls.py` imports,
 using the existing absolute OpenSSL 3 library paths. Production v3 is still off;
 `LIGHTYCON_HUE_STREAM_COMMISSIONED` stays absent with either value of the v3

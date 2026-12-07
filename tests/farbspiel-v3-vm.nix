@@ -18,13 +18,17 @@ let
     );
   # Read the production derivation's source lazily, without any host evaluation,
   # flake input resolution, private input, or separately maintained source pin.
-  source =
+  producer =
     (import ../hosts/hsb1/farbspiel.nix {
       inherit pkgs lib;
       config = { };
       inputs.nixcfg-secrets = fixtures;
-    }).system.build.farbspielProducer.src;
-  python = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
+    }).system.build.farbspielProducer;
+  source = producer.src;
+  # OPS-958: use the module's interpreter, never a parallel test dependency set.
+  # The launcher selects root nixpkgs, also used by flake.nix's hsb1 nixosSystem;
+  # its overlays do not replace Python/Paho. No private flake input is resolved.
+  python = producer.pythonEnv;
   fixtures = pkgs.runCommand "farbspiel-v3-vm-fixtures" { } ''
     # Fixed builder-local names: the helper accepts actions, never path arguments.
     ln -s ${source} lightycon-source
@@ -66,21 +70,26 @@ pkgs.testers.runNixOSTest {
           environment.etc."ops890/vm-only".text = "OPS-890 disposable VM\n";
           environment.etc."ops890/support.py".source = ./farbspiel-v3-vm-support.py;
           environment.etc."ops890/fixtures".source = fixtures;
+          environment.etc."ops890/python-executable".text = "${python}/bin/python3";
           environment.systemPackages = [
             pkgs.python3
             pkgs.util-linux
           ];
           services.mosquitto = {
             enable = true;
+            logDest = [ "stderr" ];
+            logType = [ "all" ];
+            settings.connection_messages = true;
             listeners = [
               {
                 address = "127.0.0.1";
                 port = 1883;
                 settings.allow_anonymous = false;
                 users.synthetic = {
-                  passwordFile = pkgs.writeText "ops890-synthetic-mqtt-password" "synthetic\n";
-                  # No device topics are available to this synthetic user.
-                  acl = [ "read ops890/unused" ];
+                  passwordFile = "${fixtures}/mqtt-password";
+                  # Only passive subscriptions: no Z2M responder or publishers.
+                  # The real runtime supplies its topic names; do not copy them.
+                  acl = [ "read z2m/#" ];
                 };
               }
             ];
@@ -103,6 +112,15 @@ pkgs.testers.runNixOSTest {
             };
           };
           systemd.services.farbspiel = {
+            # Start explicitly for each seed so guest boot time cannot consume
+            # the 60 s MQTT guard. Keep the real launcher and credential staging.
+            wantedBy = lib.mkForce [ ];
+            # Fixed upstream scheduler codes omit light IDs. Make only the
+            # pendant schedulable in this VM, after the real preStart custody
+            # copy; missing HA authority would otherwise log unrelated refusals.
+            preStart = lib.mkAfter ''
+              ${pkgs.python3}/bin/python3 /etc/ops890/support.py inert-adapters
+            '';
             after = [
               "ops890-fixture.service"
               "ops890-endpoint-guard.service"
