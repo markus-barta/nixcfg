@@ -291,8 +291,8 @@ EOF2
 ### Canvas pairing step 4b: direct orientation check (OPS-979)
 
 Use this five-step sequence in an announced quiet slot. **Steps 2 and 3 are
-pending the OPS-980 lightycon pin**; the current `525dba5` pin has the orientation
-tool, but no packaged panel-readout one-shot. The current generator selects HA
+pending the panel-readout one-shot**: the current pin `1da3d70` contains OPS-980
+and the upstream panel-readout tool, but nixcfg does not package or declare it yet. The current generator selects HA
 and emits no Canvas options. Wait for the stated reviewed changes before their
 steps. Markus's only physical actions are the power button in step 1 and the
 single wall-direction answer in step 4; agents handle checks and reviewed PRs.
@@ -517,11 +517,11 @@ replace stored authority, binding or recovery records.
 ### Hue pairing day (OPS-969)
 
 OPS-966 landed in lightycon `c5d5155`; `8fed699` added OPS-970 and OPS-972.
-The current pin `525dba5` additionally packages the direct Canvas orientation check. Its real Runtime accepts the
+`525dba5` added the direct Canvas orientation check; the current pin `1da3d70` adds OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance). Its real Runtime accepts the
 bridge-only row; the offline proof requires Hue unpaired with no outputs and
 quiet pairing-only scheduling. Merge this change together with the private Hue
 endpoint change, after the private entry merges and the Linux config/package
-gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/525dba59ed6e3db5ef7d1f5e8cc6a38181a53010/README.md#hue-bridge-only-pairing-and-binding-readout).
+gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/1da3d70a4a00f2a34d0f950bdd160d2ec2b059e1/README.md#hue-bridge-only-pairing-and-binding-readout).
 Retain the protected pre-switch backup and previous generation for rollback.
 
 1. After those gates, perform the separately authorized host switch. Compare the
@@ -1105,7 +1105,7 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
-At lightycon `525dba5`, the built-in page at `:8766/` still controls contract 2.
+At lightycon `1da3d70`, the built-in page at `:8766/` still controls contract 2.
 If `/api/status` reports contract 3, it replaces its controls with a German
 notice directing the reader to the house dashboard, cancels polling and painting,
 and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
@@ -1441,7 +1441,7 @@ hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. Lightycon `525dba5` admits exactly
+without changing the production dependency set. Lightycon `1da3d70` admits exactly
 Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
 active SOCKS integration produce the fixed value-free warning
 `pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
@@ -1462,7 +1462,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/525dba59ed6e3db5ef7d1f5e8cc6a38181a53010/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/1da3d70a4a00f2a34d0f950bdd160d2ec2b059e1/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;

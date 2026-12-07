@@ -105,8 +105,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "525dba59ed6e3db5ef7d1f5e8cc6a38181a53010";' in packaging, "producer revision"
-assert 'hash = "sha256-uEgbnjB6+TI4knBkyENgAAr6PHT1Tut8BgWbvRN91E4=";' in packaging, "producer hash"
+assert 'rev = "1da3d70a4a00f2a34d0f950bdd160d2ec2b059e1";' in packaging, "producer revision"
+assert 'hash = "sha256-mLK/LQbuH+l+5dXE9QnbQ90cifQYEp5pldA+hku8oHY=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -924,8 +924,8 @@ def verify(result, *, v3_enabled, sky_present):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "525dba59ed6e3db5ef7d1f5e8cc6a38181a53010",
-        "outputHash": "sha256-uEgbnjB6+TI4knBkyENgAAr6PHT1Tut8BgWbvRN91E4=",
+        "rev": "1da3d70a4a00f2a34d0f950bdd160d2ec2b059e1",
+        "outputHash": "sha256-mLK/LQbuH+l+5dXE9QnbQ90cifQYEp5pldA+hku8oHY=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []) +
