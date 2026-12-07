@@ -126,8 +126,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "1da3d70a4a00f2a34d0f950bdd160d2ec2b059e1";
-    hash = "sha256-mLK/LQbuH+l+5dXE9QnbQ90cifQYEp5pldA+hku8oHY=";
+    rev = "cfa75cbfb8913334226ac9c95389de2c5b9d6728";
+    hash = "sha256-oGAf/ZyLQf4HqFMl+i7T6RLN7JC5udSrUe6yFTepksA=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
