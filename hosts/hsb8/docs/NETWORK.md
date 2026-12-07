@@ -113,7 +113,7 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). 
 >
 > - `.168` `imac-gb` — iMac's current MAC isn't in the agenix file
 > - `.88` `iPad-Air-GB` — same
-> - `snapmaker-u1` (was `.107`) — the U1 3D printer gets a dynamic lease (`.226` on 2026-12-07); `.107` now answers as Tasmota plug `gs7`. See § Snapmaker U1.
+> - `snapmaker-u1` (was `.107`) — the U1 3D printer (answered at `.226` on 2026-12-07, lease type not yet confirmed); `.107` answered as Tasmota plug `gs7` that day. See § Snapmaker U1.
 >
 > Fix path: `just edit-secret static-leases-hsb8.age` (run from nixcfg; it edits in the nixcfg-secrets checkout), replace MAC with current one from LanScan, rebuild.
 
@@ -121,20 +121,25 @@ Full static list lives in `nixcfg-secrets/static-leases-hsb8.age` (27 entries). 
 
 ## Snapmaker U1 (3D printer)
 
-Wi-Fi only, **no working static lease** (see stale statics above): find its current IP in the hsb8 AdGuard UI or LanScan (`.226` on 2026-12-07). Firmware is Klipper + Moonraker + Fluidd (Moonraker hostname `lava`).
+Wi-Fi only. On 2026-12-07 it answered at `.226`, inside the dynamic pool, while `.107` answered as Tasmota plug `gs7`; the lease type is not yet confirmed in AdGuard. Find the current IP in the hsb8 AdGuard UI or LanScan. Firmware is Klipper + Moonraker + Fluidd (Moonraker hostname `lava`).
 
-Read-only checks from hsb8 (no credentials needed on this LAN):
+Read-only checks from hsb8 (no credentials needed on this LAN; the `logs` root of this printer includes `moonraker.log` and `mosquitto.log`):
 
 ```bash
 ssh mba@hsb8.lan
-curl -s http://<u1-ip>:7125/printer/info            # "Printer is ready" = healthy
-curl -s http://<u1-ip>:7125/server/files/logs/mosquitto.log | grep -a <mac-ip> | tail   # slicer MQTT attempts (UTC)
-curl -s http://<u1-ip>:7125/server/files/logs/moonraker.log | grep -a <mac-ip> | tail   # slicer HTTP/websocket (local time)
+U1=192.168.1.226    # current printer IP
+MAC=192.168.1.168   # IP of the computer running the slicer
+curl -s "http://$U1:7125/printer/info"     # result.state "ready" = Klippy ready
+curl -s "http://$U1:7125/server/files/logs/mosquitto.log" | grep -a "$MAC" | tail   # broker log, UTC
+curl -s "http://$U1:7125/server/files/logs/moonraker.log" | grep -a "$MAC" | tail   # HTTP/websocket, local time
 ```
 
-**Snapmaker Orca LAN connect** = MQTT on port `1884`, then TLS on `8883`; the device web view uses Moonraker on `7125`. A slicer that shows the printer but says "not connected" while Moonraker works points at the MQTT step.
+**Observed 2026-12-06/07 (printer fw 2.1.2, slicer Snapmaker Orca):**
 
-**Known issue (2026-12-07, printer fw 2.1.2):** Snapmaker Orca **2.4.0** connects fine. **2.4.1 and 2.4.2** open port 1884 and close it before the MQTT handshake, so the printer shows as "not connected". Workaround: stay on 2.4.0, or re-add the printer in the newer version and re-check the mosquitto log. Tracked in OPS-977.
+- 2026-12-06, reported as Orca 2.4.0: the broker logged a connection on port `1884`, then one on `8883`; both stayed up about 2 h, and the printer showed as connected.
+- 2026-12-07, Orca 2.4.1 and 2.4.2: the broker logged connections on `1884` that closed before MQTT `CONNECT`, and nothing on `8883`. Moonraker websockets from the same Mac worked, so Orca listed the printer but reported "not connected".
+
+Next steps, in order: re-add the printer in the newer Orca and re-check the broker log; otherwise use 2.4.0, which connected on 2026-12-06. Tracked in OPS-977.
 
 ---
 
