@@ -411,7 +411,9 @@ EOF2
 ```
 
 **Forward, Z2M refs to IEEE refs.** Record the known-good generation path and
-confirm no light is running. Run the entire block from **workstation bash or
+confirm no light is running: every `lights[].playback.running` in `/api/status`
+must be `false`. The top-level `running` field does not cover v3 lights such as
+the Canvas, so it is not an idle check. Run the entire block from **workstation bash or
 zsh**; hsb1's fish login shell does not parse these heredocs. It checks paths
 before stopping Farbspiel, checks the stopped journal without printing contents,
 and moves state only on `IDLE`. An EXIT trap restarts the unchanged service on
@@ -581,7 +583,7 @@ EOF2
 ```
 
 **Rollback, IEEE refs to the previous Z2M generation.** Confirm no light is
-running and record the favourites count with the preflight above (or retain the
+running (every `lights[].playback.running` false, as above) and record the favourites count with the preflight above (or retain the
 pre-forward count if the failed service cannot answer), then run this mirror
 image from workstation bash/zsh. Substitute the
 two recorded pre-IEEE paths. Check the then-current IEEE-bound journal while
