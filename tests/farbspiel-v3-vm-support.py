@@ -4,12 +4,22 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import socket
 import stat
 import subprocess
 import sys
 import threading
+import time
+import urllib.request
+
+
+# Public, disposable authority shared by the real credential parser and broker.
+# Shell-compatible exports also match the v2 consumer; no real secret is read.
+MQTT_CREDENTIALS = (b"export MQTT_HOST='127.0.0.1'\n"
+                    b"export MQTT_USER='synthetic'\n"
+                    b"export MQTT_PASS='synthetic'\n")
 
 
 def make_fixtures():
@@ -20,8 +30,17 @@ def make_fixtures():
     destination = Path("fixtures")
     sys.path.insert(0, str(source))
     from service import farbspiel, library
+    import paho.mqtt
 
     destination.mkdir()
+    assert farbspiel.credentials(MQTT_CREDENTIALS.decode()) == (
+        "127.0.0.1", "synthetic", "synthetic"), "synthetic MQTT credential parse failed"
+    (destination / "mqtt-credentials").write_bytes(MQTT_CREDENTIALS)
+    (destination / "mqtt-password").write_text("synthetic\n")
+    # This builder runs the module's own pythonEnv, which the service must match.
+    (destination / "python-env.json").write_text(json.dumps({
+        "paho_version": paho.mqtt.__version__,
+    }) + "\n")
     rows = json.loads((source / "docs/v3-runtime.example.json").read_text())["lights"]
     devices = {
         "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
@@ -88,10 +107,11 @@ def make_fixtures():
         (destination / (name + ".json")).write_text(json.dumps(value) + "\n")
 
 
-def require_vm():
+def require_vm(*, service_user=False):
     marker = Path("/etc/ops890/vm-only")
     assert sys.platform == "linux" and marker.is_file()
-    assert marker.read_text() == "OPS-890 disposable VM\n" and os.geteuid() == 0
+    assert marker.read_text() == "OPS-890 disposable VM\n"
+    assert (os.geteuid() != 0) if service_user else (os.geteuid() == 0)
 
 
 def write_private(path, data, owner=None):
@@ -115,9 +135,7 @@ def provision():
     Path("/run/agenix").mkdir(mode=0o700)
     Path("/run/credstore").mkdir(mode=0o700)
     write_private(Path("/run/agenix/hsb1-mqtt-client-env"),
-                  b"MQTT_HOST=127.0.0.1\nMQTT_USER=synthetic\nMQTT_PASS=synthetic-unpaired\n")
-    # Broker authority is synthetic too. Deliberately refuse authentication:
-    # the real pendant's successful SUBACK would otherwise mark it paired.
+                  Path("/etc/ops890/fixtures/mqtt-credentials").read_bytes())
     # Deliberately non-authorizing: whitespace makes the real HA token reader
     # return needs-secret before any transport call. Custody still uses the real
     # named LoadCredential lookup and real unprivileged preStart staging.
@@ -146,6 +164,36 @@ def guard_endpoints():
                     output.write(str(key.data) + "\n")
 
 
+def inert_adapters():
+    # Run only as the real unit's unprivileged preStart, after production has
+    # staged runtime.json and credentials. Change no bindings or authority.
+    path = Path("/run/farbspiel-v3/runtime.json")
+    info = path.lstat()
+    assert stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+    assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+    config = json.loads(path.read_text())
+    assert len(config["lights"]) == 5
+    assert sum(light["id"] == "pendant" for light in config["lights"]) == 1
+    for light in config["lights"]:
+        if light["id"] != "pendant":
+            light["listed_only"] = True
+    path.write_text(json.dumps(config))
+
+
+def check_idle_recovery(raw):
+    value = json.loads(raw)
+    if value == {}:
+        return  # The commissioning file before the first successful tick.
+    assert isinstance(value, dict), "invalid pendant recovery journal"
+    binding = value.pop("binding", None)
+    # A connected pendant's real tick persists its idle journal. Preserve the
+    # no-command assertion instead of requiring the initial bytes forever.
+    assert isinstance(binding, str) and binding and value == dict(
+        version=1, ordinal=0, epoch=0, pending={}, quarantined=False, k=0,
+        last_suspicion=None, clearance=[], incidents=[], no_profile_hold=None,
+    ), "pendant recovery contains commands or quarantine"
+
+
 def check_custody(in_service_mount=False):
     pid = subprocess.check_output(
         ["systemctl", "show", "farbspiel.service", "-p", "MainPID", "--value"], text=True,
@@ -171,10 +219,124 @@ def check_custody(in_service_mount=False):
     info = recovery.lstat()
     assert stat.S_ISREG(info.st_mode) and info.st_uid == uid
     assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
-    assert recovery.read_bytes() == b"{}"
+    check_idle_recovery(recovery.read_bytes())
     assert Path("/var/lib/farbspiel").is_symlink(), "real DynamicUser state alias required"
     assert Path("/var/lib/farbspiel").resolve() == Path("/var/lib/private/farbspiel")
     print("value-free credential and recovery custody: OK")
+
+
+def unit_properties():
+    output = subprocess.check_output([
+        "systemctl", "show", "farbspiel.service",
+        "-p", "MainPID", "-p", "InvocationID", "-p", "NRestarts",
+        "-p", "ExecMainStartTimestampMonotonic",
+    ], text=True)
+    return dict(line.split("=", 1) for line in output.splitlines())
+
+
+def check_python_env():
+    properties = unit_properties()
+    expected = Path("/etc/ops890/python-executable").read_text().strip()
+    command = Path("/proc", properties["MainPID"], "cmdline").read_bytes().split(b"\0")
+    executable = os.fsdecode(command[0])
+    # Nix's withPackages wrapper preserves/resolves argv[0]. Do not execute
+    # /proc/PID/exe: that bypasses the package environment and loses Paho.
+    assert Path(executable).resolve() == Path(expected).resolve(), "service interpreter differs from module pythonEnv"
+    actual = subprocess.check_output([
+        executable, "-c", "import paho.mqtt; print(paho.mqtt.__version__)",
+    ], text=True).strip()
+    module = json.loads(Path("/etc/ops890/fixtures/python-env.json").read_text())["paho_version"]
+    assert actual == module, "service Paho version differs from module pythonEnv"
+    print("value-free Paho provenance: service=" + actual + "; module=" + module)
+
+
+def check_broker_auth():
+    """Real CONNACK refusals; these probes never authenticate successfully."""
+    def field(value):
+        return len(value).to_bytes(2, "big") + value
+
+    for authenticate in (False, True):
+        flags = 0xc2 if authenticate else 0x02
+        payload = field(b"ops958-auth-refusal")
+        if authenticate:
+            payload += field(b"synthetic") + field(b"deliberately-wrong")
+        body = b"\x00\x04MQTT\x04" + bytes([flags]) + b"\x00\x1e" + payload
+        assert len(body) < 128
+        with socket.create_connection(("127.0.0.1", 1883), timeout=2) as connection:
+            connection.sendall(b"\x10" + bytes([len(body)]) + body)
+            reply = b""
+            while len(reply) < 4:
+                chunk = connection.recv(4 - len(reply))
+                assert chunk, "broker closed without an authentication CONNACK"
+                reply += chunk
+        assert reply[:3] == b"\x20\x02\x00" and reply[3] in (4, 5), "broker admitted anonymous or invalid authority"
+    print("value-free broker authentication refusals: OK")
+
+
+def journal_rows(*selection):
+    output = subprocess.check_output([
+        "journalctl", "--no-pager", "-b", "-o", "json", *selection,
+    ], text=True)
+    return [json.loads(line) for line in output.splitlines() if line]
+
+
+def observe_mqtt():
+    """Observe the real service for 60 guest seconds after its process starts."""
+    properties = unit_properties()
+    started_us = int(properties["ExecMainStartTimestampMonotonic"])
+    assert started_us > 0 and properties["InvocationID"], "missing service invocation clock"
+    deadline = started_us / 1_000_000 + 60
+    assert time.monotonic() < deadline, "MQTT guard began after the 60 s startup window"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    connected = False
+    observed = False
+    ever_connected = False
+    disconnected_after_connect = False
+    # Requests sent in-window count even if their response arrives after the
+    # deadline. A fixed timeout avoids false failures from a shrinking budget.
+    # Require the final sample AND no sampled loss after the first connection.
+    while (sent := time.monotonic()) < deadline:
+        try:
+            with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+                if response.status != 200:
+                    raise ValueError("MQTT status HTTP response was not 200")
+                status = json.loads(response.read(1_048_577))
+            pendant = next(light for light in status["lights"] if light["id"] == "pendant")
+            observed = True
+            connected = (status["contract_version"] == 3
+                         and status["mqtt"] == "connected"
+                         and pendant["playback"]["mqtt"] == "connected"
+                         and pendant["state"] == "ready" and pendant["paired"]
+                         and pendant["mode"] == "direct")
+        except (OSError, ValueError, TypeError, KeyError, StopIteration):
+            connected = False
+        disconnected_after_connect |= ever_connected and not connected
+        ever_connected |= bool(connected)
+        time.sleep(max(0, min(sent + .5, deadline) - time.monotonic()))
+
+    def in_window(row):
+        return started_us <= int(row["__MONOTONIC_TIMESTAMP"]) <= started_us + 60_000_000
+
+    # Each seed gets its own invocation and monotonic broker-log interval. Old
+    # authenticated clients (or a previous seed) cannot satisfy this assertion.
+    broker = journal_rows("-u", "mosquitto.service")
+    authenticated = any(in_window(row) and re.search(
+        r"New client connected from 127\.0\.0\.1:\d+ as \S+ .*u'synthetic'\)",
+        row.get("MESSAGE", "")) for row in broker)
+    service = journal_rows("_SYSTEMD_INVOCATION_ID=" + properties["InvocationID"])
+    messages = [row.get("MESSAGE", "").lower() for row in service if in_window(row)]
+    after = unit_properties()
+    # Fixed scheduler codes carry no light ID at this pin. Reject every refusal,
+    # a stronger check that includes the pendant without guessing attribution.
+    print(json.dumps(dict(
+        status_observed=observed, api_connected=bool(connected),
+        disconnected_after_connect=bool(disconnected_after_connect),
+        broker_authenticated=bool(authenticated),
+        scheduler_refused=any("v3-scheduler-refused" in message for message in messages),
+        startup_failed=any("startup failed" in message for message in messages),
+        same_invocation=after["InvocationID"] == properties["InvocationID"],
+        no_restarts=after["NRestarts"] == "0",
+    )))
 
 
 if __name__ == "__main__":
@@ -183,6 +345,9 @@ if __name__ == "__main__":
     action = sys.argv[1]
     if action == "make-fixtures":
         make_fixtures()
+    elif action == "inert-adapters":
+        require_vm(service_user=True)
+        inert_adapters()
     else:
         require_vm()
         if action == "provision":
@@ -197,5 +362,11 @@ if __name__ == "__main__":
             check_custody()
         elif action == "custody-in-service-mount":
             check_custody(in_service_mount=True)
+        elif action == "python-env":
+            check_python_env()
+        elif action == "broker-auth":
+            check_broker_auth()
+        elif action == "observe-mqtt":
+            observe_mqtt()
         else:
             raise SystemExit("unknown OPS-890 fixture action")
