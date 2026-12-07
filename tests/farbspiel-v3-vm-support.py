@@ -290,22 +290,29 @@ def observe_mqtt():
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     connected = False
     observed = False
-    # Last successful contract observation, rather than a transient ready state.
-    while (remaining := deadline - time.monotonic()) > 0:
+    ever_connected = False
+    disconnected_after_connect = False
+    # Requests sent in-window count even if their response arrives after the
+    # deadline. A fixed timeout avoids false failures from a shrinking budget.
+    # Require the final sample AND no sampled loss after the first connection.
+    while (sent := time.monotonic()) < deadline:
         try:
-            with opener.open("http://127.0.0.1:8766/api/status", timeout=min(.5, remaining)) as response:
+            with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+                if response.status != 200:
+                    raise ValueError("MQTT status HTTP response was not 200")
                 status = json.loads(response.read(1_048_577))
             pendant = next(light for light in status["lights"] if light["id"] == "pendant")
-            if time.monotonic() <= deadline:
-                observed = True
-                connected = (status["contract_version"] == 3
-                             and status["mqtt"] == "connected"
-                             and pendant["playback"]["mqtt"] == "connected"
-                             and pendant["state"] == "ready" and pendant["paired"]
-                             and pendant["mode"] == "direct")
-        except (OSError, ValueError, KeyError, StopIteration):
+            observed = True
+            connected = (status["contract_version"] == 3
+                         and status["mqtt"] == "connected"
+                         and pendant["playback"]["mqtt"] == "connected"
+                         and pendant["state"] == "ready" and pendant["paired"]
+                         and pendant["mode"] == "direct")
+        except (OSError, ValueError, TypeError, KeyError, StopIteration):
             connected = False
-        time.sleep(max(0, min(.5, deadline - time.monotonic())))
+        disconnected_after_connect |= ever_connected and not connected
+        ever_connected |= bool(connected)
+        time.sleep(max(0, min(sent + .5, deadline) - time.monotonic()))
 
     def in_window(row):
         return started_us <= int(row["__MONOTONIC_TIMESTAMP"]) <= started_us + 60_000_000
@@ -323,6 +330,7 @@ def observe_mqtt():
     # a stronger check that includes the pendant without guessing attribution.
     print(json.dumps(dict(
         status_observed=observed, api_connected=bool(connected),
+        disconnected_after_connect=bool(disconnected_after_connect),
         broker_authenticated=bool(authenticated),
         scheduler_refused=any("v3-scheduler-refused" in message for message in messages),
         startup_failed=any("startup failed" in message for message in messages),

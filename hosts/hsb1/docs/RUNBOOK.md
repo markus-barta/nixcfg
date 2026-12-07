@@ -448,7 +448,11 @@ OPS-958 strengthens the Linux/KVM test `bash tests/farbspiel-v3-vm.sh`: for
 each v1/v2 seed it explicitly starts the real unit and polls for 60 seconds
 from the guest's systemd process-start clock. `/api/status` must report top-level
 `mqtt=connected`, pendant `playback.mqtt=connected`, `state=ready`, paired and
-direct. Mosquitto must log an authenticated loopback client for the synthetic
+direct on the final sample, with no sampled disconnection or request/parse failure
+after first connection. Polls start at 0.5-second intervals when requests finish
+within that interval; each uses a fixed two-second timeout, and a request sent
+before the deadline counts even when its response arrives after it.
+Mosquitto must log an authenticated loopback client for the synthetic
 user during that same invocation's window; an earlier seed cannot satisfy it.
 Anonymous and wrong-password CONNECT probes must receive authentication refusals.
 Synthetic shell-format credentials pass the pinned v2/v3 `credentials()` reader
@@ -458,8 +462,9 @@ Recovery may be the initial empty object or the real tick's idle journal, with
 no commands, quarantine or recovery history.
 After the real preStart stages credentials and config, a VM-only preStart
 extension marks the four other rows listed-only without changing their bindings
-or credentials. This keeps only the pendant schedulable: an inactive HA adapter
-with absent authority could otherwise emit the same unlabelled refusal.
+or credentials. This keeps only the pendant schedulable because this pin's
+scheduler logs omit light IDs and an inactive HA adapter with absent authority
+could emit the same refusal; the build-time proof still constructs all five adapters.
 Other adapters remain inert, playback stays stopped and no Z2M responder runs.
 Any `v3-scheduler-refused` or `startup failed` in the guard journal fails the test;
 this pin's scheduler logs omit light IDs, so the refusal check covers the whole unit.

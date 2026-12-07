@@ -119,11 +119,14 @@ for version in ("v1", "v2"):
 
     def observe_mqtt():
         mqtt.update(json.loads(hsb1like.succeed("python3 /etc/ops890/support.py observe-mqtt")))
+        require(mqtt.get("status_observed") is True,
+                "MQTT guard received no valid pendant status observation")
 
     check(version + "/mqtt-guard-observation", observe_mqtt)
     check(version + "/mqtt-connected", lambda: require(
-        mqtt.get("api_connected") is True,
+        mqtt.get("api_connected") is True and mqtt.get("disconnected_after_connect") is False,
         "pendant MQTT did not become ready/connected within 60 s of unit start "
+        "and stay connected after first connection "
         "(expected mqtt=connected, lights[pendant].playback.mqtt=connected, state=ready)"
     ))
     check(version + "/mqtt-broker-authenticated", lambda: require(
