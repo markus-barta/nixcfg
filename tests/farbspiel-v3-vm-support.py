@@ -22,6 +22,11 @@ import urllib.request
 MQTT_CREDENTIALS = (b"export MQTT_HOST='127.0.0.1'\n"
                     b"export MQTT_USER='synthetic'\n"
                     b"export MQTT_PASS='synthetic'\n")
+ONE_SHOT_RUNTIME_ROOTS = (
+    Path("/run/farbspiel-ha-route-check"),
+    Path("/run/farbspiel-orientation-check"),
+    Path("/run/farbspiel-hue-readout"),
+)
 
 
 def make_fixtures():
@@ -49,7 +54,7 @@ def make_fixtures():
                              "ensis-down": "0x00124b0000000002"}},
         # Build-time proof only; inert_adapters removes the Hue endpoint/options.
         "wz-hue-area": {"mac": "00:17:88:00:00:01",
-                        "direct_endpoint": {"address": "192.0.2.10", "port": 443}},
+                        "direct_endpoint": {"address": "127.0.0.1", "port": 443}},
         "wz-canvas": {
             "mac": rows[2]["devices"][0]["mac"],
             "direct_endpoint": {"address": "127.0.0.1", "port": 80, "tls": False},
@@ -182,7 +187,7 @@ def guard_endpoints():
     # Tripwires, never devices. Record just a port if any adapter tries I/O.
     with selectors.DefaultSelector() as selector:
         # The HA fake takes over only after all original inert-adapter checks.
-        ports = (80, 4343) if Path("/run/ops971-oneshot-phase").exists() else (80, 4343, 8123)
+        ports = (80, 443, 4343) if Path("/run/ops971-oneshot-phase").exists() else (80, 443, 4343, 8123)
         for port in ports:
             listener = socket.socket()
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -298,11 +303,11 @@ def synthetic_ha():
 
 def custody_diagnostics(phase):
     """Metadata only, in either the guest root view or the real unit sandbox."""
-    paths = [Path("/run/farbspiel-v3"), Path("/run/farbspiel-oneshot"), Path("/var/lib/farbspiel"),
+    paths = [Path("/run/farbspiel-v3"), *ONE_SHOT_RUNTIME_ROOTS, Path("/var/lib/farbspiel"),
              Path("/var/lib/private/farbspiel"), Path("/var/lib/private/farbspiel/v3")]
     state = paths[-1]
     paths += [state / "runtime.lock", state / "pendant-recovery", state / "hue-recovery"]
-    for directory in (Path("/run/farbspiel-v3"), Path("/run/farbspiel-oneshot"),
+    for directory in (Path("/run/farbspiel-v3"), *ONE_SHOT_RUNTIME_ROOTS,
                       state / "pendant-recovery", state / "hue-recovery"):
         try:
             paths.extend(sorted(directory.iterdir()))
@@ -327,13 +332,18 @@ def custody_diagnostics(phase):
 def oneshot_diagnostics(after=False):
     """ExecStartPre/ExecStopPost: no credential reads, no ownership repair."""
     custody_diagnostics("after" if after else "before")
-    runtime = Path("/run/farbspiel-oneshot")
+    # Select a fixed declared path; environment data never constructs a path.
+    runtime = next((path for path in ONE_SHOT_RUNTIME_ROOTS
+                    if str(path) == os.environ["RUNTIME_DIRECTORY"]), None)
+    assert runtime is not None, "unexpected one-shot runtime directory"
     info = runtime.lstat()
     assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() != 0
     assert stat.S_IMODE(info.st_mode) == 0o700 and runtime.resolve(strict=True) == runtime
+    producer_runtime = Path("/run/farbspiel-v3")
     print("OPS971-RUNTIME " + json.dumps(dict(
         phase="after" if after else "before", real_directory=True,
-        mode="0700", owned_by_dynamic_uid=True)), flush=True)
+        mode="0700", owned_by_dynamic_uid=True,
+        producer_runtime_present=producer_runtime.exists() or producer_runtime.is_symlink())), flush=True)
     if not after:
         return
     sys.path.insert(0, Path("/etc/ops890/producer").read_text().strip())

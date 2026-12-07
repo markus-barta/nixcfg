@@ -44,7 +44,7 @@ def metadata(path):
 
 def tool(source, argv):
     root = Path.cwd()
-    config_path = root / "run/farbspiel-oneshot/nanoleaf-orientation-check.json"
+    config_path = root / "run/farbspiel-orientation-check/nanoleaf-orientation-check.json"
     state = root / "var/lib/private/farbspiel/v3"
     assert argv == ["--config", str(config_path), "--light", "wz-canvas",
                     "--state-directory", str(state), "--hold", "20"]
@@ -202,7 +202,7 @@ def verify(source, generated):
             root = Path(temporary).resolve()
             root.chmod(0o700)
             state = root / "var/lib/private/farbspiel"
-            runtime = root / "run/farbspiel-oneshot"
+            runtime = root / "run/farbspiel-orientation-check"
             for directory in (state, runtime, state / "v3/pendant-recovery", state / "v3/hue-recovery"):
                 directory.mkdir(mode=0o700, parents=True)
             # mkdir(parents=True) uses the process umask for intermediate paths.
@@ -310,7 +310,7 @@ def verify(source, generated):
                     if kind == "empty":
                         value = ""
                     elif kind == "relative":
-                        value = "run/farbspiel-oneshot/orientation-candidates/candidate.json"
+                        value = "run/farbspiel-orientation-check/orientation-candidates/candidate.json"
                     elif kind == "outside":
                         value = str(immutable)
                     elif kind == "traversal":
@@ -342,8 +342,8 @@ def verify(source, generated):
                         value = str(selected_config)
                     environment["FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG"] = value
             rendered = textwrap.dedent(script).replace("''${", "${")
-            rendered = rendered.replace("/run/farbspiel-oneshot/orientation-candidates", str(candidate_root))
-            rendered = rendered.replace("${v3OneShotConfig}", shlex.quote(str(immutable)))
+            rendered = rendered.replace("/run/farbspiel-orientation-check/orientation-candidates", str(candidate_root))
+            rendered = rendered.replace("${v3OneShotConfigs.farbspiel-nanoleaf-orientation-check}", shlex.quote(str(immutable)))
             rendered = rendered.replace("${pythonEnv}/bin/python3", shlex.quote(sys.executable))
             rendered = re.sub(r"\$\{pkgs.coreutils\}/bin/(install|readlink)",
                               lambda match: shlex.quote(shutil.which(match[1])), rendered)

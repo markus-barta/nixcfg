@@ -38,7 +38,7 @@ def tool(source, argv):
     # The parent owns this working directory. Arguments may only confirm its
     # fixed paths; neither argv nor environment selects a file to open.
     root = Path.cwd()
-    config_path = root / "run/farbspiel-oneshot/ha-route-check.json"
+    config_path = root / "run/farbspiel-ha-route-check/ha-route-check.json"
     assert argv == ["--config", str(config_path), "--light", "wz-canvas",
                     "--state-directory", str(root / "var/lib/private/farbspiel/v3"), "--hold", "3"]
     sys.path[:0] = [str(source), str(source / "tests")]
@@ -146,7 +146,7 @@ def verify(source, generated):
             root = Path(temporary).resolve()
             root.chmod(0o700)
             state = root / "var/lib/private/farbspiel"
-            runtime = root / "run/farbspiel-oneshot"
+            runtime = root / "run/farbspiel-ha-route-check"
             credentials = root / "run/credentials/farbspiel-ha-route-check.service"
             for directory in (state, runtime, credentials):
                 directory.mkdir(mode=0o700, parents=True)
@@ -181,7 +181,7 @@ def verify(source, generated):
             arguments = root / "argv.json"
             environment = dict(os.environ, STATE_DIRECTORY=str(alias), RUNTIME_DIRECTORY=str(runtime),
                                CREDENTIALS_DIRECTORY=str(credentials), HA_CHECK_SCENARIO=scenario)
-            rendered = textwrap.dedent(script).replace("${v3OneShotConfig}", shlex.quote(str(config)))
+            rendered = textwrap.dedent(script).replace("${v3OneShotConfigs.farbspiel-ha-route-check}", shlex.quote(str(config)))
             rendered = re.sub(r"\$\{pkgs.coreutils\}/bin/(install|readlink)",
                               lambda match: shlex.quote(shutil.which(match[1])), rendered)
             rendered = rendered.replace("${producer}/bin/lightycon-ha-route-check", shlex.join(

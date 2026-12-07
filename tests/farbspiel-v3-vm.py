@@ -123,8 +123,18 @@ def producer_runtime_snapshot():
     return json.loads(hsb1like.succeed("python3 /etc/ops890/support.py producer-runtime-snapshot"))
 
 
+def device_io_snapshot():
+    evidence = json.loads(hsb1like.succeed("cat /var/lib/ops890/ha-evidence.json"))
+    return dict(ha_calls=len(evidence["calls"]), ha_requests=len(evidence["requests"]),
+                ha_violations=evidence["violations"],
+                endpoint_connections=hsb1like.succeed(
+                    "cat /var/lib/ops890/endpoint-connections").splitlines())
+
+
 def check_oneshot(name, producer_running=False):
     unit = name + ".service"
+    runtime = shlex.quote("/run/" + declared[name]["runtimeDirectory"])
+    runtime_absent = "test ! -e " + runtime + " && test ! -L " + runtime
     record_name = name + ("/producer-running" if producer_running else "")
     record = oneshot_results.setdefault(record_name, {})
     check_idle()
@@ -132,6 +142,7 @@ def check_oneshot(name, producer_running=False):
         hsb1like.succeed("systemctl stop farbspiel.service")
     before = producer_runtime_snapshot()
     record["producer_runtime_before"] = before
+    record["device_io_before"] = device_io_snapshot()
     restarts = hsb1like.succeed("systemctl show farbspiel.service -p NRestarts --value").strip()
     try:
         if producer_running:
@@ -140,15 +151,16 @@ def check_oneshot(name, producer_running=False):
         else:
             hsb1like.fail("systemctl is-active --quiet farbspiel.service")
         oneshot_diagnostics(unit)
-        cursor = hsb1like.succeed("journalctl -b -n 0 --show-cursor").strip()
-        require(cursor.startswith("-- cursor: "), "missing one-shot journal cursor")
-        cursor = cursor.removeprefix("-- cursor: ")
+        cursor_output = hsb1like.succeed("journalctl -q -b -n 0 --show-cursor")
+        cursors = [line.removeprefix("-- cursor: ") for line in cursor_output.splitlines()
+                   if line.startswith("-- cursor: ")]
+        require(len(cursors) == 1 and cursors[0], "missing one-shot journal cursor")
+        cursor = cursors[0]
         code, output = hsb1like.execute("systemctl start " + shlex.quote(unit))
         record.update(systemctl_exit=code, systemctl_output=output)
         # ExecStopPost still observes the managed directory; test cleanup only
         # after systemd has completed that hook, including failed starts.
-        hsb1like.wait_until_succeeds(
-            "test ! -e /run/farbspiel-oneshot && test ! -L /run/farbspiel-oneshot", timeout=30)
+        hsb1like.wait_until_succeeds(runtime_absent, timeout=30)
         hsb1like.succeed("journalctl --sync")
         properties = hsb1like.succeed(
             "systemctl show " + shlex.quote(unit) + " -p Result -p ExecMainCode -p ExecMainStatus"
@@ -181,11 +193,24 @@ def check_oneshot(name, producer_running=False):
                         and row["owned_by_dynamic_uid"] for row in custody),
                 unit + " missing real, private DynamicUser runtime custody")
         record["runtime_custody"] = custody
+        # ExecStopPost runs after the actual script and before systemd removes
+        # its staging tree: observe the producer path during this invocation.
+        require(all(row["producer_runtime_present"] == producer_running for row in custody),
+                unit + " changed producer runtime presence during the one-shot")
+        record["device_io_after"] = device_io_snapshot()
         status = record["properties"]
         require(status["ExecMainCode"] == "1", unit + " did not exit normally")
         if producer_running:
-            # The shared upstream lock decides the tool verdict. Config loading
-            # and isolation must hold even when that lock refuses a live producer.
+            require(code != 0 and status["ExecMainStatus"] == "2" and status["Result"] == "exit-code",
+                    unit + " must refuse the running producer with exit status 2")
+            if name == "farbspiel-hue-binding-readout":
+                require(result == {"error": "v3-runtime-must-be-off"},
+                        "Hue must refuse the live producer lock: " + cli_lines[0])
+            else:
+                require(result.get("verdict") == "refused",
+                        unit + " did not refuse the running producer: " + cli_lines[0])
+            require(record["device_io_after"] == record["device_io_before"],
+                    unit + " performed device I/O while the producer was running")
             return
         if name == "farbspiel-ha-route-check":
             require(code == 0 and status["ExecMainStatus"] == "0" and status["Result"] == "success",
@@ -211,6 +236,8 @@ def check_oneshot(name, producer_running=False):
             require(requests[writes[1]]["monotonic"] - requests[writes[0]]["monotonic"] >= 3,
                     "fake observed no three-second hold")
         else:
+            require(record["device_io_after"] == record["device_io_before"],
+                    unit + " performed device I/O before its expected refusal")
             require(code != 0 and status["ExecMainStatus"] == "2" and status["Result"] == "exit-code",
                     unit + " must return its expected refusal")
             if name == "farbspiel-nanoleaf-orientation-check":
@@ -230,7 +257,7 @@ def check_oneshot(name, producer_running=False):
             after = producer_runtime_snapshot()
             record["producer_runtime_after"] = after
             require(after == before, unit + " changed the producer runtime directory")
-            hsb1like.succeed("test ! -e /run/farbspiel-oneshot && test ! -L /run/farbspiel-oneshot")
+            hsb1like.succeed(runtime_absent)
             if producer_running:
                 hsb1like.succeed("systemctl is-active --quiet farbspiel.service")
                 require(hsb1like.succeed("systemctl show farbspiel.service -p NRestarts --value").strip()

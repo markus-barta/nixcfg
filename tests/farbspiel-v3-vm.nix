@@ -31,15 +31,19 @@ let
   python = producer.pythonEnv;
   # Instrument only units actually declared by this base. Keep their scripts,
   # identities, credentials, managed directories and sandbox settings intact.
-  oneShots = lib.filterAttrs (name: _: builtins.hasAttr name production.systemd.services) {
+  oneShotFiles = lib.filterAttrs (name: _: builtins.hasAttr name production.systemd.services) {
     farbspiel-ha-route-check = "ha-route-check.json";
     farbspiel-nanoleaf-orientation-check = "nanoleaf-orientation-check.json";
     farbspiel-hue-binding-readout = "hue-readout.json";
     farbspiel-nanoleaf-panel-readout = "nanoleaf-panel-readout.json";
   };
+  oneShots = lib.mapAttrs (name: configFile: {
+    inherit configFile;
+    runtimeDirectory = production.systemd.services.${name}.serviceConfig.RuntimeDirectory;
+  }) oneShotFiles;
   diagnostics = {
-    systemd.services = lib.mapAttrs (_: configFile: {
-      environment.OPS971_CONFIG_FILE = "/run/farbspiel-oneshot/${configFile}";
+    systemd.services = lib.mapAttrs (_: unit: {
+      environment.OPS971_CONFIG_FILE = "/run/${unit.runtimeDirectory}/${unit.configFile}";
       serviceConfig = {
         # No privileged '+' prefix: id/stat and load_config see this unit's
         # actual UID, idmapped mounts and sandbox. The post probe observes the
