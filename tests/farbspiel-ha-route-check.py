@@ -52,6 +52,7 @@ def tool(source, argv):
     config = json.loads(config_path.read_text())
     canvas, = (row for row in config["lights"] if row["id"] == "wz-canvas")
     assert canvas["route"] == "direct", "HA checker must project the retained HA route from the direct default"
+    assert [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
     route, = (route for route in canvas["routes"] if route["route"] == "ha")
     core = FakeHA(tuple(route["ha"]["entities"]))
     clock = Clock()
@@ -181,9 +182,17 @@ def verify(source, generated):
 
             config = root / "immutable-config.json"
             config.write_text(json.dumps(paths(json.loads(generated.read_text()))))
+            config.chmod(0o444)
             direct = None
             if scenario.startswith("direct-"):
-                loaded = v3.load_config({v3.SWITCH: "1", v3.CONFIG: str(config), v3.STATE: str(state / "v3")})
+                # Seed the commissioned ledger from a private runtime copy,
+                # just as the unit stages its immutable config with install.
+                # Keep the checker's runtime empty until its own script runs.
+                setup_runtime = root / "setup-runtime"
+                setup_runtime.mkdir(mode=0o700)
+                setup_config = setup_runtime / "runtime.json"
+                subprocess.run(["install", "-m", "0600", str(config), str(setup_config)], check=True)
+                loaded = v3.load_config({v3.SWITCH: "1", v3.CONFIG: str(setup_config), v3.STATE: str(state / "v3")})
                 selected, = (row for row in loaded.lights if row.public.adapter.light == "wz-canvas")
                 resources = []
                 factory = v3.AdapterFactory(SimpleNamespace(config=loaded, clock=v3.clock,
