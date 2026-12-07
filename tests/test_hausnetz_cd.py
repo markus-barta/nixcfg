@@ -153,10 +153,9 @@ class Fixture:
             "nixcfg_url": str(self.repo), "current_system": str(root / "current-system"),
             "system_profile": str(root / "profile"), "store_pattern": str(root / "store") + r"/[^/]+",
             "package_pattern": str(root / "store") + r"/[0-9a-z]{32}-hausnetz-([^/]+)/bin/hausnetz",
-            # OPS-705: generous windows so a loaded CI runner cannot turn the
-            # expected outcome into an early 'manual' (#1326 flake: the ack
-            # missed a 3 s window). Failure cases still end at the deadline;
-            # the dedicated timeout tests set their own tiny values.
+            # Health uses a logical clock in the fixture entrypoint below;
+            # real_health_clock=True explicitly opts into wall time. Keep the ack
+            # window generous so controller preflight can finish under load.
             "require_readyz": True, "health_timeout": 4, "boot_dir": str(root / "boot"),
             "backup_ack_timeout": 30, "telegram_file": str(self.credential),
         }
@@ -192,6 +191,22 @@ class Fixture:
                               + "sys.path.insert(0, " + repr(str(SOURCE)) + ")\n"
                               + "import common\ncommon.STATE_ROOT = " + repr(str(root / "remote-state")) + "\n"
                               + "import " + module + "\n"
+                              + ('''
+from types import FunctionType, SimpleNamespace
+real_health = execute.health
+def logical_health(config, proof):
+    # Wall-clock deadline tests must opt in independently of their budget.
+    if config.get("real_health_clock", False):
+        return real_health(config, proof)
+    elapsed = 0
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
+    health = FunctionType(real_health.__code__, dict(real_health.__globals__, time=clock))
+    return health(config, proof)
+execute.health = logical_health
+''' if module == "execute" else "")
                               + ("sys.path.insert(0, " + repr(str(REPO / "tests/fixtures")) + ")\n"
                                  + "import hausnetz_cd_http\nhausnetz_cd_http.install(orchestrate, "
                                  + repr(str(root)) + ")\n" if module == "orchestrate" else "")
@@ -379,12 +394,22 @@ from pathlib import Path
 from types import FunctionType, SimpleNamespace
 decision = Path(common.STATE_ROOT) / ("acceptance-" + sys.argv[-1])
 ack_timeout = json.loads(Path(execute.CONFIG_FILE).read_text())["backup_ack_timeout"]
+wait_started = None
+def ack_now():
+    global wait_started
+    if wait_started is None:
+        wait_started = time.monotonic()
+    if time.monotonic() - wait_started > ack_timeout + 1:
+        message = f"fixture backup decision missing after {ack_timeout + 1}s (backup_ack_timeout={ack_timeout}s)"
+        print(message, file=sys.stderr, flush=True)
+        raise AssertionError(message)
+    return ack_timeout + 1 if decision.is_file() else 0
 ack_clock = SimpleNamespace(
     time=time.time, sleep=lambda _: time.sleep(0.01),
-    monotonic=lambda: ack_timeout + 1 if decision.is_file() else 0)
+    monotonic=ack_now)
 original = execute.execute
 # Only execute()'s ack loop sees this clock. health(), await_acceptance(),
-# and common helpers retain their original globals and real clocks.
+# and common helpers retain their own clocks.
 execute.execute = FunctionType(original.__code__, dict(original.__globals__, time=ack_clock),
                                original.__name__, original.__defaults__, original.__closure__)
 execute.execute.__kwdefaults__ = original.__kwdefaults__
@@ -2673,7 +2698,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
 
     def rehearsal(self, variant="A"):
         self.f.orchestrator["enabled"] = False
-        self.f.executor["health_timeout"] = 2
         self.f.scenario["activation"] = ("Not checking switch inhibitors (action = dry-activate)\n"
                                          "would activate the configuration...")
         self.f.scenario["activation_stderr"] = True
@@ -2707,7 +2731,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
     def test_rehearsal_forward_fixture_rejects_unit_or_unknown_lines(self):
         capture = ("Not checking switch inhibitors (action = dry-activate)\n"
                    "would activate the configuration...\n")
-        self.f.executor["health_timeout"] = 2
         self.f.scenario["activation_stderr"] = True
         for line in ("would start the following units: polkit.service",
                      "would reload the following units: dbus-broker.service",
@@ -2732,7 +2755,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             with self.subTest(line=line), tempfile.TemporaryDirectory(prefix="t125-rollback-gate-") as tmp:
                 fixture = Fixture(Path(tmp))
                 try:
-                    fixture.executor["health_timeout"] = 2
                     fixture.scenario.update(activation=capture, activation_stderr=True,
                                             rehearsal_rollback_output=capture + line)
                     fixture.tick(args=("rehearse", "--variant", "A", "--reason", "rollback gate check"))
@@ -2881,7 +2903,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
 
     def test_rehearsal_refuses_missing_token_and_real_target(self):
         self.f.scenario["activation"] = ""
-        self.f.executor["health_timeout"] = 2
         self.f.save()
         args = ("rehearse", "--variant", "A", "--token", "a" * 32, "--run-id", "b" * 32)
         subprocess.run([str(self.f.executor_path), *args], env=self.f.env, capture_output=True, timeout=10)
@@ -2896,7 +2917,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertFalse(self.f.events("switch"))
 
     def test_rehearsal_refuses_nonempty_activation(self):
-        self.f.executor["health_timeout"] = 2
         self.f.tick(args=("rehearse", "--variant", "A", "--reason", "unit guard check"))
         self.assertEqual(self.f.terminal()["status"], "rehearsal_aborted")
         self.assertFalse(self.f.events("switch"))
@@ -2907,7 +2927,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory(prefix="t125-rehearsal-") as tmp:
                 fixture = Fixture(Path(tmp))
                 try:
-                    fixture.executor["health_timeout"] = 2
                     fixture.scenario.update(activation="would activate the configuration...")
                     fixture.scenario[scenario] = True
                     fixture.tick(args=("rehearse", "--variant", "A", "--reason", "readback guard check"))
@@ -3385,22 +3404,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.acceptance_bad(acceptance_output='{"schema":"hausnetz.acceptance.v1","ok":true,"invalid":NaN}')
 
     def test_acceptance_missing_rolls_back(self):
-        # This case exercises a missing checker, not host scheduling. A slow
-        # fixture command could exhaust the 4s old-health deadline before the
-        # switch and return manual/old_health_failed instead of testing rollback.
-        self.configure_executor('''
-from types import FunctionType, SimpleNamespace
-real_health = execute.health
-def logical_health(config, proof):
-    elapsed = 0
-    def sleep(seconds):
-        nonlocal elapsed
-        elapsed += seconds
-    clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep)
-    health = FunctionType(real_health.__code__, dict(real_health.__globals__, time=clock))
-    return health(config, proof)
-execute.health = logical_health
-''')
         self.acceptance_bad(acceptance_missing=True)
         self.assertEqual(self.f.terminal()["reason"], "acceptance_failed_or_timeout")
         self.assertEqual(len(self.f.events("acceptance")), 1)
@@ -4896,7 +4899,6 @@ execute.health = logical_health
     def test_health_failure_stop_during_rollback_keeps_failed_target(self):
         import orchestrate
         self.f.orchestrator["mode"] = "live"
-        self.f.executor["health_timeout"] = 2
         self.f.scenario.update(health_fail=True, rollback_delay=1)
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
         self.f.save()
@@ -5218,6 +5220,7 @@ execute.health = logical_health
 
     def test_data_guard_before_failure_no_ack_retryable(self):
         self.f.scenario["data_read_fail"] = "before-layout"
+        entrypoint = self.f.executor_path.read_text()
         self.expire_backup_wait_after_decision()
         self.f.tick("live")
         result = self.f.terminal()
@@ -5241,6 +5244,9 @@ execute.health = logical_health
         self.assertEqual(len(self.f.events("alarm")), 1)  # one alarm per outage
         self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
         self.assertFalse(reservation.exists())
+        # A successful run uses the normal ack wait: the controller's tee
+        # creates the file before its digest is necessarily readable.
+        self.f.executor_path.write_text(entrypoint)
         self.f.scenario.pop("data_read_fail")
         state = self.f.state()
         state["evaluated"]["at"] = 0
@@ -5427,13 +5433,14 @@ execute.health = logical_health
 
     def test_backup_preflight_budget_insufficient_withholds_ack(self):
         self.f.orchestrator["backup_preflight_budget"] = 100
-        # The fixture's 30s backup window cannot contain the real 70s preflight.
-        self.f.executor["backup_ack_timeout"] = 0.5
+        # The fixture's 30s backup window cannot contain the 100s preflight.
+        self.expire_backup_wait_after_decision()
         self.f.tick("live")
         self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
         self.assertFalse(self.f.events("switch"))
         self.assertFalse(self.f.state()["failed"])
         self.assertFalse(list(Path(self.f.executor["state_dir"]).glob("ack-[0-9a-f]*")))
+        self.assertFalse((Path(self.f.executor["state_dir"]) / "attempted" / (self.f.new + ".json")).exists())
         self.assertEqual(len(self.f.events("acceptance-preflight")), 1)  # startup only
 
     def test_startup_preflight_precedes_attended_alarm(self):
