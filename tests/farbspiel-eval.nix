@@ -6,9 +6,12 @@
   pageOnly ? false,
   v3ConfigOnly ? false,
   v3Enabled ? false,
+  # T134 supplies synthetic source trees for both presence states on Linux.
+  skySecretsDir ? toString ./.,
 }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
+  skySecretPresent = builtins.pathExists "${skySecretsDir}/hsb1-lightycon-lametric-sky-key.age";
   productionModule = builtins.readFile ../hosts/hsb1/farbspiel.nix;
   v3BindingLines = builtins.filter (
     line: builtins.match "[[:blank:]]*v3Enabled = (true|false);" line != null
@@ -26,7 +29,12 @@ let
     inherit (pkgs) lib;
     config = { };
     inputs = { };
-    secretPath = rel: "/private-secrets/${rel}";
+    secretsDir = skySecretsDir;
+    secretPath =
+      rel:
+      # Prove the absent branch never forces the missing secret's copy.
+      assert rel != "hsb1-lightycon-lametric-sky-key.age" || skySecretPresent;
+      "/private-secrets/${rel}";
   };
   # Synthetic MAC identities come from the pinned upstream example; pendant IEEE
   # refs are synthetic too. Production uses the private nixcfg-secrets file.
@@ -65,13 +73,15 @@ let
         { lib, ... }:
         {
           config.networking.firewall = host.networking.firewall;
-          options.age.secrets.hsb1-mqtt-client-env.path = lib.mkOption {
-            type = lib.types.str;
-            default = "/run/agenix/hsb1-mqtt-client-env";
-          };
-          options.age.secrets.hsb1-lightycon-ha-token.path = lib.mkOption {
-            type = lib.types.str;
-            default = host.age.secrets.hsb1-lightycon-ha-token.path;
+          options.age.secrets = lib.mkOption {
+            type = lib.types.attrs;
+            default = {
+              hsb1-mqtt-client-env.path = "/run/agenix/hsb1-mqtt-client-env";
+              hsb1-lightycon-ha-token = host.age.secrets.hsb1-lightycon-ha-token;
+            }
+            // lib.optionalAttrs skySecretPresent {
+              hsb1-lightycon-lametric-sky-key = host.age.secrets.hsb1-lightycon-lametric-sky-key;
+            };
           };
         }
       )
@@ -124,6 +134,7 @@ let
     "scripts/ha-route-check.py"
   ];
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
+  skySecret = host.age.secrets.hsb1-lightycon-lametric-sky-key or null;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
 assert source.rev == "eb767e7fdb1b2171a29796452aed59f9384caa12";
@@ -139,10 +150,23 @@ assert service.serviceConfig.StateDirectory == "farbspiel";
 assert service.serviceConfig.StateDirectoryMode == "0700";
 assert
   service.serviceConfig.LoadCredential == [ "mqtt:/run/agenix/hsb1-mqtt-client-env" ]
-  ++ pkgs.lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ];
+  ++ pkgs.lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ]
+  ++ pkgs.lib.optionals (v3Enabled && skySecretPresent) [
+    "sky-key:hsb1-lightycon-lametric-sky-key"
+  ];
 assert haSecret.owner == "root" && haSecret.mode == "0400";
 assert haSecret.path == "/run/credstore/hsb1-lightycon-ha-token" && haSecret.symlink;
 assert haSecret.file == "/private-secrets/hsb1-lightycon-ha-token.age";
+assert (skySecret != null) == skySecretPresent;
+assert
+  !skySecretPresent
+  || (
+    skySecret.owner == "root"
+    && skySecret.mode == "0400"
+    && skySecret.symlink
+    && skySecret.path == "/run/credstore/hsb1-lightycon-lametric-sky-key"
+    && skySecret.file == "/private-secrets/hsb1-lightycon-lametric-sky-key.age"
+  );
 assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
 assert service.serviceConfig.RuntimeDirectoryMode == "0700";
 assert (service.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
@@ -226,6 +250,19 @@ else
         ;
       fileName = builtins.baseNameOf haSecret.file;
     };
+    skySecret =
+      if skySecretPresent then
+        {
+          inherit (skySecret)
+            path
+            owner
+            mode
+            symlink
+            ;
+          fileName = builtins.baseNameOf skySecret.file;
+        }
+      else
+        null;
     unit = system.config.systemd.units."farbspiel.service".text;
     unitName = system.config.systemd.units."farbspiel.service".name;
     firewall = { inherit (system.config.networking.firewall) enable allowedTCPPorts; };
