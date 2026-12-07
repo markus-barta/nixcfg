@@ -383,6 +383,28 @@ class TestCD(unittest.TestCase):
         self.assertEqual(entrypoint.count("execute.main()"), 1)
         self.f.executor_path.write_text(entrypoint.replace("execute.main()", setup + "\nexecute.main()"))
 
+    def logical_acceptance_clock(self):
+        # These cap tests need the real checker's infra verdict, independent
+        # of process scheduling. Only its subprocess timeout sees logical time;
+        # tick() still bounds the whole controller with a real 36s timeout.
+        entrypoint = self.f.orchestrator_path.read_text()
+        self.assertEqual(entrypoint.count("orchestrate.main()"), 1)
+        setup = '''
+from types import FunctionType
+from unittest import mock
+original = orchestrate.acceptance
+real_run = original.__globals__["run"]
+def checker_run(*args, **kwargs):
+    # Keep command execution, output, exit status and classification real.
+    # The fixture checker consumes zero logical seconds even under CPU load.
+    with mock.patch("subprocess._time", return_value=0):
+        return real_run(*args, **kwargs)
+orchestrate.acceptance = FunctionType(original.__code__, dict(original.__globals__, run=checker_run),
+                                     original.__name__, original.__defaults__, original.__closure__)
+orchestrate.acceptance.__kwdefaults__ = original.__kwdefaults__
+'''
+        self.f.orchestrator_path.write_text(entrypoint.replace("orchestrate.main()", setup + "\norchestrate.main()"))
+
     def expire_backup_wait_after_decision(self):
         # A real short timeout can finish before the controller's rejection,
         # leaving a reservation behind. Keep the wall-clock budget generous
@@ -3176,10 +3198,13 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(self.f.terminal()["status"], "succeeded")
 
     def test_two_post_switch_infra_failures_tombstone(self):
+        self.logical_acceptance_clock()
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
             "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
             "infra":"unavailable", "reason":"guest_unavailable"}))
         self.f.tick("live")
+        self.assertEqual(self.f.terminal()["checker_verdict"], "infra_unavailable")
+        self.assertEqual(self.f.terminal()["rollback"], "succeeded")
         self.assertEqual(self.f.state()["post_switch_infra"]["count"], 1)
         state = self.f.state()
         state["evaluated"]["at"] -= 1801
@@ -3188,6 +3213,7 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         result = self.f.terminal()
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["reason"], "acceptance_infrastructure_failed_after_switch_twice")
+        self.assertEqual(result["checker_verdict"], "infra_unavailable")
         self.assertEqual(result["rollback"], "succeeded")
         self.assertIn(self.f.new_hnet, self.f.state()["failed"])
         self.assertTrue(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
@@ -3195,6 +3221,7 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertNotIn("disabled", self.f.state())
         self.f.tick()
         self.assertEqual(len(self.f.events("switch")), 4)
+        self.assertEqual(len(self.f.events("acceptance")), 2)
         alarms = [e for e in self.f.events("mailbox") if
                   "acceptance infrastructure failed after switch twice; manual" in e["text"]]
         self.assertEqual(len(alarms), 1)  # one alarm, mac-lead only
@@ -3213,10 +3240,13 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertFalse(state["failed"])
 
     def test_post_switch_infra_cap_survives_moving_main(self):
+        self.logical_acceptance_clock()
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
             "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
             "infra":"unavailable", "reason":"guest_unavailable"}))
         self.f.tick("live")
+        self.assertEqual(self.f.terminal()["checker_verdict"], "infra_unavailable")
+        self.assertEqual(self.f.terminal()["rollback"], "succeeded")
         self.assertEqual(self.f.state()["post_switch_infra"]["count"], 1)
         previous_main = self.f.new
         self.f.pin(self.f.new_hnet, 3)
@@ -3225,10 +3255,14 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.f.tick()
         self.assertEqual(self.f.state()["post_switch_infra"]["count"], 2)
         self.assertEqual(self.f.terminal()["status"], "failed")
+        self.assertEqual(self.f.terminal()["nixcfg_rev"], self.f.new)
+        self.assertEqual(self.f.terminal()["checker_verdict"], "infra_unavailable")
+        self.assertEqual(self.f.terminal()["rollback"], "succeeded")
         self.assertTrue(ledger(self.f.orchestrator, "failed", self.f.new_hnet).exists())
         self.assertNotIn("disabled", self.f.state())
         self.f.tick()
         self.assertEqual(len(self.f.events("switch")), 4)
+        self.assertEqual(len(self.f.events("acceptance")), 2)
         alarms = [e for e in self.f.events("mailbox") if
                   "acceptance infrastructure failed after switch twice; manual" in e["text"]]
         self.assertEqual(len(alarms), 1)  # one manual alarm, mac-lead only
@@ -3240,7 +3274,9 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         # transactions made this test depend on unrelated wall-clock budgets:
         # a slow checker could miss its 2s deadline and become a real failure
         # before post_switch_infra existed. Switch/rollback and classification
-        # remain covered by test_infra_after_switch_rolls_back_retryable.
+        # remain covered by test_infra_after_switch_rolls_back_retryable; the
+        # real two-failure tombstone stays covered end to end by
+        # test_two_post_switch_infra_failures_tombstone.
         self.f.orchestrator["mode"] = "live"
         self.f.save()
         save_state(self.f.orchestrator, copy.deepcopy(self.f.live_state))
