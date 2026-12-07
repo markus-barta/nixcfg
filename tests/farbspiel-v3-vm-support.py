@@ -144,8 +144,33 @@ def provision():
     token = Path("/run/agenix/hsb1-lightycon-ha-token")
     write_private(token, b"synthetic unavailable authority\n")
     Path("/run/credstore/hsb1-lightycon-ha-token").symlink_to(token)
+    set_sky(False)
     Path("/var/lib/ops890/endpoint-connections").touch(mode=0o600)
     seed("v1")
+
+
+def set_sky(present):
+    """Only synthetic VM authority; preserve retired fixture bytes and aliases."""
+    token = Path("/run/agenix/hsb1-lightycon-lametric-sky-key")
+    alias = Path("/run/credstore/hsb1-lightycon-lametric-sky-key")
+    if present:
+        assert not token.exists() and not alias.is_symlink() and not alias.exists()
+        write_private(token, b"synthetic-vm-only-sky-key\n")
+        token.chmod(0o400)
+        alias.symlink_to(token)
+    else:
+        # Only the preceding case's own files can be moved, never fleet state.
+        if alias.is_symlink():
+            assert alias.resolve(strict=True) == token
+            retired = Path("/var/lib/ops890/retired-sky-credstore")
+            assert not retired.exists() and not retired.is_symlink()
+            alias.rename(retired)
+        if token.exists():
+            retired = Path("/var/lib/ops890/retired-sky-agenix")
+            assert not retired.exists() and not retired.is_symlink()
+            token.rename(retired)
+        assert not alias.exists() and not alias.is_symlink() and not token.exists()
+    Path("/var/lib/ops890/sky-state").write_text("present" if present else "absent")
 
 
 def guard_endpoints():
@@ -197,10 +222,20 @@ def check_idle_recovery(raw):
 
 
 def check_custody(in_service_mount=False):
+    sky_present = Path("/var/lib/ops890/sky-state").read_text() == "present"
     pid = subprocess.check_output(
         ["systemctl", "show", "farbspiel.service", "-p", "MainPID", "--value"], text=True,
     ).strip()
     if not in_service_mount:
+        token = Path("/run/agenix/hsb1-lightycon-lametric-sky-key")
+        alias = Path("/run/credstore/hsb1-lightycon-lametric-sky-key")
+        if sky_present:
+            assert alias.is_symlink() and alias.resolve(strict=True) == token
+            info = token.lstat()
+            assert stat.S_ISREG(info.st_mode) and info.st_uid == 0
+            assert stat.S_IMODE(info.st_mode) == 0o400 and info.st_nlink == 1
+        else:
+            assert not token.exists() and not alias.exists() and not alias.is_symlink()
         # StateDirectory may use an idmapped mount. Inspect the same ownership
         # view as the real service, rather than assuming host-side UID mapping.
         subprocess.run(["nsenter", "--target", pid, "--mount", sys.executable,
@@ -208,7 +243,9 @@ def check_custody(in_service_mount=False):
         return
     uid = Path("/proc", pid).stat().st_uid
     assert uid != 0, "DynamicUser must be unprivileged"
-    for name in ("mqtt", "ha-authority", "runtime.json"):
+    sky = Path("/run/farbspiel-v3/sky-key")
+    assert sky.exists() == sky_present and not sky.is_symlink()
+    for name in ("mqtt", "ha-authority", "runtime.json") + (("sky-key",) if sky_present else ()):
         info = Path("/run/farbspiel-v3", name).lstat()
         assert stat.S_ISREG(info.st_mode) and info.st_uid == uid
         assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
@@ -366,6 +403,8 @@ if __name__ == "__main__":
             # Only the disposable test's own state is moved; retain all bytes.
             Path("/var/lib/private/farbspiel/v3").rename("/var/lib/ops890/v1-v3")
             seed("v2")
+        elif action in ("sky-present", "sky-absent"):
+            set_sky(action == "sky-present")
         elif action == "custody":
             check_custody()
         elif action == "custody-in-service-mount":

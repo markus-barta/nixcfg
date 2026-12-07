@@ -52,8 +52,17 @@ def _rules(path: Path) -> str:
     )
 
 
-def require_hybrid_declaration(secrets_dir: Path, name: str, *recipients: str) -> None:
+def require_hybrid_declaration(
+    secrets_dir: Path, name: str, *recipients: str, if_present: bool = False,
+) -> None:
     """Require one exact hybrid recipient list and no classic declaration."""
+    if if_present:
+        # Presence only: never open ciphertexts. Limit the optional lookup to a
+        # single root filename; the CLI still verifies the locked input below.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.age", name):
+            raise AssertionError("optional secret must be a root .age filename")
+        if not (secrets_dir / name).exists():
+            return
     classic = _rules(_rule_file(secrets_dir, "secrets.nix"))
     hybrid = _rules(_rule_file(secrets_dir, "secrets-pq.nix"))
     if f'"{name}"' in classic:
@@ -73,6 +82,10 @@ if __name__ == "__main__":
         locked = _locked_secrets_dir()
         if os.path.realpath(sys.argv[1]) != os.path.realpath(locked):
             raise AssertionError("secrets dir argument differs from the pinned input")
-        require_hybrid_declaration(locked, sys.argv[2], *sys.argv[3:])
+        arguments = sys.argv[2:]
+        if_present = arguments[0] == "--if-present"
+        if if_present:
+            arguments = arguments[1:]
+        require_hybrid_declaration(locked, arguments[0], *arguments[1:], if_present=if_present)
     except AssertionError as error:
         sys.exit(str(error))

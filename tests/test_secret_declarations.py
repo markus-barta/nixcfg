@@ -49,6 +49,35 @@ class HybridDeclarations(unittest.TestCase):
             with self.subTest(rules=rules), self.assertRaises(AssertionError):
                 self.check_rules("{ }", rules)
 
+    def test_optional_sky_requires_exact_hybrid_rules_only_when_present(self):
+        with tempfile.TemporaryDirectory(prefix="ops967-rules-") as temporary:
+            root = Path(temporary)
+            name = "hsb1-lightycon-lametric-sky-key.age"
+            (root / "secrets.nix").write_text("{ }")
+            (root / "secrets-pq.nix").write_text("{ }")
+            require_hybrid_declaration(root, name, "pq.hsb1", "pq.csb1", if_present=True)
+            # Empty synthetic presence marker, never encrypted or opened.
+            (root / name).touch()
+            with self.assertRaises(AssertionError):
+                require_hybrid_declaration(root, name, "pq.hsb1", "pq.csb1", if_present=True)
+            for recipients in ("pq.hsb1", "pq.csb1", "pq.hsb1 pq.csb1 pq.hsb8",
+                               "pq.hsb1 pq.csb1 pq.csb1", "pq.hsb1 pq.csb1"):
+                (root / "secrets-pq.nix").write_text(
+                    '{\n "' + name + '".publicKeys = [ ' + recipients + ' ];\n}')
+                if recipients == "pq.hsb1 pq.csb1":
+                    require_hybrid_declaration(root, name, "pq.hsb1", "pq.csb1", if_present=True)
+                else:
+                    with self.assertRaises(AssertionError):
+                        require_hybrid_declaration(root, name, "pq.hsb1", "pq.csb1", if_present=True)
+            (root / "secrets.nix").write_text('{ "' + name + '".publicKeys = person; }')
+            with self.assertRaises(AssertionError):
+                require_hybrid_declaration(root, name, "pq.hsb1", "pq.csb1", if_present=True)
+
+    def test_optional_lookup_rejects_non_root_names(self):
+        for name in ("../fixture.age", "/fixture.age", "sub/fixture.age", "fixture"):
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                require_hybrid_declaration(Path("."), name, "pq.hsb1", if_present=True)
+
 
 if __name__ == "__main__":
     unittest.main()

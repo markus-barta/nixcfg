@@ -666,7 +666,12 @@ in
         "mqtt:${config.age.secrets.hsb1-mqtt-client-env.path}"
       ]
       # Identifier lookup inherits from systemd/credstore; absence is non-fatal.
-      ++ lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ];
+      ++ lib.optionals v3Enabled [ "hsb1-lightycon-ha-token" ]
+      # Relative source name retains missing-tolerant credstore lookup (262).
+      # Until sealed, omit this too: the rendered production unit is unchanged.
+      ++ lib.optionals (v3Enabled && config.age.secrets ? hsb1-lightycon-lametric-sky-key) [
+        "sky-key:hsb1-lightycon-lametric-sky-key"
+      ];
       ExecStart = "${launcher}";
       Restart = "on-failure";
       RestartSec = 5;

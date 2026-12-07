@@ -23,6 +23,7 @@ if [ "$(uname -s)" = Darwin ] && [ "$mode" != "--local-only" ]; then
 fi
 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_farbspiel.py -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_secret_declarations.py -v
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" <<'PY'
 from html.parser import HTMLParser
 import json
@@ -162,7 +163,8 @@ boundary_environment = dict(re.findall(r'(FARBSPIEL_[A-Z_]+) = "([^"\n]+)";', bo
 assert set(boundary_environment) == {"FARBSPIEL_LISTEN_ADDRESSES", "FARBSPIEL_PORT", "FARBSPIEL_ALLOWED_HOSTS", "FARBSPIEL_ALLOWED_NETWORKS"}
 environment = re.search(r'^    environment =\s*\{(.*?)^\s*\}\s*//\s*boundaryEnvironment\s*//\s*lib\.optionalAttrs v3Enabled\s*\{\s*FARBSPIEL_V3_ENABLED = "1";\s*\};', packaging, re.M | re.S)
 assert environment and not re.search(r"\bFARBSPIEL_V3_ENABLED\s*=", environment[1]), "v3 flag only through the single switch"
-assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*(?:#[^\n]*\n\s*)*\+\+ lib.optionals v3Enabled \[ "hsb1-lightycon-ha-token" \];', packaging), "optional v3 credential by identifier through the same switch"
+assert re.search(r'LoadCredential =\s*\[\s*"mqtt:\$\{config.age.secrets.hsb1-mqtt-client-env.path\}"\s*\]\s*(?:#[^\n]*\n\s*)*\+\+ lib.optionals v3Enabled \[ "hsb1-lightycon-ha-token" \]', packaging), "optional v3 HA credential unchanged"
+assert re.search(r'\+\+ lib.optionals \(v3Enabled && config.age.secrets \? hsb1-lightycon-lametric-sky-key\) \[\s*"sky-key:hsb1-lightycon-lametric-sky-key"\s*\];', packaging), "Sky mapping only when v3 and its agenix declaration exist"
 assert 'FARBSPIEL_V3_CONFIG_FILE = "/run/farbspiel-v3/runtime.json";' in environment[1]
 assert 'LIGHTYCON_LIBSSL = "${lib.getLib pkgs.openssl}/lib/libssl.so.3";' in environment[1]
 assert 'LIGHTYCON_LIBCRYPTO = "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3";' in environment[1]
@@ -175,7 +177,14 @@ assert secret and all(item in secret[1] for item in (
     'file = secretPath "hsb1-lightycon-ha-token.age";',
     'path = "/run/credstore/hsb1-lightycon-ha-token";', 'symlink = true;', 'owner = "root";', 'mode = "0400";',
 )), "HA agenix declaration"
-assert "hsb1-lightycon-lametric-sky-key" not in config + packaging, "unused Sky slot"
+sky_secret = re.search(r'age\.secrets\.\$\{\s*if builtins.pathExists "\$\{secretsDir\}/hsb1-lightycon-lametric-sky-key.age" then\s*"hsb1-lightycon-lametric-sky-key"\s*else\s*null\s*\}\s*=\s*\{(.*?)\};', config, re.S)
+assert sky_secret and 'secretsDir ? inputs.nixcfg-secrets,' in config, "Sky declaration omitted when absent from the pinned input"
+assert all(item in sky_secret[1] for item in (
+    'file = secretPath "hsb1-lightycon-lametric-sky-key.age";',
+    'path = "/run/credstore/hsb1-lightycon-lametric-sky-key";',
+    'symlink = true;', 'owner = "root";', 'mode = "0400";',
+)), "Sky mirrors HA agenix custody"
+assert 'assert not (runtime / "ha-authority").exists() and not (runtime / "sky-key").exists()' in packaging, "offline proof retains absent authority"
 assert 'RuntimeDirectory = "farbspiel-v3";' in packaging and 'RuntimeDirectoryMode = "0700";' in packaging
 prestart = re.search(r"^    preStart = ''(.*?)^    '';", packaging, re.M | re.S)
 assert prestart and 'if [ "\'\'${FARBSPIEL_V3_ENABLED:-}" = "1" ]; then' in prestart[1]
@@ -556,14 +565,17 @@ fi
 secrets_dir=$(bash "${repo}/tests/lib/secrets-dir.sh" "${repo}")
 python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" \
   hsb1-lightycon-ha-token.age pq.hsb1 pq.csb1
+python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" --if-present \
+  hsb1-lightycon-lametric-sky-key.age pq.hsb1 pq.csb1
 
-PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" "$mode" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" "$mode" "$secrets_dir" <<'PY'
 import json
 import os
 import re
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 repo = Path(sys.argv[1])
 def evaluate(arguments):
@@ -574,7 +586,38 @@ def evaluate(arguments):
         raise SystemExit(result.returncode)
     return json.loads(result.stdout)
 
-def verify(result, *, v3_enabled):
+# Exercise the actual declaration in a closed, input-free flake: both source
+# trees are store-resident under pure evaluation, like the locked private input.
+# No NixOS modules, derivations, network fetches or ciphertext reads are needed.
+with tempfile.TemporaryDirectory(prefix="ops967-pure-") as temporary:
+    fixture = Path(temporary)
+    for name in ("absent", "present"):
+        (fixture / name).mkdir()
+    (fixture / "present/hsb1-lightycon-lametric-sky-key.age").touch()
+    (fixture / "configuration.nix").write_text((repo / "hosts/hsb1/configuration.nix").read_text())
+    (fixture / "flake.nix").write_text('''{
+      outputs = { self }: let
+        host = tree: import ./configuration.nix {
+          pkgs = {}; lib = {}; config = {}; inputs = {};
+          secretsDir = tree;
+          secretPath = rel:
+            assert rel != "hsb1-lightycon-lametric-sky-key.age"
+              || builtins.pathExists "${tree}/${rel}";
+            "/private-secrets/${rel}";
+        };
+        absent = (host ./absent).age.secrets;
+        present = (host ./present).age.secrets;
+      in { contract =
+        assert !(absent ? hsb1-lightycon-lametric-sky-key);
+        assert present.hsb1-lightycon-lametric-sky-key.file
+          == "/private-secrets/hsb1-lightycon-lametric-sky-key.age";
+        { absent = false; present = true; };
+      };
+    }''')
+    assert evaluate(["--option", "pure-eval", "true", "path:" + str(fixture) + "#contract"]) == dict(absent=False, present=True)
+print("T134: pure flake declaration contract passed for both closed source trees (no NixOS/build)")
+
+def verify(result, *, v3_enabled, sky_present):
     service = result["service"]
     unit = service["serviceConfig"]
     assert result["unitName"] == "farbspiel.service"
@@ -584,7 +627,8 @@ def verify(result, *, v3_enabled):
         "outputHash": "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
-                                      (["hsb1-lightycon-ha-token"] if v3_enabled else []))
+                                      (["hsb1-lightycon-ha-token"] if v3_enabled else []) +
+                                      (["sky-key:hsb1-lightycon-lametric-sky-key"] if v3_enabled and sky_present else []))
     assert unit["RuntimeDirectory"] == "farbspiel-v3" and unit["RuntimeDirectoryMode"] == "0700"
     assert unit.get("RuntimeDirectoryPreserve", "no") == "no", "no DynamicUser runtime alias"
     prestart_commands = unit["ExecStartPre"]
@@ -598,6 +642,14 @@ def verify(result, *, v3_enabled):
     # secretPath copies each secret into its own store path "<hash>-<name>" (flake.nix);
     # fixtures pass the bare name.
     assert re.fullmatch(r"(?:[0-9a-df-np-sv-z]{32}-)?hsb1-lightycon-ha-token\.age", ha_file), ha_file
+    sky_secret = result["skySecret"]
+    assert (sky_secret is not None) == sky_present, "absent file must omit agenix declaration"
+    if sky_present:
+        sky_secret = dict(sky_secret)
+        sky_file = sky_secret.pop("fileName")
+        assert sky_secret == dict(path="/run/credstore/hsb1-lightycon-lametric-sky-key",
+                                  owner="root", mode="0400", symlink=True)
+        assert re.fullmatch(r"(?:[0-9a-df-np-sv-z]{32}-)?hsb1-lightycon-lametric-sky-key\.age", sky_file)
     required = {"service/farbspiel.py", "service/library.py", "service/house.py", "service/lights.py",
                 "service/layout_overlay.py", "service/v3_runtime.py", "service/library_v3.py", "service/api_v3.py",
                 "docs/ha-integration-profiles.json"}
@@ -669,6 +721,7 @@ def verify(result, *, v3_enabled):
     assert all(peer in result["unit"] for peer in allowed)
     assert "LoadCredential=mqtt:/run/agenix/hsb1-mqtt-client-env" in result["unit"]
     assert ("LoadCredential=hsb1-lightycon-ha-token\n" in result["unit"]) == v3_enabled
+    assert ("LoadCredential=sky-key:hsb1-lightycon-lametric-sky-key\n" in result["unit"]) == (v3_enabled and sky_present)
     assert ("FARBSPIEL_V3_ENABLED=1" in result["unit"]) == v3_enabled
     assert "RuntimeDirectory=farbspiel-v3" in result["unit"] and "RuntimeDirectoryMode=0700" in result["unit"]
     assert all("ExecStartPre=" + command in result["unit"] for command in prestart_commands)
@@ -677,19 +730,37 @@ def verify(result, *, v3_enabled):
     assert result["http"] == "http://127.0.0.1:8766/"
 
 source = os.environ.get("FARBSPIEL_TEST_NIXPKGS")
-def evaluate_variant(v3_enabled):
+def evaluate_variant(v3_enabled, secrets_dir):
     arguments = '{ v3Enabled = ' + ('true' if v3_enabled else 'false') + '; '
+    arguments += 'skySecretsDir = builtins.toPath ' + json.dumps(str(secrets_dir)) + '; '
     if source:
         arguments += 'nixpkgs = builtins.toPath ' + json.dumps(source) + '; '
     arguments += '}'
     return evaluate(["--impure", "--expr", "import ./tests/farbspiel-eval.nix " + arguments])
 
-disabled = evaluate_variant(False)
-verify(disabled, v3_enabled=False)
-enabled = evaluate_variant(True)
-verify(enabled, v3_enabled=True)
+with tempfile.TemporaryDirectory(prefix="ops967-eval-") as temporary:
+    absent, present = (Path(temporary) / name for name in ("absent", "present"))
+    absent.mkdir()
+    present.mkdir()
+    # Synthetic presence marker only; no real ciphertext is read or written.
+    (present / "hsb1-lightycon-lametric-sky-key.age").touch()
+    variants = {}
+    for v3_enabled in (False, True):
+        for sky_present, directory in ((False, absent), (True, present)):
+            result = evaluate_variant(v3_enabled, directory)
+            verify(result, v3_enabled=v3_enabled, sky_present=sky_present)
+            variants[v3_enabled, sky_present] = result
+    disabled, enabled = variants[False, False], variants[True, False]
+    # Adding the secret changes no disabled-v3 unit settings. With v3 enabled,
+    # its credential mapping is the only service change.
+    assert variants[False, True]["service"] == disabled["service"]
+    future = variants[True, True]["service"]
+    assert future == dict(enabled["service"], serviceConfig=dict(
+        enabled["service"]["serviceConfig"], LoadCredential=[
+            *enabled["service"]["serviceConfig"]["LoadCredential"],
+            "sky-key:hsb1-lightycon-lametric-sky-key"]))
 assert enabled["service"]["environment"] == dict(disabled["service"]["environment"], FARBSPIEL_V3_ENABLED="1")
-print("T134: explicit off/on variants verified; off requires MQTT only, on adds both flag and HA credential")
+print("T134: v3 off/on x Sky absent/present verified; absent omits the declaration and mapping, HA unchanged")
 print("T134: scoped NixOS unit, credential, firewall, import and status checks passed; paho-mqtt " + enabled["pahoVersion"])
 if sys.argv[2] == "--module-only":
     print("T134: full hsb1 flake evaluation explicitly omitted (--module-only); required before release")
@@ -705,6 +776,10 @@ else:
         inherit (system.config.age.secrets.hsb1-lightycon-ha-token) path owner mode symlink;
         fileName = builtins.baseNameOf system.config.age.secrets.hsb1-lightycon-ha-token.file;
       };
+      skySecret = if system.config.age.secrets ? hsb1-lightycon-lametric-sky-key then {
+        inherit (system.config.age.secrets.hsb1-lightycon-lametric-sky-key) path owner mode symlink;
+        fileName = builtins.baseNameOf system.config.age.secrets.hsb1-lightycon-lametric-sky-key.file;
+      } else null;
       unit = system.config.systemd.units."farbspiel.service".text;
       unitName = system.config.systemd.units."farbspiel.service".name;
       firewall = { inherit (system.config.networking.firewall) enable allowedTCPPorts; };
@@ -719,7 +794,8 @@ else:
                                      (repo / "hosts/hsb1/farbspiel.nix").read_text(), re.M)
     assert len(production_bindings) == 1, "one production v3 binding"
     production_v3 = production_bindings[0] == "true"
-    verify(full, v3_enabled=production_v3)
+    verify(full, v3_enabled=production_v3,
+           sky_present=(Path(sys.argv[3]) / "hsb1-lightycon-lametric-sky-key.age").exists())
     scoped = enabled if production_v3 else disabled
     assert (scoped["service"]["environment"]["FARBSPIEL_SCENE_FILE"]
             == full["service"]["environment"]["FARBSPIEL_SCENE_FILE"]), "scoped and hsb1 scene derivations differ"

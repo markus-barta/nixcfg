@@ -77,7 +77,10 @@ is `/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json`. No recovery p
 declared.
 Sky has only a direct route and remains house-disabled, with absolute
 `credential_file` `/run/farbspiel-v3/sky-key`; its non-loopback endpoint requires
-port 4343. No Sky secret or LoadCredential is declared until OPS-883.
+port 4343. OPS-967 prepares optional credential wiring; the agenix declaration
+and Sky LoadCredential appear only when the pinned private input contains
+`hsb1-lightycon-lametric-sky-key.age`. Until then the unit and its behavior stay
+unchanged; pairing-day sealing remains separate work.
 Listed-only Hue needs no `bridge_mac`/`bridge_id`. The config derivation loads
 the generated inventory and constructs/closes the real pinned Runtime with
 synthetic MQTT/recovery files and no HA/Sky authority. Both missing authorities
@@ -440,11 +443,62 @@ lookup follows this symlink; a missing identifier is non-fatal on hsb1's systemd
 Only absence is optional; malformed/unreadable files or activation failures
 still need operator recovery.
 
+OPS-967 uses `LoadCredential=sky-key:hsb1-lightycon-lametric-sky-key` for Sky.
+The source is a relative credential name, so it searches the manager's
+credentials and credstore directories and tolerates absence. Systemd 262
+documents this for both the bare identifier and relative-name forms. Its
+[`load_credential()` implementation](https://github.com/systemd/systemd/blob/v262/src/core/exec-credential.c#L574-L684)
+sets `missing_ok` for credential names and skips `ENOENT`.
+`ImportCredential=` also searches credentials/credstores, skips unmatched names,
+and supports renaming; the explicit LoadCredential mapping keeps the same
+mechanism as HA. The agenix Sky path is
+`/run/credstore/hsb1-lightycon-lametric-sky-key`, with the same root-owned `0400`
+generation target and symlink handling as HA.
+
+The Sky declaration exists only if `builtins.pathExists` finds its `.age` file
+in `secretsDir`, the locked private input's store root. The absent branch never
+calls `secretPath` for Sky; it cannot try copying a missing ciphertext. The unit
+adds its mapping only when v3 is enabled and that declaration exists. The input
+is already fetched and hash-verified by CI's `nixcfg-secrets-input` action; this
+check adds no host filesystem lookup, network fetch, impure fallback or IFD.
+Missing private-input access still fails CI under its existing policy.
+
+Pairing-day activation is an operator procedure in the owning private repo:
+
+1. Keep the paired device key in 1Password. Seal it on hsb1 with the PQ-capable
+   `age` tooling (`age -R`, the file-to-file primitive used by
+   `ops/scripts/pq-rewrap.sh`), using the public hybrid recipients for hsb1 and
+   csb1. Any pairing input stays in root-only volatile storage on the host;
+   transfer only ciphertext. In `nixcfg-secrets`, declare exactly
+   `"hsb1-lightycon-lametric-sky-key.age".publicKeys = [ pq.hsb1 pq.csb1 ];`
+   in `secrets-pq.nix`, with no classic `secrets.nix` rule. Have the authorized
+   private-repo worker add the new ciphertext and prove consumer/recovery
+   decryption on hsb1 and csb1, comparing in-process and reporting only
+   MATCH/MISMATCH. Keep all values and hashes out of logs. New-file sealing
+   needs the PQ provisioning workflow; `pq-rewrap.sh` itself migrates existing
+   tracked classic files. Do not use global rekey or `agenix -e` for this file.
+2. After private review and publication, bump the `nixcfg-secrets` pin and lock
+   together in a reviewed nixcfg change (`just secrets-pin`), and pass Linux
+   T134, the production config build and the VM gate. Until this pin changes,
+   the newly sealed file has no effect on nixcfg.
+3. Perform the authorized hsb1 switch and confirm Farbspiel has restarted;
+   systemd takes credential copies at service start. Check metadata only:
+   the credstore alias follows agenix's root-owned `0400` generation target,
+   and `/run/farbspiel-v3/sky-key` is a regular service-owned `0600` file with
+   one link. Confirm the unit stays active and `/api/status` shows `vr-sky`
+   leaving `needs-secret` once its paired key is accepted. Sky remains
+   house-disabled; credential availability does not authorize house playback.
+
+Until sealing, pinning and switching, the absent-secret configuration preserves
+the existing unit and `needs-secret` behavior. The build-time offline proof
+always omits Sky authority, even after provisioning; it constructs and closes
+the runtime without starting adapters or connecting to any device.
+
 Systemd's root-owned credential ACLs do not meet upstream custody checks. With
 v3 enabled, `ExecStartPre` runs as the service user (no `+` prefix), copies MQTT
 with `install -m 0600` to `$RUNTIME_DIRECTORY/mqtt`, and copies the HA token to
 `$RUNTIME_DIRECTORY/ha-authority` only if supplied in `$CREDENTIALS_DIRECTORY`.
-The same optional staging exists for a future `sky-key` credential. A missing HA
+The same optional staging handles the `sky-key` credential. A missing HA
 token or Sky key leaves that route at `needs-secret`; MQTT remains mandatory.
 Config is staged as `runtime.json` in the same service-owned `0700`
 RuntimeDirectory, `/run/farbspiel-v3`; systemd removes these files at stop.
@@ -857,6 +911,13 @@ Anonymous and wrong-password CONNECT probes must receive authentication refusals
 Synthetic shell-format credentials pass the pinned v2/v3 `credentials()` reader
 and follow the real LoadCredential and unprivileged 0600 preStart copy. Existing
 ownership, link-count, recovery and endpoint tripwire checks remain in force.
+OPS-967 runs each seed with synthetic Sky authority absent and present, including
+removal between the v1 and v2 runs. The future credential declaration is modeled
+in all four cases, so the absent cases exercise systemd's missing-tolerant named
+lookup. Custody checks require no staged Sky file when absent, and a regular,
+service-owned `0600`, single-link file when present. Each case must keep the
+unit active without restart or startup failure. Sky stays listed-only in all
+cases; the existing endpoint tripwires must record no adapter connections.
 Recovery may be the initial empty object or the real tick's idle journal, with
 no commands, quarantine or recovery history.
 After the real preStart stages credentials and config, a VM-only preStart

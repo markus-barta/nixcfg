@@ -10,6 +10,7 @@
     rel:
     throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
   ),
+  secretsDir ? inputs.nixcfg-secrets,
   ...
 }:
 
@@ -1052,6 +1053,22 @@ in
     mode = "0400";
     owner = "root";
   };
+  # OPS-967: a null attribute name omits the declaration entirely. Check the
+  # locked source, before secretPath attempts to copy the not-yet-sealed file.
+  # This is pure: secretsDir is the pinned input's store root (also in CI).
+  age.secrets.${
+    if builtins.pathExists "${secretsDir}/hsb1-lightycon-lametric-sky-key.age" then
+      "hsb1-lightycon-lametric-sky-key"
+    else
+      null
+  } =
+    {
+      file = secretPath "hsb1-lightycon-lametric-sky-key.age";
+      path = "/run/credstore/hsb1-lightycon-lametric-sky-key";
+      symlink = true;
+      mode = "0400";
+      owner = "root";
+    };
   age.secrets.hsb1-tapo-c210-env = {
     file = secretPath "hsb1-tapo-c210-env.age";
     path = "/run/agenix/hsb1-tapo-c210-env";

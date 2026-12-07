@@ -57,6 +57,12 @@ pkgs.testers.runNixOSTest {
           type = lib.types.str;
           default = "/run/agenix/hsb1-mqtt-client-env";
         };
+        # Model the future declaration in both runtime cases: named lookup must
+        # also tolerate a missing on-host file after the secret has been added.
+        options.age.secrets.hsb1-lightycon-lametric-sky-key.path = lib.mkOption {
+          type = lib.types.str;
+          default = "/run/credstore/hsb1-lightycon-lametric-sky-key";
+        };
         config = {
           _module.args.inputs.nixcfg-secrets = fixtures;
           # VLAN 1 is already 192.168.1.0/24. Add production's listener IP as

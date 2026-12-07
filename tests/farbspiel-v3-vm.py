@@ -110,10 +110,12 @@ check("broker-rejects-anonymous-and-wrong-password", lambda: hsb1like.succeed(
     "python3 /etc/ops890/support.py broker-auth"
 ))
 
-for version in ("v1", "v2"):
-    if version == "v2":
-        hsb1like.succeed("systemctl stop farbspiel.service")
+for version, sky_present in (("v1", False), ("v1", True), ("v2", False), ("v2", True)):
+    case = version + ("/sky-present" if sky_present else "/sky-absent")
+    hsb1like.succeed("systemctl stop farbspiel.service")
+    if version == "v2" and not sky_present:
         hsb1like.succeed("python3 /etc/ops890/support.py seed-v2")
+    hsb1like.succeed("python3 /etc/ops890/support.py " + ("sky-present" if sky_present else "sky-absent"))
     hsb1like.succeed("systemctl start farbspiel.service")
     mqtt = {}
 
@@ -122,35 +124,35 @@ for version in ("v1", "v2"):
         require(mqtt.get("status_observed") is True,
                 "MQTT guard received no valid pendant status observation")
 
-    check(version + "/mqtt-guard-observation", observe_mqtt)
-    check(version + "/mqtt-connected", lambda: require(
+    check(case + "/mqtt-guard-observation", observe_mqtt)
+    check(case + "/mqtt-connected", lambda: require(
         mqtt.get("api_connected") is True and mqtt.get("disconnected_after_connect") is False,
         "pendant MQTT did not become ready/connected within 60 s of unit start "
         "and stay connected after first connection "
         "(expected mqtt=connected, lights[pendant].playback.mqtt=connected, state=ready)"
     ))
-    check(version + "/mqtt-broker-authenticated", lambda: require(
+    check(case + "/mqtt-broker-authenticated", lambda: require(
         mqtt.get("broker_authenticated") is True,
         "mosquitto logged no authenticated synthetic client in this invocation's 60 s window"
     ))
-    check(version + "/mqtt-journal", lambda: require(
+    check(case + "/mqtt-journal", lambda: require(
         mqtt.get("scheduler_refused") is False and mqtt.get("startup_failed") is False
         and mqtt.get("same_invocation") is True and mqtt.get("no_restarts") is True,
         "MQTT guard journal contains v3-scheduler-refused/startup failed, or the unit restarted"
     ))
-    check(version + "/python-env", lambda: hsb1like.succeed("python3 /etc/ops890/support.py python-env"))
+    check(case + "/python-env", lambda: hsb1like.succeed("python3 /etc/ops890/support.py python-env"))
     # Port readiness does not mistake the expected 403 for a startup failure.
-    check(version + "/1-startup", lambda: hsb1like.wait_for_open_port(8766, addr="127.0.0.1", timeout=60))
-    check(version + "/1-unit", check_unit)
-    check(version + "/2-lan-status", check_lan)
-    check(version + "/3-disallowed-host", check_host_refusal)
-    check(version + "/4-seed-import", lambda: check_seed(version))
-    check(version + "/4-original-unchanged", lambda: hsb1like.succeed(
+    check(case + "/1-startup", lambda: hsb1like.wait_for_open_port(8766, addr="127.0.0.1", timeout=60))
+    check(case + "/1-unit", check_unit)
+    check(case + "/2-lan-status", check_lan)
+    check(case + "/3-disallowed-host", check_host_refusal)
+    check(case + "/4-seed-import", lambda: check_seed(version))
+    check(case + "/4-original-unchanged", lambda: hsb1like.succeed(
         "cmp /var/lib/private/farbspiel/settings.json /var/lib/ops890/original-" + version + ".json"
     ))
-    check(version + "/5-custody", lambda: hsb1like.succeed("python3 /etc/ops890/support.py custody"))
-    check(version + "/other-adapters-inert", check_unpaired)
-    check(version + "/1-unit-after-checks", check_unit)
+    check(case + "/5-custody", lambda: hsb1like.succeed("python3 /etc/ops890/support.py custody"))
+    check(case + "/other-adapters-inert", check_unpaired)
+    check(case + "/1-unit-after-checks", check_unit)
 
 hsb1like.succeed("printf '%s\\n' " + shlex.quote(json.dumps(results, indent=2))
                 + " > /var/lib/ops890/results.json")
