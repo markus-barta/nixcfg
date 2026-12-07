@@ -817,4 +817,56 @@ in
         ;
     };
   };
+  # OPS-971: manual Canvas fallback check, in an announced quiet slot with the
+  # producer stopped. Stage fresh private copies: its normal stop removes them.
+  # As with the readout, the runtime lock refuses concurrent light control and
+  # the producer owns runtime cleanup. No automatic producer stop/start here.
+  systemd.services.farbspiel-ha-route-check = {
+    description = "Canvas HA route check and restore-as-found (OPS-971)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/ha-route-check.json"
+      # Identifier lookup may omit a missing credential: never reuse a stale copy.
+      ${pkgs.coreutils}/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTIME_DIRECTORY/ha-authority"
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      exec ${producer}/bin/lightycon-ha-route-check \
+        --config "$RUNTIME_DIRECTORY/ha-route-check.json" --light wz-canvas \
+        --state-directory "$v3StateDirectory" --hold 3
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      LoadCredential = [ "hsb1-lightycon-ha-token" ];
+      # HA health/readback budgets and bounded retries can exceed the readout's
+      # 30 seconds; retain the upstream eight-minute cleanup allowance on stop.
+      TimeoutStartSec = 480;
+      TimeoutStopSec = 480;
+      RuntimeDirectoryPreserve = "yes";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        RuntimeDirectory
+        RuntimeDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
+    };
+  };
 }
