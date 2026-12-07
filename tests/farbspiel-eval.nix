@@ -170,8 +170,11 @@ assert pkgs.lib.hasInfix ''canvas_row.routes[1].endpoint.origin() == "http://127
   v3ConfigCommand;
 assert pkgs.lib.hasInfix "canvas_row.credential is None and canvas_row.routes[0].credential is None"
   v3ConfigCommand;
-assert pkgs.lib.hasInfix ''canvas_config["options"] = {"panels": panels}'' v3ConfigCommand;
-assert pkgs.lib.hasInfix ''set(canvas_config["options"]) == {"panels"}'' v3ConfigCommand;
+assert pkgs.lib.hasInfix ''canvas_config["options"] = {"panels": panels, "verified_canvas": True}''
+  v3ConfigCommand;
+assert pkgs.lib.hasInfix ''set(canvas_config["options"]) == {"panels", "verified_canvas"}''
+  v3ConfigCommand;
+assert pkgs.lib.hasInfix "factory._binding(unverified) == canvas_binding" v3ConfigCommand;
 assert pkgs.lib.hasInfix
   ''canvas_binding == dict(no_panels_binding, panels=canvas.get("panels", []))''
   v3ConfigCommand;

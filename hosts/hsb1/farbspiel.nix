@@ -272,8 +272,12 @@ let
                 assert isinstance(panels, list) and 1 <= len(panels) <= 256, "Canvas panel count invalid"
                 assert all(type(panel) is int and 1 <= panel <= 65535 for panel in panels), "Canvas panel ID invalid"
                 assert panels == sorted(set(panels)), "Canvas panels must be sorted and distinct"
-                canvas_config["options"] = {"panels": panels}
-                assert set(canvas_config["options"]) == {"panels"}, "Canvas options must contain only panels"
+                # OPS-968 step 6: the attended orientation check passed and restored on
+                # 2026-12-07 and Markus confirmed red top / green left. Rotation was 0,
+                # so orientation_confirmed stays omitted (RUNBOOK step 6).
+                canvas_config["options"] = {"panels": panels, "verified_canvas": True}
+                assert set(canvas_config["options"]) == {"panels", "verified_canvas"}, "Canvas options must contain only panels and verified_canvas"
+                assert canvas_config["options"]["verified_canvas"] is True, "Canvas verification must be the public bool constant"
                 assert canvas_config["options"]["panels"] == canvas["panels"]
             else:
                 assert "options" not in canvas_config, "Canvas without panels must omit options"
@@ -374,6 +378,10 @@ let
                 assert canvas_binding == dict(no_panels_binding, panels=canvas.get("panels", [])), "Canvas panels changed another binding field"
                 assert [route["route"] for route in canvas_binding["routes"]] == ["direct", "ha"]
                 assert (v3_runtime.revision(canvas_binding) != v3_runtime.revision(no_panels_binding)) == ("panels" in canvas), "Canvas panel fingerprint change missing"
+                # Commissioning flags are not fingerprinted: removing verified_canvas
+                # leaves the binding and its revision unchanged.
+                unverified = replace(canvas_row, options={key: value for key, value in canvas_row.options.items() if key != "verified_canvas"})
+                assert factory._binding(unverified) == canvas_binding, "Canvas verification changed the binding"
                 assert not (runtime / "ha-authority").exists() and not (runtime / "sky-key").exists()
                 # Match _serve's producer setup; the Runtime itself wires the
                 # allowed_peer/allowed_request callback, without a test adapter.
