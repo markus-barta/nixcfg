@@ -154,7 +154,7 @@ class Fixture:
             "system_profile": str(root / "profile"), "store_pattern": str(root / "store") + r"/[^/]+",
             "package_pattern": str(root / "store") + r"/[0-9a-z]{32}-hausnetz-([^/]+)/bin/hausnetz",
             # Health uses a logical clock in the fixture entrypoint below;
-            # explicit 2s health budgets retain the real clock. Keep the ack
+            # real_health_clock=True explicitly opts into wall time. Keep the ack
             # window generous so controller preflight can finish under load.
             "require_readyz": True, "health_timeout": 4, "boot_dir": str(root / "boot"),
             "backup_ack_timeout": 30, "telegram_file": str(self.credential),
@@ -195,8 +195,8 @@ class Fixture:
 from types import FunctionType, SimpleNamespace
 real_health = execute.health
 def logical_health(config, proof):
-    # Rehearsal and rollback-stop tests deliberately exercise real deadlines.
-    if config.get("health_timeout") == 2:
+    # Wall-clock deadline tests must opt in independently of their budget.
+    if config.get("real_health_clock", False):
         return real_health(config, proof)
     elapsed = 0
     def sleep(seconds):
@@ -399,8 +399,10 @@ def ack_now():
     global wait_started
     if wait_started is None:
         wait_started = time.monotonic()
-    if time.monotonic() - wait_started > 10:
-        raise AssertionError("fixture backup decision missing after 10s")
+    if time.monotonic() - wait_started > ack_timeout + 1:
+        message = f"fixture backup decision missing after {ack_timeout + 1}s (backup_ack_timeout={ack_timeout}s)"
+        print(message, file=sys.stderr, flush=True)
+        raise AssertionError(message)
     return ack_timeout + 1 if decision.is_file() else 0
 ack_clock = SimpleNamespace(
     time=time.time, sleep=lambda _: time.sleep(0.01),
@@ -2696,7 +2698,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
 
     def rehearsal(self, variant="A"):
         self.f.orchestrator["enabled"] = False
-        self.f.executor["health_timeout"] = 2
         self.f.scenario["activation"] = ("Not checking switch inhibitors (action = dry-activate)\n"
                                          "would activate the configuration...")
         self.f.scenario["activation_stderr"] = True
@@ -2730,7 +2731,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
     def test_rehearsal_forward_fixture_rejects_unit_or_unknown_lines(self):
         capture = ("Not checking switch inhibitors (action = dry-activate)\n"
                    "would activate the configuration...\n")
-        self.f.executor["health_timeout"] = 2
         self.f.scenario["activation_stderr"] = True
         for line in ("would start the following units: polkit.service",
                      "would reload the following units: dbus-broker.service",
@@ -2755,7 +2755,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             with self.subTest(line=line), tempfile.TemporaryDirectory(prefix="t125-rollback-gate-") as tmp:
                 fixture = Fixture(Path(tmp))
                 try:
-                    fixture.executor["health_timeout"] = 2
                     fixture.scenario.update(activation=capture, activation_stderr=True,
                                             rehearsal_rollback_output=capture + line)
                     fixture.tick(args=("rehearse", "--variant", "A", "--reason", "rollback gate check"))
@@ -2904,7 +2903,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
 
     def test_rehearsal_refuses_missing_token_and_real_target(self):
         self.f.scenario["activation"] = ""
-        self.f.executor["health_timeout"] = 2
         self.f.save()
         args = ("rehearse", "--variant", "A", "--token", "a" * 32, "--run-id", "b" * 32)
         subprocess.run([str(self.f.executor_path), *args], env=self.f.env, capture_output=True, timeout=10)
@@ -2919,7 +2917,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertFalse(self.f.events("switch"))
 
     def test_rehearsal_refuses_nonempty_activation(self):
-        self.f.executor["health_timeout"] = 2
         self.f.tick(args=("rehearse", "--variant", "A", "--reason", "unit guard check"))
         self.assertEqual(self.f.terminal()["status"], "rehearsal_aborted")
         self.assertFalse(self.f.events("switch"))
@@ -2930,7 +2927,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory(prefix="t125-rehearsal-") as tmp:
                 fixture = Fixture(Path(tmp))
                 try:
-                    fixture.executor["health_timeout"] = 2
                     fixture.scenario.update(activation="would activate the configuration...")
                     fixture.scenario[scenario] = True
                     fixture.tick(args=("rehearse", "--variant", "A", "--reason", "readback guard check"))
@@ -4903,7 +4899,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
     def test_health_failure_stop_during_rollback_keeps_failed_target(self):
         import orchestrate
         self.f.orchestrator["mode"] = "live"
-        self.f.executor["health_timeout"] = 2
         self.f.scenario.update(health_fail=True, rollback_delay=1)
         self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
         self.f.save()
