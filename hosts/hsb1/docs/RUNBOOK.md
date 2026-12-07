@@ -112,12 +112,47 @@ different refs quarantines the pendant even when idle. LIGHTY chose the
 idle-journal reset below, with no lightycon code change. Both directions must
 handle **both** files before activation.
 
+Before either direction, record the pendant favourites count with this
+read-only preflight while the current service is running. It prints only a
+non-negative integer, never favourite names. Keep the count with that direction's
+guard start UTC and pass it to the guard below. A failed preflight aborts before
+stopping the service. If a failed forward start cannot answer the API, use the
+recorded pre-forward count for rollback instead.
+
+```bash
+ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
+{
+  set -euo pipefail
+  python3 -B - <<'PY'
+import json
+import urllib.request
+
+try:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
+        assert response.status == 200
+        status = json.loads(response.read(1_048_577))
+    assert status["contract_version"] == 3
+    pendant, = [light for light in status["lights"] if light["id"] == "pendant"]
+    favourites = pendant["playback"]["favourites"]
+    assert isinstance(favourites, list)
+    count = len(favourites)
+except Exception:
+    raise SystemExit("Favourites baseline unavailable; stop cutover") from None
+print(count)
+PY
+}
+EOF2
+```
+
 **Forward, Z2M refs to IEEE refs.** Record the known-good generation path and
 confirm no light is running. Run the entire block from **workstation bash or
-zsh**; hsb1's fish login shell does not parse these heredocs. It stops Farbspiel,
-checks the stopped journal without printing contents, and moves state only on
-`IDLE`. `{}` is already idle; otherwise every listed boolean must be true. A
-missing, unreadable or malformed journal fails closed. On `NOT-IDLE`, restart
+zsh**; hsb1's fish login shell does not parse these heredocs. It checks paths
+before stopping Farbspiel, checks the stopped journal without printing contents,
+and moves state only on `IDLE`. An EXIT trap restarts the unchanged service on
+any failure before the first successful move. `{}` is already idle; otherwise
+every listed boolean must be true. Missing, unreadable or malformed journals
+fail closed. On `NOT-IDLE`, restart
 the unchanged service, stop the cutover and report to LIGHTY; do not reset.
 
 ```bash
@@ -131,6 +166,28 @@ ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   saved_journal="$journal.pre-ieee-$stamp"
   saved_binding="$binding.pre-ieee-$stamp"
+  test -f "$journal"
+  test ! -L "$journal"
+  test -d "$binding"
+  test ! -L "$binding"
+  for saved in "$saved_journal" "$saved_binding"; do
+    test ! -e "$saved"
+    test ! -L "$saved"
+  done
+  moved=0
+  restart_unmoved() {
+    result=$?
+    trap - EXIT
+    if [ "$moved" -eq 0 ]; then
+      printf 'No state moved; restarting unchanged Farbspiel.\n' >&2
+      if ! systemctl start farbspiel.service </dev/null; then
+        printf 'Farbspiel restart failed; operator recovery required.\n' >&2
+        result=1
+      fi
+    fi
+    exit "$result"
+  }
+  trap restart_unmoved EXIT
   systemctl stop farbspiel.service </dev/null
   if ! python3 -B - "$journal" <<'PY'
 import json
@@ -158,19 +215,12 @@ print("IDLE" if idle else "NOT-IDLE: stop, do not reset")
 raise SystemExit(0 if idle else 1)
 PY
   then
-    systemctl start farbspiel.service </dev/null
     exit 1
   fi
-  test -f "$journal"
-  test ! -L "$journal"
-  test -d "$binding"
-  test ! -L "$binding"
-  for saved in "$saved_journal" "$saved_binding"; do
-    test ! -e "$saved"
-    test ! -L "$saved"
-  done
   mv -T -- "$journal" "$saved_journal"
+  moved=1
   mv -T -- "$binding" "$saved_binding"
+  trap - EXIT
   printf 'Pre-IEEE journal: %s\nPre-IEEE binding: %s\n' "$saved_journal" "$saved_binding"
   date -u '+Guard start UTC: %Y-%m-%dT%H:%M:%SZ'
 }
@@ -186,19 +236,21 @@ the service user. It never replaces an existing journal. The runtime creates a
 fresh pendant binding. Other light bindings and settings stay untouched.
 
 After the switch, run this guard from the workstation, substituting the private
-inventory path **on hsb1** and the recorded guard start UTC. Keep the final
-`ieee` argument for the forward check. It polls for up to
+inventory path **on hsb1**, the recorded guard start UTC and the recorded
+favourites count. Keep the `ieee` mode for the forward check. It polls for up to
 60 seconds, tolerating startup connection delays. The private pair and status
 are compared in-process; output contains only match/mismatch and booleans. It
-requires pendant readiness, top-level MQTT connected, contract 3, six pendant
-favourites and no `saved state invalid` or `pendant.not-paired` since cutover.
+requires pendant readiness, top-level MQTT connected, contract 3, the recorded
+pendant favourites count and no `saved state invalid` or `pendant.not-paired`
+since cutover.
+Coordinator evidence (OPS-965 R2-LOW-3): hsb1's systemd 262 accepts ISO UTC `--since` (`YYYY-MM-DDTHH:MM:SSZ`).
 Failure means use the rollback procedure below.
 
 ```bash
 ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
 {
   set -euo pipefail
-  python3 -B - /path/to/private/lightycon-v3-devices.json '<recorded-cutover-UTC>' ieee <<'PY'
+  python3 -B - /path/to/private/lightycon-v3-devices.json '<recorded-cutover-UTC>' ieee '<recorded-favourites-count>' <<'PY'
 import json
 from pathlib import Path
 import re
@@ -208,6 +260,8 @@ import time
 import urllib.request
 
 try:
+    assert re.fullmatch(r"0|[1-9][0-9]*", sys.argv[4])
+    favourites_before = int(sys.argv[4])
     leaves = ("ensis-up", "ensis-down")
     if sys.argv[3] == "ieee":
         entry = json.loads(Path(sys.argv[1]).read_text())["pendant"]
@@ -226,7 +280,7 @@ try:
     checks = {}
     while time.monotonic() < deadline:
         checks = {name: False for name in (
-            "devices", "ready", "mqtt", "contract3", "favourites6", "journal_clean")}
+            "devices", "ready", "mqtt", "contract3", "favourites_unchanged", "journal_clean")}
         try:
             with opener.open("http://127.0.0.1:8766/api/status",
                              timeout=min(2, deadline - time.monotonic())) as response:
@@ -237,7 +291,8 @@ try:
                           ready=pendant["state"] == "ready",
                           mqtt=status["mqtt"] == "connected",
                           contract3=status["contract_version"] == 3,
-                          favourites6=len(pendant["playback"]["favourites"]) == 6)
+                          favourites_unchanged=isinstance(pendant["playback"]["favourites"], list)
+                          and len(pendant["playback"]["favourites"]) == favourites_before)
             logs = subprocess.run([
                 "journalctl", "--no-pager", "-b", "-u", "farbspiel.service",
                 "--since", sys.argv[2], "-o", "cat"], capture_output=True, text=True,
@@ -261,7 +316,9 @@ EOF2
 ```
 
 **Rollback, IEEE refs to the previous Z2M generation.** Confirm no light is
-running, then run this mirror image from workstation bash/zsh. Substitute the
+running and record the favourites count with the preflight above (or retain the
+pre-forward count if the failed service cannot answer), then run this mirror
+image from workstation bash/zsh. Substitute the
 two recorded pre-IEEE paths. Check the then-current IEEE-bound journal while
 stopped. On `NOT-IDLE`, restart the current service, stop and report to LIGHTY;
 do not reset or activate the old generation. On `IDLE`, preserve the IEEE
@@ -286,6 +343,33 @@ ssh mba@hsb1.lan 'sudo bash -s' <<'EOF2'
   test ! -L "$pre_journal"
   test -d "$pre_binding"
   test ! -L "$pre_binding"
+  test -f "$journal"
+  test ! -L "$journal"
+  for saved in "$saved_journal" "$saved_binding"; do
+    test ! -e "$saved"
+    test ! -L "$saved"
+  done
+  # A failed forward start may not have created a new binding directory.
+  test ! -L "$binding"
+  binding_present=0
+  if [ -e "$binding" ]; then
+    test -d "$binding"
+    binding_present=1
+  fi
+  moved=0
+  restart_unmoved() {
+    result=$?
+    trap - EXIT
+    if [ "$moved" -eq 0 ]; then
+      printf 'No state moved; restarting unchanged Farbspiel.\n' >&2
+      if ! systemctl start farbspiel.service </dev/null; then
+        printf 'Farbspiel restart failed; operator recovery required.\n' >&2
+        result=1
+      fi
+    fi
+    exit "$result"
+  }
+  trap restart_unmoved EXIT
   systemctl stop farbspiel.service </dev/null
   if ! python3 -B - "$journal" <<'PY'
 import json
@@ -313,24 +397,17 @@ print("IDLE" if idle else "NOT-IDLE: stop, do not reset")
 raise SystemExit(0 if idle else 1)
 PY
   then
-    systemctl start farbspiel.service </dev/null
     exit 1
   fi
-  test -f "$journal"
-  test ! -L "$journal"
-  for saved in "$saved_journal" "$saved_binding"; do
-    test ! -e "$saved"
-    test ! -L "$saved"
-  done
-  # A failed forward start may not have created a new binding directory.
-  test ! -L "$binding"
-  if [ -e "$binding" ]; then
-    test -d "$binding"
+  if [ "$binding_present" -eq 1 ]; then
     mv -T -- "$binding" "$saved_binding"
+    moved=1
   fi
   mv -T -- "$journal" "$saved_journal"
+  moved=1
   mv -T -- "$pre_journal" "$journal"
   mv -T -- "$pre_binding" "$binding"
+  trap - EXIT
   printf 'Post-IEEE journal: %s\nPost-IEEE binding (if created): %s\n' "$saved_journal" "$saved_binding"
   date -u '+Guard start UTC: %Y-%m-%dT%H:%M:%SZ'
 }
@@ -343,10 +420,11 @@ is not to be reused, leave its backup in place instead of the `mv` restoring it;
 the old generation's unchanged `preStart` recommissions `{}` while the binding
 directory is still restored. If the forward switch never started and neither
 new file exists, restore both pre-IEEE copies directly while stopped, after
-checking both destinations are absent. Require contract 3, six pendant
-favourites, pendant ready and top-level MQTT connected: rerun the guard block
-above with its final argument changed from `ieee` to `z2m` and the **rollback**
-guard start UTC. This skips the private file read, polls for up to 60 seconds,
+checking both destinations are absent. Require contract 3, the recorded pendant
+favourites count, pendant ready and top-level MQTT connected: rerun the guard
+block above with its mode changed from `ieee` to `z2m`, the **rollback** guard
+start UTC and the count recorded before rollback (or the retained pre-forward
+count). This skips the private file read, polls for up to 60 seconds,
 compares devices to the previous generation's two Z2M topic refs in-process
 (match/mismatch only), and rejects the same two journal diagnostics.
 Without this state restoration, plain generation rollback crash-loops on the
