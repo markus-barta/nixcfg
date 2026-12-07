@@ -131,8 +131,13 @@ Retain the protected pre-switch backup and previous generation for rollback.
    uses `DynamicUser=yes`, `User=farbspiel`, the same managed state/runtime
    directories and inherited Farbspiel sandbox. It stages the immutable config
    as 0600 after stop removed the prior runtime copies; it loads only the stored
-   Hue authority and takes the upstream runtime lock. A running service is
-   refused. It never automatically stops or starts Farbspiel.
+   Hue authority and takes the upstream runtime lock. If a producer already
+   holds that lock, the readout refuses. Systemd can still accept a separate
+   Farbspiel start request during the readout; keep Farbspiel stopped until it
+   finishes. The readout alone sets
+   `RuntimeDirectoryPreserve=yes`, so its stop or refusal leaves the shared
+   runtime files intact. Farbspiel keeps its normal cleanup on stop. The readout
+   never automatically stops or starts it.
 4. The readout creates
    `/var/lib/private/farbspiel/v3/hue-recovery/binding-candidates.json`, mode
    0600, in the existing service-owned 0700 directory. Stdout contains only

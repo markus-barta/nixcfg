@@ -202,6 +202,8 @@ assert 'if [ -f "$CREDENTIALS_DIRECTORY/sky-key" ]; then' in prestart[1]
 assert '/bin/install -m 0600 "$CREDENTIALS_DIRECTORY/sky-key" "$RUNTIME_DIRECTORY/sky-key"' in prestart[1]
 main_unit = re.search(r'^  systemd.services.farbspiel = \{(.*?)^  \};', packaging, re.M | re.S)
 assert main_unit and not re.search(r"\b(?:ExecStartPre|PermissionsStartOnly|User)\s*=", main_unit[1]), "use the service's default unprivileged preStart"
+main_preserve = re.findall(r'\bRuntimeDirectoryPreserve\s*=\s*"([^"]*)";', main_unit[1])
+assert main_preserve in ([], ["no"]), "Farbspiel retains runtime cleanup on stop"
 assert '/run/farbspiel-v3' not in prestart[1], "one systemd runtime directory for staged files"
 assert 'bin/readlink -f "$FARBSPIEL_STATE_DIRECTORY")/v3"' in packaging, "canonical separate v3 state"
 assert 'if [ ! -e "$v3StateDirectory/settings.json" ] && [ -f "$FARBSPIEL_STATE_DIRECTORY/settings.json" ]; then' in prestart[1]
@@ -223,6 +225,7 @@ readout_script = re.search(r"^    script = ''(.*?)^    '';", readout[1], re.M | 
 assert readout_script and 'set -eu' in readout_script[1]
 assert 'Type = "oneshot";' in readout[1] and 'User = "farbspiel";' in readout[1]
 assert 'TimeoutStopSec = 480;' in readout[1]
+assert 'RuntimeDirectoryPreserve = "yes";' in readout[1], "readout stop/refusal must preserve the live producer's runtime files"
 assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|LoadCredential|Restart|RemainAfterExit)\s*=', readout[1]), "manual only, no authority provisioning or automatic producer changes"
 assert 'systemd.timers.farbspiel-hue-binding-readout' not in packaging
 inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', readout[1], re.S)
@@ -414,7 +417,7 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     assert (readout_runtime / "hue-readout.json").read_bytes() == generated.read_bytes()
     assert list(readout_runtime.iterdir()) == [readout_runtime / "hue-readout.json"], "readout stages config only"
     assert unchanged_metadata(candidate) == candidate_metadata, "staging never overwrites candidates"
-print("T134: manual Hue readout stages private config after stop, uses canonical state/candidate paths and inherits the service sandbox")
+print("T134: manual Hue readout stages private config after stop, preserves shared runtime files and inherits the service sandbox/state custody")
 print("T134: v2 preserved; MQTT required, HA/Sky optional, private copies verified; recovery and settings seeded once and preserved across restarts")
 
 # Run the actual config derivation's Python with the actual scoped-CI fixture.
@@ -812,6 +815,7 @@ def verify(result, *, v3_enabled, sky_present):
     tool = readout["serviceConfig"]
     assert tool["Type"] == "oneshot" and tool["User"] == "farbspiel"
     assert tool["TimeoutStartSec"] == 30 and tool["TimeoutStopSec"] == 480
+    assert tool.get("RuntimeDirectoryPreserve", "no") == "yes", "readout must preserve shared runtime files on stop/refusal"
     assert all(readout[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
     assert not readout["timer"]
     for key in ("DynamicUser", "StateDirectory", "StateDirectoryMode", "RuntimeDirectory", "RuntimeDirectoryMode",
@@ -823,6 +827,7 @@ def verify(result, *, v3_enabled, sky_present):
     assert "--light wz-hue-area" in readout["script"]
     assert '--output "$v3StateDirectory/hue-recovery/binding-candidates.json"' in readout["script"]
     assert "Type=oneshot" in readout["unit"] and "User=farbspiel" in readout["unit"]
+    assert "RuntimeDirectoryPreserve=yes" in readout["unit"]
     assert unit["DynamicUser"] is True
     assert unit["StateDirectory"] == "farbspiel"
     assert unit["StateDirectoryMode"] == "0700" and unit["UMask"] == "0077"

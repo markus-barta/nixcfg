@@ -181,6 +181,7 @@ assert !(system.config.systemd.timers ? farbspiel-hue-binding-readout);
 assert readout.serviceConfig.Type == "oneshot";
 assert readout.serviceConfig.User == "farbspiel";
 assert readout.serviceConfig.TimeoutStopSec == 480;
+assert readout.serviceConfig.RuntimeDirectoryPreserve == "yes";
 assert builtins.all (name: readout.serviceConfig.${name} == service.serviceConfig.${name}) [
   "DynamicUser"
   "StateDirectory"

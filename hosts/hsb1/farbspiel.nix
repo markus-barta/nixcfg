@@ -769,8 +769,9 @@ in
     };
   };
   # Manual only. Mirror the documented HA checker DynamicUser pattern: the
-  # same identity/managed state and fresh private runtime staging. The upstream
-  # runtime lock refuses a live producer; this unit never stops or starts it.
+  # same identity/managed state and shared private runtime staging. The upstream
+  # runtime lock refuses concurrent access; this unit never stops or starts the
+  # producer, and must preserve its runtime copies even when the tool refuses.
   systemd.services.farbspiel-hue-binding-readout = {
     description = "Private Hue binding candidates for review (OPS-969)";
     after = [ "farbspiel.service" ];
@@ -788,6 +789,8 @@ in
       User = "farbspiel";
       TimeoutStartSec = 30;
       TimeoutStopSec = 480;
+      # The producer owns cleanup. A refused readout must leave its files intact.
+      RuntimeDirectoryPreserve = "yes";
       inherit (config.systemd.services.farbspiel.serviceConfig)
         DynamicUser
         StateDirectory
