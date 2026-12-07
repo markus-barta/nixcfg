@@ -195,7 +195,7 @@ def verify(source, generated):
                "directory", "fifo", "mode", "unreadable", "hardlink", "root-mode", "root-symlink",
                "other-light", "light-order", "light-set", "canvas-field", "canvas-option",
                "bool-type", "unchanged-false", "unchanged-absent", "already-verified",
-               "invalid-json", "duplicate-field")
+               "invalid-json", "duplicate-field", "deep-nesting")
     cases += tuple(("invalid-" + name, 1, None) for name in invalid)
     for scenario, code, verdict in cases:
         with tempfile.TemporaryDirectory(prefix="ops979-orientation-") as temporary:
@@ -294,6 +294,9 @@ def verify(source, generated):
                     payload = "not JSON"
                 elif kind == "duplicate-field":
                     payload = payload[:-1] + ', "lights": ' + json.dumps(proposed["lights"]) + "}"
+                elif kind == "deep-nesting":
+                    # Recursion depth must end in the fixed refusal, never a traceback.
+                    payload = "[" * 1000000 + "]" * 1000000
                 selected_config.write_text(payload)
                 selected_config.chmod(0o600)
                 candidate_metadata = metadata(selected_config)

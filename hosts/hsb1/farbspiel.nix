@@ -956,7 +956,7 @@ in
                   pending = None
           finally:
               os.close(directory)
-      except (OSError, ValueError, TypeError, KeyError):
+      except (OSError, ValueError, TypeError, KeyError, RecursionError):
           if pending is not None:
               pending.unlink(missing_ok=True)
           raise SystemExit("orientation-candidate-refused") from None
