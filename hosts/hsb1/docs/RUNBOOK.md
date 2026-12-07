@@ -51,7 +51,9 @@ store source is generated at build time from the house rows and non-secret
 `lightycon-v3-devices.json` in the private `nixcfg-secrets` input. MAC references
 are mandatory even for listed-only rows in the pinned parser; no MAC, bridge
 ID or serial is authored here. The private file also supplies the Canvas HA
-entity list and Canvas/Sky direct endpoints. Missing bindings refuse the build;
+entity list and Canvas/Sky direct endpoints. OPS-969 additionally requires Hue's
+`direct_endpoint` with an IPv4 `address` and integer `port:443`, with no other
+endpoint keys. Missing bindings refuse the build;
 the coordinator must provision and pin that file before Linux CI or activation.
 No example device or documentation endpoint is substituted for an unknown.
 OPS-965 also requires the pendant entry to contain only `ieee`, with exactly the topic leaf keys
@@ -63,9 +65,14 @@ Z2M refs. Physical outputs, topics and credential paths stay the same.
 The five rows are `ensis-pendant`, `wz-hue-area`, `wz-canvas`, `vr-sky` and
 `ez-wz-wled-column`; children's devices are omitted. The pinned registry reserves
 runtime ID `pendant`, so `ensis-pendant` is its display name. It uses today's two
-unit MQTT topics, direct, listed-only false, house-enabled true. Hue and WLED are
-listed-only and house-disabled, with no options or authority paths. Hue's bridge
-ID, binding and recovery directory wait for pairing day as one reviewed bundle.
+unit MQTT topics, direct, listed-only false, house-enabled true. WLED remains
+listed-only and house-disabled, with no options or authority paths. OPS-969
+makes Hue direct, listed-only false and house-disabled, with no credential file
+or binding. Its options contain only `bridge_mac`, `bridge_id` and
+`recovery_directory`. The generator requires a lowercase colon-separated MAC
+from the private file and derives the 16 lowercase hex bridge ID by inserting
+`fffe` after the first six MAC hex digits. It keeps the bridge MAC as the sole
+DeviceRef and preserves physical output `wz-hue-area`. The endpoint omits `tls`.
 Canvas selects HA now, with routes `[direct, ha]`, dedicated user `lightycon`,
 profile `nanoleaf` and reviewed only when the pinned profile is reviewed. HA uses
 `http://127.0.0.1:8123`, TLS false; it runs with host networking, so this loopback
@@ -81,7 +88,7 @@ port 4343. OPS-967 prepares optional credential wiring; the agenix declaration
 and Sky LoadCredential appear only when the pinned private input contains
 `hsb1-lightycon-lametric-sky-key.age`. Until then the unit and its behavior stay
 unchanged; pairing-day sealing remains separate work.
-Listed-only Hue needs no `bridge_mac`/`bridge_id`. The config derivation loads
+The bridge-only row is pairable without enrolling outputs. The config derivation loads
 the generated inventory and constructs/closes the real pinned Runtime with
 synthetic MQTT/recovery files and no HA/Sky authority. Both missing authorities
 produce route state `needs-secret`; Sky remains direct. The proof rewrites only
@@ -89,8 +96,77 @@ the root prefix of every absolute config path into a temporary host layout:
 `var/lib/farbspiel` is a symlink to `var/lib/private/farbspiel` (`0700`), while
 `run/farbspiel-v3` is a real directory (`0700`). The old journal spelling must
 fail even though it reaches the same valid file. The proof forbids Runtime.start,
-DNS and network connections, and fails the build if construction fails. It does
+DNS and network connections, and fails the build if construction fails. Hue must
+report `state:unpaired`, `paired:false`, `connection.blocked:not-paired` and
+`capabilities.pairing:link-button`, with output capabilities false; WLED remains
+listed-only. It does
 not certify pairing or physical device behavior.
+
+### Hue pairing day (OPS-969)
+
+The final OPS-966 lightycon pin is `c5d5155`. Its real Runtime accepts the
+bridge-only row; the offline proof requires Hue unpaired with no outputs and
+quiet pairing-only scheduling. Merge this change together with the private Hue
+endpoint change, after the private entry merges and the Linux config/package
+gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/c5d5155aedfb08061323b5aaaaab9a384354de61/README.md#hue-bridge-only-pairing-and-binding-readout).
+Retain the protected pre-switch backup and previous generation for rollback.
+
+1. After those gates, perform the separately authorized host switch. Compare the
+   five-row status with the saved baseline: Hue alone changes to unpaired,
+   blocked `not-paired`, pairing `link-button`; pendant and the other rows keep
+   their prior routing, refs and behavior. Stop if that guard fails. Hue's
+   house enablement and streaming commissioning remain off.
+2. Follow pinned contract v3 §8: POST `/api/pairing/start` for
+   `{"contract_version":3,"light":"wz-hue-area"}` through the guarded same-origin
+   API, including `X-Farbspiel:1`, JSON content type and a fresh valid
+   `X-Farbspiel-Op` (`random16lowerhex.counter`). Then press the bridge link
+   button. The first 202 starts one 30-second window; another pending request
+   keeps that deadline. Poll status at most once every two seconds. Success is
+   `paired:true` only after service-side validation and durable private key
+   custody. No key is printed or copied. After pairing, an unbound area remains
+   `state:unsupported`, blocked `unsupported`, with output capabilities false.
+3. Stop `farbspiel.service`, then manually start
+   `farbspiel-hue-binding-readout.service`. It has no boot target or timer. It
+   uses `DynamicUser=yes`, `User=farbspiel`, the same managed state/runtime
+   directories and inherited Farbspiel sandbox. It stages the immutable config
+   as 0600 after stop removed the prior runtime copies; it loads only the stored
+   Hue authority and takes the upstream runtime lock. If a producer already
+   holds that lock, the readout refuses. Systemd can still accept a separate
+   Farbspiel start request during the readout; keep Farbspiel stopped until it
+   finishes. The readout alone sets
+   `RuntimeDirectoryPreserve=yes`, so its stop or refusal leaves the shared
+   runtime files intact. Farbspiel keeps its normal cleanup on stop. The readout
+   never automatically stops or starts it.
+4. The readout creates
+   `/var/lib/private/farbspiel/v3/hue-recovery/binding-candidates.json`, mode
+   0600, in the existing service-owned 0700 directory. The tool writes and
+   fsyncs a private temporary file, then atomically renames it without replacing
+   any existing file or symlink, including one created during the read. Stdout
+   contains only area/element/channel counts, skipped-area counts/reasons, or a
+   fixed refusal word. Retain an earlier candidate privately before a separately
+   approved repeat. Restart Farbspiel after the tool finishes, including after
+   refusal, and check contract 3, MQTT connected and all rows against the baseline.
+   Do not print, log, publish or commit candidates or authority to this public
+   repository.
+5. Review the candidate `bindings` privately: area membership, resolved light
+   and device ownership, channel order and actual TV strip order. `Element N`,
+   `kind:other` and `path_role:outer` are placeholders requiring physical review.
+   Seal the selected first binding through the owning `nixcfg-secrets` PR path.
+   The first-binding follow-up must extend the private schema and generator to
+   emit that reviewed `options.binding`, and update the closed options assertion
+   and Runtime proof in the same reviewed change. Preserve endpoint, bridge
+   identity, recovery directory, DeviceRefs, physical outputs and routes.
+6. Deploy that separately reviewed first-binding change. OPS-966 permits the
+   exact bridge-only fingerprint to gain its first binding once, provided there
+   are no journals or legacy recovery; controller authority survives. Once a
+   binding is sealed, never edit it in place. A later change is a rebind requiring
+   its own reviewed commissioning action, stopped service and retained private
+   binding/recovery/authority evidence. Streaming commissioning remains separate.
+
+The VM stays listed-only for Hue with no endpoint or options at runtime. Its
+synthetic build fixture supplies the required bridge endpoint solely for the
+production construction proof; the VM's unprivileged inert-adapter hook removes
+it and the options before starting the service. No real device is contacted.
 
 <a id="ops-965-device-ref-switch"></a>
 
@@ -519,7 +595,9 @@ creation. The full journal path is
 `/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json`; never provision it under
 `v3/lights/pendant`, which the runtime owns with its binding metadata.
 Existing journals, including uncertain commands, are never overwritten on
-restart. The hook also seeds `v3/settings.json` from
+restart. OPS-969 creates `v3/hue-recovery` the same way, as the service user with
+mode `0700` only when absent, preserving its directory and any readout candidate
+across restarts. The hook also seeds `v3/settings.json` from
 `/var/lib/farbspiel/settings.json` with mode
 `0600`, only if the destination does not exist and the v2 source is a regular
 file. The pinned `library_v3` imports v1/v2 snapshots from `settings.json` in its
@@ -612,7 +690,7 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
-At lightycon `eb767e7`, the built-in page at `:8766/` still controls contract 2.
+At lightycon `c5d5155`, the built-in page at `:8766/` still controls contract 2.
 If `/api/status` reports contract 3, it replaces its controls with a German
 notice directing the reader to the house dashboard, cancels polling and painting,
 and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
@@ -880,13 +958,23 @@ and guard polarity even without an old source.
 Both proofs reject the old noncanonical journal path. Set
 `FARBSPIEL_TEST_LIGHTYCON_OLD_SOURCE` alongside the pinned source to run two
 old-source controls: LAN boundary refusal, then v1.1 seed-import refusal with
-boundary assertions bypassed only in a test script copy. The production
+boundary assertions bypassed only in a test script copy. Those old-source copies
+also project Hue back to its legacy listed-only row so these controls reach the
+original boundaries independently of bridge-only support. The production
 derivation always runs the boundary assertions. Scoped CI generates synthetic
 private bindings from the pinned example (Sky port corrected to 4343), plus two
 synthetic pendant IEEE refs. The proof checks their exact topic order in the
 constructed Runtime's registry and status without starting it. T134 rejects
 swapped generated refs, uppercase hex, duplicates, missing/extra topic leaf keys
 and a missing pendant entry; reordering JSON map keys preserves topic order.
+Hue guards additionally reject uppercase MAC, missing endpoint, malformed IPv4,
+IPv6, wrong/boolean port, extra TLS, wrong bridge-ID derivation, extra option,
+supplied binding and credential file. T134 constructs the real Runtime with
+the new row at `c5d5155` and drives its real scheduler for 60 mock seconds:
+only 31 pairing polls, no Hue scheduler-refused/error diagnostic and no bridge
+requests. Set `FARBSPIEL_TEST_LIGHTYCON_HUE_NEGATIVE_SOURCE` to an extracted
+`eb767e7` source to prove its independent rejection of missing `options.binding`.
+Linux must still build the production config and package at the final pin.
 No real device identifiers enter this repository. For the offline Runtime proof,
 set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
 that exact pin when running T134; otherwise local-only reports the proof skipped.
@@ -938,7 +1026,7 @@ hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. Lightycon `eb767e7` admits exactly
+without changing the production dependency set. Lightycon `c5d5155` admits exactly
 Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
 active SOCKS integration produce the fixed value-free warning
 `pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
@@ -959,7 +1047,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/eb767e7fdb1b2171a29796452aed59f9384caa12/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/c5d5155aedfb08061323b5aaaaab9a384354de61/README.md#one-shot-ha-route-check):
 stop v3 first, use its service UID, existing private config and canonical v3 state,
 and stage the HA authority as that UID in `/run/farbspiel-v3` with mode 0600
 (directory 0700). A stopped unit's `LoadCredential` and runtime copies disappear;

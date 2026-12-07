@@ -52,7 +52,8 @@ let
         devices = {
             "pendant": {"ieee": {"ensis-up": "0x00124b0000000001",
                                  "ensis-down": "0x00124b0000000002"}},
-            "wz-hue-area": {"mac": rows["panels-listed"]["devices"][0]["mac"]},
+            "wz-hue-area": {"mac": "00:17:88:00:00:01",
+                            "direct_endpoint": {"address": "192.0.2.10", "port": 443}},
             "wz-canvas": {"mac": panels["devices"][0]["mac"],
                           "direct_endpoint": panels["endpoint"], "ha_entities": ["light.synthetic_canvas"]},
             # The example's port 80 passes load_config but Sky's real transport
@@ -88,6 +89,7 @@ let
     ];
   };
   service = system.config.systemd.services.farbspiel;
+  readout = system.config.systemd.services.farbspiel-hue-binding-readout;
   source = system.config.system.build.farbspielProducer.src;
   expectedEnvironment = {
     PYTHONUNBUFFERED = "1";
@@ -132,13 +134,15 @@ let
   expectedOperatorFiles = [
     "service/ha_route_check.py"
     "scripts/ha-route-check.py"
+    "service/hue_binding_readout.py"
+    "scripts/hue-binding-readout.py"
   ];
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   skySecret = host.age.secrets.hsb1-lightycon-lametric-sky-key or null;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "eb767e7fdb1b2171a29796452aed59f9384caa12";
-assert source.outputHash == "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";
+assert source.rev == "c5d5155aedfb08061323b5aaaaab9a384354de61";
+assert source.outputHash == "sha256-OZS5J/cA46ZBsTBZaW1AdPFe4PVG5LnfTzQ3pFKc49k=";
 assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);
@@ -171,6 +175,40 @@ assert service.serviceConfig.RuntimeDirectory == "farbspiel-v3";
 assert service.serviceConfig.RuntimeDirectoryMode == "0700";
 assert (service.serviceConfig.RuntimeDirectoryPreserve or "no") == "no";
 assert service.serviceConfig.DynamicUser;
+assert readout.wantedBy == [ ] && readout.requiredBy == [ ];
+assert readout.wants == [ ] && readout.requires == [ ] && readout.conflicts == [ ];
+assert !(system.config.systemd.timers ? farbspiel-hue-binding-readout);
+assert readout.serviceConfig.Type == "oneshot";
+assert readout.serviceConfig.User == "farbspiel";
+assert readout.serviceConfig.TimeoutStopSec == 480;
+assert readout.serviceConfig.RuntimeDirectoryPreserve == "yes";
+assert builtins.all (name: readout.serviceConfig.${name} == service.serviceConfig.${name}) [
+  "DynamicUser"
+  "StateDirectory"
+  "StateDirectoryMode"
+  "RuntimeDirectory"
+  "RuntimeDirectoryMode"
+  "UMask"
+  "PrivateTmp"
+  "PrivateDevices"
+  "ProtectHome"
+  "ProtectSystem"
+  "ProtectKernelTunables"
+  "ProtectKernelModules"
+  "ProtectKernelLogs"
+  "ProtectControlGroups"
+  "NoNewPrivileges"
+  "LockPersonality"
+  "RestrictRealtime"
+  "RestrictSUIDSGID"
+  "RestrictAddressFamilies"
+  "SystemCallArchitectures"
+  "IPAddressDeny"
+  "IPAddressAllow"
+];
+assert pkgs.lib.hasInfix "--light wz-hue-area" readout.script;
+assert pkgs.lib.hasInfix ''--output "$v3StateDirectory/hue-recovery/binding-candidates.json"''
+  readout.script;
 # The layout guard is a module assertion (an assert inside v3Config recursed
 # through serviceConfig, gen-480 follow-up; T134 checks it statically). Check
 # its four conditions directly (StateDirectory, RuntimeDirectory, Preserve and
@@ -202,6 +240,8 @@ assert pkgs.lib.hasInfix
 assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery" ]; then''
   service.preStart;
 assert pkgs.lib.hasInfix ''mkdir -m 0700 "$v3StateDirectory/pendant-recovery"'' service.preStart;
+assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/hue-recovery" ]; then'' service.preStart;
+assert pkgs.lib.hasInfix ''mkdir -m 0700 "$v3StateDirectory/hue-recovery"'' service.preStart;
 assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/pendant-recovery/recovery.json" ]; then''
   service.preStart;
 assert pkgs.lib.hasInfix
@@ -228,6 +268,19 @@ else if v3ConfigOnly then
 else
   {
     source = { inherit (source) rev outputHash; };
+    readout = {
+      inherit (readout)
+        serviceConfig
+        script
+        wantedBy
+        requiredBy
+        wants
+        requires
+        conflicts
+        ;
+      unit = system.config.systemd.units."farbspiel-hue-binding-readout.service".text;
+      timer = system.config.systemd.timers ? farbspiel-hue-binding-readout;
+    };
     service = {
       inherit (system.config.systemd.services.farbspiel)
         serviceConfig
