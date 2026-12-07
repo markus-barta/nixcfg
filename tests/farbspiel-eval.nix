@@ -7,6 +7,8 @@
   pageOnly ? false,
   v3ConfigOnly ? false,
   v3Enabled ? false,
+  # Synthetic membership only; null covers the unchanged pre-panel config.
+  canvasPanels ? null,
   # T134 supplies synthetic source trees for both presence states on Linux.
   skySecretsDir ? toString ./.,
 }:
@@ -63,6 +65,9 @@ let
                        "direct_endpoint": dict(sky["endpoint"], port=4343)},
             "ez-wz-wled-column": {"mac": strip["devices"][0]["mac"]},
         }
+        panels = json.loads(${builtins.toJSON (builtins.toJSON canvasPanels)})
+        if panels is not None:
+            devices["wz-canvas"]["panels"] = panels
         Path(sys.argv[2]).write_text(json.dumps(devices))
         PY
       '';
@@ -164,6 +169,11 @@ assert pkgs.lib.hasInfix ''[route.route for route in canvas_row.routes] == ["dir
 assert pkgs.lib.hasInfix ''canvas_row.routes[1].endpoint.origin() == "http://127.0.0.1:8123"''
   v3ConfigCommand;
 assert pkgs.lib.hasInfix "canvas_row.credential is None and canvas_row.routes[0].credential is None"
+  v3ConfigCommand;
+assert pkgs.lib.hasInfix ''canvas_config["options"] = {"panels": panels}'' v3ConfigCommand;
+assert pkgs.lib.hasInfix ''set(canvas_config["options"]) == {"panels"}'' v3ConfigCommand;
+assert pkgs.lib.hasInfix
+  ''canvas_binding == dict(no_panels_binding, panels=canvas.get("panels", []))''
   v3ConfigCommand;
 assert pkgs.lib.hasInfix
   ''type(rt.registry.get("wz-canvas").adapter).__name__ == "NanoleafAdapter"''

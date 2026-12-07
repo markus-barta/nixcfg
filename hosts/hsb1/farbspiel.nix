@@ -267,6 +267,16 @@ let
                 row("ez-wz-wled-column", "wled", listed_only=True),
             ]}
             canvas_config = config["lights"][2]
+            if "panels" in canvas:
+                panels = canvas["panels"]
+                assert isinstance(panels, list) and 1 <= len(panels) <= 256, "Canvas panel count invalid"
+                assert all(type(panel) is int and 1 <= panel <= 65535 for panel in panels), "Canvas panel ID invalid"
+                assert panels == sorted(set(panels)), "Canvas panels must be sorted and distinct"
+                canvas_config["options"] = {"panels": panels}
+                assert set(canvas_config["options"]) == {"panels"}, "Canvas options must contain only panels"
+                assert canvas_config["options"]["panels"] == canvas["panels"]
+            else:
+                assert "options" not in canvas_config, "Canvas without panels must omit options"
             assert canvas_config["route"] == "direct", "Canvas must select direct"
             assert [route["route"] for route in canvas_config["routes"]] == ["direct", "ha"], "Canvas route order changed"
             assert "credential_file" not in canvas_config and "credential_file" not in canvas_config["routes"][0], "Canvas direct must own its token"
@@ -341,6 +351,7 @@ let
                 assert sky_row.credential.path == runtime / "sky-key" and not sky_row.public.adapter.house_enabled
                 assert [route.route for route in sky_row.routes] == ["direct"]
                 canvas_row = loaded.lights[2]
+                assert canvas_row.options == canvas_config.get("options", {})
                 assert canvas_row.public.adapter.mode == "direct", "Canvas must select direct"
                 assert [route.route for route in canvas_row.routes] == ["direct", "ha"], "Canvas route order changed"
                 assert canvas_row.endpoint == canvas_row.routes[0].endpoint
@@ -354,6 +365,15 @@ let
                     ha_binding=canvas_row.routes[1].ha_binding, ha_user=canvas_row.routes[1].ha_user)
                 factory = v3_runtime.AdapterFactory(SimpleNamespace())
                 assert v3_runtime.revision(factory._binding(canvas_row)) == v3_runtime.revision(factory._binding(prior_canvas)), "Canvas binding fingerprint changed"
+                # First panel membership changes only that physical field;
+                # endpoints, identities and both ordered routes stay identical.
+                no_panels = replace(canvas_row, options={})
+                no_panels_binding = factory._binding(no_panels)
+                canvas_binding = factory._binding(canvas_row)
+                assert no_panels_binding["panels"] == []
+                assert canvas_binding == dict(no_panels_binding, panels=canvas.get("panels", [])), "Canvas panels changed another binding field"
+                assert [route["route"] for route in canvas_binding["routes"]] == ["direct", "ha"]
+                assert (v3_runtime.revision(canvas_binding) != v3_runtime.revision(no_panels_binding)) == ("panels" in canvas), "Canvas panel fingerprint change missing"
                 assert not (runtime / "ha-authority").exists() and not (runtime / "sky-key").exists()
                 # Match _serve's producer setup; the Runtime itself wires the
                 # allowed_peer/allowed_request callback, without a test adapter.

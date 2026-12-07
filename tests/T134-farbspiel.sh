@@ -150,6 +150,13 @@ canvas_config = re.search(r'row\("wz-canvas", "nanoleaf", (.*?)\n\s*\]\),', pack
 assert canvas_config and canvas_config[1].startswith('listed_only=False, route="direct", routes=['), "Canvas defaults to direct"
 assert re.findall(r'"route": "(direct|ha)"', canvas_config[1]) == ["direct", "ha"], "Canvas ordered routes retained"
 assert "credential_file" not in canvas_config[1].split('{"route": "ha"', 1)[0], "Canvas direct has no staged credential"
+for guard in ('isinstance(panels, list) and 1 <= len(panels) <= 256',
+              'type(panel) is int and 1 <= panel <= 65535',
+              'panels == sorted(set(panels))',
+              'set(canvas_config["options"]) == {"panels"}',
+              '"options" not in canvas_config',
+              'canvas_binding == dict(no_panels_binding, panels=canvas.get("panels", []))'):
+    assert guard in packaging, "Canvas panel build guard: " + guard
 assert 'ieee = devices["pendant"]["ieee"]' in packaging, "required private pendant IEEE map"
 assert 'set(devices["pendant"]) == {"ieee"}' in packaging, "closed pendant entry"
 assert 'set(ieee) == set(leaves)' in packaging, "exact pendant topic leaf keys"
@@ -627,8 +634,10 @@ if source:
     with tempfile.TemporaryDirectory(prefix="farbspiel-parser-") as temporary:
         scratch = Path(temporary).resolve()
         bindings, generated = scratch / "devices.json", scratch / "generated.json"
+        fixture_script = textwrap.dedent(fixture[1]).replace(
+            "${builtins.toJSON (builtins.toJSON canvasPanels)}", json.dumps("null"))
         subprocess.run([sys.executable, "-", str(source / "docs/v3-runtime.example.json"), str(bindings)],
-                       input=textwrap.dedent(fixture[1]), text=True, check=True)
+                       input=fixture_script, text=True, check=True)
         generate = [sys.executable, "-", str(source), str(bindings), str(generated)]
         # Render the same non-secret attrset Nix supplies to the build proof.
         generator = textwrap.dedent(build[1]).replace("${builtins.toJSON boundaryEnvironment}", json.dumps(boundary_environment))
@@ -798,6 +807,58 @@ if source:
         assert canvas["routes"][1]["credential_file"] == "/run/farbspiel-v3/ha-authority"
         assert canvas["routes"][1]["ha"]["user"] == "lightycon"
         assert canvas["routes"][1]["ha"]["reviewed"] is True
+        assert "options" not in canvas, "Canvas without panels retains its exact config"
+        no_panels_config = json.loads(generated.read_text())
+        # Execute the production generator and real pinned parser/Runtime for
+        # synthetic membership, including both bounds and the count boundary.
+        fixture_parameter = "${builtins.toJSON (builtins.toJSON canvasPanels)}"
+        assert fixture[1].count(fixture_parameter) == 1
+        for panel_ids in ([1], list(range(1, 27)), list(range(1, 256)) + [65535]):
+            with_panels_fixture = textwrap.dedent(fixture[1]).replace(
+                fixture_parameter, json.dumps(json.dumps(panel_ids)))
+            subprocess.run([sys.executable, "-", str(source / "docs/v3-runtime.example.json"), str(bindings)],
+                           input=with_panels_fixture, text=True, check=True)
+            positive = subprocess.run(generate, input=generator, text=True, capture_output=True)
+            assert positive.returncode == 0 and not positive.stdout and not positive.stderr, "synthetic panels build proof"
+            panels_config = json.loads(generated.read_text())
+            assert panels_config["lights"][2]["options"] == {"panels": panel_ids}
+            without_options = json.loads(generated.read_text())
+            del without_options["lights"][2]["options"]
+            assert without_options == no_panels_config, "only Canvas options.panels changes"
+            for name, runtime in runtime_directories.items():
+                variant = scratch / (name + "-panels.json")
+                generate_oneshot_config(generated, variant, runtime)
+                assert json.loads(variant.read_text()) == json.loads(
+                    generated.read_text().replace("/run/farbspiel-v3/", f"/run/{runtime}/"))
+                assert json.loads(variant.read_text())["lights"][2]["options"] == {"panels": panel_ids}
+        panels_devices = json.loads(bindings.read_text())
+        missing_panels = object()
+        def refuse_canvas(label, *, panel_ids=missing_panels, script=generator):
+            mutant = json.loads(json.dumps(panels_devices))
+            if panel_ids is not missing_panels:
+                mutant["wz-canvas"]["panels"] = panel_ids
+            mutant_file, mutant_output = scratch / "canvas-mutant.json", scratch / "canvas-mutant-output.json"
+            mutant_file.write_text(json.dumps(mutant))
+            assert not mutant_output.exists(), "invalid Canvas config must not be published"
+            refused = subprocess.run([sys.executable, "-", str(source), str(mutant_file), str(mutant_output)],
+                                     input=script, text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout, label
+            assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid", label
+            assert not mutant_output.exists(), label
+        for label, panel_ids in (("unsorted", [2, 1]), ("duplicate", [1, 1]),
+                                 ("zero", [0]), ("negative", [-1]), ("above-range", [65536]),
+                                 ("too-long", list(range(1, 258))), ("empty", []),
+                                 ("boolean", [True]), ("float", [1.0]), ("string-ID", ["1"]),
+                                 ("null", None), ("scalar", 1), ("not-list", {"1": 1})):
+            refuse_canvas(label, panel_ids=panel_ids)
+        options_assignment = 'canvas_config["options"] = {"panels": panels}'
+        assert generator.count(options_assignment) == 1
+        for key in ("unexpected", "verified_canvas", "orientation_confirmed"):
+            extra_option = options_assignment[:-1] + ', "' + key + '": True}'
+            refuse_canvas("extra-option-" + key, script=generator.replace(options_assignment, extra_option, 1))
+        bindings.write_text(json.dumps(private_devices))
+        generated.write_text(json.dumps(no_panels_config))
+        print("T134: Canvas synthetic panels: 1/26/256 membership, only options.panels changes, fingerprint proof, all four one-shot variants; invalid lists and extra/commissioning options refused without output")
         for name, runtime in runtime_directories.items():
             oneshot_generated = scratch / (name + ".json")
             generate_oneshot_config(generated, oneshot_generated, runtime)
