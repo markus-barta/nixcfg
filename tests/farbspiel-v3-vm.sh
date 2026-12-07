@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # OPS-890: Linux/KVM with public inputs only (hosted x86_64 in CI).
+# OPS-971: also runs the declared manual one-shots with synthetic loopback HA
+# and unit-sandbox custody diagnostics. A config refusal must keep this job red.
 set -euo pipefail
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
   printf '%s: bash %s is too old -- set -e does not abort on a failing [[ ]], so this test would FALSELY PASS. Run under bash 5: nix run nixpkgs#bash -- %s\n' \
