@@ -878,7 +878,7 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
 
    The transfer is one in-process script in that owning workflow: load the
    protected readout and private devices JSON, assign only the reviewed
-   `wz-canvas.options.panels` field from `readout["panels"]`, validate the new
+   top-level `wz-canvas.panels` field from `readout["panels"]`, validate the new
    private schema and compare every other field with the original, then write
    a new private candidate for its normal review/encryption path. Its only
    stdout is the panel count and `MATCH`; errors use fixed words without
@@ -887,17 +887,21 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    authorized private workflow; it grants no cross-repository or encrypted-file
    write permission and cannot run until that workflow's schema is reviewed.
 
-4. **Deploy `options.panels` only (OPS-980).** The follow-up module change that
-   reads panels from the private devices file is a **later reviewed PR**, not
-   part of this change. It must extend the closed private-schema/generator
-   assertions and Runtime proof without exposing IDs. Merely adding panels to
-   today's private file has no effect: today's generator does not forward them.
-   After that review, use the normal Linux checks, review and deploy gates.
+4. **Deploy `options.panels` only (OPS-968 / OPS-980).** The generator now forwards
+   the optional top-level `wz-canvas.panels` from the private inventory into
+   `wz-canvas.options.panels`, including all four derived one-shot configs.
+   This PR validates 1–256 sorted, distinct integer IDs in 1–65535 and refuses
+   any other generated Canvas option. Without panels, it still omits `options`.
+   The offline Runtime proof checks that only the panels field changes the
+   binding fingerprint, preserving identities, endpoints and `[direct, ha]`.
+   Use the normal Linux checks, review and separately authorized deploy gates.
    The resulting deployed config must differ **only** by adding
    `wz-canvas.options.panels`; do not combine this deployment with routing,
    endpoint, identity, other options or commissioning-flag changes. Leave
    `verified_canvas` and `orientation_confirmed` false/omitted, with the paired
-   direct connection and the same house/routing baseline. OPS-980 accepts this
+   direct connection and the same house/routing baseline. Before the switch,
+   the Canvas direct journal must be **IDLE**, with no Canvas play since pairing;
+   switch only with **every light idle**. OPS-980 accepts this
    first panel list once, only while the direct/HA recovery ledgers are idle;
    it preserves stored pairing authority. It is not a general rebind or
    permission to edit/remove existing ledgers. A busy ledger or later panel
