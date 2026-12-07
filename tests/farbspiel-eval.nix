@@ -93,6 +93,7 @@ let
   readout = system.config.systemd.services.farbspiel-hue-binding-readout;
   haCheck = system.config.systemd.services.farbspiel-ha-route-check;
   orientationCheck = system.config.systemd.services.farbspiel-nanoleaf-orientation-check;
+  panelReadout = system.config.systemd.services.farbspiel-nanoleaf-panel-readout;
   source = system.config.system.build.farbspielProducer.src;
   expectedEnvironment = {
     PYTHONUNBUFFERED = "1";
@@ -141,6 +142,8 @@ let
     "scripts/hue-binding-readout.py"
     "service/nanoleaf_orientation_check.py"
     "scripts/nanoleaf-orientation-check.py"
+    "service/nanoleaf_panel_readout.py"
+    "scripts/nanoleaf-panel-readout.py"
   ];
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   skySecret = host.age.secrets.hsb1-lightycon-lametric-sky-key or null;
@@ -269,6 +272,29 @@ assert pkgs.lib.hasInfix "--light wz-canvas" orientationCheck.script;
 assert pkgs.lib.hasInfix ''--state-directory "$v3StateDirectory" --hold 20''
   orientationCheck.script;
 assert !(pkgs.lib.hasInfix "CREDENTIALS_DIRECTORY" orientationCheck.script);
+assert panelReadout.after == [ "farbspiel.service" ];
+assert panelReadout.wantedBy == [ ] && panelReadout.requiredBy == [ ];
+assert panelReadout.wants == [ ] && panelReadout.requires == [ ] && panelReadout.conflicts == [ ];
+assert !(system.config.systemd.timers ? farbspiel-nanoleaf-panel-readout);
+assert !(panelReadout.serviceConfig ? LoadCredential);
+assert !(panelReadout.serviceConfig ? Restart) && !(panelReadout.serviceConfig ? RemainAfterExit);
+assert
+  builtins.removeAttrs panelReadout.serviceConfig [ "ExecStart" ]
+  == builtins.removeAttrs orientationCheck.serviceConfig [ "ExecStart" ];
+assert pkgs.lib.hasInfix
+  (builtins.unsafeDiscardStringContext ''install -m 0600 ${system.config.system.build.farbspielV3Config} "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json"'')
+  panelReadout.script;
+assert pkgs.lib.hasInfix ''if [ ! -e "$v3StateDirectory/canvas-review" ]; then''
+  panelReadout.script;
+assert pkgs.lib.hasInfix ''mkdir -m 0700 "$v3StateDirectory/canvas-review"'' panelReadout.script;
+assert pkgs.lib.hasInfix
+  ''--config "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json" --light wz-canvas''
+  panelReadout.script;
+assert pkgs.lib.hasInfix ''--state-directory "$v3StateDirectory"'' panelReadout.script;
+assert pkgs.lib.hasInfix ''--output "$v3StateDirectory/canvas-review/wz-canvas-panels.json"''
+  panelReadout.script;
+assert !(pkgs.lib.hasInfix "CREDENTIALS_DIRECTORY" panelReadout.script);
+assert !(pkgs.lib.hasInfix "FARBSPIEL_NANOLEAF_ORIENTATION_CONFIG" panelReadout.script);
 # The layout guard is a module assertion (an assert inside v3Config recursed
 # through serviceConfig, gen-480 follow-up; T134 checks it statically). Check
 # its four conditions directly (StateDirectory, RuntimeDirectory, Preserve and
@@ -370,6 +396,20 @@ else
         ;
       unit = system.config.systemd.units."farbspiel-nanoleaf-orientation-check.service".text;
       timer = system.config.systemd.timers ? farbspiel-nanoleaf-orientation-check;
+    };
+    panelReadout = {
+      inherit (panelReadout)
+        serviceConfig
+        script
+        after
+        wantedBy
+        requiredBy
+        wants
+        requires
+        conflicts
+        ;
+      unit = system.config.systemd.units."farbspiel-nanoleaf-panel-readout.service".text;
+      timer = system.config.systemd.timers ? farbspiel-nanoleaf-panel-readout;
     };
     service = {
       inherit (system.config.systemd.services.farbspiel)

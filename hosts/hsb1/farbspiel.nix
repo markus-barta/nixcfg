@@ -168,6 +168,8 @@ let
     "scripts/hue-binding-readout.py"
     "service/nanoleaf_orientation_check.py"
     "scripts/nanoleaf-orientation-check.py"
+    "service/nanoleaf_panel_readout.py"
+    "scripts/nanoleaf-panel-readout.py"
   ];
   # Non-secret identities/bindings belong only in the private flake input.
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
@@ -549,6 +551,11 @@ let
           --set PYTHONDONTWRITEBYTECODE 1 \
           --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
           --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-panel-readout" \
+          --add-flags "$out/scripts/nanoleaf-panel-readout.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
         PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$out" python3 - <<'PY'
         import importlib
         import json
@@ -559,7 +566,7 @@ let
         root = Path(os.environ["out"])
         expected = set(${builtins.toJSON runtimeFiles})
         operator_files = set(${builtins.toJSON operatorFiles})
-        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout", "bin/lightycon-nanoleaf-orientation-check"}
+        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout", "bin/lightycon-nanoleaf-orientation-check", "bin/lightycon-nanoleaf-panel-readout"}
         importlib.import_module("service.farbspiel")
         assert "service.v3_runtime" not in sys.modules
         for path in sorted(expected):
@@ -568,6 +575,7 @@ let
         assert "service.ha_route_check" not in sys.modules
         assert "service.hue_binding_readout" not in sys.modules
         assert "service.nanoleaf_orientation_check" not in sys.modules
+        assert "service.nanoleaf_panel_readout" not in sys.modules
         command = [str(root / "bin/lightycon-ha-route-check")]
         subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
@@ -583,6 +591,11 @@ let
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout)["verdict"] == "refused"
+        command = [str(root / "bin/lightycon-nanoleaf-panel-readout")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
         from service import v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
         assert not v3_runtime.enabled({})
@@ -887,8 +900,6 @@ in
   # v3/lights/wz-canvas/credentials/authority; no HA credential is needed.
   # A root-only runtime drop-in may select a candidate via the environment;
   # validate/stage it as the service user, never accept a service argv override.
-  # Future panel-readout one-shot: same custody/sandbox/manual-only pattern,
-  # separate staged config, Preserve=yes; declare only after the OPS-980 pin.
   systemd.services.farbspiel-nanoleaf-orientation-check = {
     description = "Canvas direct orientation check and restore-as-found (OPS-979)";
     after = [ "farbspiel.service" ];
@@ -973,6 +984,57 @@ in
       Type = "oneshot";
       User = "farbspiel";
       # Cover the 20-second display, bounded reads/retries and restoration.
+      TimeoutStartSec = 480;
+      TimeoutStopSec = 480;
+      RuntimeDirectoryPreserve = "yes";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        RuntimeDirectory
+        RuntimeDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
+    };
+  };
+
+  # OPS-979: manual GET-only membership readout using stored direct authority.
+  # Stage the deployed config independently after the producer has stopped.
+  # Exclusive output creation requires archiving a previous result before rerun.
+  systemd.services.farbspiel-nanoleaf-panel-readout = {
+    description = "Canvas private direct panel readout (OPS-979)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      ${pkgs.coreutils}/bin/install -m 0600 ${v3Config} "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json"
+      v3StateDirectory="$(${pkgs.coreutils}/bin/readlink -f "$STATE_DIRECTORY")/v3"
+      if [ ! -e "$v3StateDirectory/canvas-review" ]; then
+        ${pkgs.coreutils}/bin/mkdir -m 0700 "$v3StateDirectory/canvas-review"
+      fi
+      exec ${producer}/bin/lightycon-nanoleaf-panel-readout \
+        --config "$RUNTIME_DIRECTORY/nanoleaf-panel-readout.json" --light wz-canvas \
+        --state-directory "$v3StateDirectory" \
+        --output "$v3StateDirectory/canvas-review/wz-canvas-panels.json"
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
       TimeoutStartSec = 480;
       TimeoutStopSec = 480;
       RuntimeDirectoryPreserve = "yes";
