@@ -1081,6 +1081,13 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    gates. On **no**, or any failed/uncertain restoration or baseline, leave
    verification false and track the physical discrepancy before enablement.
 
+   **Status (2026-12-07, OPS-968):** step 5 passed and restored at 23:22
+   (rotation `0`, red 6 / green 5 / white 15) and Markus answered **yes**. The
+   generator now sets the public constant `"verified_canvas": True` next to the
+   private panel list; `orientation_confirmed` stays omitted because rotation
+   was `0`. With the deployment verified, the orientation one-shot refuses by
+   design ("already-verified deployment"); a re-check needs a reviewed revert first.
+
 The orientation service mirrors the HA check's `DynamicUser=yes`,
 `User=farbspiel`, sandbox, network limits, canonical state and 480-second
 start/stop timeouts. It has no boot target, timer, restart policy or `Conflicts=`.

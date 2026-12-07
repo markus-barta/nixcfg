@@ -153,7 +153,9 @@ assert "credential_file" not in canvas_config[1].split('{"route": "ha"', 1)[0], 
 for guard in ('isinstance(panels, list) and 1 <= len(panels) <= 256',
               'type(panel) is int and 1 <= panel <= 65535',
               'panels == sorted(set(panels))',
-              'set(canvas_config["options"]) == {"panels"}',
+              'set(canvas_config["options"]) == {"panels", "verified_canvas"}',
+              'canvas_config["options"]["verified_canvas"] is True',
+              'factory._binding(unverified) == canvas_binding',
               '"options" not in canvas_config',
               'canvas_binding == dict(no_panels_binding, panels=canvas.get("panels", []))'):
     assert guard in packaging, "Canvas panel build guard: " + guard
@@ -821,7 +823,7 @@ if source:
             positive = subprocess.run(generate, input=generator, text=True, capture_output=True)
             assert positive.returncode == 0 and not positive.stdout and not positive.stderr, "synthetic panels build proof"
             panels_config = json.loads(generated.read_text())
-            assert panels_config["lights"][2]["options"] == {"panels": panel_ids}
+            assert panels_config["lights"][2]["options"] == {"panels": panel_ids, "verified_canvas": True}
             without_options = json.loads(generated.read_text())
             del without_options["lights"][2]["options"]
             assert without_options == no_panels_config, "only Canvas options.panels changes"
@@ -830,7 +832,7 @@ if source:
                 generate_oneshot_config(generated, variant, runtime)
                 assert json.loads(variant.read_text()) == json.loads(
                     generated.read_text().replace("/run/farbspiel-v3/", f"/run/{runtime}/"))
-                assert json.loads(variant.read_text())["lights"][2]["options"] == {"panels": panel_ids}
+                assert json.loads(variant.read_text())["lights"][2]["options"] == {"panels": panel_ids, "verified_canvas": True}
         panels_devices = json.loads(bindings.read_text())
         missing_panels = object()
         def refuse_canvas(label, *, panel_ids=missing_panels, script=generator):
@@ -851,14 +853,16 @@ if source:
                                  ("boolean", [True]), ("float", [1.0]), ("string-ID", ["1"]),
                                  ("null", None), ("scalar", 1), ("not-list", {"1": 1})):
             refuse_canvas(label, panel_ids=panel_ids)
-        options_assignment = 'canvas_config["options"] = {"panels": panels}'
+        options_assignment = 'canvas_config["options"] = {"panels": panels, "verified_canvas": True}'
         assert generator.count(options_assignment) == 1
-        for key in ("unexpected", "verified_canvas", "orientation_confirmed"):
+        for key in ("unexpected", "orientation_confirmed"):
             extra_option = options_assignment[:-1] + ', "' + key + '": True}'
             refuse_canvas("extra-option-" + key, script=generator.replace(options_assignment, extra_option, 1))
+        for label, value in (("verified-false", "False"), ("verified-int", "1"), ("verified-string", '"true"')):
+            refuse_canvas(label, script=generator.replace(options_assignment, options_assignment.replace("True}", value + "}"), 1))
         bindings.write_text(json.dumps(private_devices))
         generated.write_text(json.dumps(no_panels_config))
-        print("T134: Canvas synthetic panels: 1/26/256 membership, only options.panels changes, fingerprint proof, all four one-shot variants; invalid lists and extra/commissioning options refused without output")
+        print("T134: Canvas synthetic panels: 1/26/256 membership, only options.panels plus the verified_canvas constant change, fingerprint proof, all four one-shot variants; invalid lists, extra options, orientation_confirmed and non-True verification refused without output")
         for name, runtime in runtime_directories.items():
             oneshot_generated = scratch / (name + ".json")
             generate_oneshot_config(generated, oneshot_generated, runtime)
