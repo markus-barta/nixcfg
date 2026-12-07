@@ -43,6 +43,8 @@ def make_fixtures():
     }) + "\n")
     rows = json.loads((source / "docs/v3-runtime.example.json").read_text())["lights"]
     devices = {
+        "pendant": {"ieee": {"ensis-up": "0x00124b0000000001",
+                             "ensis-down": "0x00124b0000000002"}},
         "wz-hue-area": {"mac": rows[1]["devices"][0]["mac"]},
         "wz-canvas": {
             "mac": rows[2]["devices"][0]["mac"],
@@ -292,6 +294,7 @@ def observe_mqtt():
     observed = False
     ever_connected = False
     disconnected_after_connect = False
+    devices_match = False
     # Requests sent in-window count even if their response arrives after the
     # deadline. A fixed timeout avoids false failures from a shrinking budget.
     # Require the final sample AND no sampled loss after the first connection.
@@ -302,6 +305,9 @@ def observe_mqtt():
                     raise ValueError("MQTT status HTTP response was not 200")
                 status = json.loads(response.read(1_048_577))
             pendant = next(light for light in status["lights"] if light["id"] == "pendant")
+            devices_match = pendant["devices"] == [
+                {"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
+            assert devices_match, "pendant IEEE devices mismatch"
             observed = True
             connected = (status["contract_version"] == 3
                          and status["mqtt"] == "connected"
@@ -328,8 +334,10 @@ def observe_mqtt():
     after = unit_properties()
     # Fixed scheduler codes carry no light ID at this pin. Reject every refusal,
     # a stronger check that includes the pendant without guessing attribution.
+    assert devices_match, "pendant IEEE devices mismatch"
     print(json.dumps(dict(
         status_observed=observed, api_connected=bool(connected),
+        pendant_devices="match" if devices_match else "mismatch",
         disconnected_after_connect=bool(disconnected_after_connect),
         broker_authenticated=bool(authenticated),
         scheduler_refused=any("v3-scheduler-refused" in message for message in messages),

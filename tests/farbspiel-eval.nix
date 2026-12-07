@@ -28,8 +28,8 @@ let
     inputs = { };
     secretPath = rel: "/private-secrets/${rel}";
   };
-  # Synthetic identities come from the pinned upstream example, never literals
-  # in this public repo. Production uses the private nixcfg-secrets file instead.
+  # Synthetic MAC identities come from the pinned upstream example; pendant IEEE
+  # refs are synthetic too. Production uses the private nixcfg-secrets file.
   testDevices =
     pkgs.runCommand "farbspiel-v3-test-devices" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
@@ -42,6 +42,8 @@ let
         rows = {row["id"]: row for row in json.loads(Path(sys.argv[1]).read_text())["lights"]}
         panels, sky, strip = (rows[name] for name in ("panels", "sky", "strip"))
         devices = {
+            "pendant": {"ieee": {"ensis-up": "0x00124b0000000001",
+                                 "ensis-down": "0x00124b0000000002"}},
             "wz-hue-area": {"mac": rows["panels-listed"]["devices"][0]["mac"]},
             "wz-canvas": {"mac": panels["devices"][0]["mac"],
                           "direct_endpoint": panels["endpoint"], "ha_entities": ["light.synthetic_canvas"]},
@@ -124,8 +126,8 @@ let
   haSecret = host.age.secrets.hsb1-lightycon-ha-token;
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
 in
-assert source.rev == "6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93";
-assert source.outputHash == "sha256-Wq1Lihy5bdywH2GsieQZdFh3+osEB/6klxg8BtyNlE8=";
+assert source.rev == "eb767e7fdb1b2171a29796452aed59f9384caa12";
+assert source.outputHash == "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";
 assert builtins.length v3BindingLines == 1;
 assert (service.environment.FARBSPIEL_V3_ENABLED or null) == (if v3Enabled then "1" else null);
 assert !(service.environment ? LIGHTYCON_HUE_STREAM_COMMISSIONED);

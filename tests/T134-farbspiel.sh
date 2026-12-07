@@ -103,8 +103,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93";' in packaging, "producer revision"
-assert 'hash = "sha256-Wq1Lihy5bdywH2GsieQZdFh3+osEB/6klxg8BtyNlE8=";' in packaging, "producer hash"
+assert 'rev = "eb767e7fdb1b2171a29796452aed59f9384caa12";' in packaging, "producer revision"
+assert 'hash = "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -131,6 +131,14 @@ assert '--add-flags "$out/scripts/ha-route-check.py"' in packaging
 assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "tool stays outside service imports"
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
+assert 'assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}' in packaging, "closed private inventory"
+assert 'ieee = devices["pendant"]["ieee"]' in packaging, "required private pendant IEEE map"
+assert 'set(devices["pendant"]) == {"ieee"}' in packaging, "closed pendant entry"
+assert 'set(ieee) == set(leaves)' in packaging, "exact pendant topic leaf keys"
+assert 're.fullmatch(r"0x[0-9a-f]{16}", value)' in packaging, "canonical lowercase IEEE validation"
+assert 'len(ieee) == len(set(ieee.values())) == 2' in packaging, "distinct pendant IEEE refs"
+assert 'devices=[{"ieee": ieee[topic.rsplit("/", 1)[1]]} for topic in topics]' in packaging, "pendant refs follow topic order"
+assert 'pendant_status["devices"] == expected_pendant_devices' in packaging, "real Runtime status preserves pendant refs"
 layout_guard = re.search(r'assertions = \[\s*\{\s*assertion =(.*?);\s*message = "farbspiel v3 canonical paths require', packaging, re.S)
 assert layout_guard and all(condition in layout_guard[1] for condition in (
     'config.systemd.services.farbspiel.serviceConfig.DynamicUser',
@@ -425,10 +433,14 @@ assert reviewed_profile("nanoleaf") is not None
         assert pendant["options"]["pendant_recovery_file"] == "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json"
         assert "pendant_recovery_profile" not in pendant["options"]
         assert pendant["options"]["pendant_topics"] == ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
-        # All runtime pendant bindings match the unchanged unit's v2 environment.
+        # IEEE refs follow upper/lower topics, independently of JSON key order.
+        synthetic_refs = [{"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
+        assert pendant["devices"] == synthetic_refs
+        private_devices = json.loads(bindings.read_text())
         for lamp, topic, ref in zip(("UP", "DOWN"), pendant["options"]["pendant_topics"], pendant["devices"]):
             assert 'FARBSPIEL_TOPIC_' + lamp + ' = "' + topic + '";' in environment[1]
-            assert ref == {"z2m": topic.split("/", 1)[1]}
+            assert ref == {"ieee": private_devices["pendant"]["ieee"][topic.rsplit("/", 1)[1]]}
+        assert pendant["physical_outputs"] == pendant["options"]["pendant_topics"]
         assert hue["listed_only"] and "options" not in hue
         assert canvas["route"] == "ha" and [route["route"] for route in canvas["routes"]] == ["direct", "ha"]
         assert canvas["routes"][1]["endpoint"] == dict(address="127.0.0.1", port=8123, tls=False)
@@ -454,6 +466,42 @@ assert reviewed_profile("nanoleaf") is not None
             "/run/farbspiel-v3/sky-key",
             "/var/lib/private/farbspiel/v3/pendant-recovery/recovery.json",
         )), "complete canonical config path inventory"
+        # The production proof must reject a valid pair emitted in wrong order.
+        ordered_refs = 'devices=[{"ieee": ieee[topic.rsplit("/", 1)[1]]} for topic in topics]'
+        assert generator.count(ordered_refs) == 1
+        swapped = generator.replace(ordered_refs, ordered_refs.replace('in topics]', 'in reversed(topics)]'), 1)
+        refused = subprocess.run(generate, input=swapped, text=True, capture_output=True)
+        assert refused.returncode != 0 and not refused.stdout
+        assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid"
+        # Valid input is keyed by leaf, so JSON insertion order is irrelevant.
+        reordered = json.loads(bindings.read_text())
+        reordered["pendant"]["ieee"] = dict(reversed(list(reordered["pendant"]["ieee"].items())))
+        bindings.write_text(json.dumps(reordered))
+        subprocess.run(generate, input=generator, text=True, check=True)
+        assert json.loads(generated.read_text())["lights"][0]["devices"] == synthetic_refs
+        bindings.write_text(json.dumps(private_devices))
+        for mutation in ("uppercase-hex", "duplicate", "missing-leaf", "extra-leaf", "extra-pendant-key", "missing-pendant"):
+            mutant = json.loads(bindings.read_text())
+            ieee = mutant["pendant"]["ieee"]
+            if mutation == "uppercase-hex":
+                ieee["ensis-up"] = "0x" + ieee["ensis-up"][2:].upper()
+            elif mutation == "duplicate":
+                ieee["ensis-down"] = ieee["ensis-up"]
+            elif mutation == "missing-leaf":
+                del ieee["ensis-down"]
+            elif mutation == "extra-leaf":
+                ieee["unexpected"] = ieee["ensis-up"]
+            elif mutation == "extra-pendant-key":
+                mutant["pendant"]["unexpected"] = True
+            else:
+                del mutant["pendant"]
+            mutant_file = scratch / "mutant-devices.json"
+            mutant_file.write_text(json.dumps(mutant))
+            refused = subprocess.run([sys.executable, "-", str(source), str(mutant_file), str(scratch / "mutant-generated.json")],
+                                     input=generator, text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout, mutation
+            assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid", mutation
+        print("T134: pendant IEEE registry/status match; swapped refs, uppercase hex, duplicate, missing/extra leaf, extra pendant key and missing pendant refused; map key order preserved")
         # Regression guards: the parser accepts these missing fields, but the
         # actual adapter constructors must refuse them and fail the config build.
         for field in ('credential_file="/run/farbspiel-v3/mqtt",',
@@ -532,8 +580,8 @@ def verify(result, *, v3_enabled):
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93",
-        "outputHash": "sha256-Wq1Lihy5bdywH2GsieQZdFh3+osEB/6klxg8BtyNlE8=",
+        "rev": "eb767e7fdb1b2171a29796452aed59f9384caa12",
+        "outputHash": "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []))

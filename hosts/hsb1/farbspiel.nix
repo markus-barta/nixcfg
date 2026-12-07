@@ -124,8 +124,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "6eaef9b9eac35aac67a825a2e9cefe0bbcba0c93";
-    hash = "sha256-Wq1Lihy5bdywH2GsieQZdFh3+osEB/6klxg8BtyNlE8=";
+    rev = "eb767e7fdb1b2171a29796452aed59f9384caa12";
+    hash = "sha256-hdoX9wgAvBrpga3uiZU8Cf/UywP+2b34N4vNetwh000=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -178,6 +178,7 @@ let
         from email.message import Message
         import json
         from pathlib import Path
+        import re
         import shutil
         import sys
         import tempfile
@@ -197,24 +198,33 @@ let
             boundary_environment = ${builtins.toJSON boundaryEnvironment}
             boundary_options = farbspiel.runtime_options(boundary_environment)
             devices = json.loads(devices_file.read_text())
-            assert set(devices) == {"wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}
+            assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}
             # Missing real bindings fail closed; never invent device identities.
-            for binding in devices.values():
+            for identity in set(devices) - {"pendant"}:
+                binding = devices[identity]
                 assert isinstance(binding["mac"], str) and binding["mac"]
             canvas, sky = devices["wz-canvas"], devices["vr-sky"]
             assert canvas["ha_entities"] and all(isinstance(e, str) for e in canvas["ha_entities"])
             for binding in (canvas, sky):
                 assert isinstance(binding["direct_endpoint"]["address"], str)
             topics = ["z2m/ez/light/ensis-up", "z2m/ez/light/ensis-down"]
+            leaves = [topic.rsplit("/", 1)[1] for topic in topics]
+            assert set(devices["pendant"]) == {"ieee"}
+            ieee = devices["pendant"]["ieee"]
+            assert isinstance(ieee, dict) and set(ieee) == set(leaves)
+            assert all(isinstance(value, str) and re.fullmatch(r"0x[0-9a-f]{16}", value)
+                       for value in ieee.values())
+            assert len(ieee) == len(set(ieee.values())) == 2
+            expected_pendant_devices = [{"ieee": ieee[leaf]} for leaf in leaves]
             def row(identity, kind, *, listed_only, route="direct", **extra):
                 return dict(id=identity, name=identity, kind=kind, route=route,
                             devices=[{"mac": devices[identity]["mac"]}],
                             physical_outputs=[identity], listed_only=listed_only,
                             house_enabled=False, **extra)
             # The pinned registry reserves the runtime ID "pendant"; ensis-pendant
-            # is its house/display name. Refs match v2's topic-derived refs.
+            # is its house/display name. Approved IEEE refs follow topic order.
             pendant = dict(id="pendant", name="ensis-pendant", kind="pendant", route="direct",
-                           devices=[{"z2m": topic.split("/", 1)[1]} for topic in topics],
+                           devices=[{"ieee": ieee[topic.rsplit("/", 1)[1]]} for topic in topics],
                            physical_outputs=topics, listed_only=False, house_enabled=True,
                            credential_file="/run/farbspiel-v3/mqtt",
                            options={"pendant_topics": topics,
@@ -233,6 +243,10 @@ let
                     credential_file="/run/farbspiel-v3/sky-key"),
                 row("ez-wz-wled-column", "wled", listed_only=True),
             ]}
+            assert pendant["devices"] == expected_pendant_devices, "pendant IEEE topic order changed"
+            assert len(pendant["devices"]) == len({ref["ieee"] for ref in pendant["devices"]}) == 2
+            assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"])
+                       for ref in pendant["devices"])
             assert "options" not in config["lights"][1]
             # Prove parser AND every real adapter constructor at the pinned source.
             # Model systemd's DynamicUser state alias and real RuntimeDirectory.
@@ -415,6 +429,9 @@ let
                         assert restored["last_end"] == dict(seed["last_end"], look="default")
                         assert rt.library.store.legacy == {1: seed_bytes}
                         assert type(rt.registry.get("pendant").adapter).__name__ == "PendantAdapter"
+                        assert [ref.public() for ref in rt.registry.get("pendant").config.devices] == expected_pendant_devices
+                        pendant_status = next(light for light in rt.api.status()["lights"] if light["id"] == "pendant")
+                        assert pendant_status["devices"] == expected_pendant_devices, "pendant status IEEE refs changed"
                         assert type(rt.registry.get("vr-sky").adapter).__name__ == "LaMetricSkyAdapter"
                         assert type(rt.registry.get("wz-canvas").adapter).__name__ == "HomeAssistantAdapter"
                         for identity in ("wz-canvas", "vr-sky"):
