@@ -120,51 +120,80 @@ jobs:
                           if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
                               return path_parts(node.left) + path_parts(node.right)
                           if isinstance(node, ast.Call):
-                              return [part for arg in node.args for part in path_parts(arg)]
+                              receiver = (path_parts(node.func.value)
+                                          if isinstance(node.func, ast.Attribute)
+                                          and node.func.attr == "joinpath" else [])
+                              return receiver + [part for arg in node.args for part in path_parts(arg)]
                           if isinstance(node, ast.Attribute):
                               return path_parts(node.value)
                           return []
 
-                      # Include pathlib division chains and os.path.join arguments.
-                      for node in ast.walk(tree):
-                          if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
-                                  or isinstance(node, ast.Call)
-                                  and isinstance(node.func, ast.Attribute)
-                                  and node.func.attr == "join"):
-                              parts = path_parts(node)
-                              if len(parts) > 1:
-                                  references.add("/".join(parts))
-                  expanded = set()
+                      # Include pathlib division/joinpath and os.path.join arguments.
+                      path_nodes = [node for node in ast.walk(tree)
+                                    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+                                    or isinstance(node, ast.Call)
+                                    and isinstance(node.func, ast.Attribute)
+                                    and node.func.attr in ("join", "joinpath")]
+                      # An intermediate directory in a file path is not a directory input.
+                      nested = {child for node in path_nodes for child in ast.walk(node)
+                                if child is not node}
+                      for node in path_nodes:
+                          if node in nested:
+                              continue
+                          parts = path_parts(node)
+                          if len(parts) > 1:
+                              references.add("/".join(parts))
+                          elif parts:
+                              references.add("./" + parts[0])
+                  expanded = {}
                   for ref in references:
                       # Follow $repo/x, ${dir}/x, $(dirname ...)/x and Nix suffixes.
                       suffix = re.sub(r'^(?:\$\{[^}]*\}|\$\([^)]*\)|\$\w+|[^/]*\))/', '', ref)
-                      expanded.update((ref, suffix, ref.lstrip("/"), suffix.lstrip("/")))
+                      for item in (ref, suffix, ref.lstrip("/"), suffix.lstrip("/")):
+                          # Retain path intent when stripping "$repo/" from a directory.
+                          expanded[item] = (expanded.get(item, False) or "/" in ref
+                                            or path.suffix == ".sh"
+                                            and any(char in ref for char in "*?["))
                   for ref in expanded:
                       if "\0" in ref or not ref:
                           continue
                       for base in bases:
                           candidate = base / ref
-                          try:
-                              resolved = candidate.resolve(strict=True)
-                          except (OSError, RuntimeError):
-                              continue
-                          if not resolved.is_relative_to(root):
-                              continue
-                          if resolved.is_dir():
-                              if "/" not in ref or (path.suffix == ".sh" and resolved == root):
+                          candidates = (candidate,)
+                          if path.suffix == ".sh" and any(char in ref for char in "*?["):
+                              # Expand checkout globs; every match must be watched.
+                              # Unmatched external/runtime patterns add no inputs.
+                              if not Path(os.path.abspath(candidate)).is_relative_to(root):
                                   continue
-                              # A directory needs a subtree watch, including future files.
-                              directory = resolved.relative_to(root).as_posix()
-                              if not relevant_path(os.fsencode(directory + "/")):
-                                  raise RuntimeError("VM input is a repository directory: " + directory)
-                          if resolved.is_file() or resolved.is_dir():
-                              # Watch a symlink's spelling as well as its target.
-                              lexical = Path(os.path.abspath(candidate))
-                              if (lexical.is_relative_to(root)
-                                      and not relevant_path(os.fsencode(lexical.relative_to(root)))):
-                                  raise RuntimeError("VM input missing from watched paths: "
-                                                     + lexical.relative_to(root).as_posix())
-                              pending.add(resolved)
+                              try:
+                                  candidates += tuple(root.glob(str(candidate.relative_to(root))))
+                              except (OSError, ValueError, NotImplementedError) as error:
+                                  raise RuntimeError("VM input glob cannot be checked: " + ref) from error
+                          for candidate in candidates:
+                              try:
+                                  # Nix collapses '..' even through a missing directory.
+                                  if path.suffix == ".nix":
+                                      candidate = Path(os.path.normpath(candidate))
+                                  resolved = candidate.resolve(strict=True)
+                              except (OSError, RuntimeError):
+                                  continue
+                              if not resolved.is_relative_to(root):
+                                  continue
+                              if resolved.is_dir():
+                                  if not expanded[ref] or (path.suffix == ".sh" and resolved == root):
+                                      continue
+                                  # A directory needs a subtree watch, including future files.
+                                  directory = resolved.relative_to(root).as_posix()
+                                  if not relevant_path(os.fsencode(directory + "/")):
+                                      raise RuntimeError("VM input is a repository directory: " + directory)
+                              if resolved.is_file() or resolved.is_dir():
+                                  # Watch a symlink's spelling as well as its target.
+                                  lexical = Path(os.path.abspath(candidate))
+                                  if (lexical.is_relative_to(root)
+                                          and not relevant_path(os.fsencode(lexical.relative_to(root)))):
+                                      raise RuntimeError("VM input missing from watched paths: "
+                                                         + lexical.relative_to(root).as_posix())
+                                  pending.add(resolved)
               print("VM watched-input consistency: " + str(len(seen)) + " files covered",
                     file=sys.stderr)
 
