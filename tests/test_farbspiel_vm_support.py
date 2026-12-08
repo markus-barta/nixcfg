@@ -24,6 +24,31 @@ support = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(support)
 
 
+def fixture_path(value):
+    """Keep caller-selected sources inside temporary storage or the Nix store."""
+    if not value:
+        raise AssertionError("empty fixture path")
+    candidate = os.path.realpath(value)
+    for directory in ("/tmp", tempfile.gettempdir(), "/nix/store"):
+        if candidate.startswith(os.path.realpath(directory) + os.sep):
+            return Path(candidate)
+    raise AssertionError("fixture resolves outside temporary storage or the Nix store")
+
+
+class FixturePaths(unittest.TestCase):
+    def test_source_confinement_resolves_symlinks_and_checks_directory_boundary(self):
+        with tempfile.TemporaryDirectory(prefix="ops1001-vm-source-") as temporary:
+            root = Path(temporary).resolve()
+            source = root / "source"
+            source.mkdir()
+            self.assertEqual(fixture_path(str(source)), source)
+            escape = root / "escape"
+            escape.symlink_to("/", target_is_directory=True)
+            for value in ("", "/", "/nix/store-outside/source", str(escape)):
+                with self.subTest(value=value), self.assertRaises(AssertionError):
+                    fixture_path(value)
+
+
 class HueStreamCandidate(unittest.TestCase):
     def test_guest_stages_built_fixture_without_upstream_imports(self):
         with tempfile.TemporaryDirectory(prefix="ops1001-vm-fixture-") as temporary:
@@ -72,13 +97,12 @@ class HueStreamCandidate(unittest.TestCase):
                 "Environment=FARBSPIEL_HUE_STREAM_CANDIDATE=/run/farbspiel-hue-stream-check/candidates/input.json\n"
                 "Environment=FARBSPIEL_HUE_STREAM_SECONDS=1\n"))
 
-    @unittest.skipUnless(os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE")
-                         and importlib.util.find_spec("paho"), "pinned source and builder Paho required")
+    @unittest.skipUnless(os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE"), "pinned source required")
     def test_builder_generates_candidate_with_full_pinned_test_source(self):
+        source = fixture_path(os.environ["FARBSPIEL_TEST_LIGHTYCON_SOURCE"])
         with tempfile.TemporaryDirectory(prefix="ops1001-vm-builder-") as temporary:
             root = Path(temporary)
-            (root / "lightycon-source").symlink_to(os.environ["FARBSPIEL_TEST_LIGHTYCON_SOURCE"],
-                                                 target_is_directory=True)
+            (root / "lightycon-source").symlink_to(source, target_is_directory=True)
             subprocess.run([sys.executable, str(Path(support.__file__).resolve()), "make-fixtures"],
                            cwd=root, check=True, capture_output=True, text=True, timeout=30)
             candidate = json.loads((root / "fixtures/hue-stream-candidate.json").read_text())

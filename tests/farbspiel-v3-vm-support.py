@@ -37,7 +37,7 @@ def make_fixtures():
     # used as a path or import root (CodeQL py/path-injection).
     source = Path("lightycon-source").resolve(strict=True)
     destination = Path("fixtures")
-    sys.path[:0] = [str(source), str(source / "tests")]
+    sys.path[:0] = [str(source), str(Path("lightycon-source/tests").resolve(strict=True))]
     from service import farbspiel, library
     from fakes.hue_bridge_fake import HueBridgeFake
     import paho.mqtt
