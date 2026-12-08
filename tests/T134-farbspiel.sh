@@ -25,6 +25,7 @@ fi
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_farbspiel.py -v
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_secret_declarations.py -v
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "${repo}/tests" -p test_farbspiel_vm_support.py -v
+PATH="$(dirname "$BASH"):$PATH" python3 -B "${repo}/tests/farbspiel-hue-stream-runbook.py"
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" <<'PY'
 from html.parser import HTMLParser
 import json

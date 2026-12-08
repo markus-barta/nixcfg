@@ -1402,9 +1402,10 @@ cleanup() {
   exit "$result"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
-trap 'exit 131' QUIT
+# Ignore repeats before exiting: EXIT cleanup must never re-enter a signal handler.
+trap 'trap "" INT TERM HUP QUIT; exit 130' INT
+trap 'trap "" INT TERM HUP QUIT; exit 143' TERM HUP
+trap 'trap "" INT TERM HUP QUIT; exit 131' QUIT
 printf 'Session recovery directory: %s\n' "$work"
 preflight
 restart_needed=1
