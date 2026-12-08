@@ -25,6 +25,12 @@ let
   };
   producer = production.system.build.farbspielProducer;
   source = producer.src;
+  # Same generator, with only the fake's reviewed binding added privately.
+  boundProduction = import ../hosts/hsb1/farbspiel.nix {
+    inherit pkgs lib;
+    config = { };
+    inputs.nixcfg-secrets = "${fixtures}/hue-bound";
+  };
   # OPS-958: use the module's interpreter, never a parallel test dependency set.
   # The launcher selects root nixpkgs, also used by flake.nix's hsb1 nixosSystem;
   # its overlays do not replace Python/Paho. No private flake input is resolved.
@@ -108,6 +114,8 @@ pkgs.testers.runNixOSTest {
           environment.etc."ops890/vm-only".text = "OPS-890 disposable VM\n";
           environment.etc."ops890/support.py".source = ./farbspiel-v3-vm-support.py;
           environment.etc."ops890/fixtures".source = fixtures;
+          environment.etc."ops890/hue-bound-config.json".source =
+            boundProduction.system.build.farbspielV3Config;
           environment.etc."ops890/python-executable".text = "${python}/bin/python3";
           environment.etc."ops890/producer".text = "${producer}";
           environment.etc."ops890/lightycon-source".source = source;
@@ -169,7 +177,7 @@ pkgs.testers.runNixOSTest {
             # pendant schedulable in this VM, after the real preStart custody
             # copy; missing HA authority would otherwise log unrelated refusals.
             preStart = lib.mkAfter ''
-              ${pkgs.python3}/bin/python3 /etc/ops890/support.py inert-adapters
+              ${python}/bin/python3 /etc/ops890/support.py inert-adapters
               ${python}/bin/python3 /etc/ops890/support.py producer-identity
             '';
             after = [

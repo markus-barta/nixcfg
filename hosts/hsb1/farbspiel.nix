@@ -201,6 +201,7 @@ let
         sys.path.insert(0, str(source))
         from service import api_v3, farbspiel, v3_runtime
         from service.adapters.ha_profiles import reviewed_profile
+        from service.adapters.hue import HueBinding, HueElement
 
         # T134 changes only its in-memory copy for the old-source seed control.
         # The production derivation always checks every boundary assertion.
@@ -217,6 +218,7 @@ let
                 assert isinstance(binding["mac"], str) and binding["mac"]
             canvas, sky = devices["wz-canvas"], devices["vr-sky"]
             hue = devices["wz-hue-area"]
+            assert {"mac", "direct_endpoint"} <= set(hue) <= {"mac", "direct_endpoint", "binding"}
             bridge_mac = hue["mac"]
             assert re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", bridge_mac)
             compact_mac = bridge_mac.replace(":", "")
@@ -291,11 +293,30 @@ let
             assert all(set(ref) == {"ieee"} and re.fullmatch(r"0x[0-9a-f]{16}", ref["ieee"])
                        for ref in pendant["devices"])
             hue_row = config["lights"][1]
+            # OPS-1007: the private binding is the only permitted row change.
+            bridge_only_config = deepcopy(config)
+            if "binding" in hue:
+                binding = hue["binding"]
+                assert isinstance(binding, dict) and set(binding) == {"area", "elements", "channels", "strip_order"}
+                assert all(isinstance(binding[key], list) for key in ("elements", "channels", "strip_order"))
+                assert all(isinstance(element, dict) and set(element) == {
+                    "id", "name", "kind", "path_role", "service", "light", "device"
+                } for element in binding["elements"])
+                # The pin owns identity, uniqueness, kind/role and channel rules.
+                HueBinding(binding["area"], tuple(HueElement(**element) for element in binding["elements"]),
+                           tuple(tuple(pair) for pair in binding["channels"]), tuple(binding["strip_order"]))
+                hue_row["options"]["binding"] = binding
+            without_hue_binding = deepcopy(config)
+            without_hue_binding["lights"][1]["options"].pop("binding", None)
+            assert json.dumps(without_hue_binding, ensure_ascii=False) == json.dumps(bridge_only_config, ensure_ascii=False), "Hue binding changed another row field"
+            assert ("binding" in hue_row["options"]) == ("binding" in hue)
+            if "binding" in hue:
+                assert hue_row["options"]["binding"] == hue["binding"]
             assert hue_row["listed_only"] is False and hue_row["route"] == "direct"
             assert hue_row["endpoint"] == hue_endpoint and "tls" not in hue_row["endpoint"]
             assert hue_row["devices"] == [{"mac": bridge_mac}]
             assert hue_row["physical_outputs"] == ["wz-hue-area"]
-            assert set(hue_row["options"]) == {"bridge_mac", "bridge_id", "recovery_directory"}
+            assert set(hue_row["options"]) == {"bridge_mac", "bridge_id", "recovery_directory"} | ({"binding"} if "binding" in hue else set())
             assert "binding" not in hue_row and "credential_file" not in hue_row
             # Prove parser AND every real adapter constructor at the pinned source.
             # Model systemd's DynamicUser state alias and real RuntimeDirectory.
@@ -512,11 +533,23 @@ let
                         pendant_status = next(light for light in rt.api.status()["lights"] if light["id"] == "pendant")
                         assert pendant_status["devices"] == expected_pendant_devices, "pendant status IEEE refs changed"
                         hue_adapter = rt.registry.get("wz-hue-area").adapter
-                        assert type(hue_adapter).__name__ == "HueBridgeOnlyAdapter"
-                        assert hue_adapter.bridge._adapters == [], "bridge-only row enrolled outputs"
+                        if "binding" in hue_row["options"]:
+                            assert type(hue_adapter).__name__ == "HueAdapter"
+                            assert hue_adapter.bridge._adapters == [hue_adapter]
+                            assert hue_adapter.read_layout().status == "unavailable"
+                            assert hue_adapter.read_layout().reason == "not-paired"
+                        else:
+                            assert type(hue_adapter).__name__ == "HueBridgeOnlyAdapter"
+                            assert hue_adapter.bridge._adapters == [], "bridge-only row enrolled outputs"
+                            assert hue_adapter.read_layout().status == "unsupported"
                         hue_status = next(light for light in rt.api.status()["lights"] if light["id"] == "wz-hue-area")
-                        assert hue_status["state"] == "unpaired" and hue_status["paired"] is False
-                        assert hue_status["connection"]["blocked"] == "not-paired"
+                        if "binding" in hue_row["options"]:
+                            assert hue_status["state"] == "offline"
+                            assert hue_status["connection"]["blocked"] == "sync-unknown"
+                        else:
+                            assert hue_status["state"] == "unpaired"
+                            assert hue_status["connection"]["blocked"] == "not-paired"
+                        assert hue_status["paired"] is False
                         assert hue_status["capabilities"]["pairing"] == "link-button"
                         assert not any(hue_status["capabilities"][key] for key in ("on_off", "colour", "effects", "spatial"))
                         assert rt.registry.get("ez-wz-wled-column").adapter.truth().state == "listed-only"
@@ -740,7 +773,9 @@ let
         hue = config["lights"][1]
         assert hue["listed_only"] is False and hue["route"] == "direct"
         assert set(hue["endpoint"]) == {"address", "port"} and hue["endpoint"]["port"] == 443
-        assert set(hue["options"]) == {"bridge_mac", "bridge_id", "recovery_directory"}
+        assert {"bridge_mac", "bridge_id", "recovery_directory"} <= set(hue["options"]) <= {"bridge_mac", "bridge_id", "recovery_directory", "binding"}
+        if "binding" in hue["options"]:
+            v3_runtime._hue_binding(hue["options"]["binding"])
         assert hue["devices"] == [{"mac": hue["options"]["bridge_mac"]}]
         assert hue["physical_outputs"] == ["wz-hue-area"]
         assert hue["options"]["recovery_directory"] == "/var/lib/private/farbspiel/v3/hue-recovery"

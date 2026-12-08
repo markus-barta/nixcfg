@@ -75,6 +75,10 @@ def make_fixtures():
         "ez-wz-wled-column": {"mac": rows[4]["devices"][0]["mac"]},
     }
     (destination / "lightycon-v3-devices.json").write_text(json.dumps(devices))
+    bound_devices = copy.deepcopy(devices)
+    bound_devices["wz-hue-area"]["binding"] = asdict(HueBridgeFake().binding)
+    (destination / "hue-bound").mkdir()
+    (destination / "hue-bound/lightycon-v3-devices.json").write_text(json.dumps(bound_devices))
     # The v2 writer keeps settings/revisions as ints, but Controller._end uses
     # time.time() for last_end.at. Preserve its fractional seconds (OPS-948).
     timestamp = 1765051234.567891
@@ -219,12 +223,21 @@ def inert_adapters():
     assert stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
     assert stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
     config = json.loads(path.read_text())
+    hue_bound = Path("/run/ops1007-hue-bound-phase").exists()
+    if hue_bound:
+        # Full configs must differ only by the optional private binding.
+        bound = json.loads(Path("/etc/ops890/hue-bound-config.json").read_text())
+        binding = bound["lights"][1]["options"].pop("binding")
+        assert bound == config
     assert len(config["lights"]) == 5
     assert sum(light["id"] == "pendant" for light in config["lights"]) == 1
     for light in config["lights"]:
         if light["id"] != "pendant":
             light["listed_only"] = True
         if light["id"] == "wz-hue-area":
+            if hue_bound:
+                light["listed_only"] = False
+                continue
             # Empty, unpaired synthetic controller custody lets the declared
             # readout reach its specific not-paired refusal. Create it as the
             # producer UID, before any stop/start; never repair it in a one-shot.
@@ -237,6 +250,60 @@ def inert_adapters():
             light.pop("endpoint")
             light.pop("options")
     path.write_text(json.dumps(config))
+    if hue_bound:
+        seal_hue_binding(config, binding)
+
+
+def prepare_hue_bound():
+    """Only the final disposable VM phase enables the real bound Hue row."""
+    Path("/run/ops1007-hue-bound-phase").touch(mode=0o600)
+
+
+def seal_hue_binding(config, binding):
+    """Pin-written bridge-only custody followed by the generated bound config."""
+    sys.path.insert(0, Path("/etc/ops890/producer").read_text().strip())
+    from service import farbspiel, v3_runtime as v3
+    state = Path("/var/lib/private/farbspiel/v3")
+    light = state / "lights/wz-hue-area"
+    # Earlier VM phases owned an inert row. Retain that disposable evidence.
+    if light.exists():
+        archive = state / "ops1007-prior-inert-hue"
+        assert not archive.exists() and not archive.is_symlink()
+        light.rename(archive)
+    loaded = v3.load_config({v3.SWITCH: "1", v3.CONFIG: "/run/farbspiel-v3/runtime.json",
+                             v3.STATE: str(state)})
+    runtime = v3.Runtime(loaded, producer=farbspiel)
+    try:
+        assert type(runtime.registry.get("wz-hue-area").adapter).__name__ == "HueBridgeOnlyAdapter"
+    finally:
+        runtime.close()
+    stored = (light / "binding.json").read_bytes()
+    assert json.loads(stored) == dict(version=2,
+        binding=v3.revision(v3.AdapterFactory(runtime)._binding(loaded.lights[1])), journals=[], legacy=None)
+    write_private(state / "ops1007-bridge-only-binding.json", stored)
+    config["lights"][1]["options"]["binding"] = binding
+    Path("/run/farbspiel-v3/runtime.json").write_text(json.dumps(config))
+    bound = v3.load_config({v3.SWITCH: "1", v3.CONFIG: "/run/farbspiel-v3/runtime.json",
+                           v3.STATE: str(state)})
+    expected = dict(version=2,
+        binding=v3.revision(v3.AdapterFactory(runtime)._binding(bound.lights[1])), journals=[], legacy=None)
+    write_private(state / "ops1007-expected-bound.json", (json.dumps(expected) + "\n").encode())
+
+
+def check_hue_bound():
+    """Value-free startup proof using the real generated config and pin."""
+    state = Path("/var/lib/private/farbspiel/v3")
+    raw = json.loads(Path("/run/farbspiel-v3/runtime.json").read_text())
+    hue = raw["lights"][1]
+    assert hue["listed_only"] is False and "binding" in hue["options"]
+    stored = json.loads((state / "lights/wz-hue-area/binding.json").read_text())
+    previous = json.loads((state / "ops1007-bridge-only-binding.json").read_text())
+    expected = json.loads((state / "ops1007-expected-bound.json").read_text())
+    assert stored["binding"] != previous["binding"]
+    # Runtime initialized this file, so an exact bound fingerprint proves the
+    # first-binding migration rather than a mere HTTP listener coming up.
+    assert stored == expected
+    print("value-free Hue first-binding fingerprint matches generated bound row: OK")
 
 
 def prepare_oneshots():
@@ -706,6 +773,10 @@ if __name__ == "__main__":
             hue_stream_identify()
         elif action == "hue-stream-cleanup":
             hue_stream_cleanup()
+        elif action == "prepare-hue-bound":
+            prepare_hue_bound()
+        elif action == "check-hue-bound":
+            check_hue_bound()
         elif action == "synthetic-ha":
             synthetic_ha()
         elif action == "oneshot-root-diagnostics":

@@ -148,6 +148,12 @@ assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-panel-
 assert '--add-flags "$out/scripts/nanoleaf-panel-readout.py"' in packaging
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
 assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
+for guard in ('set(hue) <= {"mac", "direct_endpoint", "binding"}',
+              'HueBinding(binding["area"], tuple(HueElement(**element)',
+              'hue_row["options"]["binding"] = binding',
+              'json.dumps(without_hue_binding, ensure_ascii=False) == json.dumps(bridge_only_config, ensure_ascii=False)',
+              '"HueAdapter"', '"HueBridgeOnlyAdapter"'):
+    assert guard in packaging, guard
 assert 'assert set(devices) == {"pendant", "wz-hue-area", "wz-canvas", "vr-sky", "ez-wz-wled-column"}' in packaging, "closed private inventory"
 canvas_config = re.search(r'row\("wz-canvas", "nanoleaf", (.*?)\n\s*\]\),', packaging, re.S)
 assert canvas_config and canvas_config[1].startswith('listed_only=False, route="direct", routes=['), "Canvas defaults to direct"
@@ -660,7 +666,8 @@ if source:
         scratch = Path(temporary).resolve()
         bindings, generated = scratch / "devices.json", scratch / "generated.json"
         fixture_script = textwrap.dedent(fixture[1]).replace(
-            "${builtins.toJSON (builtins.toJSON canvasPanels)}", json.dumps("null"))
+            "${builtins.toJSON (builtins.toJSON canvasPanels)}", json.dumps("null")).replace(
+            "${builtins.toJSON (builtins.toJSON hueBinding)}", json.dumps("null"))
         subprocess.run([sys.executable, "-", str(source / "docs/v3-runtime.example.json"), str(bindings)],
                        input=fixture_script, text=True, check=True)
         generate = [sys.executable, "-", str(source), str(bindings), str(generated)]
@@ -840,7 +847,8 @@ if source:
         assert fixture[1].count(fixture_parameter) == 1
         for panel_ids in ([1], list(range(1, 27)), list(range(1, 256)) + [65535]):
             with_panels_fixture = textwrap.dedent(fixture[1]).replace(
-                fixture_parameter, json.dumps(json.dumps(panel_ids)))
+                fixture_parameter, json.dumps(json.dumps(panel_ids))).replace(
+                "${builtins.toJSON (builtins.toJSON hueBinding)}", json.dumps("null"))
             subprocess.run([sys.executable, "-", str(source / "docs/v3-runtime.example.json"), str(bindings)],
                            input=with_panels_fixture, text=True, check=True)
             positive = subprocess.run(generate, input=generator, text=True, capture_output=True)
@@ -885,6 +893,121 @@ if source:
             refuse_canvas(label, script=generator.replace(options_assignment, options_assignment.replace("True}", value + "}"), 1))
         bindings.write_text(json.dumps(private_devices))
         generated.write_text(json.dumps(no_panels_config))
+        # OPS-1007: use the pin's reviewed synthetic binding, never live ids.
+        # The source tree (including fakes/memory) is confined to this test child.
+        binding_fixture = subprocess.run([sys.executable, "-", str(source)], input='''
+import json, os, sys, tempfile
+from dataclasses import asdict
+from pathlib import Path
+candidate = os.path.realpath(sys.argv[1])
+assert any(candidate.startswith(os.path.realpath(root) + os.sep)
+           for root in (tempfile.gettempdir(), "/tmp", "/nix/store")), "synthetic source must be confined"
+source = Path(candidate)
+sys.path[:0] = [str(source), str(source / "tests")]
+from fakes.hue_bridge_fake import HueBridgeFake
+print(json.dumps(asdict(HueBridgeFake().binding)))
+''', text=True, capture_output=True, check=True)
+        synthetic_binding = json.loads(binding_fixture.stdout)
+        binding_parameter = "${builtins.toJSON (builtins.toJSON hueBinding)}"
+        assert fixture[1].count(binding_parameter) == 1
+        with_binding_fixture = textwrap.dedent(fixture[1]).replace(
+            "${builtins.toJSON (builtins.toJSON canvasPanels)}", json.dumps("null")).replace(
+            binding_parameter, json.dumps(json.dumps(synthetic_binding)))
+        subprocess.run([sys.executable, "-", str(source / "docs/v3-runtime.example.json"), str(bindings)],
+                       input=with_binding_fixture, text=True, capture_output=True, check=True)
+        bound_devices = json.loads(bindings.read_text())
+        expected_devices = json.loads(json.dumps(private_devices))
+        expected_devices["wz-hue-area"]["binding"] = synthetic_binding
+        assert bound_devices == expected_devices, "hueBinding fixture changes only the private binding"
+        bound = subprocess.run(generate, input=generator, text=True, capture_output=True)
+        assert bound.returncode == 0 and not bound.stdout and not bound.stderr, "bound Hue Runtime offline proof"
+        # Exercise the VM's migration independently of Linux/systemd: the pin
+        # itself first writes bridge-only custody, then accepts the bound row.
+        runtime_marker = '            rt = v3_runtime.Runtime(loaded, producer=farbspiel, allowed_hosts=boundary_options["hosts"])'
+        assert generator.count(runtime_marker) == 1
+        first_binding_proof = textwrap.dedent('''\
+            prior_lights = tuple(replace(row, options={key: value for key, value in row.options.items() if key != "binding"})
+                if row.public.adapter.light == "wz-hue-area" else row for row in loaded.lights)
+            prior_config = replace(loaded, lights=prior_lights)
+            prior = v3_runtime.Runtime(prior_config, producer=farbspiel, allowed_hosts=boundary_options["hosts"])
+            try:
+                assert type(prior.registry.get("wz-hue-area").adapter).__name__ == "HueBridgeOnlyAdapter"
+            finally:
+                prior.close()
+            binding_path = state / "lights/wz-hue-area/binding.json"
+            bridge_only_bytes = binding_path.read_bytes()
+            assert json.loads(bridge_only_bytes) == dict(version=2,
+                binding=v3_runtime.revision(factory._binding(prior_lights[1])), journals=[], legacy=None)
+        ''')
+        migration_generator = generator.replace(runtime_marker,
+            textwrap.indent(first_binding_proof, " " * 12) + runtime_marker + '''
+            bound_bytes = binding_path.read_bytes()
+            assert bound_bytes != bridge_only_bytes
+            assert json.loads(bound_bytes) == dict(version=2,
+                binding=v3_runtime.revision(factory._binding(loaded.lights[1])), journals=[], legacy=None)
+            assert not any("v3-private-state-refused" in call.args[0] for call in warning.call_args_list)''', 1)
+        rollback_proof = textwrap.dedent('''\
+            rollback = v3_runtime.Runtime(prior_config, producer=farbspiel, allowed_hosts=boundary_options["hosts"])
+            try:
+                assert type(rollback.registry.get("wz-hue-area").adapter).__name__ == "InertAdapter"
+                assert binding_path.read_bytes() == bound_bytes, "rollback overwrote bound evidence"
+            finally:
+                rollback.close()
+        ''')
+        migration_generator = migration_generator.replace(stopped_marker,
+            stopped_marker + "\n" + textwrap.indent(rollback_proof, " " * 12), 1)
+        migrated = subprocess.run(generate, input=migration_generator, text=True, capture_output=True)
+        assert migrated.returncode == 0 and not migrated.stdout and not migrated.stderr, "pin-written bridge-only to bound migration and fail-closed rollback"
+        bound_config = json.loads(generated.read_text())
+        assert bound_config["lights"][1]["options"].pop("binding") == synthetic_binding
+        assert json.dumps(bound_config, ensure_ascii=False, indent=2) + "\n" == json.dumps(no_panels_config, ensure_ascii=False, indent=2) + "\n", "only options.binding changes, all rows preserved"
+        diagnostic = 'raise SystemExit("farbspiel: private v3 bindings or generated configuration invalid") from None'
+        def refuse_binding(label, private=bound_devices, script=generator, assertion=None):
+            mutant_file, mutant_output = scratch / "binding-mutant.json", scratch / "binding-mutant-output.json"
+            mutant_file.write_text(json.dumps(private))
+            assert not mutant_output.exists()
+            command = [sys.executable, "-", str(source), str(mutant_file), str(mutant_output)]
+            refused = subprocess.run(command, input=script, text=True, capture_output=True)
+            assert refused.returncode != 0 and not refused.stdout, label
+            assert refused.stderr.strip() == "farbspiel: private v3 bindings or generated configuration invalid", label
+            assert not mutant_output.exists(), label
+            if assertion:
+                refused = subprocess.run(command, input=script.replace(diagnostic, "raise"), text=True, capture_output=True)
+                assert "AssertionError: " + assertion in refused.stderr, label
+        for label in ("missing-key", "extra-key", "bad-kind", "bad-path-role", "duplicate-service",
+                      "strip-outside-channels", "empty-strip", "extra-element-key", "null", "extra-private-key"):
+            mutant = json.loads(json.dumps(bound_devices))
+            value = mutant["wz-hue-area"]["binding"]
+            if label == "missing-key":
+                del value["area"]
+            elif label == "extra-key":
+                value["unexpected"] = True
+            elif label in ("bad-kind", "bad-path-role"):
+                value["elements"][0]["kind" if label == "bad-kind" else "path_role"] = "invalid"
+            elif label == "duplicate-service":
+                value["elements"][1]["service"] = value["elements"][0]["service"]
+            elif label == "strip-outside-channels":
+                value["strip_order"][-1] = 255
+            elif label == "empty-strip":
+                value["strip_order"] = []
+            elif label == "extra-element-key":
+                value["elements"][0]["unexpected"] = True
+            elif label == "null":
+                mutant["wz-hue-area"]["binding"] = None
+            else:
+                mutant["wz-hue-area"]["unexpected"] = True
+            refuse_binding(label, private=mutant)
+        assignment = '        hue_row["options"]["binding"] = binding'
+        assert generator.count(assignment) == 1
+        for label, change in (("hue-name", 'hue_row["name"] = "changed"'),
+                              ("hue-extra-key", 'hue_row["unexpected"] = True'),
+                              ("hue-house", 'hue_row["house_enabled"] = True'),
+                              ("other-row", 'config["lights"][4]["name"] = "changed"')):
+            refuse_binding(label, script=generator.replace(assignment, assignment + "\n        " + change, 1),
+                           assertion="Hue binding changed another row field")
+        bindings.write_text(json.dumps(private_devices))
+        generated.write_text(json.dumps(no_panels_config, ensure_ascii=False, indent=2) + "\n")
+        print("T134: Hue binding accepted by offline Runtime; pin-written bridge-only state migrates once, removal blocks without rewriting; only options.binding changes; malformed bindings and Hue/other-row changes refused without values or output")
         print("T134: Canvas synthetic panels: 1/26/256 membership, only options.panels plus the verified_canvas constant change, fingerprint proof, all five one-shot variants; invalid lists, extra options, orientation_confirmed and non-True verification refused without output")
         for name, runtime in runtime_directories.items():
             oneshot_generated = scratch / (name + ".json")
