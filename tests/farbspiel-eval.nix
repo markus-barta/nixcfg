@@ -301,13 +301,17 @@ assert !(streamCheck.serviceConfig ? RuntimeDirectoryPreserve);
 assert !(streamCheck.serviceConfig ? LoadCredential);
 assert !(streamCheck.serviceConfig ? Restart) && !(streamCheck.serviceConfig ? RemainAfterExit);
 assert !(streamCheck.environment ? FARBSPIEL_HUE_STREAM_PHASE);
+assert streamCheck.serviceConfig.TimeoutStartSec == 1800;
+assert streamCheck.serviceConfig.TimeoutStopSec == 480;
 assert
   builtins.removeAttrs streamCheck.serviceConfig [
     "ExecStart"
     "RuntimeDirectory"
+    "TimeoutStartSec"
   ] == builtins.removeAttrs orientationCheck.serviceConfig [
     "ExecStart"
     "RuntimeDirectory"
+    "TimeoutStartSec"
   ];
 assert pkgs.lib.hasInfix ''phase not in ("foreign-active", "own-release", "identify")''
   streamCheck.script;

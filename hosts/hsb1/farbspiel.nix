@@ -1073,7 +1073,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       User = "farbspiel";
-      TimeoutStartSec = 480;
+      # OPS-1005: identify on the paired 10-element/16-channel Hue area is budgeted
+      # by the RUNBOOK rule at ~1430 s (S=5); start 1800 s, stop budget unchanged.
+      TimeoutStartSec = 1800;
       TimeoutStopSec = 480;
       RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-hue-stream-check;
       RuntimeDirectoryMode = "0700";

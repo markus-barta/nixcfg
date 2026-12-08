@@ -1155,7 +1155,7 @@ clear afterwards.
 ### Hue pairing day (OPS-969)
 
 OPS-966 landed in lightycon `c5d5155`; `8fed699` added OPS-970 and OPS-972.
-`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); `cfa75cb` added OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)); the current pin `679a6d8` adds OPS-984/OPS-990 (value-free refusal labels in the operator tools), OPS-989 (an unreadable per-light file refuses only that light, journal `v3-private-state-refused`), OPS-993 (rollback-safe journals: unknown fields make a file read-only), OPS-995 (LaMetric Sky accepts the firmware `standby` idle status and its brightness range) and the OPS-994/OPS-997 Hue stream commissioning tool, packaged below as a manual one-shot (OPS-1001). Its real Runtime accepts the
+`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); `cfa75cb` added OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)); the current pin `679a6d8` adds OPS-984/OPS-990 (value-free refusal labels in the operator tools), OPS-989 (an unreadable per-light file refuses only that light, journal `v3-private-state-refused`), OPS-993 (rollback-safe journals: unknown fields make a file read-only), OPS-995 (LaMetric Sky accepts the firmware `standby` idle status and its brightness range) and the OPS-994/OPS-997 Hue stream commissioning tool, packaged below as a manual one-shot (OPS-1001). Rolling back from `679a6d8` to `cfa75cb` is a plain generation rollback: persisted formats are compatible; behaviour regresses to `cfa75cb`. Its real Runtime accepts the
 bridge-only row; the offline proof requires Hue unpaired with no outputs and
 quiet pairing-only scheduling. Merge this change together with the private Hue
 endpoint change, after the private entry merges and the Linux config/package
@@ -1228,7 +1228,7 @@ reviewed configured binding. Packaging this tool does not approve streaming.
 `farbspiel-hue-stream-check.service` has no default phase, boot target, timer,
 restart or automatic producer changes. It inherits the producer's DynamicUser,
 `User=farbspiel`, canonical StateDirectory, sandbox and network limits, with
-480-second start/stop budgets. Its real 0700 runtime directory is removed on
+an 1800-second start budget (OPS-1005) and a 480-second stop budget. Its real 0700 runtime directory is removed on
 stop/refusal. Its immutable config changes only `/run/farbspiel-v3/` prefixes to
 `/run/farbspiel-hue-stream-check/`; it never touches the producer's runtime tree.
 
@@ -1254,12 +1254,13 @@ stream guards and readbacks. Release can wait 30 seconds; restoration uses
 per-element guarded commands and two-second fades (two commands/fades for an
 originally-off member). A conservative planning estimate is
 `10×E² + (E+C)×S + 30 + 24×E + 30` seconds, including guard/read/setup margin;
-it is an estimate, not a bridge-latency guarantee. At E≤4, C≤20, S=4 this is
-at most 412 seconds, leaving margin within the **480-second start timeout**.
-For larger areas lower S within the wrapper's integer **1–10** range and
-recalculate; e.g. E=5, C=20, S=1 estimates 455 seconds. If even S=1 does not fit
-with margin, do not start: arrange a reviewed smaller-area session or a separate
-reviewed timeout change. A systemd timeout is an abort, never successful proof.
+it is an estimate, not a bridge-latency guarantee. The unit's start timeout is
+**1800 seconds** (OPS-1005, raised from 480 s). hsb1's paired Hue area has
+E=10 elements and C=16 channels; with S=5 the estimate is
+`10×100 + 26×5 + 30 + 240 + 30 = 1430` seconds, which fits with margin.
+For a larger area lower S within the wrapper's integer **1–10** range and
+recalculate. If even S=1 does not fit with margin, do not start: arrange a
+reviewed smaller-area session or a separate reviewed timeout change. A systemd timeout is an abort, never successful proof.
 
 Use hsb1's installed **zellij** for a stable recovery session. Its login shell is
 fish: run `sudo -i bash` first, then paste the following **whole block** in that

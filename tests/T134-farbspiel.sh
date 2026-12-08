@@ -285,7 +285,7 @@ assert '--state-directory "$v3StateDirectory" --hold 3' in ha_script[1]
 stream_check = re.search(r'^  systemd.services.farbspiel-hue-stream-check = \{(.*?)^  \};', packaging, re.M | re.S)
 assert stream_check, "declared manual Hue stream check"
 stream_script = re.search(r"^    script = ''(.*?)^    '';", stream_check[1], re.M | re.S)
-for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'TimeoutStartSec = 480;',
+for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'TimeoutStartSec = 1800;',
                 'TimeoutStopSec = 480;', 'RuntimeDirectoryMode = "0700";',
                 'RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-hue-stream-check;'):
     assert setting in stream_check[1], setting
