@@ -164,7 +164,10 @@ class OneShotDriver(unittest.TestCase):
     def run_result(self, name, result, probe, *, code=2, status="2", producer_running=False,
                    cursor_output="-- No entries --\n-- cursor: synthetic-cursor\n",
                    calls_before=0, calls_after=None, requests_after=0, endpoints_after="", runtime_during=None,
-                   properties=None, properties_code=0, extra_messages=(), ha_evidence=None):
+                   properties=None, properties_code=0, extra_messages=(), ha_evidence=None,
+                   stream_phase=None, candidate_probes=None):
+        if name == "farbspiel-hue-stream-check":
+            self.driver["declared"][name] = dict(runtimeDirectory=name)
         if runtime_during is None:
             runtime_during = producer_running
         if calls_after is None:
@@ -173,12 +176,19 @@ class OneShotDriver(unittest.TestCase):
                      service_result="success" if status == "0" else "exit-code") | probe
         if probe.get("configuration") == "validated":
             probe = dict(canvas=dict(route="direct", routes=["direct", "ha"], ha_entry_intact=True)) | probe
-        messages = [json.dumps(result), "OPS971-CONFIG " + json.dumps(probe)]
+        messages = ([] if result is None else [json.dumps(result)])
+        messages.append("OPS971-CONFIG " + json.dumps(probe))
         messages += ["OPS971-RUNTIME " + json.dumps(dict(
             phase=phase, real_directory=True, mode="0700", owned_by_dynamic_uid=True,
             producer_runtime_present=runtime_during))
                      for phase in ("before", "after")]
         messages.extend(extra_messages)
+        if stream_phase == "identify":
+            if candidate_probes is None:
+                candidate_probes = [dict(phase=phase, owned_by_dynamic_uid=True,
+                                        directory_mode="0700", file_mode="0600", links=1, staged_copy=after)
+                                    for phase, after in (("before", False), ("after", True))]
+            messages += ["OPS1001-CANDIDATE " + json.dumps(probe) for probe in candidate_probes]
         io_reads = 0
 
         def succeed(command):
@@ -200,6 +210,7 @@ class OneShotDriver(unittest.TestCase):
             if command.startswith("journalctl -b "):
                 return "\n".join(json.dumps(dict(
                     MESSAGE=message, SYSLOG_IDENTIFIER="synthetic", UNIT=name + ".service",
+                    _TRANSPORT="stdout",
                     __CURSOR="synthetic-cursor", _BOOT_ID="synthetic-boot",
                     _MACHINE_ID="synthetic-machine", _PID="123",
                     __REALTIME_TIMESTAMP="123456789", __MONOTONIC_TIMESTAMP="123456"))
@@ -215,12 +226,57 @@ class OneShotDriver(unittest.TestCase):
         self.driver["hsb1like"] = machine
         with redirect_stdout(io.StringIO()):
             self.driver["check"]("subject", lambda: self.driver["check_oneshot"](
-                name, producer_running=producer_running))
+                name, producer_running=producer_running, stream_phase=stream_phase))
         if producer_running:
             self.restart.assert_not_called()
         else:
             self.restart.assert_called_once_with()
         return self.driver["results"]["subject"]
+
+    def test_hue_stream_missing_phase_requires_fixed_refusal_and_no_staged_config(self):
+        self.assertEqual(self.run_result(
+            "farbspiel-hue-stream-check", None, dict(configuration="not-staged"), code=1, status="1",
+            extra_messages=["hue-stream-check-refused"]), "PASS")
+        for result, configuration, words in (
+                ({}, "not-staged", ["hue-stream-check-refused"]),
+                (None, "validated", ["hue-stream-check-refused"]),
+                (None, "not-staged", []),
+                (None, "not-staged", ["hue-stream-check-refused", "unexpected private output"]),
+                (None, "not-staged", ["hue-stream-check-refused"] * 2)):
+            self.restart.reset_mock()
+            self.assertNotEqual(self.run_result(
+                "farbspiel-hue-stream-check", result, dict(configuration=configuration), code=1, status="1",
+                extra_messages=words), "PASS")
+
+    def stream_refusal(self, running=False):
+        steps = [dict(step="configuration", outcome="validated")]
+        if not running:
+            steps.append(dict(step="runtime-lock", outcome="held"))
+        steps.append(dict(step="result", outcome="refused",
+                          message="v3-runtime-must-be-off" if running else "not-paired"))
+        return dict(light=None, steps=steps, timings={}, evidence={}, verdict="refused")
+
+    def test_hue_stream_identify_requires_custody_exact_refusal_and_no_io(self):
+        for running in (False, True):
+            self.snapshot.return_value = dict(present=running)
+            result = self.stream_refusal(running)
+            self.restart.reset_mock()
+            self.assertEqual(self.run_result(
+                "farbspiel-hue-stream-check", result, dict(configuration="validated"),
+                producer_running=running, stream_phase="identify"), "PASS")
+            for overrides in (dict(candidate_probes=[]), dict(requests_after=1),
+                              dict(endpoints_after="443\n"), dict(status="0"),
+                              dict(result=result | dict(light="private-fixture"))):
+                self.restart.reset_mock()
+                arguments = dict(result=result, probe=dict(configuration="validated"),
+                                 producer_running=running, stream_phase="identify") | overrides
+                self.assertNotEqual(self.run_result("farbspiel-hue-stream-check", **arguments), "PASS")
+            wrong = deepcopy(result)
+            wrong["steps"][-1]["message"] = "operation-failed"
+            self.restart.reset_mock()
+            self.assertNotEqual(self.run_result(
+                "farbspiel-hue-stream-check", wrong, dict(configuration="validated"),
+                producer_running=running, stream_phase="identify"), "PASS")
 
     def test_config_refusal_keeps_field_check_and_restarts(self):
         probe = dict(configuration="refused", field="pendant_recovery_file", check="owner")

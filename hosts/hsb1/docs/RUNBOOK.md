@@ -1232,28 +1232,13 @@ restart or automatic producer changes. It inherits the producer's DynamicUser,
 stop/refusal. Its immutable config changes only `/run/farbspiel-v3/` prefixes to
 `/run/farbspiel-hue-stream-check/`; it never touches the producer's runtime tree.
 
-In a root Bash shell, ensure no other operator check/drop-in is present. Preserve
-unexpected files and stop instead of overwriting them. Create one unique 0600
-root-owned drop-in for this session:
+Deploying this change changes the producer store path: the switch restarts
+`farbspiel.service` and ends any playback. Switch only with **every light idle**,
+then run the post-switch `/api/status` check (contract 3, MQTT connected, all
+playback false) and compare the five IDs, routing, pairing, house flags and
+favourites with the private baseline.
 
-```bash
-systemctl stop farbspiel.service
-case "$(systemctl is-active farbspiel.service)" in
-  inactive|failed) ;;
-  *) printf 'Producer still active; stop here\n' >&2; exit 1 ;;
-esac
-dropin_root=/run/systemd/system/farbspiel-hue-stream-check.service.d
-install -d -m 0755 -o root -g root "$dropin_root"
-for existing in "$dropin_root"/*.conf; do
-  if [ -e "$existing" ] || [ -L "$existing" ]; then
-    printf 'Existing phase override; preserve and inspect\n' >&2; exit 1
-  fi
-done
-dropin=$(mktemp "$dropin_root/ops1001-XXXXXXXX.conf")
-chmod 0600 "$dropin"
-```
-
-Write `[Service]` and exactly one phase's `Environment=` lines into `$dropin`:
+Choose exactly one attended phase for each invocation:
 
 | Phase            | Required environment lines                                                                                                                                      | TV/member precondition                                                                                       |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -1261,60 +1246,189 @@ Write `[Service]` and exactly one phase's `Environment=` lines into `$dropin`:
 | `own-release`    | `FARBSPIEL_HUE_STREAM_PHASE=own-release`                                                                                                                        | TV sync **off**, area inactive, members in a restorable static look.                                         |
 | `identify`       | `FARBSPIEL_HUE_STREAM_PHASE=identify`, `FARBSPIEL_HUE_STREAM_CANDIDATE=/run/farbspiel-hue-stream-check/candidates/input.json`, `FARBSPIEL_HUE_STREAM_SECONDS=4` | TV sync **off**, area inactive, static look; privately reviewed candidate with exactly one intended binding. |
 
-For example, after explicitly choosing the foreign-active phase and turning sync
-on, write the selected block without printing private inputs:
+For identify, budget the area before starting. Let E be physical elements, C the
+channels shown in pass B (the candidate's `strip_order`), and S the seconds per
+item. Pass A sends about E² commands, each with fresh idle/health guards and
+bounded three-second receipts, plus E×S holding time; pass B adds C×S, setup,
+stream guards and readbacks. Release can wait 30 seconds; restoration uses
+per-element guarded commands and two-second fades (two commands/fades for an
+originally-off member). A conservative planning estimate is
+`10×E² + (E+C)×S + 30 + 24×E + 30` seconds, including guard/read/setup margin;
+it is an estimate, not a bridge-latency guarantee. At E≤4, C≤20, S=4 this is
+at most 412 seconds, leaving margin within the **480-second start timeout**.
+For larger areas lower S within the wrapper's integer **1–10** range and
+recalculate; e.g. E=5, C=20, S=1 estimates 455 seconds. If even S=1 does not fit
+with margin, do not start: arrange a reviewed smaller-area session or a separate
+reviewed timeout change. A systemd timeout is an abort, never successful proof.
+
+Run the following **whole block** as root, editing only the explicit phase and,
+for identify, the reviewed source path and hold seconds first. Keep the candidate
+source outside the disposable runtime tree; never print its contents or path in
+reports. The preflight checks the runtime tree and drop-in directory **before
+mktemp and again before stopping the producer**. Unexpected state is preserved.
+This is a child `bash -euo pipefail`, so its exits cannot close the interactive
+root shell or lose the cleanup variables. Every normal completion, error or
+INT/TERM/HUP after the stop enters the same end-of-session/abort cleanup path.
+Do not kill it with SIGKILL or disconnect the recovery shell.
 
 ```bash
-cat > "$dropin" <<'EOF'
-[Service]
-Environment=FARBSPIEL_HUE_STREAM_PHASE=foreign-active
-Environment=FARBSPIEL_HUE_STREAM_SYNC_ON=1
-EOF
-```
-
-For identify only, stage the reviewed private candidate as root before starting
-the unit. Preserve the source outside the disposable runtime tree. Refuse an
-existing runtime tree (including a symlink); never overwrite it. `$candidate_source`
-names that reviewed 0600 file; do not print its contents or path into reports.
-
-```bash
+bash -euo pipefail <<'BASH'
+# Explicit attended selection; foreign-active also confirms TV sync is now on.
+phase=foreign-active
+seconds=4
+candidate_source=  # identify only: reviewed private 0600 candidate outside /run tree
 runtime=/run/farbspiel-hue-stream-check
-if [ -e "$runtime" ] || [ -L "$runtime" ]; then
-  printf 'Existing runtime tree; preserve and inspect\n' >&2; exit 1
-fi
-install -d -m 0700 -o root -g root "$runtime" "$runtime/candidates"
-install -m 0600 -o root -g root "$candidate_source" "$runtime/candidates/input.json"
+dropin_root=/run/systemd/system/farbspiel-hue-stream-check.service.d
+unit=farbspiel-hue-stream-check.service
+
+phase_environment_clear() {
+  # Inspect systemctl show -p Environment without printing any environment values.
+  systemctl show -p Environment --value "$unit" | python3 -c '
+import shlex, sys
+if any(item.startswith("FARBSPIEL_HUE_STREAM_") for item in shlex.split(sys.stdin.read())):
+    raise SystemExit("Phase environment remains; preserve and inspect before restart")
+print("No FARBSPIEL_HUE_STREAM_* entries")
+'
+}
+idle_status() {
+  systemctl is-active --quiet farbspiel.service || return 1
+  curl --fail --silent --show-error --max-time 5 --noproxy '*' \
+    http://127.0.0.1:8766/api/status | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+assert s["contract_version"] == 3 and s["mqtt"] == "connected"
+assert len(s["lights"]) == 5 and all(not row["playback"]["running"] for row in s["lights"])
+print("Contract 3; MQTT connected; every playback false")
+'
+}
+preflight() {
+  if [ -e "$runtime" ] || [ -L "$runtime" ]; then
+    printf 'Existing runtime tree; preserve and inspect\n' >&2; return 1
+  fi
+  case "$(systemctl is-active "$unit")" in
+    inactive|failed) ;;
+    *) printf 'Operator unit still active; stop here\n' >&2; return 1 ;;
+  esac
+  if [ -e "$dropin_root" ] || [ -L "$dropin_root" ]; then
+    [ -d "$dropin_root" ] && [ ! -L "$dropin_root" ]
+    [ "$(stat -c '%u:%a' "$dropin_root")" = 0:755 ]
+    [ -z "$(find "$dropin_root" -mindepth 1 -maxdepth 1 -print -quit)" ]
+  fi
+  phase_environment_clear
+}
+[ "$(id -u)" = 0 ]
+case "$phase" in
+  foreign-active|own-release) ;;
+  identify)
+    [ -n "$candidate_source" ]
+    case "$seconds" in 1|2|3|4|5|6|7|8|9|10) ;; *) exit 1 ;; esac
+    ;;
+  *) exit 1 ;;
+esac
+idle_status
+preflight
+umask 077
+work=$(mktemp -d /run/farbspiel-hue-session.XXXXXXXX)
+dropin=
+restart_needed=0
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+cleanup() {
+  result=$?
+  trap - EXIT INT TERM HUP
+  set +e
+  cleanup_ok=1
+  # Stop/join any interrupted check before resuming the producer.
+  if [ "$restart_needed" = 1 ]; then
+    systemctl stop "$unit" || cleanup_ok=0
+  fi
+  # Trash only this session's known drop-in into its root-only work directory.
+  if [ -n "$dropin" ] && { [ -e "$dropin" ] || [ -L "$dropin" ]; }; then
+    mv -n -- "$dropin" "$work/" || cleanup_ok=0
+    if [ -e "$dropin" ] || [ -L "$dropin" ]; then cleanup_ok=0; fi
+  fi
+  systemctl daemon-reload || cleanup_ok=0
+  phase_environment_clear || cleanup_ok=0
+  if [ "$restart_needed" = 1 ] && [ "$cleanup_ok" = 1 ]; then
+    systemctl start farbspiel.service || cleanup_ok=0
+    # Allow startup/MQTT to settle without ever requesting playback.
+    verified=0
+    for _attempt in {1..30}; do
+      if idle_status; then verified=1; break; fi
+      sleep 1
+    done
+    [ "$verified" = 1 ] || cleanup_ok=0
+  fi
+  if [ "$cleanup_ok" != 1 ]; then
+    printf 'Cleanup/restart verification failed; use this recovery shell and retained work directory\n' >&2
+    result=1
+  fi
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+printf 'Session recovery directory: %s\n' "$work"
+preflight
+restart_needed=1
+systemctl stop farbspiel.service
+case "$(systemctl is-active farbspiel.service)" in
+  inactive|failed) ;;
+  *) printf 'Producer still active; abort into cleanup\n' >&2; exit 1 ;;
+esac
+install -d -m 0755 -o root -g root "$dropin_root"
+dropin=$(mktemp "$dropin_root/ops1001-XXXXXXXX.conf")
+chmod 0600 "$dropin"
+printf '[Service]\nEnvironment=FARBSPIEL_HUE_STREAM_PHASE=%s\n' "$phase" > "$dropin"
+case "$phase" in
+  foreign-active)
+    printf 'Environment=FARBSPIEL_HUE_STREAM_SYNC_ON=1\n' >> "$dropin"
+    ;;
+  identify)
+    install -d -m 0700 -o root -g root "$runtime" "$runtime/candidates"
+    install -m 0600 -o root -g root "$candidate_source" "$runtime/candidates/input.json"
+    printf 'Environment=FARBSPIEL_HUE_STREAM_CANDIDATE=%s/candidates/input.json\n' "$runtime" >> "$dropin"
+    printf 'Environment=FARBSPIEL_HUE_STREAM_SECONDS=%s\n' "$seconds" >> "$dropin"
+    ;;
+esac
+systemctl daemon-reload
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+check_status=0
+systemctl start "$unit" || check_status=$?
+journalctl --no-pager -b -u "$unit" --since "$since" -o cat
+printf 'check-start-status=%s; read the JSON verdict\n' "$check_status"
+# EXIT always runs cleanup, including after the final phase and every refusal.
+exit "$check_status"
+BASH
 ```
 
 Systemd re-owns the runtime tree for the dynamic service user before execution,
 as for orientation candidates. The wrapper requires a service-owned 0700
 candidate directory, a direct absolute child, no symlinks, and a service-owned
 0600 regular file with one link. It copies the candidate to its own fresh 0600
-`candidate.json`; the source path never enters the tool argv. Seconds must be an
-integer 1–10. Missing/invalid or contradictory settings produce only
-`hue-stream-check-refused`, with no tool invocation or default/stale fallback.
-
-```bash
-systemctl daemon-reload
-since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-check_status=0
-systemctl start farbspiel-hue-stream-check.service || check_status=$?
-journalctl --no-pager -b -u farbspiel-hue-stream-check.service --since "$since" -o cat
-printf 'check-start-status=%s; inspect result before resuming\n' "$check_status"
-```
+`candidate.json`; the source path never enters the tool argv. Missing/invalid
+or contradictory settings produce only `hue-stream-check-refused`, with no tool
+invocation or default/stale fallback.
 
 Read the tool's single value-free JSON line: steps, timings, evidence and verdict.
 Tool exit 0 means passed, 2 refused, 1 failed; systemctl's status is separate.
-Record the visible behavior privately, including any TV pause or changed owner.
-Inspect restoration and retained recovery evidence before resuming; never delete
-pending work or automatically retry. Between phases remove only **this session's**
-`$dropin` through the approved trash/cleanup path, then `systemctl daemon-reload`;
-never `systemctl revert` or remove another session's override. Recreate a fresh
-drop-in/candidate for each attended phase with its stated sync precondition.
-After result review, including refusals, start `farbspiel.service`, require it
-active, and verify contract 3, MQTT connected, the same five IDs, prior routing,
-pairing, house flags and favourites, and all playback idle against the baseline.
-This procedure never seals a binding or enables streaming in production.
+Record visible behavior privately, including any TV pause or changed owner.
+Review restoration and retained recovery evidence; never delete pending work or
+automatically retry. The cleanup block applies **after the final phase and on
+abort**, not just between phases: it moves only this session's drop-in to the
+root-only `$work`, reloads systemd, confirms the effective phase environment is
+empty, then starts Farbspiel and verifies active/contract/MQTT/idle. If cleanup
+or the environment check fails, it reports failure and keeps the recovery shell
+open; resolve that failure there before restarting. Retain the root-only work
+directory for inspection. Never `systemctl revert` or remove another session's
+override. An untrappable kill or host failure also requires this same manual
+cleanup/reload/environment-clear/restart/verify sequence using the retained
+session paths before another start.
+
+For the next phase run the whole block again with its sync precondition and a
+fresh drop-in/candidate. Compare the five IDs, prior routing, pairing, house
+flags and favourites against the private baseline after restart. Observe the
+physical restoration too: an idle API does not prove it. This procedure never
+seals a binding or enables streaming in production.
 
 The VM stays listed-only for Hue with no endpoint or options at runtime. Its
 synthetic build fixture supplies the required bridge endpoint solely for the

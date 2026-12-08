@@ -147,11 +147,15 @@ def device_io_snapshot():
                     "cat /var/lib/ops890/endpoint-connections").splitlines())
 
 
-def check_oneshot(name, producer_running=False):
+def check_oneshot(name, producer_running=False, stream_phase=None):
     unit = name + ".service"
     runtime = shlex.quote("/run/" + declared[name]["runtimeDirectory"])
     runtime_absent = "test ! -e " + runtime + " && test ! -L " + runtime
     record_name = name + ("/producer-running" if producer_running else "")
+    stream_check = name == "farbspiel-hue-stream-check"
+    missing_phase = stream_check and stream_phase is None
+    if stream_check:
+        record_name += "/missing-phase" if missing_phase else "/identify"
     record = oneshot_results.setdefault(record_name, {})
     check_idle()
     if not producer_running:
@@ -166,6 +170,12 @@ def check_oneshot(name, producer_running=False):
             require(before["present"], "running producer has no runtime directory")
         else:
             hsb1like.fail("systemctl is-active --quiet farbspiel.service")
+        if stream_check:
+            hsb1like.succeed(runtime_absent)
+            if not missing_phase:
+                require(stream_phase == "identify", "unexpected VM stream phase")
+                hsb1like.succeed("python3 /etc/ops890/support.py hue-stream-identify")
+                hsb1like.succeed("systemctl daemon-reload")
         oneshot_diagnostics(unit)
         cursor_output = hsb1like.succeed("journalctl -q -b -n 0 --show-cursor")
         cursors = [line.removeprefix("-- cursor: ") for line in cursor_output.splitlines()
@@ -185,9 +195,10 @@ def check_oneshot(name, producer_running=False):
         record["properties"] = dict(line.split("=", 1) for line in properties.splitlines() if "=" in line)
         raw = hsb1like.succeed("journalctl -b --no-pager --all -o json --after-cursor="
                                + shlex.quote(cursor) + " -u " + shlex.quote(unit))
+        rows = [json.loads(line) for line in raw.splitlines() if line]
+        process_messages = [journal_message(row) for row in rows if row.get("_TRANSPORT") == "stdout"]
         # Assertions and diagnostics use messages only, never journal metadata.
-        record["journal"] = [dict(MESSAGE=journal_message(json.loads(line)))
-                             for line in raw.splitlines() if line]
+        record["journal"] = [dict(MESSAGE=journal_message(row)) for row in rows]
         messages = [row.get("MESSAGE", "") for row in record["journal"]]
         # Diagnostic lines carry a prefix: the actual CLI must still emit its
         # single JSON line. Do not hide a second CLI result or parse systemd text.
@@ -196,18 +207,10 @@ def check_oneshot(name, producer_running=False):
         print("OPS971-ONESHOT " + json.dumps(record))
         if code != 0:
             oneshot_diagnostics(unit)
-        require(len(cli_lines) == 1, unit + " did not emit exactly one JSON line")
-        result = json.loads(cli_lines[0])
-        record["result"] = result
         probes = [json.loads(line.removeprefix("OPS971-CONFIG ")) for line in messages
                   if line.startswith("OPS971-CONFIG ")]
         require(len(probes) == 1, unit + " missing exact-sandbox load_config diagnostic")
         record["configuration_probe"] = probes[0]
-        require(probes[0]["configuration"] == "validated",
-                unit + " configuration refused: " + json.dumps(probes[0]))
-        require(probes[0].get("canvas") == dict(
-            route="direct", routes=["direct", "ha"], ha_entry_intact=True),
-            unit + " staged Canvas must select direct and retain the complete ordered HA fallback")
         custody = [json.loads(line.removeprefix("OPS971-RUNTIME ")) for line in messages
                    if line.startswith("OPS971-RUNTIME ")]
         require(len(custody) == 2 and {row["phase"] for row in custody} == {"before", "after"}
@@ -225,6 +228,46 @@ def check_oneshot(name, producer_running=False):
         # before collection; the later properties are diagnostics only.
         status = record["configuration_probe"]
         require(status.get("exit_code") == "exited", unit + " did not exit normally")
+        if missing_phase:
+            require(code != 0 and status.get("exit_status") == "1"
+                    and status.get("service_result") == "exit-code", "missing phase must refuse")
+            require(not cli_lines and messages.count("hue-stream-check-refused") == 1,
+                    "missing phase must emit only its fixed refusal, never a tool result")
+            require([line for line in process_messages if not line.startswith(("OPS971-", "uid="))]
+                    == ["hue-stream-check-refused"], "missing phase emitted unexpected process output")
+            require(probes[0]["configuration"] == "not-staged", "missing phase staged a config")
+            require(record["device_io_after"] == record["device_io_before"], "missing phase performed I/O")
+            return
+        require(len(cli_lines) == 1, unit + " did not emit exactly one JSON line")
+        result = json.loads(cli_lines[0])
+        record["result"] = result
+        require(probes[0]["configuration"] == "validated",
+                unit + " configuration refused: " + json.dumps(probes[0]))
+        require(probes[0].get("canvas") == dict(
+            route="direct", routes=["direct", "ha"], ha_entry_intact=True),
+            unit + " staged Canvas must select direct and retain the complete ordered HA fallback")
+        if stream_check:
+            candidates = [json.loads(line.removeprefix("OPS1001-CANDIDATE ")) for line in messages
+                          if line.startswith("OPS1001-CANDIDATE ")]
+            require(candidates == [dict(phase=phase, owned_by_dynamic_uid=True,
+                                       directory_mode="0700", file_mode="0600", links=1, staged_copy=after)
+                                   for phase, after in (("before", False), ("after", True))],
+                    "systemd must re-own the root-staged candidate before wrapper custody checks")
+            record["candidate_custody"] = candidates
+            expected = "v3-runtime-must-be-off" if producer_running else "not-paired"
+            require(result.get("verdict") == "refused"
+                    and result["steps"][-1].get("message") == expected,
+                    "Hue stream must reach " + expected + " after candidate custody/config validation")
+            require(any(step["step"] == "configuration" and step["outcome"] == "validated"
+                        for step in result["steps"]), "Hue stream did not load staged config")
+            if not producer_running:
+                require(any(step["step"] == "runtime-lock" and step["outcome"] == "held"
+                            for step in result["steps"]), "unpaired Hue stream did not hold runtime lock")
+            require(set(result) == {"light", "steps", "timings", "evidence", "verdict"}
+                    and result["light"] is None, "identify output shape changed")
+            require(not any(value in cli_lines[0] for value in (
+                "/run/", "/var/lib/", "127.0.0.1", "input.json", "00000000-")),
+                    "Hue stream refusal leaked private fixture values")
         if producer_running:
             require(code != 0 and status.get("exit_status") == "2"
                     and status.get("service_result") == "exit-code",
@@ -285,12 +328,18 @@ def check_oneshot(name, producer_running=False):
             elif name == "farbspiel-nanoleaf-panel-readout":
                 require(result == {"error": "not-paired"},
                         "panel readout must refuse missing pairing: " + cli_lines[0])
+            elif stream_check:
+                pass  # Exact value-free not-paired evidence and custody checked above.
             else:
                 raise AssertionError("unexpected one-shot: " + name)
     except Exception:
         oneshot_diagnostics(unit)
         raise
     finally:
+        if stream_check:
+            hsb1like.succeed("python3 /etc/ops890/support.py hue-stream-cleanup")
+            hsb1like.succeed("systemctl daemon-reload")
+
         def untouched():
             after = producer_runtime_snapshot()
             record["producer_runtime_after"] = after
@@ -384,7 +433,7 @@ hsb1like.wait_for_file("/run/ops971-ha-ready")
 check("oneshots/initial-baseline", restart_baseline)
 declared = json.loads(hsb1like.succeed("cat /etc/ops890/oneshots.json"))
 require({"farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
-         "farbspiel-nanoleaf-panel-readout"} <= declared.keys(),
+         "farbspiel-nanoleaf-panel-readout", "farbspiel-hue-stream-check"} <= declared.keys(),
         "required production one-shot declaration missing")
 for name in ("farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
              "farbspiel-hue-binding-readout", "farbspiel-nanoleaf-panel-readout"):
@@ -394,6 +443,14 @@ for name in ("farbspiel-ha-route-check", "farbspiel-nanoleaf-orientation-check",
     check("oneshots/" + name, lambda name=name: check_oneshot(name))
     check("oneshots/" + name + "/producer-running",
           lambda name=name: check_oneshot(name, producer_running=True))
+
+# OPS-1001: unchanged production wrapper under real systemd, with root-staged
+# candidates and only the unpaired synthetic bridge fixture. No offline-proof import.
+for running, phase in ((False, None), (True, "identify"), (False, "identify")):
+    check("oneshots/farbspiel-hue-stream-check/" + ("missing-phase" if phase is None else
+          "live-lock" if running else "candidate-custody-unpaired"),
+          lambda running=running, phase=phase: check_oneshot(
+              "farbspiel-hue-stream-check", producer_running=running, stream_phase=phase))
 
 copy_json_to_machine(oneshot_results, "/var/lib/ops890/oneshots.json")
 hsb1like.copy_from_machine("/var/lib/ops890/oneshots.json")

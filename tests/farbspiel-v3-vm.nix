@@ -35,6 +35,7 @@ let
     farbspiel-ha-route-check = "ha-route-check.json";
     farbspiel-nanoleaf-orientation-check = "nanoleaf-orientation-check.json";
     farbspiel-hue-binding-readout = "hue-readout.json";
+    farbspiel-hue-stream-check = "hue-stream-check.json";
     farbspiel-nanoleaf-panel-readout = "nanoleaf-panel-readout.json";
   };
   oneShots = lib.mapAttrs (name: configFile: {
