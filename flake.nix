@@ -80,8 +80,9 @@
     # HNET pin 117: v261208213619.0.0 (sequence 188; hausnetz main 69390c89 = merge of release PR #645). Since 116,
     # visible: the light previews on the Control page stay steady instead of blanking every few seconds, and Play
     # preview works wherever hausnetz knows the scene's colours (a light's built-in effect says why there is none).
-    # Web UI and release data only: no nix, flake, Go, Go module or capability-manifest change. No hsb0 config change
-    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Web UI, release data and QA scripts only: no nix, flake, Go, Go module or capability-manifest change. No hsb0
+    # config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since
+    # HNET-735 step 2).
     # Manual switch by MAC-LEAD (OPS-1018). Rollback: previous generation (pin 116); the floor is pin 111 while no saved
     # site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes one).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
