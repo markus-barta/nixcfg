@@ -1261,7 +1261,9 @@ recalculate; e.g. E=5, C=20, S=1 estimates 455 seconds. If even S=1 does not fit
 with margin, do not start: arrange a reviewed smaller-area session or a separate
 reviewed timeout change. A systemd timeout is an abort, never successful proof.
 
-Run the following **whole block** as root, editing only the explicit phase and,
+Use hsb1's installed **zellij** for a stable recovery session. Its login shell is
+fish: run `sudo -i bash` first, then paste the following **whole block** in that
+root bash shell. Fill in the phase and its separate sync confirmation and,
 for identify, the reviewed source path and hold seconds first. Keep the candidate
 source outside the disposable runtime tree; never print its contents or path in
 reports. The preflight checks the runtime tree and drop-in directory **before
@@ -1269,12 +1271,14 @@ mktemp and again before stopping the producer**. Unexpected state is preserved.
 This is a child `bash -euo pipefail`, so its exits cannot close the interactive
 root shell or lose the cleanup variables. Every normal completion, error or
 INT/TERM/HUP after the stop enters the same end-of-session/abort cleanup path.
-Do not kill it with SIGKILL or disconnect the recovery shell.
+Cleanup ignores further INT/TERM/HUP while it joins the check and restarts the
+producer; allow the stop budget to finish. Do not kill it with SIGKILL.
 
 ```bash
 bash -euo pipefail <<'BASH'
-# Explicit attended selection; foreign-active also confirms TV sync is now on.
-phase=foreign-active
+# Explicit attended selection: foreign-active, own-release or identify.
+phase=
+sync_on=  # foreign-active only: set to 1 after manually turning TV sync on
 seconds=4
 candidate_source=  # identify only: reviewed private 0600 candidate outside /run tree
 runtime=/run/farbspiel-hue-stream-check
@@ -1286,9 +1290,12 @@ phase_environment_clear() {
   systemctl show -p Environment --value "$unit" | python3 -c '
 import shlex, sys
 if any(item.startswith("FARBSPIEL_HUE_STREAM_") for item in shlex.split(sys.stdin.read())):
-    raise SystemExit("Phase environment remains; preserve and inspect before restart")
-print("No FARBSPIEL_HUE_STREAM_* entries")
-'
+    raise SystemExit(1)
+' || {
+    printf 'Phase environment not verified clear; preserve and inspect before restart\n' >&2 || true
+    return 1
+  }
+  printf 'No FARBSPIEL_HUE_STREAM_* entries\n' || true
 }
 idle_status() {
   systemctl is-active --quiet farbspiel.service || return 1
@@ -1298,27 +1305,28 @@ import json, sys
 s = json.load(sys.stdin)
 assert s["contract_version"] == 3 and s["mqtt"] == "connected"
 assert len(s["lights"]) == 5 and all(not row["playback"]["running"] for row in s["lights"])
-print("Contract 3; MQTT connected; every playback false")
-'
+' || return 1
+  printf 'Contract 3; MQTT connected; every playback false\n' || true
 }
 preflight() {
   if [ -e "$runtime" ] || [ -L "$runtime" ]; then
-    printf 'Existing runtime tree; preserve and inspect\n' >&2; return 1
+    printf 'Existing runtime tree; preserve and inspect\n' >&2 || true; return 1
   fi
   case "$(systemctl is-active "$unit")" in
     inactive|failed) ;;
-    *) printf 'Operator unit still active; stop here\n' >&2; return 1 ;;
+    *) printf 'Operator unit still active; stop here\n' >&2 || true; return 1 ;;
   esac
   if [ -e "$dropin_root" ] || [ -L "$dropin_root" ]; then
-    [ -d "$dropin_root" ] && [ ! -L "$dropin_root" ]
-    [ "$(stat -c '%u:%a' "$dropin_root")" = 0:755 ]
-    [ -z "$(find "$dropin_root" -mindepth 1 -maxdepth 1 -print -quit)" ]
+    [ -d "$dropin_root" ] && [ ! -L "$dropin_root" ] || return 1
+    [ "$(stat -c '%u:%a' "$dropin_root")" = 0:755 ] || return 1
+    [ -z "$(find "$dropin_root" -mindepth 1 -maxdepth 1 -print -quit)" ] || return 1
   fi
   phase_environment_clear
 }
 [ "$(id -u)" = 0 ]
 case "$phase" in
-  foreign-active|own-release) ;;
+  foreign-active) [ "$sync_on" = 1 ] || exit 1 ;;
+  own-release) ;;
   identify)
     [ -n "$candidate_source" ]
     case "$seconds" in 1|2|3|4|5|6|7|8|9|10) ;; *) exit 1 ;; esac
@@ -1331,10 +1339,13 @@ umask 077
 work=$(mktemp -d /run/farbspiel-hue-session.XXXXXXXX)
 dropin=
 restart_needed=0
+runtime_staged=0
+check_start_attempted=0
 # shellcheck disable=SC2329 # Invoked by the EXIT trap.
 cleanup() {
   result=$?
-  trap - EXIT INT TERM HUP
+  trap - EXIT
+  trap '' INT TERM HUP
   set +e
   cleanup_ok=1
   # Stop/join any interrupted check before resuming the producer.
@@ -1345,6 +1356,12 @@ cleanup() {
   if [ -n "$dropin" ] && { [ -e "$dropin" ] || [ -L "$dropin" ]; }; then
     mv -n -- "$dropin" "$work/" || cleanup_ok=0
     if [ -e "$dropin" ] || [ -L "$dropin" ]; then cleanup_ok=0; fi
+  fi
+  # Retain this session's root-staged candidate if systemd never took it over.
+  if [ "$runtime_staged" = 1 ] && [ "$check_start_attempted" = 0 ] && \
+     { [ -e "$runtime" ] || [ -L "$runtime" ]; }; then
+    mv -n -- "$runtime" "$work/" || cleanup_ok=0
+    if [ -e "$runtime" ] || [ -L "$runtime" ]; then cleanup_ok=0; fi
   fi
   systemctl daemon-reload || cleanup_ok=0
   phase_environment_clear || cleanup_ok=0
@@ -1359,7 +1376,9 @@ cleanup() {
     [ "$verified" = 1 ] || cleanup_ok=0
   fi
   if [ "$cleanup_ok" != 1 ]; then
-    printf 'Cleanup/restart verification failed; use this recovery shell and retained work directory\n' >&2
+    printf 'Cleanup/restart verification failed; use this recovery shell and retained work directory\n' \
+      > "$work/cleanup-failure"
+    printf 'Cleanup/restart verification failed; use this recovery shell and retained work directory\n' >&2 || true
     result=1
   fi
   exit "$result"
@@ -1381,9 +1400,11 @@ chmod 0600 "$dropin"
 printf '[Service]\nEnvironment=FARBSPIEL_HUE_STREAM_PHASE=%s\n' "$phase" > "$dropin"
 case "$phase" in
   foreign-active)
-    printf 'Environment=FARBSPIEL_HUE_STREAM_SYNC_ON=1\n' >> "$dropin"
+    printf 'Environment=FARBSPIEL_HUE_STREAM_SYNC_ON=%s\n' "$sync_on" >> "$dropin"
     ;;
   identify)
+    # Preflight confirmed absence; track even a partially failed installation.
+    runtime_staged=1
     install -d -m 0700 -o root -g root "$runtime" "$runtime/candidates"
     install -m 0600 -o root -g root "$candidate_source" "$runtime/candidates/input.json"
     printf 'Environment=FARBSPIEL_HUE_STREAM_CANDIDATE=%s/candidates/input.json\n' "$runtime" >> "$dropin"
@@ -1393,6 +1414,7 @@ esac
 systemctl daemon-reload
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 check_status=0
+check_start_attempted=1
 systemctl start "$unit" || check_status=$?
 journalctl --no-pager -b -u "$unit" --since "$since" -o cat
 printf 'check-start-status=%s; read the JSON verdict\n' "$check_status"
@@ -1416,9 +1438,12 @@ Review restoration and retained recovery evidence; never delete pending work or
 automatically retry. The cleanup block applies **after the final phase and on
 abort**, not just between phases: it moves only this session's drop-in to the
 root-only `$work`, reloads systemd, confirms the effective phase environment is
-empty, then starts Farbspiel and verifies active/contract/MQTT/idle. If cleanup
-or the environment check fails, it reports failure and keeps the recovery shell
-open; resolve that failure there before restarting. Retain the root-only work
+empty, then starts Farbspiel and verifies active/contract/MQTT/idle. If identify
+aborts before the unit start attempt, it also moves this session's root-staged
+runtime/candidate tree into `$work`, leaving the next preflight clear. If cleanup
+or the environment check fails, it records a fixed failure in `$work/cleanup-failure`
+and reports it to the terminal when available. Resolve that failure in the
+recovery shell before restarting. Retain the root-only work
 directory for inspection. Never `systemctl revert` or remove another session's
 override. An untrappable kill or host failure also requires this same manual
 cleanup/reload/environment-clear/restart/verify sequence using the retained
