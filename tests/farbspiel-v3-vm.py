@@ -452,6 +452,30 @@ for running, phase in ((False, None), (True, "identify"), (False, "identify")):
           lambda running=running, phase=phase: check_oneshot(
               "farbspiel-hue-stream-check", producer_running=running, stream_phase=phase))
 
+# OPS-1007: stop the disposable producer, then let its actual preStart write an
+# unbound fingerprint with the pin before staging the generated bound config.
+# No pairing, fake imports in the guest, endpoint I/O or light commands.
+def check_first_hue_binding():
+    hsb1like.succeed("systemctl stop farbspiel.service")
+    hsb1like.succeed("python3 /etc/ops890/support.py prepare-hue-bound")
+    hsb1like.succeed("systemctl start farbspiel.service")
+    hsb1like.wait_for_open_port(8766, addr="127.0.0.1", timeout=60)
+    check_unit()
+    hsb1like.succeed("python3 /etc/ops890/support.py check-hue-bound")
+    hue = next(row for row in local_status()["lights"] if row["id"] == "wz-hue-area")
+    require(hue["state"] == "offline" and hue["paired"] is False
+            and hue["connection"]["blocked"] == "sync-unknown", "bound offline Hue status")
+    require(hue["layout"]["status"] == "unavailable" and hue["layout"]["reason"] == "not-paired",
+            "bound Hue adapter must expose an unavailable layout, not bridge-only unsupported")
+    require(not hue["playback"]["running"], "bound Hue started playback")
+    messages = journal().lower()
+    require(not any(word in messages for word in ("bindingmismatch", "quarantin", "v3-private-state-refused")),
+            "first Hue binding refused retained bridge-only state")
+    hsb1like.succeed("systemctl stop farbspiel.service")
+
+
+check("hue/first-binding-from-pin-bridge-only", check_first_hue_binding)
+
 copy_json_to_machine(oneshot_results, "/var/lib/ops890/oneshots.json")
 hsb1like.copy_from_machine("/var/lib/ops890/oneshots.json")
 hsb1like.copy_from_machine("/var/lib/ops890/ha-evidence.json")

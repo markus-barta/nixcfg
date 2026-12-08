@@ -9,6 +9,8 @@
   v3Enabled ? false,
   # Synthetic membership only; null covers the unchanged pre-panel config.
   canvasPanels ? null,
+  # Synthetic reviewed entertainment binding; null preserves bridge-only bytes.
+  hueBinding ? null,
   # T134 supplies synthetic source trees for both presence states on Linux.
   skySecretsDir ? toString ./.,
 }:
@@ -68,6 +70,9 @@ let
         panels = json.loads(${builtins.toJSON (builtins.toJSON canvasPanels)})
         if panels is not None:
             devices["wz-canvas"]["panels"] = panels
+        binding = json.loads(${builtins.toJSON (builtins.toJSON hueBinding)})
+        if binding is not None:
+            devices["wz-hue-area"]["binding"] = binding
         Path(sys.argv[2]).write_text(json.dumps(devices))
         PY
       '';
@@ -178,6 +183,9 @@ assert pkgs.lib.hasInfix ''canvas_config["options"] = {"panels": panels, "verifi
 assert pkgs.lib.hasInfix ''set(canvas_config["options"]) == {"panels", "verified_canvas"}''
   v3ConfigCommand;
 assert pkgs.lib.hasInfix "factory._binding(unverified) == canvas_binding" v3ConfigCommand;
+assert pkgs.lib.hasInfix ''hue_row["options"]["binding"] = binding'' v3ConfigCommand;
+assert pkgs.lib.hasInfix "Hue binding changed another row field" v3ConfigCommand;
+assert pkgs.lib.hasInfix "HueBinding(binding[" v3ConfigCommand;
 assert pkgs.lib.hasInfix
   ''canvas_binding == dict(no_panels_binding, panels=canvas.get("panels", []))''
   v3ConfigCommand;

@@ -1204,9 +1204,8 @@ Retain the protected pre-switch backup and previous generation for rollback.
    and device ownership, channel order and actual TV strip order. `Element N`,
    `kind:other` and `path_role:outer` are placeholders requiring physical review.
    Seal the selected first binding through the owning `nixcfg-secrets` PR path.
-   The first-binding follow-up must extend the private schema and generator to
-   emit that reviewed `options.binding`, and update the closed options assertion
-   and Runtime proof in the same reviewed change. Preserve endpoint, bridge
+   The OPS-1007 generator forwards the private `binding` key to `options.binding`
+   after validating it with the pinned HueBinding. Preserve endpoint, bridge
    identity, recovery directory, DeviceRefs, physical outputs and routes.
 6. Deploy that separately reviewed first-binding change. OPS-966 permits the
    exact bridge-only fingerprint to gain its first binding once, provided there
@@ -1214,6 +1213,40 @@ Retain the protected pre-switch backup and previous generation for rollback.
    binding is sealed, never edit it in place. A later change is a rebind requiring
    its own reviewed commissioning action, stopped service and retained private
    binding/recovery/authority evidence. Streaming commissioning remains separate.
+
+### Sealing the Hue entertainment binding (OPS-1007)
+
+In the private `lightycon-v3-devices.json`, add `binding` to the
+`wz-hue-area` entry through the owning `nixcfg-secrets` PR. Its keys are exactly
+`area`, `elements`, `channels`, `strip_order`. The generator validates the pinned
+`HueBinding`/`HueElement` contract and forwards the object unchanged as
+`options.binding`; omitting the key preserves the bridge-only config bytes.
+All other Hue fields and other rows stay identical. Never publish binding values.
+
+Before that PR, perform the attended private checks on hsb1: compare the area,
+service/light/device identities and channel mapping against the reviewed
+candidate and physical identify result; construct the pinned `HueBinding` and
+run `build_layout` (including its `tv_path` planner) with the live area's geometry
+and resolved light/entertainment/device resources. Require a ready `tv-strip-v1`
+layout with the reviewed strip order. Schema validation alone cannot prove live
+geometry. Keep this evidence private. Switch only with every light idle, TV sync
+off and the entertainment area inactive, following the normal reviewed switch
+path. Acceptance requires layout ready with rule `tv-strip-v1`, unchanged other
+rows, and no BindingMismatch, quarantine or `v3-private-state-refused` lines.
+Sealing does not commission streaming.
+
+Rollback removes the private key and switches to the reviewed bridge-only config.
+At `679a6d8`, bound-to-bridge-only is **not** a reverse migration: the retained
+`lights/wz-hue-area/binding.json` fails the fingerprint comparison, raises
+`BindingMismatch`, and leaves that light blocked while preserving its evidence.
+Use the [pinned genuine-rebind procedure](https://github.com/markus-barta/lightycon/blob/679a6d8d9f196544194987c20100891c394280db/README.md#hue-bridge-only-pairing-and-binding-readout):
+stop the service; privately back up binding, recovery and authority; establish
+retirement of old work using drain/closure evidence and the reviewed recovery
+window; reconcile old outputs and verify the replacement ownership/route binding.
+Only then archive the entire old per-light directory outside `lights`, retaining
+0700/0600 custody and a rollback path, and start with a fresh directory. Preserve
+shared controller authority. Never overwrite `binding.json` or discard a pending
+ledger to force acceptance.
 
 ### Attended Hue stream commissioning one-shot (OPS-1001)
 
@@ -1493,10 +1526,13 @@ flags and favourites against the private baseline after restart. Observe the
 physical restoration too: an idle API does not prove it. This procedure never
 seals a binding or enables streaming in production.
 
-The VM stays listed-only for Hue with no endpoint or options at runtime. Its
-synthetic build fixture supplies the required bridge endpoint solely for the
-production construction proof; the VM's unprivileged inert-adapter hook removes
-it and the options before starting the service. No real device is contacted.
+The commissioning VM cases keep Hue listed-only without endpoint/options.
+OPS-1007 adds a final startup case: the pin writes a bridge-only `binding.json`,
+then the real producer starts with the generated synthetic bound config. It
+requires the exact bound fingerprint, offline/sync-unknown status, an unavailable
+not-paired layout and no binding/quarantine/private-state refusals. The fake is
+used only while building fixtures; the guest imports the production package.
+No real device is contacted.
 
 <a id="ops-965-device-ref-switch"></a>
 

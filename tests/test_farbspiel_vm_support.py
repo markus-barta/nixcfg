@@ -124,6 +124,10 @@ class HueStreamCandidate(unittest.TestCase):
             self.assertEqual(set(binding), {"area", "elements", "channels", "strip_order"})
             self.assertEqual(len(binding["elements"]), 3)
             self.assertEqual(len(binding["channels"]), 6)
+            devices = json.loads((root / "fixtures/lightycon-v3-devices.json").read_text())
+            bound_devices = json.loads((root / "fixtures/hue-bound/lightycon-v3-devices.json").read_text())
+            self.assertEqual(bound_devices["wz-hue-area"].pop("binding"), binding)
+            self.assertEqual(bound_devices, devices)
 
 
 class SkyTransitions(unittest.TestCase):
