@@ -1,0 +1,345 @@
+"""OPS-1003: execute the attended RUNBOOK block against offline shell fakes.
+
+All runtime/drop-in paths live in temporary storage. No systemd, network,
+credentials, NixOS evaluation or real devices are involved. Pass the caller's
+Bash path for T134/CI; direct invocations default to Bash on PATH (5+ required).
+"""
+
+import argparse
+from itertools import product
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('bash', nargs='?', default=shutil.which('bash'))
+args = parser.parse_args()
+if not args.bash:
+    parser.error('Bash 5+ is required')
+bash = args.bash
+subprocess.run([bash, '-c', '(( BASH_VERSINFO[0] >= 5 ))'], check=True)
+repo = Path(__file__).resolve().parents[1]
+runbook = (repo / 'hosts/hsb1/docs/RUNBOOK.md').read_text()
+section = runbook.split('### Attended Hue stream commissioning one-shot (OPS-1001)\n', 1)[1].split('\n### ', 1)[0]
+opener = "bash -euo pipefail <<'BASH'\n"
+assert section.count(opener) == 1, 'one attended RUNBOOK block required'
+script = section.split(opener, 1)[1].split('\nBASH\n', 1)[0]
+assert '\nBASH\n' in section, 'RUNBOOK heredoc terminator required'
+subprocess.run([bash, '-n'], input=script, text=True, check=True)
+prefix = r'''
+proof_root=$1
+proof_case=$2
+proof_log=$proof_root/calls
+id() { printf '0\n'; }
+stat() { printf '0:755\n'; }
+sleep() { :; }
+trap() {
+  builtin trap "$@"
+  if [[ $proof_case == identify-handler-race-* && $* == '- EXIT' ]]; then
+    # Deterministic second signal after the first handler's exit enters cleanup,
+    # before cleanup's own ignore. The handler must already have ignored it.
+    local second=${proof_case##*-}
+    printf 'handler-race-injected\n' >> "$proof_log"
+    kill -"${second^^}" "$$"
+  fi
+}
+install() {
+  local args=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in -o|-g) shift 2 ;; *) args+=("$1"); shift ;; esac
+  done
+  if [[ $proof_case == identify-install-fail && ${args[*]} == *input.json ]]; then return 1; fi
+  command install "${args[@]}"
+}
+mv() {
+  if [[ $1 == -n && $3 == "$runtime" ]]; then
+    printf 'retire-runtime\n' >> "$proof_log"
+    if [[ $proof_case == *retire-fail ]]; then return 1; fi
+    if [[ $proof_case == *retire-noop ]]; then return 0; fi
+  fi
+  command mv "$@"
+}
+chmod() {
+  if [[ $proof_case == chmod-fail && $* == *ops1001-*.conf* ]]; then return 1; fi
+  command chmod "$@"
+}
+mktemp() {
+  if [[ $proof_case == mktemp-fail && $* == *.conf* ]]; then return 1; fi
+  command mktemp "$@"
+}
+curl() {
+  if [[ $proof_case == bad-post-status && -f $proof_root/stopped ]]; then
+    printf '{"contract_version":3,"mqtt":"disconnected","lights":[]}'
+  else
+    printf '{"contract_version":3,"mqtt":"connected","lights":[{"playback":{"running":false}},{"playback":{"running":false}},{"playback":{"running":false}},{"playback":{"running":false}},{"playback":{"running":false}}]}'
+  fi
+}
+journalctl() { printf '{"verdict":"passed"}\n'; }
+systemctl() {
+  printf '%s\n' "$*" >> "$proof_log"
+  case "$*" in
+    'is-active --quiet farbspiel.service') test -f "$proof_root/active" ;;
+    'is-active farbspiel.service')
+      if [ -f "$proof_root/active" ]; then printf 'active\n'; else printf 'inactive\n'; return 3; fi ;;
+    'is-active farbspiel-hue-stream-check.service')
+      if [ -f "$proof_root/stopped" ]; then
+        case "$proof_case" in
+          identify-checker-still-active) printf 'active\n'; return 0 ;;
+          identify-checker-state-unavailable) printf 'unknown\n'; return 4 ;;
+          identify-start-failed-state) printf 'failed\n'; return 3 ;;
+        esac
+      fi
+      printf 'inactive\n'; return 3 ;;
+    'stop farbspiel.service')
+      command mv "$proof_root/active" "$proof_root/stopped"
+      if [ "$proof_case" = stop-fail ]; then return 1; fi ;;
+    'stop farbspiel-hue-stream-check.service')
+      if [[ $proof_case == checker-stop-fail || $proof_case == identify-checker-stop-fail ]]; then return 1; fi
+      if [[ $proof_case == second-int || $proof_case == second-quit ]]; then
+        python3 - "$proof_root" <<'PY'
+from pathlib import Path
+import signal, sys, time
+root = Path(sys.argv[1])
+assert all(signal.getsignal(sig) == signal.SIG_IGN for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT))
+(root / 'stop-ready').touch()
+deadline = time.monotonic() + 10
+while not (root / 'release-stop').exists():
+    assert time.monotonic() < deadline
+    time.sleep(0.01)
+(root / 'stop-completed').touch()
+PY
+      fi ;;
+    'start farbspiel.service') touch "$proof_root/active" ;;
+    'start farbspiel-hue-stream-check.service')
+      if [ "$proof_case" = signal ]; then kill -TERM "$$"; fi
+      if [ "$proof_case" = second-int ]; then kill -INT "$$"; fi
+      if [ "$proof_case" = second-quit ]; then kill -QUIT "$$"; fi
+      case "$proof_case" in
+        identify-start-unavailable|identify-checker-stop-fail|identify-checker-still-active|identify-checker-state-unavailable|identify-start-retire-fail|identify-start-retire-noop|identify-start-failed-state) return 1 ;;
+        identify-start-term) kill -TERM "$$" ;;
+        identify-start-quit) kill -QUIT "$$" ;;
+        identify-start-closed-output) exec 1>&- 2>&-; return 1 ;;
+        identify-handler-race-*)
+          local first=${proof_case#identify-handler-race-}
+          first=${first%%-*}
+          kill -"${first^^}" "$$" ;;
+      esac
+      if [[ $proof_case == hup-closed-stdout* ]]; then
+        exec 1>&-
+        if [ "$proof_case" = hup-closed-stdout-stale-env ]; then exec 2>&-; fi
+        kill -HUP "$$"
+      fi
+      if [ -e "$runtime" ]; then command mv "$runtime" "$proof_root/systemd-runtime"; fi
+      if [ "$proof_case" = check-refused ]; then return 1; fi ;;
+    'daemon-reload')
+      if [[ ( $proof_case == *reload-fail || $proof_case == identify-retire-fail ) && -f $proof_root/stopped ]] && compgen -G "$dropin_root/*.conf" > /dev/null; then return 1; fi ;;
+    'show -p Environment --value farbspiel-hue-stream-check.service')
+      if [[ $proof_case == *stale-env && -f $proof_root/stopped ]] || compgen -G "$proof_root/run/systemd/system/farbspiel-hue-stream-check.service.d/*.conf" > /dev/null; then
+        printf 'FARBSPIEL_HUE_STREAM_PHASE=own-release\n'
+      fi ;;
+    *) printf 'Unexpected mock command\n' >&2; return 90 ;;
+  esac
+}
+'''
+cases = (
+    'success', 'own-release', 'identify', 'check-refused', 'chmod-fail',
+    'mktemp-fail', 'stop-fail', 'reload-fail', 'signal', 'second-int',
+    'hup-closed-stdout', 'hup-closed-stdout-stale-env', 'stale-env',
+    'checker-stop-fail', 'bad-post-status', 'existing-runtime',
+    'existing-dropin', 'existing-dropin-file', 'existing-dropin-symlink',
+    'missing-phase', 'invalid-phase', 'missing-sync', 'invalid-sync',
+    'identify-reload-fail', 'identify-install-fail', 'identify-retire-fail',
+    'identify-start-unavailable', 'identify-start-term', 'identify-start-quit',
+    'identify-start-closed-output', 'identify-checker-stop-fail', 'second-quit',
+    'own-sync', 'own-candidate', 'own-seconds', 'foreign-candidate',
+    'foreign-seconds', 'identify-sync', 'identify-missing-seconds',
+    'identify-zero-seconds', 'identify-excess-seconds', 'identify-decimal-seconds',
+    'identify-whitespace-seconds', 'identify-missing-candidate',
+    'identify-start-retire-fail', 'identify-start-retire-noop',
+    'identify-checker-still-active', 'identify-checker-state-unavailable',
+    'identify-start-failed-state', 'identify-before-start-int',
+    'identify-before-start-term', 'identify-before-start-hup',
+    'identify-before-start-quit',
+) + tuple('identify-handler-race-' + first + '-' + second
+          for first, second in product(('int', 'term', 'hup', 'quit'), repeat=2))
+for case in cases:
+    with tempfile.TemporaryDirectory(prefix='ops1001-runbook-') as name:
+        root = Path(name).resolve()
+        (root / 'active').touch()
+        (root / 'run/systemd/system').mkdir(parents=True)
+        dropins = root / 'run/systemd/system/farbspiel-hue-stream-check.service.d'
+        if case == 'existing-runtime':
+            (root / 'run/farbspiel-hue-stream-check').mkdir()
+        if case == 'existing-dropin':
+            dropins.mkdir()
+            (dropins / 'foreign.conf').write_text('preserve')
+        if case == 'existing-dropin-file':
+            dropins.write_text('preserve')
+            dropins.chmod(0o755)
+        if case == 'existing-dropin-symlink':
+            other = root / 'other-dropins'
+            other.mkdir()
+            dropins.symlink_to(other, target_is_directory=True)
+        selected = script.replace('/run/', str(root / 'run') + '/')
+        phase = ('identify' if case.startswith('identify') else
+                 'own-release' if case == 'own-release' or case.startswith('own-') else
+                 'invalid' if case == 'invalid-phase' else 'foreign-active')
+        if case != 'missing-phase':
+            selected = selected.replace('phase=\n', 'phase=' + phase + '\n', 1)
+        if phase == 'foreign-active' and case not in ('missing-sync', 'missing-phase'):
+            sync = 'invalid' if case == 'invalid-sync' else '1'
+            selected = selected.replace('sync_on=  #', 'sync_on=' + sync + '  #', 1)
+        if case in ('own-sync', 'identify-sync'):
+            selected = selected.replace('sync_on=  #', 'sync_on=1  #', 1)
+        if (phase == 'identify' and case != 'identify-missing-candidate'
+                or case in ('own-candidate', 'foreign-candidate')):
+            candidate = root / 'candidate.json'
+            candidate.write_text('{"bindings":[]}')
+            candidate.chmod(0o600)
+            selected = selected.replace('candidate_source=  #', 'candidate_source=' + shlex.quote(str(candidate)) + '  #', 1)
+        if phase == 'identify' or case in ('own-seconds', 'foreign-seconds'):
+            seconds = {
+                'identify-missing-seconds': '', 'identify-zero-seconds': '0',
+                'identify-excess-seconds': '11', 'identify-decimal-seconds': '1.5',
+                'identify-whitespace-seconds': "' 4'",
+            }.get(case, '4')
+            selected = selected.replace('seconds=  #', 'seconds=' + seconds + '  #', 1)
+        if case.startswith('identify-before-start-'):
+            sig = case.rsplit('-', 1)[1].upper()
+            selected = selected.replace('systemctl start "$unit" || check_status=$?',
+                                        f'kill -{sig} "$$"\nsystemctl start "$unit" || check_status=$?', 1)
+        process = subprocess.Popen([bash, '-euo', 'pipefail', '-s', '--', str(root), case], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            process.stdin.write(prefix + selected)
+            process.stdin.close()
+            process.stdin = None
+            if case in ('second-int', 'second-quit'):
+                deadline = time.monotonic() + 10
+                while not (root / 'stop-ready').exists() and process.poll() is None:
+                    assert time.monotonic() < deadline, 'cleanup child did not become ready'
+                    time.sleep(0.01)
+                assert (root / 'stop-ready').exists(), 'cleanup child did not inherit ignored signals'
+                # The second Ctrl-C reaches both bash and its blocking stop child.
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+                    os.killpg(process.pid, sig)
+                    time.sleep(0.05)
+                    assert process.poll() is None, 'cleanup interrupted by repeated signal'
+                (root / 'release-stop').touch()
+            stdout, stderr = process.communicate(timeout=15)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+        calls_file = root / 'calls'
+        calls = calls_file.read_text().splitlines() if calls_file.exists() else []
+        restart = 'start farbspiel.service' in calls
+        mismatch = case in (
+            'missing-phase', 'invalid-phase', 'missing-sync', 'invalid-sync',
+            'own-sync', 'own-candidate', 'own-seconds', 'foreign-candidate',
+            'foreign-seconds', 'identify-sync', 'identify-missing-seconds',
+            'identify-zero-seconds', 'identify-excess-seconds',
+            'identify-decimal-seconds', 'identify-whitespace-seconds',
+            'identify-missing-candidate',
+        )
+        preflight = case.startswith('existing-') or mismatch
+        retained = case in (
+            'identify-retire-fail', 'identify-start-retire-fail',
+            'identify-start-retire-noop', 'identify-checker-stop-fail',
+            'identify-checker-still-active', 'identify-checker-state-unavailable',
+        )
+        gated = retained or case in ('stale-env', 'hup-closed-stdout-stale-env', 'checker-stop-fail')
+        assert restart == (not preflight and not gated), (case, process.returncode, stderr, calls)
+        assert (process.returncode == 0) == (case in ('success', 'own-release', 'identify')), (case, process.returncode, stderr)
+        if case in ('second-int', 'second-quit'):
+            assert process.returncode == (130 if case == 'second-int' else 131) and (root / 'stop-completed').exists()
+        if case.startswith('identify-handler-race-'):
+            first = case.split('-')[-2]
+            expected = {'int': 130, 'term': 143, 'hup': 143, 'quit': 131}[first]
+            assert process.returncode == expected, (case, process.returncode)
+            injected = calls.index('handler-race-injected')
+            assert calls[injected + 1] == 'stop farbspiel-hue-stream-check.service', (case, calls)
+        if case == 'hup-closed-stdout':
+            assert process.returncode == 143
+        if case in ('identify-start-term', 'identify-start-quit', 'identify-start-closed-output', 'identify-start-unavailable', 'identify-start-failed-state') or case.startswith('identify-before-start-'):
+            expected = (130 if case.endswith('-int') else
+                        131 if case.endswith('-quit') else
+                        143 if case.endswith(('-term', '-hup')) else 1)
+            assert process.returncode == expected, (case, process.returncode)
+        if mismatch:
+            assert stderr == 'Settings do not match selected phase; stop before staging\n', (case, stderr)
+            assert not calls, (case, calls)
+        if preflight:
+            assert 'stop farbspiel.service' not in calls
+            assert not list((root / 'run').glob('farbspiel-hue-session.*'))
+            if case == 'existing-dropin':
+                assert (dropins / 'foreign.conf').read_text() == 'preserve'
+            if case == 'existing-dropin-file':
+                assert dropins.read_text() == 'preserve'
+            if case == 'existing-dropin-symlink':
+                assert dropins.is_symlink() and list(other.iterdir()) == []
+        else:
+            assert not list(dropins.glob('*.conf'))
+            if restart:
+                start = calls.index('start farbspiel.service')
+                assert calls[start - 1] == 'show -p Environment --value farbspiel-hue-stream-check.service'
+                assert calls[start - 2] == 'daemon-reload'
+                assert calls[start + 1] == 'is-active --quiet farbspiel.service'
+            work, = (root / 'run').glob('farbspiel-hue-session.*')
+            assert work.stat().st_mode & 0o777 == 0o700
+            if case not in ('mktemp-fail', 'stop-fail'):
+                retired, = work.glob('*.conf')
+                assert retired.stat().st_mode & 0o777 == 0o600
+                if case == 'success':
+                    assert 'Environment=FARBSPIEL_HUE_STREAM_SYNC_ON=1\n' in retired.read_text()
+            moved = (case in ('identify-reload-fail', 'identify-install-fail',
+                             'identify-start-unavailable', 'identify-start-term',
+                             'identify-start-quit', 'identify-start-closed-output',
+                             'identify-start-failed-state')
+                     or case.startswith(('identify-before-start-', 'identify-handler-race-')))
+            if moved:
+                assert not (root / 'run/farbspiel-hue-stream-check').exists()
+                saved_tree = work / 'farbspiel-hue-stream-check'
+                assert saved_tree.stat().st_mode & 0o777 == 0o700
+                assert (saved_tree / 'candidates').stat().st_mode & 0o777 == 0o700
+                assert restart and 'retire-runtime' in calls
+                retired_at = calls.index('retire-runtime')
+                assert calls[retired_at - 1] == 'is-active farbspiel-hue-stream-check.service'
+                assert calls[retired_at - 2] == 'stop farbspiel-hue-stream-check.service'
+                assert retired_at < calls.index('start farbspiel.service')
+                if case != 'identify-install-fail':
+                    saved_candidate = saved_tree / 'candidates/input.json'
+                    assert saved_candidate.read_bytes() == candidate.read_bytes()
+                    assert saved_candidate.stat().st_mode & 0o777 == 0o600
+            if case in ('identify-reload-fail', 'identify-install-fail') or case.startswith('identify-before-start-'):
+                assert 'start farbspiel-hue-stream-check.service' not in calls
+            if retained:
+                runtime = root / 'run/farbspiel-hue-stream-check'
+                assert runtime.is_dir() and runtime.stat().st_mode & 0o777 == 0o700
+                staged = runtime / 'candidates/input.json'
+                assert staged.read_bytes() == candidate.read_bytes()
+                assert staged.stat().st_mode & 0o777 == 0o600
+                warning = work / 'runtime-retained'
+                assert warning.stat().st_mode & 0o777 == 0o600
+                assert warning.read_text() == 'Staged runtime tree remains; preserve and inspect before restart\n'
+                assert warning.read_text() in stderr
+                if case in ('identify-checker-stop-fail', 'identify-checker-still-active', 'identify-checker-state-unavailable'):
+                    assert 'retire-runtime' not in calls
+                else:
+                    assert 'retire-runtime' in calls
+            else:
+                assert not (work / 'runtime-retained').exists()
+            if gated or case == 'bad-post-status':
+                failure = work / 'cleanup-failure'
+                assert failure.stat().st_mode & 0o777 == 0o600
+                assert failure.read_text() == 'Cleanup/restart verification failed; use this recovery shell and retained work directory\n'
+                if case not in ('hup-closed-stdout-stale-env', 'identify-start-closed-output'):
+                    assert failure.read_text() in stderr
+            else:
+                assert not (work / 'cleanup-failure').exists()
+        print('PASS ' + case)
+print(f'RUNBOOK: bash syntax and {len(cases)} synthetic success/abort/preflight/restart-gate cases; no systemd or network calls')
