@@ -77,19 +77,20 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c17e33c389f7aba32f58fba36bd6b0c95a002409";
       flake = false;
     };
-    # HNET pin 114: v261207225407.0.0 (sequence 185, "Sheets with downloads"; hausnetz main 974b03e0 = merge of release
-    # PR #636). Since 113, visible: a sheet can offer file downloads (marked "Downloads" in the sheet list), so the
-    # Kinderzimmer 3D planner runs inside hausnetz with its STL, STEP, GLB and USDZ exports; links in a sheet that lead
-    # outside hausnetz don't open. Not host-inert: host Go code and internal/hostcaps/capabilities.json (only notes change:
-    # the HTTP listener note and the sheets reason; manifest dcc4ae05), so the capability manifest changes; reviewed by
-    # MAC-LEAD (yes). No nix, flake or Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
-    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-999). Rollback:
-    # previous generation (pin 113); the floor is pin 111 while no saved site carries a zigbee_ieee value (release 113
-    # refuses such a site; then pin 114 becomes the floor).
+    # HNET pin 115: v261208061530.0.0 (sequence 186, "Place lights in rooms"; hausnetz main ff059fda = merge of release
+    # PR #639). Since 114, visible: a light under "Not in hausnetz yet" on the Control page gets "Place in a room" (a short
+    # form filled in from the light; after choosing the room and saving, the light shows there); device connections can
+    # hold a Zigbee IEEE address, shown in the device table when a device has no IP address. Not host-inert: host Go code
+    # and internal/hostcaps/capabilities.json (notes only: two local save-token POST routes on the existing listener;
+    # manifest 09d93260), so the capability manifest changes; reviewed by MAC-LEAD (yes). No nix, flake or Go module
+    # change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck =
+    # enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-1009). Rollback: previous generation (pin 114); the
+    # floor is pin 111 while no saved site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes
+    # one).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=974b03e00394f1e284547738897170685bc71299";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=ff059fda3e48ec5ab03debbd90cd68129978de66";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
