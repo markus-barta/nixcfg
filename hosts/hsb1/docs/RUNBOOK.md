@@ -1344,7 +1344,6 @@ work=$(mktemp -d /run/farbspiel-hue-session.XXXXXXXX)
 dropin=
 restart_needed=0
 runtime_staged=0
-check_start_attempted=0
 # shellcheck disable=SC2329 # Invoked by the EXIT trap.
 cleanup() {
   result=$?
@@ -1352,17 +1351,26 @@ cleanup() {
   trap '' INT TERM HUP QUIT
   set +e
   cleanup_ok=1
+  check_stopped=0
   # Stop/join any interrupted check before resuming the producer.
   if [ "$restart_needed" = 1 ]; then
-    systemctl stop "$unit" || cleanup_ok=0
+    if systemctl stop "$unit"; then
+      # Keep diagnostics out of state capture even with a closed terminal.
+      case "$(systemctl is-active "$unit")" in
+        inactive|failed) check_stopped=1 ;;
+        *) cleanup_ok=0 ;;
+      esac 2>/dev/null || cleanup_ok=0
+    else
+      cleanup_ok=0
+    fi
   fi
   # Trash only this session's known drop-in into its root-only work directory.
   if [ -n "$dropin" ] && { [ -e "$dropin" ] || [ -L "$dropin" ]; }; then
     mv -n -- "$dropin" "$work/" || cleanup_ok=0
     if [ -e "$dropin" ] || [ -L "$dropin" ]; then cleanup_ok=0; fi
   fi
-  # Retain this session's root-staged candidate if systemd never took it over.
-  if [ "$runtime_staged" = 1 ] && [ "$check_start_attempted" = 0 ] && \
+  # Retain this session's staged tree after a verified stop, even if start failed.
+  if [ "$runtime_staged" = 1 ] && [ "$check_stopped" = 1 ] && \
      { [ -e "$runtime" ] || [ -L "$runtime" ]; }; then
     mv -n -- "$runtime" "$work/" || cleanup_ok=0
     if [ -e "$runtime" ] || [ -L "$runtime" ]; then cleanup_ok=0; fi
@@ -1372,7 +1380,6 @@ cleanup() {
     printf 'Staged runtime tree remains; preserve and inspect before restart\n' \
       > "$work/runtime-retained"
     printf 'Staged runtime tree remains; preserve and inspect before restart\n' >&2 || true
-    cleanup_ok=0
   fi
   systemctl daemon-reload || cleanup_ok=0
   phase_environment_clear || cleanup_ok=0
@@ -1426,7 +1433,6 @@ esac
 systemctl daemon-reload
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 check_status=0
-check_start_attempted=1
 systemctl start "$unit" || check_status=$?
 journalctl --no-pager -b -u "$unit" --since "$since" -o cat
 printf 'check-start-status=%s; read the JSON verdict\n' "$check_status"
@@ -1450,13 +1456,14 @@ Review restoration and retained recovery evidence; never delete pending work or
 automatically retry. The cleanup block applies **after the final phase and on
 abort**, not just between phases: it moves only this session's drop-in to the
 root-only `$work`, reloads systemd, confirms the effective phase environment is
-empty, then starts Farbspiel and verifies active/contract/MQTT/idle. If identify
-aborts before the unit start attempt, it also moves this session's root-staged
-runtime/candidate tree into `$work`, leaving the next preflight clear. If cleanup
-finds a staged runtime tree still present (including a start attempt that never
-reached systemd), it preserves it, writes a fixed warning to `$work/runtime-retained`,
-reports it when the terminal is available and blocks the producer restart until
-the recovery shell has inspected it. If cleanup
+empty, then starts Farbspiel and verifies active/contract/MQTT/idle. After stopping
+the checker and verifying it is inactive or failed, cleanup also moves any
+remaining session-staged runtime/candidate tree into `$work`, including when a
+start attempt never reached systemd. It confirms the tree is gone before
+restarting Farbspiel, leaving the next preflight clear. A failed stop, unverified
+checker state or failed move blocks restart. Any staged tree still present is
+reported with a fixed warning in `$work/runtime-retained` and to the terminal
+when available; that warning is a report of the failed cleanup. If cleanup
 or the environment check fails, it records a fixed failure in `$work/cleanup-failure`
 and reports it to the terminal when available. Resolve that failure in the
 recovery shell before restarting. Retain the root-only work
