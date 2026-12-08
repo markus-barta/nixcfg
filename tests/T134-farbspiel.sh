@@ -285,7 +285,7 @@ assert '--state-directory "$v3StateDirectory" --hold 3' in ha_script[1]
 stream_check = re.search(r'^  systemd.services.farbspiel-hue-stream-check = \{(.*?)^  \};', packaging, re.M | re.S)
 assert stream_check, "declared manual Hue stream check"
 stream_script = re.search(r"^    script = ''(.*?)^    '';", stream_check[1], re.M | re.S)
-for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'TimeoutStartSec = 480;',
+for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'TimeoutStartSec = 1800;',
                 'TimeoutStopSec = 480;', 'RuntimeDirectoryMode = "0700";',
                 'RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-hue-stream-check;'):
     assert setting in stream_check[1], setting
@@ -1279,9 +1279,10 @@ def verify(result, *, v3_enabled, sky_present):
     assert "FARBSPIEL_HUE_STREAM_PHASE" not in stream["environment"]
     assert tool["RuntimeDirectory"] == "farbspiel-hue-stream-check" and tool["RuntimeDirectoryMode"] == "0700"
     assert all(key not in tool for key in ("Restart", "RemainAfterExit", "LoadCredential", "RuntimeDirectoryPreserve"))
-    assert {key: value for key, value in tool.items() if key not in ("ExecStart", "RuntimeDirectory")} == {
+    assert tool["TimeoutStartSec"] == 1800 and tool["TimeoutStopSec"] == 480, "OPS-1005 identify budget"
+    assert {key: value for key, value in tool.items() if key not in ("ExecStart", "RuntimeDirectory", "TimeoutStartSec")} == {
         key: value for key, value in result["orientationCheck"]["serviceConfig"].items()
-        if key not in ("ExecStart", "RuntimeDirectory")}
+        if key not in ("ExecStart", "RuntimeDirectory", "TimeoutStartSec")}
     for fragment in ('phase not in ("foreign-active", "own-release", "identify")',
                      'seconds not in tuple(str(n) for n in range(1, 11))', 'sync != "1"',
                      'hue-stream-check-refused', 'Path("/run/farbspiel-hue-stream-check/candidates")'):
