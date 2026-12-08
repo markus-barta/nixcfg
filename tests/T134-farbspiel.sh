@@ -1100,7 +1100,7 @@ assert re.search(r"else if sourceOnly then\s+source", evaluation), "pinned sourc
 workflow = (repo / ".github/workflows/check.yml").read_text()
 assert 'run: nix-build tests/farbspiel-eval.nix --arg sceneOnly true --no-out-link' in workflow, "CI scene build"
 assert 'source=$(nix-build tests/farbspiel-eval.nix --arg sourceOnly true --no-out-link)' in workflow, "CI reuses pinned producer source"
-assert 'FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell' in workflow, "CI executes the pinned CLI proof"
+assert 'FARBSPIEL_REQUIRE_VM_FIXTURE=1 FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell' in workflow, "CI requires the VM fixture and executes the pinned CLI proof"
 print("T134: pinned v2 siblings/page/scene, three hash, bundle flags/checker and CI wiring verified")
 print("T134: v3 package closure, config staging, root HA credential and the single production v3 switch verified statically")
 PY

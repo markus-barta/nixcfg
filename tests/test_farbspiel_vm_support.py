@@ -97,9 +97,22 @@ class HueStreamCandidate(unittest.TestCase):
                 "Environment=FARBSPIEL_HUE_STREAM_CANDIDATE=/run/farbspiel-hue-stream-check/candidates/input.json\n"
                 "Environment=FARBSPIEL_HUE_STREAM_SECONDS=1\n"))
 
-    @unittest.skipUnless(os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE"), "pinned source required")
     def test_builder_generates_candidate_with_full_pinned_test_source(self):
-        source = fixture_path(os.environ["FARBSPIEL_TEST_LIGHTYCON_SOURCE"])
+        value = os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE")
+        reason = "pinned source required (FARBSPIEL_TEST_LIGHTYCON_SOURCE)"
+        if value:
+            source = fixture_path(value)
+            reason = "Paho MQTT required in this Python environment for the VM fixture-builder proof"
+            try:
+                available = importlib.util.find_spec("paho.mqtt") is not None
+            except ModuleNotFoundError:
+                available = False
+            if available:
+                reason = None
+        if reason:
+            if os.environ.get("FARBSPIEL_REQUIRE_VM_FIXTURE") == "1":
+                self.fail(reason)
+            self.skipTest(reason)
         with tempfile.TemporaryDirectory(prefix="ops1001-vm-builder-") as temporary:
             root = Path(temporary)
             (root / "lightycon-source").symlink_to(source, target_is_directory=True)
