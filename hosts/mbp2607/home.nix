@@ -357,6 +357,7 @@ in
       "crystalfetch" # from mbp0's list (pulled on demand 2026-07-04, NIX-215)
       "github" # GitHub Desktop — from mbp0's list (2026-07-04)
       "helium-browser" # daily-driver browser; profile rsynced from mbp0 2026-07-03 (NIX-215) — hand-installed there, cask-managed here
+      "orcaslicer" # slicer for 3D prints (kig beamer mount, OPS-978); hand-installed 2026-12-07, adopted so bundle-cleanup keeps it
       "raycast" # launcher — from mbp0's list (2026-07-04)
       "tailscale-app" # GUI variant (standalone, not App Store) — fleet convention for Markus's portables
       "utm" # VMs — from mbp0's list (2026-07-04)
