@@ -77,20 +77,16 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c17e33c389f7aba32f58fba36bd6b0c95a002409";
       flake = false;
     };
-    # HNET pin 115: v261208061530.0.0 (sequence 186, "Place lights in rooms"; hausnetz main ff059fda = merge of release
-    # PR #639). Since 114, visible: a light under "Not in hausnetz yet" on the Control page gets "Place in a room" (a short
-    # form filled in from the light; after choosing the room and saving, the light shows there); device connections can
-    # hold a Zigbee IEEE address, shown in the device table when a device has no IP address. Not host-inert: host Go code
-    # and internal/hostcaps/capabilities.json (notes only: two local save-token POST routes on the existing listener;
-    # manifest 09d93260), so the capability manifest changes; reviewed by MAC-LEAD (yes). No nix, flake or Go module
-    # change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck =
-    # enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-1009). Rollback: previous generation (pin 114); the
-    # floor is pin 111 while no saved site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes
-    # one).
+    # HNET pin 116: v261208153231.0.0 (sequence 187; hausnetz main 3239331a = merge of release PR #642). Since 115: no
+    # visible change; hidden: the reader for the light engine's new brightness capability and a QA fix. No nix, flake,
+    # Go module or capability-manifest change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
+    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-1012).
+    # Rollback: previous generation (pin 115); the floor is pin 111 while no saved site carries a zigbee_ieee value,
+    # pin 114 once one does (placing the pendant writes one).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=ff059fda3e48ec5ab03debbd90cd68129978de66";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3239331a1ac0e0a70f2cb07362cbcc5290263569";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
