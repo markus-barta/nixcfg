@@ -122,13 +122,13 @@ def check_proxy_contract(config):
     ]
     # Host keeps the port so hausnetz's same-origin check (Origin == "http://" + Host) passes
     # for http://100.64.0.6:8378; every other directive matches the LAN root proxy.
-    assert root.count("proxy_set_header Host $host:$server_port ;") == 1
+    assert root.count("proxy_set_header Host $host:8378 ;") == 1
     assert root == locations["/"].replace(
         "allow 192.168.1.0/24 ;",
         "allow 100.64.0.1 ; allow 100.64.0.9 ; allow 100.64.0.16 ;",
         1,
-    ).replace("proxy_set_header Host $host ;", "proxy_set_header Host $host:$server_port ;", 1), (
-        "tailnet must preserve the LAN root proxy directives, with Host $host:$server_port"
+    ).replace("proxy_set_header Host $host ;", "proxy_set_header Host $host:8378 ;", 1), (
+        "tailnet must preserve the LAN root proxy directives, with Host $host:8378"
     )
     assert tailnet == f"listen 8378 ; server_name _ ; location / {{ {root} }}"
 
@@ -227,9 +227,10 @@ tailnet_mutants = (
     ("location / {", "location = /api/import {"),
     ("location / {", "location = /ops { return 200; } location / {"),
     ("proxy_pass http://host.docker.internal:8377/;", "proxy_pass http://host.docker.internal:8378/;"),
-    ("proxy_set_header Host $host:$server_port;", "proxy_set_header Host $proxy_host;"),
-    ("proxy_set_header Host $host:$server_port;", "proxy_set_header Host $host;"),
-    ("proxy_set_header Host $host:$server_port;", "proxy_set_header Host $http_host;"),
+    ("proxy_set_header Host $host:8378;", "proxy_set_header Host $proxy_host;"),
+    ("proxy_set_header Host $host:8378;", "proxy_set_header Host $host;"),
+    ("proxy_set_header Host $host:8378;", "proxy_set_header Host $http_host;"),
+    ("proxy_set_header Host $host:8378;", "proxy_set_header Host $host:$server_port;"),
     ('proxy_set_header Connection "";', 'proxy_set_header Connection "upgrade";'),
     ("proxy_buffering off;", "proxy_buffering on;"),
     ("proxy_cache off;", ""),
@@ -678,7 +679,7 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                     tailnet_endpoint, method, path, "100.64.0.6:8378", body="fixture",
                 )
                 assert status == 200 and "Location" not in headers, (method, path, status, headers)
-                assert body == (f"{method} {path} 100.64.0.6 [] []" if method != "HEAD" else ""), body
+                assert body == (f"{method} {path} 100.64.0.6:8378 [] []" if method != "HEAD" else ""), body
                 assert headers.get("Cache-Control") == "no-store", headers
                 assert headers.get("X-Robots-Tag") == "noindex, nofollow", headers
                 assert headers.get("Referrer-Policy") == "no-referrer", headers

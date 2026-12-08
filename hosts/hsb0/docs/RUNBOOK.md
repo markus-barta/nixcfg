@@ -537,7 +537,7 @@ OPS-1013 adds permanent access at `http://100.64.0.6:8378/` for three family
 tailnet nodes. The owner accepted access without a hausnetz login. Docker
 publishes 8378 only on that IPv4 tailnet address; the separate nginx server
 allows only `100.64.0.1`, `100.64.0.9` and `100.64.0.16`, then denies all.
-It forwards every path to hausnetz with `Host $host:$server_port` (hausnetz's
+It forwards every path to hausnetz with `Host $host:8378` (hausnetz's
 same-origin check compares Origin with Host, so the port must stay); DNS, the existing LAN
 servers, and hausnetz's `allowedHosts`/`hostCheck` remain unchanged. OPS-521's
 existing `net.ipv4.ip_nonlocal_bind` handles the Docker/Tailscale boot race.
