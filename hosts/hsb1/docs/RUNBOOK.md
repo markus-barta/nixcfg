@@ -1334,7 +1334,7 @@ if any(item.startswith("FARBSPIEL_HUE_STREAM_") for item in shlex.split(sys.stdi
 }
 idle_status() {
   systemctl is-active --quiet farbspiel.service || return 1
-  curl --fail --silent --show-error --max-time 5 --noproxy '*' \
+  curl --fail --silent --show-error --max-time "${1:-5}" --noproxy '*' \
     http://127.0.0.1:8766/api/status | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
@@ -1381,8 +1381,8 @@ runtime_staged=0
 # shellcheck disable=SC2329 # Invoked by the EXIT trap.
 cleanup() {
   result=$?
-  trap - EXIT
   trap '' INT TERM HUP QUIT
+  trap - EXIT
   set +e
   cleanup_ok=1
   check_stopped=0
@@ -1419,13 +1419,24 @@ cleanup() {
   phase_environment_clear || cleanup_ok=0
   if [ "$restart_needed" = 1 ] && [ "$cleanup_ok" = 1 ]; then
     systemctl start farbspiel.service || cleanup_ok=0
-    # Allow startup/MQTT to settle without ever requesting playback.
+    # Poll quietly for at most 60 seconds; HTTP/MQTT may lag service activation.
     verified=0
-    for _attempt in {1..30}; do
-      if idle_status; then verified=1; break; fi
-      sleep 1
+    restart_deadline=$((SECONDS + 60))
+    while [ "$SECONDS" -lt "$restart_deadline" ]; do
+      status_timeout=$((restart_deadline - SECONDS))
+      if [ "$status_timeout" -le 0 ]; then break; fi
+      if [ "$status_timeout" -gt 5 ]; then status_timeout=5; fi
+      if idle_status "$status_timeout" >/dev/null 2>&1; then verified=1; break; fi
+      retry_delay=$((restart_deadline - SECONDS))
+      if [ "$retry_delay" -le 0 ]; then break; fi
+      if [ "$retry_delay" -gt 2 ]; then retry_delay=2; fi
+      sleep "$retry_delay"
     done
-    [ "$verified" = 1 ] || cleanup_ok=0
+    if [ "$verified" = 1 ]; then
+      printf 'Contract 3; MQTT connected; every playback false\n' || true
+    else
+      cleanup_ok=0
+    fi
   fi
   if [ "$cleanup_ok" != 1 ]; then
     printf 'Cleanup/restart verification failed; use this recovery shell and retained work directory\n' \
@@ -1446,7 +1457,8 @@ restart_needed=1
 systemctl stop farbspiel.service
 case "$(systemctl is-active farbspiel.service)" in
   inactive|failed) ;;
-  *) printf 'Producer still active; abort into cleanup\n' >&2; exit 1 ;;
+  *) printf 'Producer still active; abort into cleanup\n' >&2
+     trap '' INT TERM HUP QUIT; exit 1 ;;
 esac
 install -d -m 0755 -o root -g root "$dropin_root"
 dropin=$(mktemp "$dropin_root/ops1001-XXXXXXXX.conf")
@@ -1472,6 +1484,7 @@ systemctl start "$unit" || check_status=$?
 journalctl --no-pager -b -u "$unit" --since "$since" -o cat
 printf 'check-start-status=%s; read the JSON verdict\n' "$check_status"
 # EXIT always runs cleanup, including after the final phase and every refusal.
+trap '' INT TERM HUP QUIT
 exit "$check_status"
 BASH
 ```
