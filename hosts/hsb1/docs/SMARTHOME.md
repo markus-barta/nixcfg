@@ -11,7 +11,7 @@
 
 OPS-890 switches the packaged service and page to lightycon's pinned contract
 v2 producer, with v3 unset. The authoritative API is the pinned
-[contract v2](https://github.com/markus-barta/lightycon/blob/26ff62427309f2b870da818167bd2447f86fb0e8/docs/contract-v2.md).
+[contract v2](https://github.com/markus-barta/lightycon/blob/f42c4529c2e864c8d5e7cc626770f9c846dbe759/docs/contract-v2.md).
 Status carries `contract_version:2`, per-light state and the pendant aliases,
 moving/still scenes, the shared scene library and six favourites. V2 writes
 send `contract_version:2`, including Stop with `look:"default"`; the chosen
