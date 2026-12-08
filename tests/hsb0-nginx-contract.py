@@ -117,15 +117,14 @@ def check_proxy_contract(config):
     assert len(tailnet_locations) == 1 and tailnet_locations[0][0] == "/"
     root = tailnet_locations[0][1]
     assert re.findall(r"\b(allow|deny)\s+([^;]+?)\s*;", root) == [
-        ("allow", "100.64.0.1"), ("allow", "100.64.0.9"),
-        ("allow", "100.64.0.16"), ("deny", "all"),
+        ("allow", "172.18.0.1"), ("deny", "all"),
     ]
     # Host keeps the port so hausnetz's same-origin check (Origin == "http://" + Host) passes
     # for http://100.64.0.6:8378; every other directive matches the LAN root proxy.
     assert root.count("proxy_set_header Host $host:8378 ;") == 1
     assert root == locations["/"].replace(
         "allow 192.168.1.0/24 ;",
-        "allow 100.64.0.1 ; allow 100.64.0.9 ; allow 100.64.0.16 ;",
+        "allow 172.18.0.1 ;",
         1,
     ).replace("proxy_set_header Host $host ;", "proxy_set_header Host $host:8378 ;", 1), (
         "tailnet must preserve the LAN root proxy directives, with Host $host:8378"
@@ -217,12 +216,12 @@ tailnet_mutants = (
     ("listen       8378;", "listen 80;"),
     ("listen       8378;", "listen 8378; listen [::]:8378;"),
     ("server_name  _;", "server_name hausnetz.lan;"),
-    ("allow 100.64.0.1;", "allow 100.64.0.0/10;"),
-    ("allow 100.64.0.9;", "allow 100.64.0.0/24;"),
-    ("allow 100.64.0.16;", "allow 100.64.0.17;"),
-    ("allow 100.64.0.1;", ""),
+    ("allow 172.18.0.1;", "allow 172.18.0.0/16;"),
+    ("allow 172.18.0.1;", "allow 100.64.0.0/10;"),
+    ("allow 172.18.0.1;", "allow 172.18.0.2;"),
+    ("allow 172.18.0.1;", ""),
     ("deny all;", "allow all;"),
-    ("allow 100.64.0.1;", "deny all; allow 100.64.0.1;"),
+    ("allow 172.18.0.1;", "deny all; allow 172.18.0.1;"),
     ("deny all;", "allow 192.168.1.0/24; deny all;"),
     ("location / {", "location = /api/import {"),
     ("location / {", "location = /ops { return 200; } location / {"),
@@ -485,7 +484,7 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                 content = content.replace("allow 192.168.1.0/24;", "allow unix:;")
             if tailnet:
                 # Only this fixture admits Unix clients as an allowed tailnet peer.
-                content = content.replace("allow 100.64.0.1;", "allow unix:;")
+                content = content.replace("allow 172.18.0.1;", "allow unix:;")
             target.write_text(content)
         wrapper = directory / "nginx.conf"
         wrapper.write_text(
@@ -624,7 +623,7 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
 
         # A forged forwarding header must not admit a peer outside the tailnet list.
         for path in ("/", "/healthz", "/api/lights/farbspiel", "/ops", "/api/import"):
-            for peer in ("100.64.0.1", "100.64.0.9", "100.64.0.16"):
+            for peer in ("172.18.0.1", "100.64.0.1", "100.64.0.9"):
                 status, headers, _ = request(
                     endpoint.with_name("tailnet.sock"), path=path, host="100.64.0.6:8378",
                     extra_headers=f"X-Forwarded-For: {peer}\r\n",

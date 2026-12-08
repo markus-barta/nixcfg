@@ -535,19 +535,20 @@ with another subnet, nginx gets 403 until the list is updated.
 
 OPS-1013 adds permanent access at `http://100.64.0.6:8378/` for three family
 tailnet nodes. The owner accepted access without a hausnetz login. Docker
-publishes 8378 only on that IPv4 tailnet address; the separate nginx server
-allows only `100.64.0.1`, `100.64.0.9` and `100.64.0.16`, then denies all.
+publishes 8378 only on that IPv4 tailnet address. Tailscale masquerades
+forwarded tailnet traffic (`ts-postrouting`), so nginx sees every tailnet client
+as the `docker_default` gateway `172.18.0.1`; the separate nginx server allows
+only that address, then denies all. The Headscale ACL (policy-stage2) decides
+which tailnet nodes reach `100.64.0.6`; a per-node filter on the true source
+address is OPS-1014.
 It forwards every path to hausnetz with `Host $host:8378` (hausnetz's
 same-origin check compares Origin with Host, so the port must stay); DNS, the existing LAN
 servers, and hausnetz's `allowedHosts`/`hostCheck` remain unchanged. OPS-521's
 existing `net.ipv4.ip_nonlocal_bind` handles the Docker/Tailscale boot race.
-To add/remove a node, edit that server's allow list in
-`hosts/hsb0/docker/hsb0-home-hausnetz.conf` and update T99's contract fixtures
-before the normal review/deploy flow. Rollback: remove that server block and
+Which nodes get in is set by the Headscale ACL until OPS-1014 lands. Rollback: remove that server block and
 the `100.64.0.6:8378:8378` compose port, retaining both LAN blocks. Acceptance:
-GET `/healthz` and `/api/lights/farbspiel` at the tailnet URL must return 200
-from each allowed node and 403 from another tailnet IP; verify LAN access and
-redirects still behave as before.
+GET `/healthz` and `/api/lights/farbspiel` at the tailnet URL return 200 from an
+ACL-permitted node; LAN access and redirects behave as before.
 
 mDNS discovery opens UDP 5353 only on `enp2s0f0`. SSDP uses fixed source UDP 1901 and opens
 replies only on that same interface (`ssdpInterfaces` defaults to
