@@ -329,11 +329,11 @@ EOF2
 
 ### Canvas commissioning: direct route, pairing, panels and orientation (OPS-968/OPS-979)
 
-Use this six-step sequence in an announced quiet slot. The current pin
-`cfa75cb` contains OPS-980 first-panels acceptance and the packaged panel-readout
-one-shot below. This generator now selects direct, retains the complete HA
-route and emits no Canvas options. Private-panel forwarding still requires
-its own reviewed PR before step 4. Preparing this sequence does not authorize
+Use this six-step sequence in an announced quiet slot. It ran on 2026-12-07 at
+pin `cfa75cb` (OPS-968, steps 1-6 complete); the current pin `679a6d8` keeps
+OPS-980 first-panels acceptance and the packaged panel-readout one-shot below.
+The generator selects direct, retains the complete HA route and forwards the
+private panel list plus the public `verified_canvas` constant. Preparing this sequence does not authorize
 activation, pairing or the private workflow. Markus's physical actions are the
 power button in step 2 and the single wall-direction answer in step 5; agents
 handle checks and reviewed PRs.

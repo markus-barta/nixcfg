@@ -122,7 +122,7 @@ def tool(source, argv):
     assert json.loads(config_path.read_text()) == config
     refusals = dict(locked="v3-runtime-must-be-off", existing="output-exists",
                     ha="not-direct", listed="listed-only", unpaired="not-paired",
-                    unsafe="operation-failed")
+                    unsafe="operation-failed stage=output light=- field=output check=mode")
     if scenario in refusals:
         assert code == 2 and result == {"error": refusals[scenario]}, result
         assert not factories and not fake.requests and not opened
