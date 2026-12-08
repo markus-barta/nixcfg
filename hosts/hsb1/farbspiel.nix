@@ -166,6 +166,8 @@ let
     "scripts/ha-route-check.py"
     "service/hue_binding_readout.py"
     "scripts/hue-binding-readout.py"
+    "service/hue_stream_check.py"
+    "scripts/hue-stream-commissioning-check.py"
     "service/nanoleaf_orientation_check.py"
     "scripts/nanoleaf-orientation-check.py"
     "service/nanoleaf_panel_readout.py"
@@ -573,6 +575,7 @@ let
     farbspiel-ha-route-check = "farbspiel-ha-route-check";
     farbspiel-nanoleaf-orientation-check = "farbspiel-orientation-check";
     farbspiel-hue-binding-readout = "farbspiel-hue-readout";
+    farbspiel-hue-stream-check = "farbspiel-hue-stream-check";
     farbspiel-nanoleaf-panel-readout = "farbspiel-panel-readout";
   };
   mkV3OneShotConfig =
@@ -656,6 +659,11 @@ let
           --set PYTHONDONTWRITEBYTECODE 1 \
           --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
           --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
+        makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-hue-stream-check" \
+          --add-flags "$out/scripts/hue-stream-commissioning-check.py" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3" \
+          --set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"
         makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-orientation-check" \
           --add-flags "$out/scripts/nanoleaf-orientation-check.py" \
           --set PYTHONDONTWRITEBYTECODE 1 \
@@ -676,7 +684,7 @@ let
         root = Path(os.environ["out"])
         expected = set(${builtins.toJSON runtimeFiles})
         operator_files = set(${builtins.toJSON operatorFiles})
-        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout", "bin/lightycon-nanoleaf-orientation-check", "bin/lightycon-nanoleaf-panel-readout"}
+        assert {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()} == expected | operator_files | {"bin/lightycon-ha-route-check", "bin/lightycon-hue-binding-readout", "bin/lightycon-hue-stream-check", "bin/lightycon-nanoleaf-orientation-check", "bin/lightycon-nanoleaf-panel-readout"}
         importlib.import_module("service.farbspiel")
         assert "service.v3_runtime" not in sys.modules
         for path in sorted(expected):
@@ -684,6 +692,7 @@ let
                 importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
         assert "service.ha_route_check" not in sys.modules
         assert "service.hue_binding_readout" not in sys.modules
+        assert "service.hue_stream_check" not in sys.modules
         assert "service.nanoleaf_orientation_check" not in sys.modules
         assert "service.nanoleaf_panel_readout" not in sys.modules
         command = [str(root / "bin/lightycon-ha-route-check")]
@@ -696,6 +705,11 @@ let
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
+        command = [str(root / "bin/lightycon-hue-stream-check")]
+        subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
+        refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
         command = [str(root / "bin/lightycon-nanoleaf-orientation-check")]
         subprocess.run(command + ["--help"], cwd="/", check=True, capture_output=True)
         refused = subprocess.run(command, cwd="/", capture_output=True, text=True)
@@ -800,6 +814,7 @@ in
       })
       [
         "farbspiel-hue-binding-readout"
+        "farbspiel-hue-stream-check"
         "farbspiel-ha-route-check"
         "farbspiel-nanoleaf-orientation-check"
         "farbspiel-nanoleaf-panel-readout"
@@ -947,6 +962,120 @@ in
       TimeoutStopSec = 480;
       # Preserve=no keeps this a real directory, removed after the one-shot.
       RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-hue-binding-readout;
+      RuntimeDirectoryMode = "0700";
+      inherit (config.systemd.services.farbspiel.serviceConfig)
+        DynamicUser
+        StateDirectory
+        StateDirectoryMode
+        UMask
+        PrivateTmp
+        PrivateDevices
+        ProtectHome
+        ProtectSystem
+        ProtectKernelTunables
+        ProtectKernelModules
+        ProtectKernelLogs
+        ProtectControlGroups
+        NoNewPrivileges
+        LockPersonality
+        RestrictRealtime
+        RestrictSUIDSGID
+        RestrictAddressFamilies
+        SystemCallArchitectures
+        IPAddressDeny
+        IPAddressAllow
+        ;
+    };
+  };
+  # OPS-1001: attended phases only, selected by a root-owned runtime drop-in.
+  # Stored controller authority only; never stop/start the producer or pair.
+  systemd.services.farbspiel-hue-stream-check = {
+    description = "Attended Hue stream commissioning (OPS-1001)";
+    after = [ "farbspiel.service" ];
+    script = ''
+      set -eu
+      exec ${pythonEnv}/bin/python3 - <<'PY'
+      import os
+      from pathlib import Path
+      import shutil
+      import stat
+      import tempfile
+
+      pending = None
+      try:
+          phase = os.environ.get("FARBSPIEL_HUE_STREAM_PHASE")
+          sync = os.environ.get("FARBSPIEL_HUE_STREAM_SYNC_ON")
+          value = os.environ.get("FARBSPIEL_HUE_STREAM_CANDIDATE")
+          seconds = os.environ.get("FARBSPIEL_HUE_STREAM_SECONDS")
+          if phase not in ("foreign-active", "own-release", "identify"):
+              raise ValueError("phase")
+          if phase == "foreign-active":
+              if sync != "1" or value is not None or seconds is not None:
+                  raise ValueError("confirmation")
+          elif sync is not None:
+              raise ValueError("unexpected confirmation")
+          if phase == "identify":
+              if seconds not in tuple(str(n) for n in range(1, 11)) or value is None:
+                  raise ValueError("identify arguments")
+          elif value is not None or seconds is not None:
+              raise ValueError("unexpected candidate")
+
+          runtime = Path(os.environ["RUNTIME_DIRECTORY"])
+          arguments = ["--config", str(runtime / "hue-stream-check.json"), "--light", "wz-hue-area",
+                       "--state-directory", str(Path(os.environ["STATE_DIRECTORY"]).resolve(strict=True) / "v3"),
+                       "--phase", phase]
+          if phase == "foreign-active":
+              arguments.append("--operator-confirmed-sync-on")
+          if phase == "identify":
+              root = Path("/run/farbspiel-hue-stream-check/candidates")
+              candidate = Path(value)
+              if (not candidate.is_absolute() or candidate.parent != root or str(candidate) != value
+                      or root.resolve(strict=True) != root):
+                  raise ValueError("candidate path")
+              directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+              try:
+                  info = os.fstat(directory)
+                  if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                      raise ValueError("candidate directory custody")
+                  descriptor = os.open(candidate.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                  with os.fdopen(descriptor, "rb") as source:
+                      info = os.fstat(source.fileno())
+                      if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                              or info.st_uid != os.getuid() or info.st_nlink != 1):
+                          raise ValueError("candidate file custody")
+                      with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as staged:
+                          pending = Path(staged.name)
+                          os.fchmod(staged.fileno(), 0o600)
+                          shutil.copyfileobj(source, staged)
+                      os.replace(pending, runtime / "candidate.json")
+                      pending = None
+              finally:
+                  os.close(directory)
+              arguments.extend(["--candidate", str(runtime / "candidate.json"), "--seconds", seconds])
+          with open("${v3OneShotConfigs.farbspiel-hue-stream-check}", "rb") as source:
+              with tempfile.NamedTemporaryFile(dir=runtime, delete=False) as staged:
+                  pending = Path(staged.name)
+                  os.fchmod(staged.fileno(), 0o600)
+                  shutil.copyfileobj(source, staged)
+              os.replace(pending, runtime / "hue-stream-check.json")
+              pending = None
+          command = "${producer}/bin/lightycon-hue-stream-check"
+          os.execv(command, [command, *arguments])
+      except (OSError, ValueError, TypeError, KeyError, RecursionError):
+          if pending is not None:
+              try:
+                  pending.unlink(missing_ok=True)
+              except OSError:
+                  pass
+          raise SystemExit("hue-stream-check-refused") from None
+      PY
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = "farbspiel";
+      TimeoutStartSec = 480;
+      TimeoutStopSec = 480;
+      RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-hue-stream-check;
       RuntimeDirectoryMode = "0700";
       inherit (config.systemd.services.farbspiel.serviceConfig)
         DynamicUser

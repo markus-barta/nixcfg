@@ -608,7 +608,8 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: |
           source=$(nix-build tests/farbspiel-eval.nix --arg sourceOnly true --no-out-link)
-          FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell -p bash python3 nodejs --run "FARBSPIEL_REQUIRE_PAGE=1 FARBSPIEL_REQUIRE_LOOPBACK=1 bash tests/T134-farbspiel.sh"
+          # The VM fixture builder test needs Paho as well as the full pinned source.
+          FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell -p bash 'python3.withPackages (ps: [ ps.paho-mqtt ])' nodejs --run "FARBSPIEL_REQUIRE_PAGE=1 FARBSPIEL_REQUIRE_LOOPBACK=1 bash tests/T134-farbspiel.sh"
 
       - name: Verify isolated hsb1 light fakes and HTTP contracts (OPS-815)
         if: steps.pin.outputs.pin_only != 'true'

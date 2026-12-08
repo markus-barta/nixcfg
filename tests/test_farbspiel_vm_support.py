@@ -1,13 +1,17 @@
 """Synthetic fixture transitions and VM-driver failure handling, without a VM."""
 
 import ast
+import builtins
 from copy import deepcopy
 from contextlib import redirect_stdout
 import errno
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -18,6 +22,95 @@ spec = importlib.util.spec_from_file_location(
 )
 support = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(support)
+
+
+def fixture_path(value):
+    """Keep caller-selected sources inside temporary storage or the Nix store."""
+    if not value:
+        raise AssertionError("empty fixture path")
+    candidate = os.path.realpath(value)
+    for directory in ("/tmp", tempfile.gettempdir(), "/nix/store"):
+        if candidate.startswith(os.path.realpath(directory) + os.sep):
+            return Path(candidate)
+    raise AssertionError("fixture resolves outside temporary storage or the Nix store")
+
+
+class FixturePaths(unittest.TestCase):
+    def test_source_confinement_resolves_symlinks_and_checks_directory_boundary(self):
+        with tempfile.TemporaryDirectory(prefix="ops1001-vm-source-") as temporary:
+            root = Path(temporary).resolve()
+            source = root / "source"
+            source.mkdir()
+            self.assertEqual(fixture_path(str(source)), source)
+            escape = root / "escape"
+            escape.symlink_to("/", target_is_directory=True)
+            for value in ("", "/", "/nix/store-outside/source", str(escape)):
+                with self.subTest(value=value), self.assertRaises(AssertionError):
+                    fixture_path(value)
+
+
+class HueStreamCandidate(unittest.TestCase):
+    def test_guest_stages_built_fixture_without_upstream_imports(self):
+        with tempfile.TemporaryDirectory(prefix="ops1001-vm-fixture-") as temporary:
+            root = Path(temporary).resolve()
+            fixture = root / "etc/ops890/fixtures/hue-stream-candidate.json"
+            fixture.parent.mkdir(parents=True)
+            payload = b'{"bindings":[{"synthetic":"candidate"}]}\n'
+            fixture.write_bytes(payload)
+            (root / "etc/ops890/producer").write_text("/synthetic/producer\n")
+            (root / "run/systemd/system").mkdir(parents=True)
+            original_import, original_stat = builtins.__import__, Path.stat
+
+            def mapped_path(path):
+                self.assertTrue(path.startswith(("/run/", "/etc/ops890/")))
+                return root / path.lstrip("/")
+
+            def guest_stat(path, *args, **kwargs):
+                info = list(original_stat(path, *args, **kwargs))
+                info[4] = 0  # Guest root; no privileged filesystem operations.
+                return os.stat_result(info)
+
+            def guest_import(name, *args, **kwargs):
+                if name.split(".")[0] in ("service", "fakes"):
+                    raise ModuleNotFoundError("test-only adapters are absent in the guest producer")
+                return original_import(name, *args, **kwargs)
+
+            before = list(sys.path)
+            with patch.object(support, "Path", mapped_path), \
+                 patch.object(Path, "stat", guest_stat), \
+                 patch("builtins.__import__", side_effect=guest_import):
+                support.hue_stream_identify()
+            self.assertEqual(sys.path, before)
+            runtime = root / "run/farbspiel-hue-stream-check"
+            candidate = runtime / "candidates/input.json"
+            self.assertEqual(candidate.read_bytes(), payload)
+            self.assertEqual(fixture.read_bytes(), payload)
+            self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(candidate.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(candidate.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(candidate.stat().st_nlink, 1)
+            self.assertFalse(candidate.is_symlink())
+            self.assertNotEqual(candidate.stat().st_ino, fixture.stat().st_ino)
+            dropin = root / "run/systemd/system/farbspiel-hue-stream-check.service.d/ops1001-vm.conf"
+            self.assertEqual(dropin.read_text(), (
+                "[Service]\nEnvironment=FARBSPIEL_HUE_STREAM_PHASE=identify\n"
+                "Environment=FARBSPIEL_HUE_STREAM_CANDIDATE=/run/farbspiel-hue-stream-check/candidates/input.json\n"
+                "Environment=FARBSPIEL_HUE_STREAM_SECONDS=1\n"))
+
+    @unittest.skipUnless(os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE"), "pinned source required")
+    def test_builder_generates_candidate_with_full_pinned_test_source(self):
+        source = fixture_path(os.environ["FARBSPIEL_TEST_LIGHTYCON_SOURCE"])
+        with tempfile.TemporaryDirectory(prefix="ops1001-vm-builder-") as temporary:
+            root = Path(temporary)
+            (root / "lightycon-source").symlink_to(source, target_is_directory=True)
+            subprocess.run([sys.executable, str(Path(support.__file__).resolve()), "make-fixtures"],
+                           cwd=root, check=True, capture_output=True, text=True, timeout=30)
+            candidate = json.loads((root / "fixtures/hue-stream-candidate.json").read_text())
+            self.assertEqual(set(candidate), {"bindings"})
+            binding, = candidate["bindings"]
+            self.assertEqual(set(binding), {"area", "elements", "channels", "strip_order"})
+            self.assertEqual(len(binding["elements"]), 3)
+            self.assertEqual(len(binding["channels"]), 6)
 
 
 class SkyTransitions(unittest.TestCase):
@@ -164,7 +257,10 @@ class OneShotDriver(unittest.TestCase):
     def run_result(self, name, result, probe, *, code=2, status="2", producer_running=False,
                    cursor_output="-- No entries --\n-- cursor: synthetic-cursor\n",
                    calls_before=0, calls_after=None, requests_after=0, endpoints_after="", runtime_during=None,
-                   properties=None, properties_code=0, extra_messages=(), ha_evidence=None):
+                   properties=None, properties_code=0, extra_messages=(), ha_evidence=None,
+                   stream_phase=None, candidate_probes=None):
+        if name == "farbspiel-hue-stream-check":
+            self.driver["declared"][name] = dict(runtimeDirectory=name)
         if runtime_during is None:
             runtime_during = producer_running
         if calls_after is None:
@@ -173,12 +269,19 @@ class OneShotDriver(unittest.TestCase):
                      service_result="success" if status == "0" else "exit-code") | probe
         if probe.get("configuration") == "validated":
             probe = dict(canvas=dict(route="direct", routes=["direct", "ha"], ha_entry_intact=True)) | probe
-        messages = [json.dumps(result), "OPS971-CONFIG " + json.dumps(probe)]
+        messages = ([] if result is None else [json.dumps(result)])
+        messages.append("OPS971-CONFIG " + json.dumps(probe))
         messages += ["OPS971-RUNTIME " + json.dumps(dict(
             phase=phase, real_directory=True, mode="0700", owned_by_dynamic_uid=True,
             producer_runtime_present=runtime_during))
                      for phase in ("before", "after")]
         messages.extend(extra_messages)
+        if stream_phase == "identify":
+            if candidate_probes is None:
+                candidate_probes = [dict(phase=phase, owned_by_dynamic_uid=True,
+                                        directory_mode="0700", file_mode="0600", links=1, staged_copy=after)
+                                    for phase, after in (("before", False), ("after", True))]
+            messages += ["OPS1001-CANDIDATE " + json.dumps(probe) for probe in candidate_probes]
         io_reads = 0
 
         def succeed(command):
@@ -200,6 +303,7 @@ class OneShotDriver(unittest.TestCase):
             if command.startswith("journalctl -b "):
                 return "\n".join(json.dumps(dict(
                     MESSAGE=message, SYSLOG_IDENTIFIER="synthetic", UNIT=name + ".service",
+                    _TRANSPORT="stdout",
                     __CURSOR="synthetic-cursor", _BOOT_ID="synthetic-boot",
                     _MACHINE_ID="synthetic-machine", _PID="123",
                     __REALTIME_TIMESTAMP="123456789", __MONOTONIC_TIMESTAMP="123456"))
@@ -215,12 +319,57 @@ class OneShotDriver(unittest.TestCase):
         self.driver["hsb1like"] = machine
         with redirect_stdout(io.StringIO()):
             self.driver["check"]("subject", lambda: self.driver["check_oneshot"](
-                name, producer_running=producer_running))
+                name, producer_running=producer_running, stream_phase=stream_phase))
         if producer_running:
             self.restart.assert_not_called()
         else:
             self.restart.assert_called_once_with()
         return self.driver["results"]["subject"]
+
+    def test_hue_stream_missing_phase_requires_fixed_refusal_and_no_staged_config(self):
+        self.assertEqual(self.run_result(
+            "farbspiel-hue-stream-check", None, dict(configuration="not-staged"), code=1, status="1",
+            extra_messages=["hue-stream-check-refused"]), "PASS")
+        for result, configuration, words in (
+                ({}, "not-staged", ["hue-stream-check-refused"]),
+                (None, "validated", ["hue-stream-check-refused"]),
+                (None, "not-staged", []),
+                (None, "not-staged", ["hue-stream-check-refused", "unexpected private output"]),
+                (None, "not-staged", ["hue-stream-check-refused"] * 2)):
+            self.restart.reset_mock()
+            self.assertNotEqual(self.run_result(
+                "farbspiel-hue-stream-check", result, dict(configuration=configuration), code=1, status="1",
+                extra_messages=words), "PASS")
+
+    def stream_refusal(self, running=False):
+        steps = [dict(step="configuration", outcome="validated")]
+        if not running:
+            steps.append(dict(step="runtime-lock", outcome="held"))
+        steps.append(dict(step="result", outcome="refused",
+                          message="v3-runtime-must-be-off" if running else "not-paired"))
+        return dict(light=None, steps=steps, timings={}, evidence={}, verdict="refused")
+
+    def test_hue_stream_identify_requires_custody_exact_refusal_and_no_io(self):
+        for running in (False, True):
+            self.snapshot.return_value = dict(present=running)
+            result = self.stream_refusal(running)
+            self.restart.reset_mock()
+            self.assertEqual(self.run_result(
+                "farbspiel-hue-stream-check", result, dict(configuration="validated"),
+                producer_running=running, stream_phase="identify"), "PASS")
+            for overrides in (dict(candidate_probes=[]), dict(requests_after=1),
+                              dict(endpoints_after="443\n"), dict(status="0"),
+                              dict(result=result | dict(light="private-fixture"))):
+                self.restart.reset_mock()
+                arguments = dict(result=result, probe=dict(configuration="validated"),
+                                 producer_running=running, stream_phase="identify") | overrides
+                self.assertNotEqual(self.run_result("farbspiel-hue-stream-check", **arguments), "PASS")
+            wrong = deepcopy(result)
+            wrong["steps"][-1]["message"] = "operation-failed"
+            self.restart.reset_mock()
+            self.assertNotEqual(self.run_result(
+                "farbspiel-hue-stream-check", wrong, dict(configuration="validated"),
+                producer_running=running, stream_phase="identify"), "PASS")
 
     def test_config_refusal_keeps_field_check_and_restarts(self):
         probe = dict(configuration="refused", field="pendant_recovery_file", check="owner")

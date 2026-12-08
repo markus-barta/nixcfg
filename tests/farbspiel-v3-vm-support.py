@@ -26,6 +26,7 @@ ONE_SHOT_RUNTIME_ROOTS = (
     Path("/run/farbspiel-ha-route-check"),
     Path("/run/farbspiel-orientation-check"),
     Path("/run/farbspiel-hue-readout"),
+    Path("/run/farbspiel-hue-stream-check"),
     Path("/run/farbspiel-panel-readout"),
 )
 
@@ -36,8 +37,9 @@ def make_fixtures():
     # used as a path or import root (CodeQL py/path-injection).
     source = Path("lightycon-source").resolve(strict=True)
     destination = Path("fixtures")
-    sys.path.insert(0, str(source))
+    sys.path[:0] = [str(source), str(Path("lightycon-source/tests").resolve(strict=True))]
     from service import farbspiel, library
+    from fakes.hue_bridge_fake import HueBridgeFake
     import paho.mqtt
 
     destination.mkdir()
@@ -48,6 +50,11 @@ def make_fixtures():
     # This builder runs the module's own pythonEnv, which the service must match.
     (destination / "python-env.json").write_text(json.dumps({
         "paho_version": paho.mqtt.__version__,
+    }) + "\n")
+    # Build with the full pinned test source. Guest helpers use the production
+    # package, which deliberately excludes the fake's memory adapter dependency.
+    (destination / "hue-stream-candidate.json").write_text(json.dumps({
+        "bindings": [asdict(HueBridgeFake().binding)],
     }) + "\n")
     rows = json.loads((source / "docs/v3-runtime.example.json").read_text())["lights"]
     devices = {
@@ -238,6 +245,57 @@ def prepare_oneshots():
     Path("/run/ops971-oneshot-phase").touch(mode=0o600)
 
 
+def hue_stream_identify():
+    """Root stages a synthetic candidate; only systemd may re-own it."""
+    runtime = Path("/run/farbspiel-hue-stream-check")
+    assert not runtime.exists() and not runtime.is_symlink()
+    runtime.mkdir(mode=0o700)
+    candidates = runtime / "candidates"
+    candidates.mkdir(mode=0o700)
+    candidate = candidates / "input.json"
+    write_private(candidate, Path("/etc/ops890/fixtures/hue-stream-candidate.json").read_bytes())
+    assert runtime.stat().st_uid == candidates.stat().st_uid == candidate.stat().st_uid == 0
+    dropins = Path("/run/systemd/system/farbspiel-hue-stream-check.service.d")
+    dropins.mkdir(mode=0o755, exist_ok=True)
+    assert not list(dropins.iterdir()), "unexpected VM drop-in"
+    write_private(dropins / "ops1001-vm.conf", (
+        "[Service]\nEnvironment=FARBSPIEL_HUE_STREAM_PHASE=identify\n"
+        "Environment=FARBSPIEL_HUE_STREAM_CANDIDATE=/run/farbspiel-hue-stream-check/candidates/input.json\n"
+        "Environment=FARBSPIEL_HUE_STREAM_SECONDS=1\n").encode())
+
+
+def hue_stream_cleanup():
+    """Retain only this test's override as evidence, never remove foreign files."""
+    dropin = Path("/run/systemd/system/farbspiel-hue-stream-check.service.d/ops1001-vm.conf")
+    if dropin.exists():
+        retired = Path("/run/ops1001-retired-dropins")
+        retired.mkdir(mode=0o700, exist_ok=True)
+        destination = retired / str(len(list(retired.iterdir())))
+        assert not destination.exists() and not destination.is_symlink()
+        dropin.rename(destination)
+
+
+def hue_stream_candidate_probe(runtime, after):
+    """Observe root-to-DynamicUser custody and the wrapper's separate copy."""
+    directory = runtime / "candidates"
+    candidate = directory / "input.json"
+    for path, mode in ((directory, 0o700), (candidate, 0o600)):
+        info = path.lstat()
+        assert info.st_uid == os.geteuid() != 0 and stat.S_IMODE(info.st_mode) == mode
+        assert not path.is_symlink() and path.resolve(strict=True) == path
+    info = candidate.lstat()
+    assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    if after:
+        staged = runtime / "candidate.json"
+        info = staged.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        assert info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600
+        assert info.st_ino != candidate.stat().st_ino and staged.read_bytes() == candidate.read_bytes()
+    print("OPS1001-CANDIDATE " + json.dumps(dict(
+        phase="after" if after else "before", owned_by_dynamic_uid=True,
+        directory_mode="0700", file_mode="0600", links=1, staged_copy=after)), flush=True)
+
+
 def synthetic_ha():
     """Pinned upstream fake core over real loopback HTTP; persist every call."""
     assert Path("/run/ops971-oneshot-phase").is_file()
@@ -345,6 +403,9 @@ def oneshot_diagnostics(after=False):
         phase="after" if after else "before", real_directory=True,
         mode="0700", owned_by_dynamic_uid=True,
         producer_runtime_present=producer_runtime.exists() or producer_runtime.is_symlink())), flush=True)
+    stream_check = runtime.name == "farbspiel-hue-stream-check"
+    if stream_check and os.environ.get("FARBSPIEL_HUE_STREAM_PHASE") == "identify":
+        hue_stream_candidate_probe(runtime, after)
     if not after:
         return
     sys.path.insert(0, Path("/etc/ops890/producer").read_text().strip())
@@ -361,6 +422,12 @@ def oneshot_diagnostics(after=False):
                    v3.STATE: str(state)})
     result = dict(service_result=os.environ.get("SERVICE_RESULT"),
                   exit_code=os.environ.get("EXIT_CODE"), exit_status=os.environ.get("EXIT_STATUS"))
+    if stream_check and "FARBSPIEL_HUE_STREAM_PHASE" not in os.environ:
+        assert not (runtime / "hue-stream-check.json").exists()
+        assert not (runtime / "candidate.json").exists()
+        result["configuration"] = "not-staged"
+        print("OPS971-CONFIG " + json.dumps(result), flush=True)
+        return
     try:
         v3.load_config(source)
         result["configuration"] = "validated"
@@ -370,6 +437,7 @@ def oneshot_diagnostics(after=False):
             "farbspiel-ha-route-check": "ha-route-check.json",
             "farbspiel-orientation-check": "nanoleaf-orientation-check.json",
             "farbspiel-hue-readout": "hue-readout.json",
+            "farbspiel-hue-stream-check": "hue-stream-check.json",
             "farbspiel-panel-readout": "nanoleaf-panel-readout.json",
         }[runtime.name]
         assert str(config_file) == source[v3.CONFIG]
@@ -634,6 +702,10 @@ if __name__ == "__main__":
             observe_mqtt()
         elif action == "prepare-oneshots":
             prepare_oneshots()
+        elif action == "hue-stream-identify":
+            hue_stream_identify()
+        elif action == "hue-stream-cleanup":
+            hue_stream_cleanup()
         elif action == "synthetic-ha":
             synthetic_ha()
         elif action == "oneshot-root-diagnostics":
