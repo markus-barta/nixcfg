@@ -329,11 +329,11 @@ EOF2
 
 ### Canvas commissioning: direct route, pairing, panels and orientation (OPS-968/OPS-979)
 
-Use this six-step sequence in an announced quiet slot. The current pin
-`cfa75cb` contains OPS-980 first-panels acceptance and the packaged panel-readout
-one-shot below. This generator now selects direct, retains the complete HA
-route and emits no Canvas options. Private-panel forwarding still requires
-its own reviewed PR before step 4. Preparing this sequence does not authorize
+Use this six-step sequence in an announced quiet slot. It ran on 2026-12-07 at
+pin `cfa75cb` (OPS-968, steps 1-6 complete); the current pin `679a6d8` keeps
+OPS-980 first-panels acceptance and the packaged panel-readout one-shot below.
+The generator selects direct, retains the complete HA route and forwards the
+private panel list plus the public `verified_canvas` constant. Preparing this sequence does not authorize
 activation, pairing or the private workflow. Markus's physical actions are the
 power button in step 2 and the single wall-direction answer in step 5; agents
 handle checks and reviewed PRs.
@@ -623,7 +623,7 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    and neither action confirms spatial orientation.
    Only after the step 1 guard passes, perform the physical **power-button hold** and
    start pairing through the normal v3 UI according to lightycon's pinned
-   [contract v3 §8 pairing procedure](https://github.com/markus-barta/lightycon/blob/cfa75cbfb8913334226ac9c95389de2c5b9d6728/docs/contract-v3.md#8-pairing-credential-custody-and-closed-ha-calls).
+   [contract v3 §8 pairing procedure](https://github.com/markus-barta/lightycon/blob/679a6d8d9f196544194987c20100891c394280db/docs/contract-v3.md#8-pairing-credential-custody-and-closed-ha-calls).
    That source specifies a Nanoleaf power-button-window job, two-second polling
    and a 30-second deadline from the first 202; it does not specify a physical
    button-hold duration. Do not invent one. Pending retries do not extend the
@@ -1155,11 +1155,11 @@ clear afterwards.
 ### Hue pairing day (OPS-969)
 
 OPS-966 landed in lightycon `c5d5155`; `8fed699` added OPS-970 and OPS-972.
-`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); the current pin `cfa75cb` adds OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)). Its real Runtime accepts the
+`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); `cfa75cb` added OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)); the current pin `679a6d8` adds OPS-984/OPS-990 (value-free refusal labels in the operator tools), OPS-989 (an unreadable per-light file refuses only that light, journal `v3-private-state-refused`), OPS-993 (rollback-safe journals: unknown fields make a file read-only), OPS-995 (LaMetric Sky accepts the firmware `standby` idle status and its brightness range) and the OPS-994/OPS-997 Hue stream commissioning tool, which is not yet packaged as a one-shot here. Its real Runtime accepts the
 bridge-only row; the offline proof requires Hue unpaired with no outputs and
 quiet pairing-only scheduling. Merge this change together with the private Hue
 endpoint change, after the private entry merges and the Linux config/package
-gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/cfa75cbfb8913334226ac9c95389de2c5b9d6728/README.md#hue-bridge-only-pairing-and-binding-readout).
+gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/679a6d8d9f196544194987c20100891c394280db/README.md#hue-bridge-only-pairing-and-binding-readout).
 Retain the protected pre-switch backup and previous generation for rollback.
 
 1. After those gates, perform the separately authorized host switch. Compare the
@@ -1744,7 +1744,7 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
-At lightycon `cfa75cb`, the built-in page at `:8766/` still controls contract 2.
+At lightycon `679a6d8`, the built-in page at `:8766/` still controls contract 2.
 If `/api/status` reports contract 3, it replaces its controls with a German
 notice directing the reader to the house dashboard, cancels polling and painting,
 and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
@@ -2080,7 +2080,7 @@ hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. Lightycon `cfa75cb` admits exactly
+without changing the production dependency set. Lightycon `679a6d8` admits exactly
 Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
 active SOCKS integration produce the fixed value-free warning
 `pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
@@ -2101,7 +2101,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/cfa75cbfb8913334226ac9c95389de2c5b9d6728/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/679a6d8d9f196544194987c20100891c394280db/README.md#one-shot-ha-route-check):
 use the declared `farbspiel-ha-route-check.service` and the OPS-971 quiet-slot
 procedure above: stop v3 first, then let the unit stage its immutable one-shot
 config and HA authority as the service UID in `/run/farbspiel-ha-route-check`, mode
