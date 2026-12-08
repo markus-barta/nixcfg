@@ -163,8 +163,8 @@ let
   preStartCommands = pkgs.lib.toList service.serviceConfig.ExecStartPre;
   v3ConfigCommand = system.config.system.build.farbspielV3Config.buildCommand;
 in
-assert source.rev == "f42c4529c2e864c8d5e7cc626770f9c846dbe759";
-assert source.outputHash == "sha256-n5mhkAk8ZCD5DTL0cCGvZLg+Sk9UKmpKB4Th/4gSlfM=";
+assert source.rev == "44bcbf02d1f516e76c4386948f8a29a2cfbb875b";
+assert source.outputHash == "sha256-K5+trHrvp9M4bZty1BquMwHOg+uoukXCVoDtq1eRmPM=";
 assert builtins.length v3BindingLines == 1;
 # Config rows are generated at build time from private inputs, without IFD.
 # Bind evaluation to the direct default and the real parsed/runtime proofs;
