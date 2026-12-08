@@ -125,6 +125,7 @@ files = re.search(r"v3RuntimeFiles = \[(.*?)\];", packaging, re.S)
 assert files and set(re.findall(r'"([^"]+)"', files[1])) == v3_files, "v3 runtime closure"
 operator_files = {"service/ha_route_check.py", "scripts/ha-route-check.py",
                   "service/hue_binding_readout.py", "scripts/hue-binding-readout.py",
+                  "service/hue_stream_check.py", "scripts/hue-stream-commissioning-check.py",
                   "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py",
                   "service/nanoleaf_panel_readout.py", "scripts/nanoleaf-panel-readout.py"}
 files = re.search(r"operatorFiles = \[(.*?)\];", packaging, re.S)
@@ -135,6 +136,7 @@ assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-ha-route-check"
 assert '--add-flags "$out/scripts/ha-route-check.py"' in packaging
 assert 'assert "service.ha_route_check" not in sys.modules' in packaging, "HA tool stays outside service imports"
 assert 'assert "service.hue_binding_readout" not in sys.modules' in packaging, "Hue tool stays outside service imports"
+assert 'assert "service.hue_stream_check" not in sys.modules' in packaging, "Hue stream tool stays outside service imports"
 assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-hue-binding-readout"' in packaging
 assert '--add-flags "$out/scripts/hue-binding-readout.py"' in packaging
 assert 'assert "service.nanoleaf_orientation_check" not in sys.modules' in packaging, "orientation tool stays outside service imports"
@@ -279,6 +281,25 @@ assert 'install -m 0600 "$CREDENTIALS_DIRECTORY/hsb1-lightycon-ha-token" "$RUNTI
 assert not re.search(r'\bif\b|\bsource\b|\bcat\b|\bsystemctl\b', ha_script[1]), "fresh mandatory credential staging; no producer changes"
 assert '--config "$RUNTIME_DIRECTORY/ha-route-check.json" --light wz-canvas' in ha_script[1]
 assert '--state-directory "$v3StateDirectory" --hold 3' in ha_script[1]
+stream_check = re.search(r'^  systemd.services.farbspiel-hue-stream-check = \{(.*?)^  \};', packaging, re.M | re.S)
+assert stream_check, "declared manual Hue stream check"
+stream_script = re.search(r"^    script = ''(.*?)^    '';", stream_check[1], re.M | re.S)
+for setting in ('Type = "oneshot";', 'User = "farbspiel";', 'TimeoutStartSec = 480;',
+                'TimeoutStopSec = 480;', 'RuntimeDirectoryMode = "0700";',
+                'RuntimeDirectory = oneShotRuntimeDirectories.farbspiel-hue-stream-check;'):
+    assert setting in stream_check[1], setting
+assert 'after = [ "farbspiel.service" ];' in stream_check[1]
+assert not re.search(r'\b(?:wantedBy|requiredBy|wants|requires|conflicts|Restart|RemainAfterExit|LoadCredential|RuntimeDirectoryPreserve|environment)\s*=', stream_check[1])
+assert 'systemd.timers.farbspiel-hue-stream-check' not in packaging
+stream_inherited = re.search(r'inherit \(config.systemd.services.farbspiel.serviceConfig\)(.*?);', stream_check[1], re.S)
+assert stream_inherited and stream_inherited[1].split() == inherited[1].split()
+assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-hue-stream-check"' in packaging
+wrapper = re.search(r'makeWrapper .*?"\$out/bin/lightycon-hue-stream-check"(.*?)\n        makeWrapper', packaging, re.S)[1]
+for fragment in ('--add-flags "$out/scripts/hue-stream-commissioning-check.py"',
+                 '--set LIGHTYCON_LIBSSL "${lib.getLib pkgs.openssl}/lib/libssl.so.3"',
+                 '--set LIGHTYCON_LIBCRYPTO "${lib.getLib pkgs.openssl}/lib/libcrypto.so.3"'):
+    assert fragment in wrapper
+subprocess.run([sys.executable, str(repo / "tests/farbspiel-hue-stream-check.py"), "--wrapper"], check=True)
 orientation_check = re.search(r'^  systemd.services.farbspiel-nanoleaf-orientation-check = \{(.*?)^  \};', packaging, re.M | re.S)
 assert orientation_check, "declared manual direct orientation check"
 orientation_script = re.search(r"^    script = ''(.*?)^    '';", orientation_check[1], re.M | re.S)
@@ -334,9 +355,10 @@ runtime_directories = {
     "farbspiel-ha-route-check": "farbspiel-ha-route-check",
     "farbspiel-nanoleaf-orientation-check": "farbspiel-orientation-check",
     "farbspiel-hue-binding-readout": "farbspiel-hue-readout",
+    "farbspiel-hue-stream-check": "farbspiel-hue-stream-check",
     "farbspiel-nanoleaf-panel-readout": "farbspiel-panel-readout",
 }
-assert len(set(runtime_directories.values())) == 4 and "farbspiel-v3" not in runtime_directories.values()
+assert len(set(runtime_directories.values())) == 5 and "farbspiel-v3" not in runtime_directories.values()
 for name, runtime in runtime_directories.items():
     assert f'{name} = "{runtime}";' in packaging
 
@@ -395,7 +417,7 @@ with tempfile.TemporaryDirectory(prefix="farbspiel-wiring-") as temporary:
     variants = {name: scratch / (runtime + ".json") for name, runtime in runtime_directories.items()}
     for name, runtime in runtime_directories.items():
         generate_oneshot_config(generated, variants[name], runtime)
-    assert len({path.read_bytes() for path in variants.values()} | {generated.read_bytes()}) == 5
+    assert len({path.read_bytes() for path in variants.values()} | {generated.read_bytes()}) == 6
     result = scratch / "result.json"
     probe = scratch / "probe.py"
     probe.write_text('import json, os\nfrom pathlib import Path\n'
@@ -862,7 +884,7 @@ if source:
             refuse_canvas(label, script=generator.replace(options_assignment, options_assignment.replace("True}", value + "}"), 1))
         bindings.write_text(json.dumps(private_devices))
         generated.write_text(json.dumps(no_panels_config))
-        print("T134: Canvas synthetic panels: 1/26/256 membership, only options.panels plus the verified_canvas constant change, fingerprint proof, all four one-shot variants; invalid lists, extra options, orientation_confirmed and non-True verification refused without output")
+        print("T134: Canvas synthetic panels: 1/26/256 membership, only options.panels plus the verified_canvas constant change, fingerprint proof, all five one-shot variants; invalid lists, extra options, orientation_confirmed and non-True verification refused without output")
         for name, runtime in runtime_directories.items():
             oneshot_generated = scratch / (name + ".json")
             generate_oneshot_config(generated, oneshot_generated, runtime)
@@ -875,7 +897,7 @@ if source:
             if name != "farbspiel-hue-binding-readout":
                 subprocess.run([sys.executable, str(repo / "tests" / (name + ".py")),
                                 str(source), str(oneshot_generated)], check=True)
-        print("T134: all four one-shot variants equal the complete direct producer config with only their /run prefix changed")
+        print("T134: all five one-shot variants equal the complete direct producer config with only their /run prefix changed")
         assert sky["route"] == "direct" and sky["credential_file"] == "/run/farbspiel-v3/sky-key" and "ha" not in sky
         assert not sky["listed_only"] and sky["endpoint"]["port"] == 4343
         assert wled["listed_only"] and "options" not in wled
@@ -1008,6 +1030,7 @@ importlib.import_module("service.farbspiel")
 assert not any(name.startswith("service.") and name != "service.farbspiel" for name in sys.modules), "v2 imports no v3 modules"
 assert "service.ha_route_check" not in sys.modules
 assert "service.hue_binding_readout" not in sys.modules
+assert "service.hue_stream_check" not in sys.modules
 assert "service.nanoleaf_orientation_check" not in sys.modules
 assert "service.nanoleaf_panel_readout" not in sys.modules
 for path in json.loads(sys.argv[1]):
@@ -1015,6 +1038,7 @@ for path in json.loads(sys.argv[1]):
         importlib.import_module(path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
 assert "service.ha_route_check" not in sys.modules
 assert "service.hue_binding_readout" not in sys.modules
+assert "service.hue_stream_check" not in sys.modules
 assert "service.nanoleaf_orientation_check" not in sys.modules
 assert "service.nanoleaf_panel_readout" not in sys.modules
 from service.adapters.ha_profiles import reviewed_profile
@@ -1037,6 +1061,13 @@ assert reviewed_profile("nanoleaf") is not None
                                  capture_output=True, text=True)
         assert refused.returncode == 2 and not refused.stderr
         assert json.loads(refused.stdout) == {"error": "invalid-arguments"}
+        command = [sys.executable, str(packaged / "scripts/hue-stream-commissioning-check.py")]
+        subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
+                       check=True, capture_output=True)
+        refused = subprocess.run(command, cwd=scratch, env=package_environment,
+                                 capture_output=True, text=True)
+        assert refused.returncode == 2 and not refused.stderr
+        assert json.loads(refused.stdout)["verdict"] == "refused"
         command = [sys.executable, str(packaged / "scripts/nanoleaf-orientation-check.py")]
         subprocess.run(command + ["--help"], cwd=scratch, env=package_environment,
                        check=True, capture_output=True)
@@ -1180,6 +1211,7 @@ def verify(result, *, v3_enabled, sky_present):
     assert set(result["producerFiles"]) == required, "production runtime closure"
     assert set(result["operatorFiles"]) == {"service/ha_route_check.py", "scripts/ha-route-check.py",
                                             "service/hue_binding_readout.py", "scripts/hue-binding-readout.py",
+                                            "service/hue_stream_check.py", "scripts/hue-stream-commissioning-check.py",
                                             "service/nanoleaf_orientation_check.py", "scripts/nanoleaf-orientation-check.py",
                                             "service/nanoleaf_panel_readout.py", "scripts/nanoleaf-panel-readout.py"}
     assert service["environment"]["FARBSPIEL_V3_CONFIG_FILE"] == "/run/farbspiel-v3/runtime.json"
@@ -1214,7 +1246,7 @@ def verify(result, *, v3_enabled, sky_present):
                 "SystemCallArchitectures", "IPAddressDeny", "IPAddressAllow"):
         assert tool[key] == unit[key], key
     assert 'install -m 0600 ' + result["oneShotConfigs"]["farbspiel-hue-binding-readout"] + ' "$RUNTIME_DIRECTORY/hue-readout.json"' in readout["script"]
-    assert len(set(result["oneShotConfigs"].values())) == 4
+    assert len(set(result["oneShotConfigs"].values())) == 5
     assert "--light wz-hue-area" in readout["script"]
     assert '--output "$v3StateDirectory/hue-recovery/binding-candidates.json"' in readout["script"]
     assert "Type=oneshot" in readout["unit"] and "User=farbspiel" in readout["unit"]
@@ -1239,6 +1271,21 @@ def verify(result, *, v3_enabled, sky_present):
     for setting in ("Type=oneshot", "User=farbspiel", "RuntimeDirectory=farbspiel-ha-route-check",
                     "LoadCredential=hsb1-lightycon-ha-token\n", "After=farbspiel.service"):
         assert setting in ha_check["unit"], setting
+    stream = result["streamCheck"]
+    tool = stream["serviceConfig"]
+    assert stream["after"] == ["farbspiel.service"] and not stream["timer"]
+    assert all(stream[key] == [] for key in ("wantedBy", "requiredBy", "wants", "requires", "conflicts"))
+    assert "FARBSPIEL_HUE_STREAM_PHASE" not in stream["environment"]
+    assert tool["RuntimeDirectory"] == "farbspiel-hue-stream-check" and tool["RuntimeDirectoryMode"] == "0700"
+    assert all(key not in tool for key in ("Restart", "RemainAfterExit", "LoadCredential", "RuntimeDirectoryPreserve"))
+    assert {key: value for key, value in tool.items() if key not in ("ExecStart", "RuntimeDirectory")} == {
+        key: value for key, value in result["orientationCheck"]["serviceConfig"].items()
+        if key not in ("ExecStart", "RuntimeDirectory")}
+    for fragment in ('phase not in ("foreign-active", "own-release", "identify")',
+                     'seconds not in tuple(str(n) for n in range(1, 11))', 'sync != "1"',
+                     'hue-stream-check-refused', 'Path("/run/farbspiel-hue-stream-check/candidates")'):
+        assert fragment in stream["script"]
+    assert result["oneShotConfigs"]["farbspiel-hue-stream-check"] in stream["script"]
     orientation = result["orientationCheck"]
     orientation_tool = orientation["serviceConfig"]
     assert {key: value for key, value in orientation_tool.items() if key not in ("ExecStart", "RuntimeDirectory")} == {
@@ -1383,6 +1430,12 @@ else:
           serviceConfig script after wantedBy requiredBy wants requires conflicts;
         unit = system.config.systemd.units."farbspiel-ha-route-check.service".text;
         timer = system.config.systemd.timers ? farbspiel-ha-route-check;
+      };
+      streamCheck = {
+        inherit (system.config.systemd.services.farbspiel-hue-stream-check)
+          serviceConfig script environment after wantedBy requiredBy wants requires conflicts;
+        unit = system.config.systemd.units."farbspiel-hue-stream-check.service".text;
+        timer = system.config.systemd.timers ? farbspiel-hue-stream-check;
       };
       orientationCheck = {
         inherit (system.config.systemd.services.farbspiel-nanoleaf-orientation-check)

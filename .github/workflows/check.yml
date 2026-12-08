@@ -58,7 +58,7 @@ jobs:
           # so T113 does not mistake watched filenames for executed scripts.
           relevant_files = {
               b"hosts/hsb1": {b"farbspiel.nix"},
-              b"tests": {b"farbspiel-eval.nix"},
+              b"tests": {b"farbspiel-eval.nix", b"farbspiel-hue-stream-check.py"},
               b"": {b"flake.lock"},
               b".github/workflows": {b"check.yml"},
               b"scripts": {b"pharos-ci-nix.py"},

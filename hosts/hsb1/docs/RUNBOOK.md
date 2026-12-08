@@ -1155,7 +1155,7 @@ clear afterwards.
 ### Hue pairing day (OPS-969)
 
 OPS-966 landed in lightycon `c5d5155`; `8fed699` added OPS-970 and OPS-972.
-`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); `cfa75cb` added OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)); the current pin `679a6d8` adds OPS-984/OPS-990 (value-free refusal labels in the operator tools), OPS-989 (an unreadable per-light file refuses only that light, journal `v3-private-state-refused`), OPS-993 (rollback-safe journals: unknown fields make a file read-only), OPS-995 (LaMetric Sky accepts the firmware `standby` idle status and its brightness range) and the OPS-994/OPS-997 Hue stream commissioning tool, which is not yet packaged as a one-shot here. Its real Runtime accepts the
+`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); `cfa75cb` added OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)); the current pin `679a6d8` adds OPS-984/OPS-990 (value-free refusal labels in the operator tools), OPS-989 (an unreadable per-light file refuses only that light, journal `v3-private-state-refused`), OPS-993 (rollback-safe journals: unknown fields make a file read-only), OPS-995 (LaMetric Sky accepts the firmware `standby` idle status and its brightness range) and the OPS-994/OPS-997 Hue stream commissioning tool, packaged below as a manual one-shot (OPS-1001). Its real Runtime accepts the
 bridge-only row; the offline proof requires Hue unpaired with no outputs and
 quiet pairing-only scheduling. Merge this change together with the private Hue
 endpoint change, after the private entry merges and the Linux config/package
@@ -1214,6 +1214,107 @@ Retain the protected pre-switch backup and previous generation for rollback.
    binding is sealed, never edit it in place. A later change is a rebind requiring
    its own reviewed commissioning action, stopped service and retained private
    binding/recovery/authority evidence. Streaming commissioning remains separate.
+
+### Attended Hue stream commissioning one-shot (OPS-1001)
+
+Follow the [pinned attended procedure at 679a6d8](https://github.com/markus-barta/lightycon/blob/679a6d8d9f196544194987c20100891c394280db/README.md#attended-hue-stream-commissioning).
+Announce a quiet slot, keep every playback idle, save the private status baseline,
+and remain with the TV and lights throughout. Stop Farbspiel and keep it stopped
+until the selected phase finishes. Pairing must already exist in its stored Hue
+controller authority; this unit never pairs or imports credentials. Identify can
+review the bridge-only row before sealing; the other phases need a separately
+reviewed configured binding. Packaging this tool does not approve streaming.
+
+`farbspiel-hue-stream-check.service` has no default phase, boot target, timer,
+restart or automatic producer changes. It inherits the producer's DynamicUser,
+`User=farbspiel`, canonical StateDirectory, sandbox and network limits, with
+480-second start/stop budgets. Its real 0700 runtime directory is removed on
+stop/refusal. Its immutable config changes only `/run/farbspiel-v3/` prefixes to
+`/run/farbspiel-hue-stream-check/`; it never touches the producer's runtime tree.
+
+In a root Bash shell, ensure no other operator check/drop-in is present. Preserve
+unexpected files and stop instead of overwriting them. Create one unique 0600
+root-owned drop-in for this session:
+
+```bash
+systemctl stop farbspiel.service
+case "$(systemctl is-active farbspiel.service)" in
+  inactive|failed) ;;
+  *) printf 'Producer still active; stop here\n' >&2; exit 1 ;;
+esac
+dropin_root=/run/systemd/system/farbspiel-hue-stream-check.service.d
+install -d -m 0755 -o root -g root "$dropin_root"
+for existing in "$dropin_root"/*.conf; do
+  if [ -e "$existing" ] || [ -L "$existing" ]; then
+    printf 'Existing phase override; preserve and inspect\n' >&2; exit 1
+  fi
+done
+dropin=$(mktemp "$dropin_root/ops1001-XXXXXXXX.conf")
+chmod 0600 "$dropin"
+```
+
+Write `[Service]` and exactly one phase's `Environment=` lines into `$dropin`:
+
+| Phase            | Required environment lines                                                                                                                                      | TV/member precondition                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `foreign-active` | `FARBSPIEL_HUE_STREAM_PHASE=foreign-active`, `FARBSPIEL_HUE_STREAM_SYNC_ON=1`                                                                                   | Person turns TV sync **on** first; tool must observe the foreign owner.                                      |
+| `own-release`    | `FARBSPIEL_HUE_STREAM_PHASE=own-release`                                                                                                                        | TV sync **off**, area inactive, members in a restorable static look.                                         |
+| `identify`       | `FARBSPIEL_HUE_STREAM_PHASE=identify`, `FARBSPIEL_HUE_STREAM_CANDIDATE=/run/farbspiel-hue-stream-check/candidates/input.json`, `FARBSPIEL_HUE_STREAM_SECONDS=4` | TV sync **off**, area inactive, static look; privately reviewed candidate with exactly one intended binding. |
+
+For example, after explicitly choosing the foreign-active phase and turning sync
+on, write the selected block without printing private inputs:
+
+```bash
+cat > "$dropin" <<'EOF'
+[Service]
+Environment=FARBSPIEL_HUE_STREAM_PHASE=foreign-active
+Environment=FARBSPIEL_HUE_STREAM_SYNC_ON=1
+EOF
+```
+
+For identify only, stage the reviewed private candidate as root before starting
+the unit. Preserve the source outside the disposable runtime tree. Refuse an
+existing runtime tree (including a symlink); never overwrite it. `$candidate_source`
+names that reviewed 0600 file; do not print its contents or path into reports.
+
+```bash
+runtime=/run/farbspiel-hue-stream-check
+if [ -e "$runtime" ] || [ -L "$runtime" ]; then
+  printf 'Existing runtime tree; preserve and inspect\n' >&2; exit 1
+fi
+install -d -m 0700 -o root -g root "$runtime" "$runtime/candidates"
+install -m 0600 -o root -g root "$candidate_source" "$runtime/candidates/input.json"
+```
+
+Systemd re-owns the runtime tree for the dynamic service user before execution,
+as for orientation candidates. The wrapper requires a service-owned 0700
+candidate directory, a direct absolute child, no symlinks, and a service-owned
+0600 regular file with one link. It copies the candidate to its own fresh 0600
+`candidate.json`; the source path never enters the tool argv. Seconds must be an
+integer 1–10. Missing/invalid or contradictory settings produce only
+`hue-stream-check-refused`, with no tool invocation or default/stale fallback.
+
+```bash
+systemctl daemon-reload
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+check_status=0
+systemctl start farbspiel-hue-stream-check.service || check_status=$?
+journalctl --no-pager -b -u farbspiel-hue-stream-check.service --since "$since" -o cat
+printf 'check-start-status=%s; inspect result before resuming\n' "$check_status"
+```
+
+Read the tool's single value-free JSON line: steps, timings, evidence and verdict.
+Tool exit 0 means passed, 2 refused, 1 failed; systemctl's status is separate.
+Record the visible behavior privately, including any TV pause or changed owner.
+Inspect restoration and retained recovery evidence before resuming; never delete
+pending work or automatically retry. Between phases remove only **this session's**
+`$dropin` through the approved trash/cleanup path, then `systemctl daemon-reload`;
+never `systemctl revert` or remove another session's override. Recreate a fresh
+drop-in/candidate for each attended phase with its stated sync precondition.
+After result review, including refusals, start `farbspiel.service`, require it
+active, and verify contract 3, MQTT connected, the same five IDs, prior routing,
+pairing, house flags and favourites, and all playback idle against the baseline.
+This procedure never seals a binding or enables streaming in production.
 
 The VM stays listed-only for Hue with no endpoint or options at runtime. Its
 synthetic build fixture supplies the required bridge endpoint solely for the

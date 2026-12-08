@@ -97,6 +97,7 @@ let
   service = system.config.systemd.services.farbspiel;
   readout = system.config.systemd.services.farbspiel-hue-binding-readout;
   haCheck = system.config.systemd.services.farbspiel-ha-route-check;
+  streamCheck = system.config.systemd.services.farbspiel-hue-stream-check;
   orientationCheck = system.config.systemd.services.farbspiel-nanoleaf-orientation-check;
   panelReadout = system.config.systemd.services.farbspiel-nanoleaf-panel-readout;
   source = system.config.system.build.farbspielProducer.src;
@@ -145,6 +146,8 @@ let
     "scripts/ha-route-check.py"
     "service/hue_binding_readout.py"
     "scripts/hue-binding-readout.py"
+    "service/hue_stream_check.py"
+    "scripts/hue-stream-commissioning-check.py"
     "service/nanoleaf_orientation_check.py"
     "scripts/nanoleaf-orientation-check.py"
     "service/nanoleaf_panel_readout.py"
@@ -160,7 +163,7 @@ assert source.outputHash == "sha256-8QIl8Q78FLJQ5nehy5ozpQ2Y8sqsV1d+au8D/wXVIBA=
 assert builtins.length v3BindingLines == 1;
 # Config rows are generated at build time from private inputs, without IFD.
 # Bind evaluation to the direct default and the real parsed/runtime proofs;
-# T134 executes these proofs and checks all four generated variants offline.
+# T134 executes these proofs and checks all five generated variants offline.
 assert pkgs.lib.hasInfix
   ''row("wz-canvas", "nanoleaf", listed_only=False, route="direct", routes=[''
   v3ConfigCommand;
@@ -185,6 +188,7 @@ assert
   builtins.attrNames system.config.system.build.farbspielOneShotConfigs == [
     "farbspiel-ha-route-check"
     "farbspiel-hue-binding-readout"
+    "farbspiel-hue-stream-check"
     "farbspiel-nanoleaf-orientation-check"
     "farbspiel-nanoleaf-panel-readout"
   ];
@@ -287,6 +291,35 @@ assert pkgs.lib.hasInfix
 assert pkgs.lib.hasInfix "--light wz-canvas" haCheck.script;
 assert pkgs.lib.hasInfix ''--state-directory "$v3StateDirectory" --hold 3'' haCheck.script;
 # Direct authority survives the producer stop in private state; stage no HA token.
+assert streamCheck.after == [ "farbspiel.service" ];
+assert streamCheck.wantedBy == [ ] && streamCheck.requiredBy == [ ];
+assert streamCheck.wants == [ ] && streamCheck.requires == [ ] && streamCheck.conflicts == [ ];
+assert !(system.config.systemd.timers ? farbspiel-hue-stream-check);
+assert streamCheck.serviceConfig.RuntimeDirectory == "farbspiel-hue-stream-check";
+assert streamCheck.serviceConfig.RuntimeDirectoryMode == "0700";
+assert !(streamCheck.serviceConfig ? RuntimeDirectoryPreserve);
+assert !(streamCheck.serviceConfig ? LoadCredential);
+assert !(streamCheck.serviceConfig ? Restart) && !(streamCheck.serviceConfig ? RemainAfterExit);
+assert !(streamCheck.environment ? FARBSPIEL_HUE_STREAM_PHASE);
+assert
+  builtins.removeAttrs streamCheck.serviceConfig [
+    "ExecStart"
+    "RuntimeDirectory"
+  ] == builtins.removeAttrs orientationCheck.serviceConfig [
+    "ExecStart"
+    "RuntimeDirectory"
+  ];
+assert pkgs.lib.hasInfix ''phase not in ("foreign-active", "own-release", "identify")''
+  streamCheck.script;
+assert pkgs.lib.hasInfix "seconds not in tuple(str(n) for n in range(1, 11))" streamCheck.script;
+assert pkgs.lib.hasInfix ''sync != "1"'' streamCheck.script;
+assert pkgs.lib.hasInfix ''Path("/run/farbspiel-hue-stream-check/candidates")'' streamCheck.script;
+assert pkgs.lib.hasInfix "hue-stream-check-refused" streamCheck.script;
+assert pkgs.lib.hasInfix "wz-hue-area" streamCheck.script;
+assert pkgs.lib.hasInfix
+  (builtins.unsafeDiscardStringContext ''open("${system.config.system.build.farbspielOneShotConfigs.farbspiel-hue-stream-check}", "rb")'')
+  streamCheck.script;
+assert !(pkgs.lib.hasInfix "CREDENTIALS_DIRECTORY" streamCheck.script);
 assert orientationCheck.after == [ "farbspiel.service" ];
 assert orientationCheck.wantedBy == [ ] && orientationCheck.requiredBy == [ ];
 assert
@@ -436,6 +469,21 @@ else
         ;
       unit = system.config.systemd.units."farbspiel-ha-route-check.service".text;
       timer = system.config.systemd.timers ? farbspiel-ha-route-check;
+    };
+    streamCheck = {
+      inherit (streamCheck)
+        serviceConfig
+        script
+        environment
+        after
+        wantedBy
+        requiredBy
+        wants
+        requires
+        conflicts
+        ;
+      unit = system.config.systemd.units."farbspiel-hue-stream-check.service".text;
+      timer = system.config.systemd.timers ? farbspiel-hue-stream-check;
     };
     orientationCheck = {
       inherit (orientationCheck)
