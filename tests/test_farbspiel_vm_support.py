@@ -1,13 +1,17 @@
 """Synthetic fixture transitions and VM-driver failure handling, without a VM."""
 
 import ast
+import builtins
 from copy import deepcopy
 from contextlib import redirect_stdout
 import errno
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -18,6 +22,71 @@ spec = importlib.util.spec_from_file_location(
 )
 support = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(support)
+
+
+class HueStreamCandidate(unittest.TestCase):
+    def test_guest_stages_built_fixture_without_upstream_imports(self):
+        with tempfile.TemporaryDirectory(prefix="ops1001-vm-fixture-") as temporary:
+            root = Path(temporary).resolve()
+            fixture = root / "etc/ops890/fixtures/hue-stream-candidate.json"
+            fixture.parent.mkdir(parents=True)
+            payload = b'{"bindings":[{"synthetic":"candidate"}]}\n'
+            fixture.write_bytes(payload)
+            (root / "etc/ops890/producer").write_text("/synthetic/producer\n")
+            (root / "run/systemd/system").mkdir(parents=True)
+            original_import, original_stat = builtins.__import__, Path.stat
+
+            def mapped_path(path):
+                self.assertTrue(path.startswith(("/run/", "/etc/ops890/")))
+                return root / path.lstrip("/")
+
+            def guest_stat(path, *args, **kwargs):
+                info = list(original_stat(path, *args, **kwargs))
+                info[4] = 0  # Guest root; no privileged filesystem operations.
+                return os.stat_result(info)
+
+            def guest_import(name, *args, **kwargs):
+                if name.split(".")[0] in ("service", "fakes"):
+                    raise ModuleNotFoundError("test-only adapters are absent in the guest producer")
+                return original_import(name, *args, **kwargs)
+
+            before = list(sys.path)
+            with patch.object(support, "Path", mapped_path), \
+                 patch.object(Path, "stat", guest_stat), \
+                 patch("builtins.__import__", side_effect=guest_import):
+                support.hue_stream_identify()
+            self.assertEqual(sys.path, before)
+            runtime = root / "run/farbspiel-hue-stream-check"
+            candidate = runtime / "candidates/input.json"
+            self.assertEqual(candidate.read_bytes(), payload)
+            self.assertEqual(fixture.read_bytes(), payload)
+            self.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(candidate.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(candidate.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(candidate.stat().st_nlink, 1)
+            self.assertFalse(candidate.is_symlink())
+            self.assertNotEqual(candidate.stat().st_ino, fixture.stat().st_ino)
+            dropin = root / "run/systemd/system/farbspiel-hue-stream-check.service.d/ops1001-vm.conf"
+            self.assertEqual(dropin.read_text(), (
+                "[Service]\nEnvironment=FARBSPIEL_HUE_STREAM_PHASE=identify\n"
+                "Environment=FARBSPIEL_HUE_STREAM_CANDIDATE=/run/farbspiel-hue-stream-check/candidates/input.json\n"
+                "Environment=FARBSPIEL_HUE_STREAM_SECONDS=1\n"))
+
+    @unittest.skipUnless(os.environ.get("FARBSPIEL_TEST_LIGHTYCON_SOURCE")
+                         and importlib.util.find_spec("paho"), "pinned source and builder Paho required")
+    def test_builder_generates_candidate_with_full_pinned_test_source(self):
+        with tempfile.TemporaryDirectory(prefix="ops1001-vm-builder-") as temporary:
+            root = Path(temporary)
+            (root / "lightycon-source").symlink_to(os.environ["FARBSPIEL_TEST_LIGHTYCON_SOURCE"],
+                                                 target_is_directory=True)
+            subprocess.run([sys.executable, str(Path(support.__file__).resolve()), "make-fixtures"],
+                           cwd=root, check=True, capture_output=True, text=True, timeout=30)
+            candidate = json.loads((root / "fixtures/hue-stream-candidate.json").read_text())
+            self.assertEqual(set(candidate), {"bindings"})
+            binding, = candidate["bindings"]
+            self.assertEqual(set(binding), {"area", "elements", "channels", "strip_order"})
+            self.assertEqual(len(binding["elements"]), 3)
+            self.assertEqual(len(binding["channels"]), 6)
 
 
 class SkyTransitions(unittest.TestCase):

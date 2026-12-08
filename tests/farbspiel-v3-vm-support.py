@@ -37,8 +37,9 @@ def make_fixtures():
     # used as a path or import root (CodeQL py/path-injection).
     source = Path("lightycon-source").resolve(strict=True)
     destination = Path("fixtures")
-    sys.path.insert(0, str(source))
+    sys.path[:0] = [str(source), str(source / "tests")]
     from service import farbspiel, library
+    from fakes.hue_bridge_fake import HueBridgeFake
     import paho.mqtt
 
     destination.mkdir()
@@ -49,6 +50,11 @@ def make_fixtures():
     # This builder runs the module's own pythonEnv, which the service must match.
     (destination / "python-env.json").write_text(json.dumps({
         "paho_version": paho.mqtt.__version__,
+    }) + "\n")
+    # Build with the full pinned test source. Guest helpers use the production
+    # package, which deliberately excludes the fake's memory adapter dependency.
+    (destination / "hue-stream-candidate.json").write_text(json.dumps({
+        "bindings": [asdict(HueBridgeFake().binding)],
     }) + "\n")
     rows = json.loads((source / "docs/v3-runtime.example.json").read_text())["lights"]
     devices = {
@@ -243,15 +249,11 @@ def hue_stream_identify():
     """Root stages a synthetic candidate; only systemd may re-own it."""
     runtime = Path("/run/farbspiel-hue-stream-check")
     assert not runtime.exists() and not runtime.is_symlink()
-    sys.path[:0] = [Path("/etc/ops890/producer").read_text().strip(),
-                    "/etc/ops890/lightycon-source/tests"]
-    from fakes.hue_bridge_fake import HueBridgeFake
-
     runtime.mkdir(mode=0o700)
     candidates = runtime / "candidates"
     candidates.mkdir(mode=0o700)
     candidate = candidates / "input.json"
-    write_private(candidate, json.dumps(dict(bindings=[asdict(HueBridgeFake().binding)])).encode())
+    write_private(candidate, Path("/etc/ops890/fixtures/hue-stream-candidate.json").read_bytes())
     assert runtime.stat().st_uid == candidates.stat().st_uid == candidate.stat().st_uid == 0
     dropins = Path("/run/systemd/system/farbspiel-hue-stream-check.service.d")
     dropins.mkdir(mode=0o755, exist_ok=True)

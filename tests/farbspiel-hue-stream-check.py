@@ -29,10 +29,14 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def fixture_path(value):
-    candidate = Path(value).resolve(strict=True)
-    roots = (Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve(), Path("/nix/store"))
-    assert any(root in candidate.parents for root in roots), "temporary/store fixtures only"
-    return candidate
+    """Keep caller-selected fixtures inside temporary storage or the Nix store."""
+    if not value:
+        raise AssertionError("empty fixture path")
+    candidate = os.path.realpath(value)
+    for directory in ("/tmp", tempfile.gettempdir(), "/nix/store"):
+        if candidate.startswith(os.path.realpath(directory) + os.sep):
+            return Path(candidate)
+    raise AssertionError("fixture resolves outside temporary storage or the Nix store")
 
 
 def metadata(path):
@@ -131,6 +135,7 @@ def verify(source=None, generated=None):
               for seconds in ("1", "4", "10")]
     if real:
         cases += [("locked", {"PHASE": "own-release"}, False),
+                  ("identify-locked", {"PHASE": "identify", "SECONDS": "1"}, False),
                   ("bridge-only", {"PHASE": "own-release"}, False)]
 
     for name, fields, refused in cases:
@@ -239,7 +244,7 @@ def verify(source=None, generated=None):
             environment.update({PREFIX + key: value for key, value in fields.items()})
             lock = None
             try:
-                if name == "locked":
+                if name in ("locked", "identify-locked"):
                     lock = os.open(state / "v3/runtime.lock", os.O_CREAT | os.O_RDWR, 0o600)
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 result = subprocess.run(["bash", "-eu", "-c", command], cwd=root, env=environment,
@@ -279,7 +284,7 @@ def verify(source=None, generated=None):
             if real:
                 assert result.returncode == 2 and len(result.stdout.splitlines()) == 1
                 output = json.loads(result.stdout)
-                message = "v3-runtime-must-be-off" if name == "locked" else "not-bound" if name == "bridge-only" else "not-paired"
+                message = "v3-runtime-must-be-off" if name in ("locked", "identify-locked") else "not-bound" if name == "bridge-only" else "not-paired"
                 assert output["steps"][-1]["message"] == message, (name, output)
                 if message == "not-paired":
                     assert any(step["step"] == "runtime-lock" and step["outcome"] == "held" for step in output["steps"])
