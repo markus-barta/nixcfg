@@ -1,11 +1,10 @@
 """OPS-1003: execute the attended RUNBOOK block against offline shell fakes.
 
 All runtime/drop-in paths live in temporary storage. No systemd, network,
-credentials, NixOS evaluation or real devices are involved. Pass the caller's
-Bash path for T134/CI; direct invocations default to Bash on PATH (5+ required).
+credentials, NixOS evaluation or real devices are involved. Resolve Bash from
+PATH (5+ required); T134/CI puts the caller's Bash directory first.
 """
 
-import argparse
 from itertools import product
 import os
 from pathlib import Path
@@ -16,12 +15,9 @@ import subprocess
 import tempfile
 import time
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('bash', nargs='?', default=shutil.which('bash'))
-args = parser.parse_args()
-if not args.bash:
-    parser.error('Bash 5+ is required')
-bash = args.bash
+bash = shutil.which('bash')
+if not bash:
+    raise SystemExit('Bash 5+ is required on PATH')
 subprocess.run([bash, '-c', '(( BASH_VERSINFO[0] >= 5 ))'], check=True)
 repo = Path(__file__).resolve().parents[1]
 runbook = (repo / 'hosts/hsb1/docs/RUNBOOK.md').read_text()
@@ -103,9 +99,10 @@ systemctl() {
       if [[ $proof_case == second-int || $proof_case == second-quit ]]; then
         python3 - "$proof_root" <<'PY'
 from pathlib import Path
-import signal, sys, time
+import os, signal, sys, time
 root = Path(sys.argv[1])
 assert all(signal.getsignal(sig) == signal.SIG_IGN for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT))
+(root / 'stop-pid').write_text(f'{os.getpid()} {os.getppid()}\n')
 (root / 'stop-ready').touch()
 deadline = time.monotonic() + 10
 while not (root / 'release-stop').exists():
@@ -167,6 +164,17 @@ cases = (
     'identify-before-start-quit',
 ) + tuple('identify-handler-race-' + first + '-' + second
           for first, second in product(('int', 'term', 'hup', 'quit'), repeat=2))
+
+
+def owned_stop_pid(root, process):
+    # The fake writes this inside our private temporary directory before ready.
+    pid, parent = map(int, (root / 'stop-pid').read_text().split())
+    assert pid > 1 and pid != process.pid, 'invalid cleanup child PID'
+    assert parent == process.pid, 'cleanup child must belong to our Bash'
+    assert os.getpgid(pid) == os.getsid(pid) == process.pid, 'cleanup child left our session'
+    return pid
+
+
 for case in cases:
     with tempfile.TemporaryDirectory(prefix='ops1001-runbook-') as name:
         root = Path(name).resolve()
@@ -214,6 +222,7 @@ for case in cases:
             selected = selected.replace('systemctl start "$unit" || check_status=$?',
                                         f'kill -{sig} "$$"\nsystemctl start "$unit" || check_status=$?', 1)
         process = subprocess.Popen([bash, '-euo', 'pipefail', '-s', '--', str(root), case], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        stop_pid = None
         try:
             process.stdin.write(prefix + selected)
             process.stdin.close()
@@ -224,17 +233,31 @@ for case in cases:
                     assert time.monotonic() < deadline, 'cleanup child did not become ready'
                     time.sleep(0.01)
                 assert (root / 'stop-ready').exists(), 'cleanup child did not inherit ignored signals'
-                # The second Ctrl-C reaches both bash and its blocking stop child.
+                stop_pid = owned_stop_pid(root, process)
+                # Deliver the repeated signals only to our Bash and stop child.
                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
-                    os.killpg(process.pid, sig)
+                    os.kill(process.pid, sig)
+                    os.kill(stop_pid, sig)
                     time.sleep(0.05)
                     assert process.poll() is None, 'cleanup interrupted by repeated signal'
+                    os.kill(stop_pid, 0)  # The blocking child must survive too.
                 (root / 'release-stop').touch()
             stdout, stderr = process.communicate(timeout=15)
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate()
+            try:
+                if (root / 'stop-pid').exists():
+                    try:
+                        stop_pid = owned_stop_pid(root, process)
+                        os.kill(stop_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            finally:
+                if process.poll() is None:
+                    try:
+                        os.kill(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.communicate()
         calls_file = root / 'calls'
         calls = calls_file.read_text().splitlines() if calls_file.exists() else []
         restart = 'start farbspiel.service' in calls
