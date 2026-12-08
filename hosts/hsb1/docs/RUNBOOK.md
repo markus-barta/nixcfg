@@ -1266,12 +1266,13 @@ fish: run `sudo -i bash` first, then paste the following **whole block** in that
 root bash shell. Fill in the phase and its separate sync confirmation and,
 for identify, the reviewed source path and hold seconds first. Keep the candidate
 source outside the disposable runtime tree; never print its contents or path in
-reports. The preflight checks the runtime tree and drop-in directory **before
+reports. Leave settings for other phases empty; contradictory values are refused
+before staging. The preflight checks the runtime tree and drop-in directory **before
 mktemp and again before stopping the producer**. Unexpected state is preserved.
 This is a child `bash -euo pipefail`, so its exits cannot close the interactive
 root shell or lose the cleanup variables. Every normal completion, error or
-INT/TERM/HUP after the stop enters the same end-of-session/abort cleanup path.
-Cleanup ignores further INT/TERM/HUP while it joins the check and restarts the
+INT/TERM/HUP/QUIT after the stop enters the same end-of-session/abort cleanup path.
+Cleanup ignores further INT/TERM/HUP/QUIT while it joins the check and restarts the
 producer; allow the stop budget to finish. Do not kill it with SIGKILL.
 
 ```bash
@@ -1279,7 +1280,7 @@ bash -euo pipefail <<'BASH'
 # Explicit attended selection: foreign-active, own-release or identify.
 phase=
 sync_on=  # foreign-active only: set to 1 after manually turning TV sync on
-seconds=4
+seconds=  # identify only: integer 1-10, e.g. 4
 candidate_source=  # identify only: reviewed private 0600 candidate outside /run tree
 runtime=/run/farbspiel-hue-stream-check
 dropin_root=/run/systemd/system/farbspiel-hue-stream-check.service.d
@@ -1325,14 +1326,17 @@ preflight() {
 }
 [ "$(id -u)" = 0 ]
 case "$phase" in
-  foreign-active) [ "$sync_on" = 1 ] || exit 1 ;;
-  own-release) ;;
+  foreign-active) [ "$sync_on" = 1 ] && [ -z "$candidate_source" ] && [ -z "$seconds" ] ;;
+  own-release) [ -z "$sync_on" ] && [ -z "$candidate_source" ] && [ -z "$seconds" ] ;;
   identify)
-    [ -n "$candidate_source" ]
-    case "$seconds" in 1|2|3|4|5|6|7|8|9|10) ;; *) exit 1 ;; esac
+    [ -z "$sync_on" ] && [ -n "$candidate_source" ] &&
+      [[ "$seconds" =~ ^([1-9]|10)$ ]]
     ;;
-  *) exit 1 ;;
-esac
+  *) false ;;
+esac || {
+  printf 'Settings do not match selected phase; stop before staging\n' >&2
+  exit 1
+}
 idle_status
 preflight
 umask 077
@@ -1345,7 +1349,7 @@ check_start_attempted=0
 cleanup() {
   result=$?
   trap - EXIT
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP QUIT
   set +e
   cleanup_ok=1
   # Stop/join any interrupted check before resuming the producer.
@@ -1362,6 +1366,13 @@ cleanup() {
      { [ -e "$runtime" ] || [ -L "$runtime" ]; }; then
     mv -n -- "$runtime" "$work/" || cleanup_ok=0
     if [ -e "$runtime" ] || [ -L "$runtime" ]; then cleanup_ok=0; fi
+  fi
+  # A start attempt may fail before systemd takes custody. Never leave it silent.
+  if [ "$runtime_staged" = 1 ] && { [ -e "$runtime" ] || [ -L "$runtime" ]; }; then
+    printf 'Staged runtime tree remains; preserve and inspect before restart\n' \
+      > "$work/runtime-retained"
+    printf 'Staged runtime tree remains; preserve and inspect before restart\n' >&2 || true
+    cleanup_ok=0
   fi
   systemctl daemon-reload || cleanup_ok=0
   phase_environment_clear || cleanup_ok=0
@@ -1386,6 +1397,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+trap 'exit 131' QUIT
 printf 'Session recovery directory: %s\n' "$work"
 preflight
 restart_needed=1
@@ -1441,6 +1453,10 @@ root-only `$work`, reloads systemd, confirms the effective phase environment is
 empty, then starts Farbspiel and verifies active/contract/MQTT/idle. If identify
 aborts before the unit start attempt, it also moves this session's root-staged
 runtime/candidate tree into `$work`, leaving the next preflight clear. If cleanup
+finds a staged runtime tree still present (including a start attempt that never
+reached systemd), it preserves it, writes a fixed warning to `$work/runtime-retained`,
+reports it when the terminal is available and blocks the producer restart until
+the recovery shell has inspected it. If cleanup
 or the environment check fails, it records a fixed failure in `$work/cleanup-failure`
 and reports it to the terminal when available. Resolve that failure in the
 recovery shell before restarting. Retain the root-only work
@@ -2270,8 +2286,12 @@ requests. Set `FARBSPIEL_TEST_LIGHTYCON_HUE_NEGATIVE_SOURCE` to an extracted
 `eb767e7` source to prove its independent rejection of missing `options.binding`.
 Linux must still build the production config and package at the final pin.
 No real device identifiers enter this repository. For the offline Runtime proof,
-set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extracted checkout of
-that exact pin when running T134; otherwise local-only reports the proof skipped.
+set `FARBSPIEL_TEST_LIGHTYCON_SOURCE` to an extraction of that exact pin under
+`/tmp`, Python's temporary directory or `/nix/store` (after resolving symlinks)
+when running T134; other locations are refused. The local VM fixture-builder
+proof skips with a reason if the source or Paho MQTT is missing from that Python
+environment. CI sets `FARBSPIEL_REQUIRE_VM_FIXTURE=1` so either omission fails.
+Without a source, local-only skips the pinned-source proofs.
 Never run these NixOS evaluations/builds on macOS; use CI. Real loopback
 smoke is explicitly skipped where the sandbox denies bind. Normal reviewed
 host activation remains a separate operator action. The v2 page retains the

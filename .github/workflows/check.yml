@@ -74,6 +74,9 @@ jobs:
               # Nix paths resolve beside the source; shell/Python paths can use
               # the repo root or source directory. Follow all three recursively.
               # Runtime/store paths that do not name repository files are ignored.
+              # Individual Python path literals are also checked conservatively:
+              # an external path / "tests" can look like a repository directory.
+              # For external fixture paths, keep that directory in one literal.
               root = Path.cwd().resolve()
               pending = {root / "tests" / ("farbspiel-v3-vm" + suffix)
                          for suffix in (".nix", ".sh")}
@@ -608,8 +611,8 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: |
           source=$(nix-build tests/farbspiel-eval.nix --arg sourceOnly true --no-out-link)
-          # The VM fixture builder test needs Paho as well as the full pinned source.
-          FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell -p bash 'python3.withPackages (ps: [ ps.paho-mqtt ])' nodejs --run "FARBSPIEL_REQUIRE_PAGE=1 FARBSPIEL_REQUIRE_LOOPBACK=1 bash tests/T134-farbspiel.sh"
+          # Require the VM fixture builder proof with Paho and the full pinned source.
+          FARBSPIEL_REQUIRE_VM_FIXTURE=1 FARBSPIEL_TEST_LIGHTYCON_SOURCE="$source" nix-shell -p bash 'python3.withPackages (ps: [ ps.paho-mqtt ])' nodejs --run "FARBSPIEL_REQUIRE_PAGE=1 FARBSPIEL_REQUIRE_LOOPBACK=1 bash tests/T134-farbspiel.sh"
 
       - name: Verify isolated hsb1 light fakes and HTTP contracts (OPS-815)
         if: steps.pin.outputs.pin_only != 'true'
