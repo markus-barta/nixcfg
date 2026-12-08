@@ -833,8 +833,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main dad48e07f331562164da192106d2d11645b3c074
-(JoeDesk publication PR #161, release PR #160, JOED-199 release 47: changes only a CI check, board behaviour and contracts unchanged from release 46; JOED-197 timing breach after an unsatisfied quiet wait is inconclusive); supersedes
+active v2 source is main 1097160cf8c5722c3859ba97eaab6492ebb24337
+(JoeDesk release-coordinate PR #164, published by its merge to main, JOED-203 release 48: JOED-201 makes the Positions Updated column name its day when the update is not from today; JOED-202 hardens the Fleet audit-key uniqueness invariant; contracts unchanged from release 47); supersedes
+dad48e07 / 261119221928.0.0 / sequence 47, adoption record missing (JoeDesk publication PR #161, release PR #160, JOED-199 release 47: changes only a CI check, board behaviour and contracts unchanged from release 46; JOED-197 timing breach after an unsatisfied quiet wait is inconclusive),
 6d5d2570 / 261111154448.0.0 / sequence 46, live 2026-11-12T10:28:41Z (JoeDesk publication PR #158, release PR #157, JOED-193 release 46: changes only CI checks, board behaviour and contracts unchanged from release 45; JOED-190 sharded signed-out matrix, JOED-191, JOED-192 push Results plan + nightly full Results),
 6ba8051a / 261109023132.0.0 / sequence 45, live 2026-11-09T08:53:35Z (JoeDesk publication PR #152, release PR #151, JOED-189 release 45: changes only CI checks, board behaviour and contracts unchanged from release 44; JOED-187 CI timing guards scale with the calibrated probe slowdown),
 fa97f884 / 261104111323.0.0 / sequence 44, live 2026-11-08T11:31:16Z (JoeDesk publication PR #150, release PR #149, JOED-183 release 44: changes the board only, contracts unchanged from release 43; JOED-185 honest account chart; Signal Tuesday edition 3 CI work, JOED-178–182, 184, 186, 188),
@@ -852,17 +853,17 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 3f3a46dd018949ca2bace87522386220d2c29697,
-`inspr-calver-3` / 261119221928.0.0 / sequence 47. Version and sequence come
-from that checkout's `release.json` and `release/preparation.json` (JOED-199 preparation; JOED-193 was the previous release set).
-The release set comes from JoeDesk main CI run `44645332966` attempt 1 (all green, reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 4869e1a4420218226d77a7e62d666f2e7be2a37f,
+`inspr-calver-3` / 261208140953.0.0 / sequence 48. Version and sequence come
+from that checkout's `release.json` and `release/preparation.json` (JOED-203 preparation; JOED-199 was the previous release set).
+The release set comes from JoeDesk main CI run `48154439313` attempt 1 (all green, reproducible identical);
 `release-set.json` SHA256 is
-`ccfc1abc8fc5be158c50173e47c9a26d42cb0f16e8cb6f1d507448f99e8f688e`.
-Image `csb0-joe-board:source-dad48e07f331562164da192106d2d11645b3c074`
-has digest `sha256:723e889530a38fd223432510c2cda6cd86d9273ca09f7fa6b1223c5cdefa8536`.
-Board-only rollback of this re-pin: revert the JOED-199 PR and switch csb0; with `pull_policy = never` the
-retained tag `csb0-joe-board:source-6d5d25708206abeb0e4cb1e9bade7c11ed6f51b7` (sequence 46, image digest
-`sha256:4b727ff803d9e3c68515c22afa96918ad7b62e9f7deebce0e78745af2b02dc62`) is reused, no build.
+`0b51fa29ffafc5160926a158a8d5ffae409458694593989e0d1609c2f5108d91`.
+Image `csb0-joe-board:source-1097160cf8c5722c3859ba97eaab6492ebb24337`
+has digest `sha256:0872f365c5c3c68ed4175bccdf262665b5b4d8db4917d6f4fcf92176947f1a70`.
+Board-only rollback of this re-pin: revert the JOED-203 PR and switch csb0; with `pull_policy = never` the
+retained tag `csb0-joe-board:source-dad48e07f331562164da192106d2d11645b3c074` (sequence 47, image digest
+`sha256:723e889530a38fd223432510c2cda6cd86d9273ca09f7fa6b1223c5cdefa8536`) is reused, no build.
 db621bf stays the v1 rollback.
 Contracts manifest revision 11 has set SHA256
 `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`;
