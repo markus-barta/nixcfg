@@ -77,19 +77,19 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=2cd3ff8e7cdac96a469f0b40824e593b5fd63868";
       flake = false;
     };
-    # HNET pin 113: v261207155213.0.0 (sequence 184, "Light layouts · Fewer false alarms · Pair lights directly"; hausnetz
-    # main 238b2b7d = merge of release PR #631). Since 112, visible on lightycon contract v3: every light by room with its
-    # own pane and a Whole house view; per-light connection (Home Assistant or direct) and a Pair button (Hue Bridge link
-    # button, Canvas power button); light layouts once paired directly; device warnings only after a problem has lasted
-    # 20 s, recovery shown at once. Not host-inert: host Go code and internal/hostcaps/capabilities.json (only the
-    # farbspiel entry changes; manifest ffa5ad5e), so the capability manifest changes; reviewed by MAC-LEAD (yes);
-    # persisted formats vs 112 pass. No nix, flake or Go module change. No hsb0 config change (lights.farbspiel,
-    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by
-    # MAC-LEAD (OPS-992). Rollback: previous generation (pin 112); the floor is pin 111 while hsb1 serves lightycon v3.
+    # HNET pin 114: v261207225407.0.0 (sequence 185, "Sheets with downloads"; hausnetz main 974b03e0 = merge of release
+    # PR #636). Since 113, visible: a sheet can offer file downloads (marked "Downloads" in the sheet list), so the
+    # Kinderzimmer 3D planner runs inside hausnetz with its STL, STEP, GLB and USDZ exports; links in a sheet that lead
+    # outside hausnetz don't open. Not host-inert: host Go code and internal/hostcaps/capabilities.json (only notes change:
+    # the HTTP listener note and the sheets reason; manifest dcc4ae05), so the capability manifest changes; reviewed by
+    # MAC-LEAD (yes). No nix, flake or Go module change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
+    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-999). Rollback:
+    # previous generation (pin 113); the floor is pin 111 while no saved site carries a zigbee_ieee value (release 113
+    # refuses such a site; then pin 114 becomes the floor).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=238b2b7d5e86795d9296fab9b2b8e22ecd856ef3";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=974b03e00394f1e284547738897170685bc71299";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
