@@ -74,6 +74,7 @@ assert s["homeAssistant"] == {"url": "http://192.168.1.101:8123", "localNetworks
 assert fw["enable"] and 8377 not in fw["allowedTCPPorts"] and all(p not in fw["allowedUDPPorts"] for p in (5353, 1901))
 assert c["limits"] == {"MemoryMax": "512M", "CPUQuota": "50%", "Nice": 10}
 assert home.get("network_mode", "bridge") == "bridge"
+assert home["ports"] == ["80:80", "100.64.0.6:8378:8378"]  # OPS-1013: IPv4 tailnet bind only.
 assert home["extra_hosts"] == ["host.docker.internal:host-gateway"]
 assert "/etc/hsb0-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro" in home["volumes"]
 assert "/etc/hsb0-home-hausnetz-redirect.conf:/etc/nginx/hostdash-extra/hausnetz-redirect.conf:ro" in home["volumes"]
