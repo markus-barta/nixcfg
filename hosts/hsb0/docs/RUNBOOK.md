@@ -338,7 +338,7 @@ On the **hausnetz origin**, `/ops` and `/ops/...` GET/HEAD requests return 301
 to `/` and `/...`, preserving the raw escaped path, query and browser fragment.
 Other methods are internally rewritten to the root API so a legacy POST keeps
 its method/body; imports still reach the exact `/api/import` location.
-Root and old-prefix entrypoints retain the IPv4 LAN-only `192.168.1.0/24`
+On port 80, root and old-prefix entrypoints retain the IPv4 LAN-only `192.168.1.0/24`
 policy. Tailnet, IPv6 and same-host/bridge clients receive 403 by design;
 redirects run after access checks. The app keeps its 13 MiB limit and
 `/api/import` keeps 257 MiB for the raw ZIP capped at 256 MiB. SSE buffering
@@ -532,6 +532,23 @@ outside `services.hausnetz.allowFrom`: loopback and `172.18.0.0/16`
 (`docker_default`, the bridge `hsb0-home` uses). That covers direct tailnet
 access, which the firewall does not stop. If `docker_default` ever comes back
 with another subnet, nginx gets 403 until the list is updated.
+
+OPS-1013 adds permanent access at `http://100.64.0.6:8378/` for three family
+tailnet nodes. The owner accepted access without a hausnetz login. Docker
+publishes 8378 only on that IPv4 tailnet address; the separate nginx server
+allows only `100.64.0.1`, `100.64.0.9` and `100.64.0.16`, then denies all.
+It forwards every path to hausnetz with `Host $host:$server_port` (hausnetz's
+same-origin check compares Origin with Host, so the port must stay); DNS, the existing LAN
+servers, and hausnetz's `allowedHosts`/`hostCheck` remain unchanged. OPS-521's
+existing `net.ipv4.ip_nonlocal_bind` handles the Docker/Tailscale boot race.
+To add/remove a node, edit that server's allow list in
+`hosts/hsb0/docker/hsb0-home-hausnetz.conf` and update T99's contract fixtures
+before the normal review/deploy flow. Rollback: remove that server block and
+the `100.64.0.6:8378:8378` compose port, retaining both LAN blocks. Acceptance:
+GET `/healthz` and `/api/lights/farbspiel` at the tailnet URL must return 200
+from each allowed node and 403 from another tailnet IP; verify LAN access and
+redirects still behave as before.
+
 mDNS discovery opens UDP 5353 only on `enp2s0f0`. SSDP uses fixed source UDP 1901 and opens
 replies only on that same interface (`ssdpInterfaces` defaults to
 `mdnsInterfaces`), never globally or on Docker bridges. UDP 1900 remains the

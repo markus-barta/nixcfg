@@ -45,9 +45,14 @@ def blocks(text, directive, unique=True):
 
 def check_proxy_contract(config):
     """Freeze the pre-OPS-774 peer/header contract, separately for every location."""
+    # OPS-1013 must append its listener without changing either LAN block's bytes.
+    lan, marker, _ = config.partition("\n# OPS-1013:")
+    assert marker and hashlib.sha256(lan.encode()).hexdigest() == (
+        "0662be9a0de44dac51d9645eda5042dbcba6d2b037d181b38ce666be23916e4e"
+    ), "LAN nginx blocks changed"
     servers = [body for _, body in blocks(config, "server", unique=False)]
-    assert len(servers) == 2
-    server, short = servers
+    assert len(servers) == 3
+    server, short, tailnet = servers
     assert re.findall(r"\bserver_name\s+([^;]+?)\s*;", server) == ["hausnetz.lan"]
     assert re.findall(r"\bserver_name\s+([^;]+?)\s*;", short) == ["hausnetz"]
     locations = blocks(server, "location")
@@ -105,6 +110,33 @@ def check_proxy_contract(config):
     ):
         assert f"add_header {header} always ;" in target
 
+    # The tailnet listener has only a root proxy, never the LAN legacy routes.
+    assert re.findall(r"\blisten\s+([^;]+?)\s*;", tailnet) == ["8378"]
+    assert re.findall(r"\bserver_name\s+([^;]+?)\s*;", tailnet) == ["_"]
+    tailnet_locations = blocks(tailnet, "location", unique=False)
+    assert len(tailnet_locations) == 1 and tailnet_locations[0][0] == "/"
+    root = tailnet_locations[0][1]
+    assert re.findall(r"\b(allow|deny)\s+([^;]+?)\s*;", root) == [
+        ("allow", "100.64.0.1"), ("allow", "100.64.0.9"),
+        ("allow", "100.64.0.16"), ("deny", "all"),
+    ]
+    # Host keeps the port so hausnetz's same-origin check (Origin == "http://" + Host) passes
+    # for http://100.64.0.6:8378; every other directive matches the LAN root proxy.
+    assert root.count("proxy_set_header Host $host:$server_port ;") == 1
+    assert root == locations["/"].replace(
+        "allow 192.168.1.0/24 ;",
+        "allow 100.64.0.1 ; allow 100.64.0.9 ; allow 100.64.0.16 ;",
+        1,
+    ).replace("proxy_set_header Host $host ;", "proxy_set_header Host $host:$server_port ;", 1), (
+        "tailnet must preserve the LAN root proxy directives, with Host $host:$server_port"
+    )
+    assert tailnet == f"listen 8378 ; server_name _ ; location / {{ {root} }}"
+
+
+def check_home_ports(home):
+    """OPS-1013: no wildcard/LAN/IPv6/alternate publication of the tailnet listener."""
+    assert home["ports"] == ["80:80", "100.64.0.6:8378:8378"]
+
 
 def check_board_cache(config):
     locations = blocks(config, "location")
@@ -136,7 +168,7 @@ for label, changed in cache_mutants:
     else:
         raise AssertionError(f"board cache checker accepted {label}")
 print("OPS-784 board cache scope/status contract and 7 cache mutants: OK", flush=True)
-app = read("hosts/hsb0/docker/hsb0-home-hausnetz.conf")
+app = (ROOT / "hosts/hsb0/docker/hsb0-home-hausnetz.conf").read_bytes().decode()
 check_proxy_contract(app)
 ops_guard = """if ($request_method !~ ^(GET|HEAD)$) {
             rewrite ^/ops(?:/(.*))?$ /$1 last;
@@ -178,6 +210,44 @@ for before, after in (
         pass
     else:
         raise AssertionError(f"proxy contract accepted drift: {after!r}")
+
+# Mutate only the new server so a LAN regression cannot mask a missing check.
+lan, marker, tailnet = app.partition("\n# OPS-1013:")
+tailnet_mutants = (
+    ("listen       8378;", "listen 80;"),
+    ("listen       8378;", "listen 8378; listen [::]:8378;"),
+    ("server_name  _;", "server_name hausnetz.lan;"),
+    ("allow 100.64.0.1;", "allow 100.64.0.0/10;"),
+    ("allow 100.64.0.9;", "allow 100.64.0.0/24;"),
+    ("allow 100.64.0.16;", "allow 100.64.0.17;"),
+    ("allow 100.64.0.1;", ""),
+    ("deny all;", "allow all;"),
+    ("allow 100.64.0.1;", "deny all; allow 100.64.0.1;"),
+    ("deny all;", "allow 192.168.1.0/24; deny all;"),
+    ("location / {", "location = /api/import {"),
+    ("location / {", "location = /ops { return 200; } location / {"),
+    ("proxy_pass http://host.docker.internal:8377/;", "proxy_pass http://host.docker.internal:8378/;"),
+    ("proxy_set_header Host $host:$server_port;", "proxy_set_header Host $proxy_host;"),
+    ("proxy_set_header Host $host:$server_port;", "proxy_set_header Host $host;"),
+    ("proxy_set_header Host $host:$server_port;", "proxy_set_header Host $http_host;"),
+    ('proxy_set_header Connection "";', 'proxy_set_header Connection "upgrade";'),
+    ("proxy_buffering off;", "proxy_buffering on;"),
+    ("proxy_cache off;", ""),
+    ("proxy_read_timeout 1h;", "proxy_read_timeout 1m;"),
+    ("proxy_hide_header Cache-Control;", ""),
+    ('add_header Cache-Control "no-store" always;', ""),
+    ('add_header X-Robots-Tag "noindex, nofollow" always;', ""),
+    ('add_header Referrer-Policy "no-referrer" always;', ""),
+    ("client_max_body_size 13m;", "client_max_body_size 257m;"),
+)
+for before, after in tailnet_mutants:
+    assert before in tailnet, before
+    try:
+        check_proxy_contract(lan + marker + tailnet.replace(before, after, 1))
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"tailnet proxy contract accepted drift: {after!r}")
 redirect = read("hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf")
 extras = {
     name: read(f"hosts/hsb0/docker/hsb0-home-{name}.conf")
@@ -210,6 +280,26 @@ let
 in { inherit home; sources = builtins.listToAttrs (map sourceFor mounts); }
 ''',
 ], cwd=ROOT, text=True))
+check_home_ports(spec["home"])
+port_mutants = (
+    ["80:80"],
+    ["80:80", "8378:8378"],
+    ["80:80", "0.0.0.0:8378:8378"],
+    ["80:80", "192.168.1.99:8378:8378"],
+    ["80:80", "[::]:8378:8378"],
+    ["80:80", "100.64.0.6:8378:8377"],
+    ["80:80", "100.64.0.6:8378:8378", "8378:8378"],
+    ["80:80", "100.64.0.6:8378:8378", "0.0.0.0:8378:8378"],
+    ["80:80", "100.64.0.6:8378:8378", {"target": 8378, "published": 8378}],
+)
+for ports in port_mutants:
+    try:
+        check_home_ports(dict(spec["home"], ports=ports))
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"tailnet port checker accepted drift: {ports!r}")
+print(f"OPS-1013 unchanged LAN bytes, tailnet root/allow-list/proxy and {len(tailnet_mutants)} nginx/{len(port_mutants)} port mutants: OK", flush=True)
 sources = {source: Path(path).read_text() for source, path in spec["sources"].items()}
 
 
@@ -262,7 +352,7 @@ for label, changed in (("nested server", nested), ("extra conf.d", extra_config)
 # Static declaration checks; actual Host selection is tested by native nginx
 # below, rather than by selecting a server in Python from its own server_name.
 assert list(blocks(shared, "server")) == [""]
-assert [name for name, _ in blocks(app, "server", unique=False)] == ["", ""]
+assert [name for name, _ in blocks(app, "server", unique=False)] == ["", "", ""]
 assert re.search(r"server_name\s+_;", shared)
 assert re.search(r"server_name\s+hausnetz\.lan;", app)
 assert re.search(r"server_name\s+hausnetz;", app)
@@ -351,7 +441,7 @@ if nginx is None:
 with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporary:
     prefix = Path(temporary)
 
-    def render(mounted, directory, probes=False, lan=False):
+    def render(mounted, directory, probes=False, lan=False, tailnet=False):
         directory.mkdir()
         # Reproduce immutable Nix-store validators: epoch mtime and fixed sizes.
         web = directory / "html"
@@ -364,16 +454,18 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
         status.mkdir()
         (status / "status.json").write_text('{"fixture": true}\n')
         endpoint = directory / "http.sock"
+        tailnet_endpoint = directory / "tailnet.sock"
         for destination, source in mounted.items():
             target = directory / destination.lstrip("/")
             target.parent.mkdir(parents=True, exist_ok=True)
-            # Collapse IPv4/IPv6 listeners onto one shared Unix listener, keeping
-            # default_server semantics. All file destinations come from volumes.
+            # Keep TCP ports separate in the fixture: LAN vhosts share one Unix
+            # listener, while 8378 uses its own. Preserve default_server semantics.
             listeners = re.findall(r"(?m)^\s*listen\s+([^;]+);", source)
-            # Each server gets its own listener, including the short-host server.
             content = re.sub(
-                r"(?m)^\s*listen\s+(80|\[::\]:80)([^;]*);",
-                lambda match: f"\n    listen unix:{endpoint}{match[2]};" if match[1] == "80" else "",
+                r"(?m)^\s*listen\s+(80|\[::\]:80|8378)([^;]*);",
+                lambda match: "" if match[1] == "[::]:80" else (
+                    f"\n    listen unix:{tailnet_endpoint if match[1] == '8378' else endpoint}{match[2]};"
+                ),
                 source,
             )
             if listeners:
@@ -390,6 +482,9 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
             content = content.replace("host.docker.internal:8377", "ops783_hausnetz")
             if lan:
                 content = content.replace("allow 192.168.1.0/24;", "allow unix:;")
+            if tailnet:
+                # Only this fixture admits Unix clients as an allowed tailnet peer.
+                content = content.replace("allow 100.64.0.1;", "allow unix:;")
             target.write_text(content)
         wrapper = directory / "nginx.conf"
         wrapper.write_text(
@@ -409,6 +504,8 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     # A sandbox refusal is a failure, never a passing config or negative fixture.
     assert result.returncode == 0, result.stderr
     assert "conflicting server name" not in result.stderr, result.stderr
+    assert not re.search(r"\blisten\s+[^;]*\b8378\b", result.stdout), "unmapped native TCP listener"
+    assert "tailnet.sock;" in result.stdout, "missing separate tailnet fixture listener"
     for destination in configs:
         target = good / destination.lstrip("/")
         assert "# configuration file " + str(target) + ":" in result.stdout
@@ -435,8 +532,8 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
         headers = dict(line.split(": ", 1) for line in lines[1:] if ": " in line)
         return int(lines[0].split()[1]), headers, body.decode()
 
-    def serve_and_check(mounted, directory, check, lan=False):
-        command, endpoint = render(mounted, directory, probes=True, lan=lan)
+    def serve_and_check(mounted, directory, check, lan=False, tailnet=False):
+        command, endpoint = render(mounted, directory, probes=True, lan=lan, tailnet=tailnet)
         with (directory / "server.log").open("w+") as log:
             server = subprocess.Popen(command, stdout=log, stderr=log)
             try:
@@ -524,6 +621,15 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                     status, headers, _ = request(endpoint, method, path, host, extra_headers="X-Forwarded-For: 192.168.1.42\r\n")
                     assert status == 403 and "Location" not in headers, (host, method, path, status, headers)
 
+        # A forged forwarding header must not admit a peer outside the tailnet list.
+        for path in ("/", "/healthz", "/api/lights/farbspiel", "/ops", "/api/import"):
+            for peer in ("100.64.0.1", "100.64.0.9", "100.64.0.16"):
+                status, headers, _ = request(
+                    endpoint.with_name("tailnet.sock"), path=path, host="100.64.0.6:8378",
+                    extra_headers=f"X-Forwarded-For: {peer}\r\n",
+                )
+                assert status == 403 and "Location" not in headers, (path, peer, status, headers)
+
     serve_and_check(configs, prefix / "requests", check_requests)
 
     def check_lan_requests(endpoint):
@@ -564,6 +670,26 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
 
     serve_and_check(configs, prefix / "lan", check_lan_requests, lan=True)
 
+    def check_tailnet_requests(endpoint):
+        tailnet_endpoint = endpoint.with_name("tailnet.sock")
+        for path in ("/", "/healthz", "/api/lights/farbspiel", "/ops", "/ops/api/meta?x=a%2Fb", "/api/import"):
+            for method in ("GET", "HEAD", "POST"):
+                status, headers, body = request(
+                    tailnet_endpoint, method, path, "100.64.0.6:8378", body="fixture",
+                )
+                assert status == 200 and "Location" not in headers, (method, path, status, headers)
+                assert body == (f"{method} {path} 100.64.0.6 [] []" if method != "HEAD" else ""), body
+                assert headers.get("Cache-Control") == "no-store", headers
+                assert headers.get("X-Robots-Tag") == "noindex, nofollow", headers
+                assert headers.get("Referrer-Policy") == "no-referrer", headers
+        status, headers, body = request(tailnet_endpoint, path="/api/events", host="100.64.0.6:8378")
+        assert status == 200 and headers.get("Content-Type") == "text/event-stream", (status, headers)
+        assert headers.get("Cache-Control") == "no-store" and body == "data: fixture\n\n", (headers, body)
+        # Admitting the tailnet fixture must never admit that client on the LAN vhost.
+        assert request(endpoint, path="/", host="hausnetz.lan")[0] == 403
+
+    serve_and_check(configs, prefix / "tailnet", check_tailnet_requests, tailnet=True)
+
     def reject_wrong_default(endpoint):
         # Prove an absent Host detects default_server on the app.
         status, _, body = request(endpoint, host=None)
@@ -574,3 +700,4 @@ print("OPS-774 volume-derived nginx config/nested-server rejection, native Host 
 print("OPS-780 exact HostDash GET/HEAD 301s, relative Location/query drop, headers, method/path negatives and hausnetz isolation: OK")
 print("OPS-783 short-host GET/HEAD 301s, raw path/query, headers, method/access negatives and canonical app/SSE/WebSocket contracts: OK")
 print("OPS-784 board/config.js 200/no-store/no-ETag with old validators, status no-store: OK")
+print("OPS-1013 separate tailnet listener, denied peers/forged headers and allowed fixture root/API/legacy paths/SSE: OK")
