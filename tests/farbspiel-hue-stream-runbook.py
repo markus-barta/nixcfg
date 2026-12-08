@@ -1,4 +1,4 @@
-"""OPS-1003: execute the attended RUNBOOK block against offline shell fakes.
+"""OPS-1003/OPS-1004: execute the attended RUNBOOK block against offline fakes.
 
 All runtime/drop-in paths live in temporary storage. No systemd, network,
 credentials, NixOS evaluation or real devices are involved. Resolve Bash from
@@ -8,10 +8,12 @@ PATH (5+ required); T134/CI puts the caller's Bash directory first.
 from itertools import product
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -27,18 +29,34 @@ assert section.count(opener) == 1, 'one attended RUNBOOK block required'
 script = section.split(opener, 1)[1].split('\nBASH\n', 1)[0]
 assert '\nBASH\n' in section, 'RUNBOOK heredoc terminator required'
 subprocess.run([bash, '-n'], input=script, text=True, check=True)
+# Shell functions cannot guard absolute executables. Reject literal absolute
+# command paths before running; the isolated PATH below guards command/env/sudo
+# bypasses and refuses everything outside the small fixture tool set.
+assert not any(re.search(r'(?:^|[$(;|&])/(?!run/|dev/null$)', word)
+               for word in shlex.split(script, comments=True)), 'absolute executable/path bypass in RUNBOOK'
+handlers = re.findall(r"^trap '([^'\n]*)' (INT|TERM HUP|QUIT)$", script, re.M)
+assert len(handlers) == 3 and all(
+    handler.startswith('trap "" INT TERM HUP QUIT;') for handler, _ in handlers
+), 'each signal handler must ignore every repeat before its exit'
+assert re.search(r"cleanup\(\) \{\n  result=\$\?\n  trap '' INT TERM HUP QUIT\n  trap - EXIT", script), 'cleanup must ignore signals before disabling EXIT'
+assert "trap '' INT TERM HUP QUIT\nexit \"$check_status\"" in script, 'normal exit must ignore signals before EXIT'
+assert "trap '' INT TERM HUP QUIT; exit 1 ;;" in script, 'producer refusal must ignore signals before EXIT'
 prefix = r'''
 proof_root=$1
 proof_case=$2
 proof_log=$proof_root/calls
+proof_seconds=0
 id() { printf '0\n'; }
 stat() { printf '0:755\n'; }
-sleep() { :; }
+sleep() {
+  printf 'sleep %s\n' "$1" >> "$proof_log"
+  proof_seconds=$((proof_seconds + $1))
+}
 trap() {
   builtin trap "$@"
-  if [[ $proof_case == identify-handler-race-* && $* == '- EXIT' ]]; then
-    # Deterministic second signal after the first handler's exit enters cleanup,
-    # before cleanup's own ignore. The handler must already have ignored it.
+  if [[ ( $proof_case == identify-handler-race-* || $proof_case == cleanup-*-race-* ) && $* == '- EXIT' ]]; then
+    # This injection tests cleanup's ignore, including normal/error exits.
+    # The static handler-prefix check covers the earlier handler entry window.
     local second=${proof_case##*-}
     printf 'handler-race-injected\n' >> "$proof_log"
     kill -"${second^^}" "$$"
@@ -61,7 +79,7 @@ mv() {
   command mv "$@"
 }
 chmod() {
-  if [[ $proof_case == chmod-fail && $* == *ops1001-*.conf* ]]; then return 1; fi
+  if [[ ( $proof_case == chmod-fail || $proof_case == cleanup-error-race-* ) && $* == *ops1001-*.conf* ]]; then return 1; fi
   command chmod "$@"
 }
 mktemp() {
@@ -69,6 +87,21 @@ mktemp() {
   command mktemp "$@"
 }
 curl() {
+  if [[ -f $proof_root/stopped ]]; then
+    local attempt=0
+    if [[ -f $proof_root/post-polls ]]; then read -r attempt < "$proof_root/post-polls"; fi
+    attempt=$((attempt + 1))
+    printf '%s\n' "$attempt" > "$proof_root/post-polls"
+    printf 'post-status %s %s\n' "$attempt" "$proof_seconds" >> "$proof_log"
+    case "$proof_case" in
+      post-http-never-ready) printf 'Synthetic HTTP unavailable\n' >&2; return 7 ;;
+      post-http-delayed)
+        if [[ $attempt -le 3 ]]; then printf 'Synthetic HTTP unavailable\n' >&2; return 7; fi ;;
+      post-invalid-json) printf 'invalid JSON'; return 0 ;;
+      post-wrong-contract) printf '{"contract_version":2,"mqtt":"connected","lights":[]}'; return 0 ;;
+      post-playback-running) printf '{"contract_version":3,"mqtt":"connected","lights":[{"playback":{"running":true}},{"playback":{"running":false}},{"playback":{"running":false}},{"playback":{"running":false}},{"playback":{"running":false}}]}'; return 0 ;;
+    esac
+  fi
   if [[ $proof_case == bad-post-status && -f $proof_root/stopped ]]; then
     printf '{"contract_version":3,"mqtt":"disconnected","lights":[]}'
   else
@@ -81,6 +114,7 @@ systemctl() {
   case "$*" in
     'is-active --quiet farbspiel.service') test -f "$proof_root/active" ;;
     'is-active farbspiel.service')
+      if [[ $proof_case == cleanup-producer-race-* && ! -f $proof_root/active ]]; then printf 'active\n'; return 0; fi
       if [ -f "$proof_root/active" ]; then printf 'active\n'; else printf 'inactive\n'; return 3; fi ;;
     'is-active farbspiel-hue-stream-check.service')
       if [ -f "$proof_root/stopped" ]; then
@@ -163,7 +197,12 @@ cases = (
     'identify-before-start-term', 'identify-before-start-hup',
     'identify-before-start-quit',
 ) + tuple('identify-handler-race-' + first + '-' + second
-          for first, second in product(('int', 'term', 'hup', 'quit'), repeat=2))
+          for first, second in product(('int', 'term', 'hup', 'quit'), repeat=2)
+) + tuple('cleanup-' + outcome + '-race-' + sig
+          for outcome, sig in product(('success', 'error', 'producer'), ('int', 'term', 'hup', 'quit'))
+) + ('post-http-delayed', 'post-http-never-ready', 'post-invalid-json',
+     'post-wrong-contract', 'post-playback-running', 'unmocked-command',
+     'unmocked-env', 'unmocked-sudo', 'unmocked-systemd-run')
 
 
 def owned_stop_pid(root, process):
@@ -173,6 +212,23 @@ def owned_stop_pid(root, process):
     assert parent == process.pid, 'cleanup child must belong to our Bash'
     assert os.getpgid(pid) == os.getsid(pid) == process.pid, 'cleanup child left our session'
     return pid
+
+
+def group_members(process):
+    try:
+        listing = subprocess.run(['/bin/ps' if sys.platform == 'darwin' else 'ps', '-axo', 'pid=,pgid='],
+                                 capture_output=True, text=True, check=True, timeout=2)
+    except PermissionError:
+        if sys.platform != 'darwin':
+            raise
+        # Codex's macOS sandbox can forbid ps. CI must still check membership;
+        # report this local evidence gap rather than claiming the check passed.
+        print('SKIP process-group membership: macOS sandbox refused ps')
+        return None
+    members = {int(pid) for pid, group in (row.split() for row in listing.stdout.splitlines())
+               if int(group) == process.pid}
+    assert all(os.getsid(pid) == process.pid for pid in members), 'fixture group left its session'
+    return members
 
 
 for case in cases:
@@ -193,7 +249,24 @@ for case in cases:
             other = root / 'other-dropins'
             other.mkdir()
             dropins.symlink_to(other, target_is_directory=True)
-        selected = script.replace('/run/', str(root / 'run') + '/')
+        # A virtual Bash clock makes the 60-second bound exact and fast offline;
+        # only sleep advances it. The status parser and retry control stay real.
+        selected = re.sub(r'\bSECONDS\b', 'proof_seconds', script)
+        selected = selected.replace('/run/', str(root / 'run') + '/')
+        tools_dir = root / 'bin'
+        tools_dir.mkdir()
+        # No inherited PATH fallback: command systemctl/curl, env, sudo and
+        # systemd-run must never escape the mocks, even on a Linux test host.
+        for tool in ('systemctl', 'curl', 'journalctl', 'env', 'sudo', 'systemd-run', 'id', 'stat', 'sleep'):
+            stub = tools_dir / tool
+            stub.write_text(f'#!{bash}\nprintf "Unmocked command refused\\n" >&2\nprintf "unmocked-command\\n" >> calls\nexit 90\n')
+            stub.chmod(0o700)
+        for tool in ('chmod', 'date', 'find', 'install', 'mktemp', 'mv', 'touch'):
+            executable = shutil.which(tool)
+            assert executable, 'missing fixture tool: ' + tool
+            (tools_dir / tool).symlink_to(executable)
+        (tools_dir / 'python3').symlink_to(sys.executable)
+        fixture_env = {'PATH': str(tools_dir), 'LC_ALL': 'C'}
         phase = ('identify' if case.startswith('identify') else
                  'own-release' if case == 'own-release' or case.startswith('own-') else
                  'invalid' if case == 'invalid-phase' else 'foreign-active')
@@ -221,7 +294,15 @@ for case in cases:
             sig = case.rsplit('-', 1)[1].upper()
             selected = selected.replace('systemctl start "$unit" || check_status=$?',
                                         f'kill -{sig} "$$"\nsystemctl start "$unit" || check_status=$?', 1)
-        process = subprocess.Popen([bash, '-euo', 'pipefail', '-s', '--', str(root), case], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        if case.startswith('unmocked-'):
+            command = {
+                'unmocked-command': 'command systemctl start farbspiel.service',
+                'unmocked-env': 'env systemctl start farbspiel.service',
+                'unmocked-sudo': 'sudo systemctl start farbspiel.service',
+                'unmocked-systemd-run': 'systemd-run systemctl start farbspiel.service',
+            }[case]
+            selected = command + '\n' + selected
+        process = subprocess.Popen([bash, '-euo', 'pipefail', '-s', '--', str(root), case], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True, cwd=root, env=fixture_env)
         stop_pid = None
         try:
             process.stdin.write(prefix + selected)
@@ -234,6 +315,9 @@ for case in cases:
                     time.sleep(0.01)
                 assert (root / 'stop-ready').exists(), 'cleanup child did not inherit ignored signals'
                 stop_pid = owned_stop_pid(root, process)
+                members = group_members(process)
+                if members is not None:
+                    assert members == {process.pid, stop_pid}, ('unexpected fixture group member', members, process.pid, stop_pid)
                 # Deliver the repeated signals only to our Bash and stop child.
                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
                     os.kill(process.pid, sig)
@@ -245,7 +329,7 @@ for case in cases:
             stdout, stderr = process.communicate(timeout=15)
         finally:
             try:
-                if (root / 'stop-pid').exists():
+                if (root / 'stop-pid').exists() and not (root / 'stop-completed').exists():
                     try:
                         stop_pid = owned_stop_pid(root, process)
                         os.kill(stop_pid, signal.SIGKILL)
@@ -257,9 +341,19 @@ for case in cases:
                         os.kill(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    process.communicate()
+                # A stray descendant holding a pipe must not hang failing CI.
+                try:
+                    process.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.stdout.close()
+                    process.stderr.close()
         calls_file = root / 'calls'
         calls = calls_file.read_text().splitlines() if calls_file.exists() else []
+        if case.startswith('unmocked-'):
+            assert process.returncode == 90 and calls == ['unmocked-command'], (case, process.returncode, calls)
+            assert stderr == 'Unmocked command refused\n', (case, stderr)
+            print('PASS ' + case)
+            continue
         restart = 'start farbspiel.service' in calls
         mismatch = case in (
             'missing-phase', 'invalid-phase', 'missing-sync', 'invalid-sync',
@@ -277,13 +371,18 @@ for case in cases:
         )
         gated = retained or case in ('stale-env', 'hup-closed-stdout-stale-env', 'checker-stop-fail')
         assert restart == (not preflight and not gated), (case, process.returncode, stderr, calls)
-        assert (process.returncode == 0) == (case in ('success', 'own-release', 'identify')), (case, process.returncode, stderr)
+        succeeds = case in ('success', 'own-release', 'identify', 'post-http-delayed') or case.startswith('cleanup-success-race-')
+        assert (process.returncode == 0) == succeeds, (case, process.returncode, stderr)
         if case in ('second-int', 'second-quit'):
             assert process.returncode == (130 if case == 'second-int' else 131) and (root / 'stop-completed').exists()
         if case.startswith('identify-handler-race-'):
             first = case.split('-')[-2]
             expected = {'int': 130, 'term': 143, 'hup': 143, 'quit': 131}[first]
             assert process.returncode == expected, (case, process.returncode)
+            injected = calls.index('handler-race-injected')
+            assert calls[injected + 1] == 'stop farbspiel-hue-stream-check.service', (case, calls)
+        if case.startswith('cleanup-'):
+            assert process.returncode == (0 if succeeds else 1), (case, process.returncode)
             injected = calls.index('handler-race-injected')
             assert calls[injected + 1] == 'stop farbspiel-hue-stream-check.service', (case, calls)
         if case == 'hup-closed-stdout':
@@ -314,7 +413,7 @@ for case in cases:
                 assert calls[start + 1] == 'is-active --quiet farbspiel.service'
             work, = (root / 'run').glob('farbspiel-hue-session.*')
             assert work.stat().st_mode & 0o777 == 0o700
-            if case not in ('mktemp-fail', 'stop-fail'):
+            if case not in ('mktemp-fail', 'stop-fail') and not case.startswith('cleanup-producer-race-'):
                 retired, = work.glob('*.conf')
                 assert retired.stat().st_mode & 0o777 == 0o600
                 if case == 'success':
@@ -356,13 +455,25 @@ for case in cases:
                     assert 'retire-runtime' in calls
             else:
                 assert not (work / 'runtime-retained').exists()
-            if gated or case == 'bad-post-status':
+            failed_status = case == 'bad-post-status' or case.startswith('post-') and case != 'post-http-delayed'
+            if gated or failed_status:
                 failure = work / 'cleanup-failure'
                 assert failure.stat().st_mode & 0o777 == 0o600
                 assert failure.read_text() == 'Cleanup/restart verification failed; use this recovery shell and retained work directory\n'
                 if case not in ('hup-closed-stdout-stale-env', 'identify-start-closed-output'):
                     assert failure.read_text() in stderr
+                if failed_status:
+                    assert stderr == failure.read_text(), (case, stderr)
+                    assert (root / 'post-polls').read_text() == '30\n', (case, calls)
+                    assert [call for call in calls if call.startswith('sleep ')] == ['sleep 2'] * 30
+                    assert calls[-1] == 'sleep 2', (case, calls)
             else:
                 assert not (work / 'cleanup-failure').exists()
+            if case == 'post-http-delayed':
+                assert stderr == '', stderr
+                assert (root / 'post-polls').read_text() == '4\n'
+                assert [call for call in calls if call.startswith('post-status ')] == [
+                    'post-status 1 0', 'post-status 2 2', 'post-status 3 4', 'post-status 4 6']
+                assert [call for call in calls if call.startswith('sleep ')] == ['sleep 2'] * 3
         print('PASS ' + case)
 print(f'RUNBOOK: bash syntax and {len(cases)} synthetic success/abort/preflight/restart-gate cases; no systemd or network calls')
