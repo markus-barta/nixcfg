@@ -56,7 +56,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/dad48e07f331562164da192106d2d11645b3c074";
+      url = "github:markus-barta/joedesk/1097160cf8c5722c3859ba97eaab6492ebb24337";
       flake = false;
     };
     # HOSTD-95: push relay and Joe stager cards, row for containers without a card (#40).
@@ -77,16 +77,18 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c17e33c389f7aba32f58fba36bd6b0c95a002409";
       flake = false;
     };
-    # HNET pin 116: v261208153231.0.0 (sequence 187; hausnetz main 3239331a = merge of release PR #642). Since 115: no
-    # visible change; hidden: the reader for the light engine's new brightness capability and a QA fix. No nix, flake,
-    # Go module or capability-manifest change. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
-    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-LEAD (OPS-1012).
-    # Rollback: previous generation (pin 115); the floor is pin 111 while no saved site carries a zigbee_ieee value,
-    # pin 114 once one does (placing the pendant writes one).
+    # HNET pin 117: v261208213619.0.0 (sequence 188; hausnetz main 69390c89 = merge of release PR #645). Since 116,
+    # visible: the light previews on the Control page stay steady instead of blanking every few seconds, and Play
+    # preview works wherever hausnetz knows the scene's colours (a light's built-in effect says why there is none).
+    # Web UI, release data and QA scripts only: no nix, flake, Go, Go module or capability-manifest change. No hsb0
+    # config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since
+    # HNET-735 step 2).
+    # Manual switch by MAC-LEAD (OPS-1018). Rollback: previous generation (pin 116); the floor is pin 111 while no saved
+    # site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes one).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3239331a1ac0e0a70f2cb07362cbcc5290263569";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=69390c8981191d51f9047c42ab623bcbf8c90263";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {

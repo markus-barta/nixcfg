@@ -366,6 +366,9 @@
       extra_hosts = [ "host.docker.internal:host-gateway" ];
       ports = [
         "80:80"
+        # OPS-1013: three family tailnet nodes; no LAN/wildcard publish.
+        # OPS-521: configuration.nix sets net.ipv4.ip_nonlocal_bind = 1 for the boot race.
+        "100.64.0.6:8378:8378"
       ];
       environment = [
         "TZ=Europe/Vienna"

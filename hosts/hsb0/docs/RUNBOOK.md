@@ -338,7 +338,7 @@ On the **hausnetz origin**, `/ops` and `/ops/...` GET/HEAD requests return 301
 to `/` and `/...`, preserving the raw escaped path, query and browser fragment.
 Other methods are internally rewritten to the root API so a legacy POST keeps
 its method/body; imports still reach the exact `/api/import` location.
-Root and old-prefix entrypoints retain the IPv4 LAN-only `192.168.1.0/24`
+On port 80, root and old-prefix entrypoints retain the IPv4 LAN-only `192.168.1.0/24`
 policy. Tailnet, IPv6 and same-host/bridge clients receive 403 by design;
 redirects run after access checks. The app keeps its 13 MiB limit and
 `/api/import` keeps 257 MiB for the raw ZIP capped at 256 MiB. SSE buffering
@@ -532,6 +532,24 @@ outside `services.hausnetz.allowFrom`: loopback and `172.18.0.0/16`
 (`docker_default`, the bridge `hsb0-home` uses). That covers direct tailnet
 access, which the firewall does not stop. If `docker_default` ever comes back
 with another subnet, nginx gets 403 until the list is updated.
+
+OPS-1013 adds permanent access at `http://100.64.0.6:8378/` for three family
+tailnet nodes. The owner accepted access without a hausnetz login. Docker
+publishes 8378 only on that IPv4 tailnet address. Tailscale masquerades
+forwarded tailnet traffic (`ts-postrouting`), so nginx sees every tailnet client
+as the `docker_default` gateway `172.18.0.1`; the separate nginx server allows
+only that address, then denies all. The Headscale ACL (policy-stage2) decides
+which tailnet nodes reach `100.64.0.6`; a per-node filter on the true source
+address is OPS-1014.
+It forwards every path to hausnetz with `Host $host:8378` (hausnetz's
+same-origin check compares Origin with Host, so the port must stay); DNS, the existing LAN
+servers, and hausnetz's `allowedHosts`/`hostCheck` remain unchanged. OPS-521's
+existing `net.ipv4.ip_nonlocal_bind` handles the Docker/Tailscale boot race.
+Which nodes get in is set by the Headscale ACL until OPS-1014 lands. Rollback: remove that server block and
+the `100.64.0.6:8378:8378` compose port, retaining both LAN blocks. Acceptance:
+GET `/healthz` and `/api/lights/farbspiel` at the tailnet URL return 200 from an
+ACL-permitted node; LAN access and redirects behave as before.
+
 mDNS discovery opens UDP 5353 only on `enp2s0f0`. SSDP uses fixed source UDP 1901 and opens
 replies only on that same interface (`ssdpInterfaces` defaults to
 `mdnsInterfaces`), never globally or on Docker bridges. UDP 1900 remains the
@@ -547,8 +565,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `3239331a1ac0e0a70f2cb07362cbcc5290263569`
-(`v261208153231.0.0`, HNET pin 116, release sequence 187; OPS-1012).
+The private flake input is pinned to `69390c8981191d51f9047c42ab623bcbf8c90263`
+(`v261208213619.0.0`, HNET pin 117, release sequence 188; OPS-1018).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
