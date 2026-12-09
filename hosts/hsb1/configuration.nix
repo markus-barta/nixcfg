@@ -308,6 +308,7 @@ in
       ../../modules/files/hostdash-nginx.conf
       # Bind-mounted nginx snippet needs container recreation after a switch (OPS-461).
       ./docker/hsb1-home-kig.conf
+      ./docker/hsb1-home-baustellenspiel.conf
     ];
     # All project-docker services are declared here. PIXD-117: also removes
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
@@ -907,8 +908,11 @@ in
 
   # OPS-461: /kig/ on hsb1-home (Kinderzimmer 3D sketch). Snippet + content dir, as hsb0's /videos/.
   environment.etc."hsb1-home-kig.conf".source = ./docker/hsb1-home-kig.conf;
+  # OPS-1014: /baustellenspiel/ on hsb1-home (three.js game). Snippet + content dir, as /kig/.
+  environment.etc."hsb1-home-baustellenspiel.conf".source = ./docker/hsb1-home-baustellenspiel.conf;
   systemd.tmpfiles.rules = [
     "d /var/lib/kig 0755 mba users - -"
+    "d /var/lib/baustellenspiel 0755 mba users - -"
     "d /home/mba/docker/mounts/pixdcon2-edge 0755 mba users -"
   ];
 

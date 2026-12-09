@@ -586,6 +586,9 @@ in
         # (same reason as /status/ above), snippet into the shared conf's include point.
         "/var/lib/kig:/srv/kig:ro"
         "/etc/hsb1-home-kig.conf:/etc/nginx/hostdash-extra/kig.conf:ro"
+        # OPS-1014: the Baustellenspiel at /baustellenspiel/; same pattern as /kig/.
+        "/var/lib/baustellenspiel:/srv/baustellenspiel:ro"
+        "/etc/hsb1-home-baustellenspiel.conf:/etc/nginx/hostdash-extra/baustellenspiel.conf:ro"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=true"
