@@ -15,7 +15,7 @@ let
     inherit text;
     outPath = "/fixture/${name}";
   };
-  pkgs = expectedHome: expectedHeavyPath: {
+  pkgs = expectedHome: expectedHeavyPath: expectedState: {
     colima = "/fixture/colima";
     jq = "/fixture/jq";
     python3 = "/fixture/python3";
@@ -41,53 +41,65 @@ let
           && !lib.hasInfix "os.environ" (lib.last (lib.splitString ''if __name__ == "__main__":'' text))
         )
       ) "Heavy helper must bake a constant absolute path and reject CLI path overrides";
+      assert lib.assertMsg (
+        name != "ci-host-load.py"
+        || (
+          lib.hasInfix ("HOST_LOAD_DIR = " + builtins.toJSON "${expectedState}/ci-host-load") text
+          && !lib.hasInfix "@hostLoadDir@" text
+        )
+      ) "Host-load helper must pin its per-user XDG state directory";
       (write name text)
       // lib.optionalAttrs (name == "ci-vm-heavy-lock.py") {
         outPath = "/fixture/${name}-${builtins.hashString "sha256" text}";
       };
     writeShellScriptBin = write;
   };
-  fixture = {
-    options = {
-      home.homeDirectory = lib.mkOption { type = lib.types.str; };
-      xdg.configHome = lib.mkOption {
-        type = lib.types.str;
-        default = "/Users/markus/.config";
-      };
-      home.packages = lib.mkOption { type = lib.types.listOf lib.types.anything; };
-      home.file = lib.mkOption { type = lib.types.attrs; };
-      home.activation = lib.mkOption { type = lib.types.attrs; };
-      launchd.agents = lib.mkOption { type = lib.types.attrs; };
-      assertions = lib.mkOption {
-        type = lib.types.listOf lib.types.attrs;
-        default = [ ];
-      };
-      services.aeonBuilder.enable = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-      };
-      services.aeonBuilder.package = lib.mkOption {
-        type = lib.types.package;
-        default = {
-          type = "derivation";
-          outPath = "/fixture/aeon-builder";
+  fixture =
+    { config, ... }:
+    {
+      options = {
+        home.homeDirectory = lib.mkOption { type = lib.types.str; };
+        xdg.configHome = lib.mkOption {
+          type = lib.types.str;
+          default = "/Users/markus/.config";
+        };
+        xdg.stateHome = lib.mkOption {
+          type = lib.types.str;
+          default = "${config.home.homeDirectory}/.local/state";
+        };
+        home.packages = lib.mkOption { type = lib.types.listOf lib.types.anything; };
+        home.file = lib.mkOption { type = lib.types.attrs; };
+        home.activation = lib.mkOption { type = lib.types.attrs; };
+        launchd.agents = lib.mkOption { type = lib.types.attrs; };
+        assertions = lib.mkOption {
+          type = lib.types.listOf lib.types.attrs;
+          default = [ ];
+        };
+        services.aeonBuilder.enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+        };
+        services.aeonBuilder.package = lib.mkOption {
+          type = lib.types.package;
+          default = {
+            type = "derivation";
+            outPath = "/fixture/aeon-builder";
+          };
         };
       };
+      config = {
+        home.homeDirectory = lib.mkDefault "/Users/markus";
+        services.ciVm.hostName = lib.mkDefault "mbp2607";
+      };
     };
-    config = {
-      home.homeDirectory = lib.mkDefault "/Users/markus";
-      services.ciVm.hostName = lib.mkDefault "mbp2607";
-    };
-  };
   evaluate =
     settings:
     (lib.evalModules {
       specialArgs = {
         inherit lib;
-        pkgs = pkgs (settings.home.homeDirectory or "/Users/markus") (
-          settings.services.ciVm.heavyLockPath
-            or "/Users/Shared/ci-locks/${settings.services.ciVm.hostName or "mbp2607"}-heavy.lock.d"
-        );
+        pkgs = pkgs (settings.home.homeDirectory or "/Users/markus") (settings.services.ciVm.heavyLockPath
+          or "/Users/Shared/ci-locks/${settings.services.ciVm.hostName or "mbp2607"}-heavy.lock.d"
+        ) (settings.xdg.stateHome or "${settings.home.homeDirectory or "/Users/markus"}/.local/state");
       };
       modules = [
         (root + "/modules/ci-vm/default.nix")
@@ -135,6 +147,8 @@ let
   };
   agent = host.launchd.agents.ci-vm-dispatcher;
   launch = agent.config;
+  loadAgent = host.launchd.agents.ci-host-load;
+  loadLaunch = loadAgent.config;
   colima = builtins.fromJSON module.home.file.".config/ci-vm/colima.yaml".source.text;
   provision = (builtins.head colima.provision).script;
   repos = builtins.fromJSON module.home.file.".config/ci-vm/repositories.json".source.text;
@@ -170,6 +184,14 @@ let
   command = (builtins.head module.home.packages).text;
   customXdg = evaluate {
     xdg.configHome = "/Users/markus/ci-xdg-test";
+    xdg.stateHome = "/Users/markus/ci-state-test";
+    services.ciVm = {
+      enable = true;
+      repositories.hausnetz.repository = "inspr-at/hausnetz";
+    };
+  };
+  privateXdg = evaluate {
+    xdg.stateHome = "/Users/markus/.local/state/ci-vm";
     services.ciVm = {
       enable = true;
       repositories.hausnetz.repository = "inspr-at/hausnetz";
@@ -212,6 +234,13 @@ let
       && second.services.ciVm.mode == "always-on"
       && module.services.ciVm.mode == "on-demand"
       && (builtins.head secondColima.mounts).location == "/Users/ci/.local/state/ci-vm/secrets"
+      &&
+        (builtins.elemAt secondColima.mounts 1) == {
+          location = "/Users/ci/.local/state/ci-host-load";
+          mountPoint = "/var/lib/ci-host-load";
+          writable = false;
+        }
+      && second.launchd.agents.ci-host-load.enable
       && second.launchd.agents.ci-vm-dispatcher.config.EnvironmentVariables.HOME == "/Users/ci"
       && lib.all (a: a.assertion) second.assertions;
     configurableSize =
@@ -241,14 +270,43 @@ let
     linuxKvm = colima.arch == "aarch64" && colima.vmType == "vz" && colima.nestedVirtualization;
     singleDisk = colima.runtime == "none";
     noAutoActivation = !colima.autoActivate && !colima.sshConfig && !colima.forwardAgent;
-    onlySecretsMount =
+    onlyReadOnlyMounts =
       colima.mounts == [
         {
           location = "/Users/markus/.local/state/ci-vm/secrets";
           mountPoint = "/etc/ci-vm-private/secrets";
           writable = false;
         }
+        {
+          location = "/Users/markus/.local/state/ci-host-load";
+          mountPoint = "/var/lib/ci-host-load";
+          writable = false;
+        }
       ];
+    hostLoadReadOnly = !(builtins.elemAt colima.mounts 1).writable;
+    privateHostLoadRejected = !lib.all (a: a.assertion) privateXdg.assertions;
+    hostLoadXdgState =
+      (builtins.elemAt
+        (builtins.fromJSON customXdg.home.file.".config/ci-vm/colima.yaml".source.text).mounts
+        1
+      ).location == "/Users/markus/ci-state-test/ci-host-load"
+      && lib.hasInfix "mkdir -p /Users/markus/ci-state-test/ci-host-load" customXdg.home.activation.ciVmDirectories.data
+      && customXdg.launchd.agents.ci-host-load.enable;
+    hostLoadAgent =
+      loadAgent.enable
+      &&
+        module.launchd.agents.ci-host-load.config.ProgramArguments == [
+          "/fixture/python3/bin/python3"
+          "/fixture/ci-host-load.py"
+        ]
+      && loadLaunch.StartInterval == 15
+      && loadLaunch.RunAtLoad
+      && ((loadLaunch.KeepAlive or null) == null || !loadLaunch.KeepAlive)
+      && (loadLaunch.UserName or null) == null
+      && (loadLaunch.GroupName or null) == null;
+    publicHostLoadDirectory =
+      lib.hasInfix "mkdir -p /Users/markus/.local/state/ci-host-load" activation.data
+      && lib.hasInfix "chmod 0755 /Users/markus/.local/state/ci-host-load" activation.data;
     everyBoot =
       builtins.length colima.provision == 1 && (builtins.head colima.provision).mode == "system";
     runnerIdentity =
@@ -266,8 +324,7 @@ let
       builtins.length (builtins.fromJSON two.home.file.".config/ci-vm/repositories.json".source.text)
       == 2;
     invalidUserRejected = !lib.all (a: a.assertion) invalid.assertions;
-    disabledIsInert =
-      !(disabled.launchd.agents or { } ? ci-vm-dispatcher) && (disabled.home.packages or [ ]) == [ ];
+    disabledIsInert = (disabled.launchd.agents or { }) == { } && (disabled.home.packages or [ ]) == [ ];
     positiveAssertions = lib.all (a: a.assertion) host.assertions;
     pollAndGrace =
       launch.StartInterval == 60
@@ -351,7 +408,12 @@ let
           "linuxKvm"
           "singleDisk"
           "noAutoActivation"
-          "onlySecretsMount"
+          "onlyReadOnlyMounts"
+          "hostLoadReadOnly"
+          "privateHostLoadRejected"
+          "hostLoadXdgState"
+          "hostLoadAgent"
+          "publicHostLoadDirectory"
           "everyBoot"
           "nixPinned"
           "runnerPinned"

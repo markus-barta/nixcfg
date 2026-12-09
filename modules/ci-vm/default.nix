@@ -17,6 +17,8 @@ let
   '';
   stateDir = "${home}/.local/state/ci-vm";
   secretsDir = "${stateDir}/secrets";
+  # Public numeric telemetry must remain outside the private 0700 ci-vm tree.
+  hostLoadDir = "${config.xdg.stateHome}/ci-host-load";
   logDir = "${home}/.local/share/ops-qa/state";
   repos = lib.mapAttrsToList (id: repo: {
     inherit id;
@@ -76,6 +78,11 @@ let
           mountPoint = "/etc/ci-vm-private/secrets";
           writable = false;
         }
+        {
+          location = hostLoadDir;
+          mountPoint = "/var/lib/ci-host-load";
+          writable = false;
+        }
       ];
       provision = [
         {
@@ -110,6 +117,11 @@ let
       [ "@hostName@" (builtins.toJSON "@heavyLockPath@") ]
       [ cfg.hostName (builtins.toJSON cfg.heavyLockPath) ]
       (builtins.readFile ./files/heavy-lock.py)
+  );
+  hostLoadHelper = pkgs.writeText "ci-host-load.py" (
+    lib.replaceStrings [ (builtins.toJSON "@hostLoadDir@") ] [ (builtins.toJSON hostLoadDir) ] (
+      builtins.readFile ./files/host-load.py
+    )
   );
   dispatcher = pkgs.writeShellScriptBin "ci-vm" ''
     ${colimaEnvironment}
@@ -214,6 +226,10 @@ in
         message = "ciVm requires at least 16 GiB for its fixed 9G Nix and 6G runner caps.";
       }
       {
+        assertion = !lib.hasPrefix "${stateDir}/" hostLoadDir;
+        message = "ciVm host-load samples must remain outside the private ci-vm state tree.";
+      }
+      {
         assertion =
           repos != [ ] && lib.all (repo: builtins.match "[a-z][a-z0-9-]{0,23}" repo.id != null) repos;
         message = "ciVm requires repositories with safe Unix-user suffixes (1–24 lowercase letters/digits/hyphens).";
@@ -232,7 +248,23 @@ in
           run mkdir -p ${lib.escapeShellArg logDir}
           run mkdir -p ${lib.escapeShellArg secretsDir}
           run chmod 0700 ${lib.escapeShellArg stateDir} ${lib.escapeShellArg secretsDir}
+          run mkdir -p ${lib.escapeShellArg hostLoadDir}
+          run chmod 0755 ${lib.escapeShellArg hostLoadDir}
         '';
+    launchd.agents.ci-host-load = {
+      enable = true;
+      config = {
+        ProgramArguments = [
+          "${pkgs.python3}/bin/python3"
+          "${hostLoadHelper}"
+        ];
+        # A launchd job has at most one running instance. No KeepAlive/retry loop.
+        StartInterval = 15;
+        RunAtLoad = true;
+        StandardOutPath = "${logDir}/ci-host-load.log";
+        StandardErrorPath = "${logDir}/ci-host-load.log";
+      };
+    };
     launchd.agents.ci-vm-dispatcher = {
       enable = true;
       config = {

@@ -34,7 +34,7 @@ if [[ "${CI_VM_TEST_IDENTITY_ONLY:-0}" != 1 ]]; then
   cp "$root/hosts/mbp2607/README.md" "$mutant_root/hosts/mbp2607/README.md"
   cp "$root/hosts/mbp2607/home.nix" "$mutant_root/hosts/mbp2607/home.nix"
   cp "$root/hosts/mbp2606/home-ci.nix" "$mutant_root/hosts/mbp2606/home-ci.nix"
-  for mutation in cpu background low-io low-background-io starter; do
+  for mutation in cpu background low-io low-background-io starter host-load-writable extra-host-mount; do
     python3 - "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix" "$mutation" <<'PY'
 from pathlib import Path
 import sys
@@ -45,6 +45,9 @@ old, new = {
     'low-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityIO = true;'),
     'low-background-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityBackgroundIO = true;'),
     'starter': ('exec /bin/bash', 'exec /usr/sbin/taskpolicy -b -c background /bin/bash'),
+    'host-load-writable': ('mountPoint = "/var/lib/ci-host-load";\n          writable = false;',
+                           'mountPoint = "/var/lib/ci-host-load";\n          writable = true;'),
+    'extra-host-mount': ('mounts = [', 'mounts = [ { location = home; mountPoint = "/host-home"; writable = false; }'),
 }[sys.argv[3]]
 assert source.count(old) == 1
 Path(sys.argv[2]).write_text(source.replace(old, new))
@@ -55,11 +58,13 @@ PY
     case "$mutation" in
     cpu) contract=hardCaps ;;
     starter) contract=noBackgroundStarter ;;
+    host-load-writable) contract=hostLoadReadOnly ;;
+    extra-host-mount) contract=onlyReadOnlyMounts ;;
     *) contract=standardPolicy ;;
     esac
     grep -q "OPS-669 eval failed:.*$contract" "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
   done
-  echo 'ok eval must-fail: cpu=6, ProcessType=Background, LowPriorityIO, LowPriorityBackgroundIO and taskpolicy starter wrapper are rejected by their contracts'
+  echo 'ok eval must-fail: CPU/QoS regressions, writable host-load and extra host mounts rejected by their contracts'
   cp "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix"
   for mutation in wrong-heavy-path heavy-cli-env; do
     python3 - "$root/modules/ci-vm/files/heavy-lock.py" "$mutant_root/modules/ci-vm/files/heavy-lock.py" "$mutation" <<'PY_HEAVY_EVAL'

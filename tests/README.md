@@ -590,6 +590,14 @@ python3 -B tests/ci-vm-host-test.py
 bash tests/T126-ci-vm-cgroup-delegation.sh
 ```
 
+OPS-1020 extends the existing module gate with the exact two-directory,
+read-only mount list, the 15-second user launchd sampler, public directory
+permissions, custom XDG state paths and disabled-module behavior. The host
+fixtures exercise the production sampler with stubbed `sysctl`/`pmset` output:
+exact v1 keys and numeric/null types, absent and populated thermal fields,
+atomic replacement, private-umask permissions, and preservation of the old
+sample on command, parse or publication failure. They never sample the Mac.
+
 The full module gate runs read-only without Nix daemon access. For only the
 identity/provisioning subset:
 
@@ -638,6 +646,9 @@ plus the resulting Colima config reference.
 All other Colima/provisioning bytes still have to match; actual config and CLI
 identities remain in both snapshots. Without this explicit flag, the old
 configuration comparison must reject the drain change.
+OPS-1020 intentionally adds a host-load mount, agent and activation directory;
+this historical equality gate must reject those changes even with both flags.
+Use the module gate above for the current host-load contract.
 It uses real nixpkgs derivations without building them, with a minimal Home
 Manager option harness fixed to `/Users/markus` (the actual `markus@mbp2607`
 config; this host has no `mba@mbp2607` output). The dispatcher is rendered with

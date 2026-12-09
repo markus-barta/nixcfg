@@ -35,6 +35,175 @@ heavy = importlib.util.module_from_spec(heavy_spec)
 heavy_spec.loader.exec_module(heavy)
 
 
+load_spec = importlib.util.spec_from_file_location("host_load", source.with_name("host-load.py"))
+host_load = importlib.util.module_from_spec(load_spec)
+load_spec.loader.exec_module(host_load)
+
+
+class HostLoadTest(unittest.TestCase):
+    no_therm = """Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+"""
+    all_therm = """Thermal Warning Level: 5
+CPU Power notify
+    CPU_Speed_Limit = 80
+    CPU_Scheduler_Limit = 90
+    CPU_Available_CPUs = 12
+"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name) / "ci-host-load"
+        self.target = self.directory / "host-load.json"
+        self.outputs = {
+            (host_load.SYSCTL, "-n", "vm.loadavg"): "{ 1.25 2.50 3.75 }\n",
+            (host_load.SYSCTL, "-n", "hw.ncpu"): "16\n",
+            (host_load.PMSET, "-g", "therm"): self.no_therm,
+        }
+
+        def command(args, **kwargs):
+            self.assertEqual(kwargs, dict(check=True, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, timeout=3))
+            output = self.outputs[args]  # Reject any additional host-data source.
+            if isinstance(output, Exception):
+                raise output
+            return subprocess.CompletedProcess(args, 0, stdout=output)
+
+        self.command = self.enterContext(patch.object(host_load.subprocess, "run", side_effect=command))
+        self.enterContext(patch.object(host_load.time, "time_ns", return_value=1_800_000_000_123_456_789))
+        self.enterContext(patch.object(host_load, "HOST_LOAD_DIR", str(self.directory)))
+
+    def assert_contract(self, data):
+        self.assertEqual(set(data), {"v", "atMs", "load1", "load5", "load15", "ncpu", "therm"})
+        for key in ("v", "atMs", "ncpu"):
+            self.assertIs(type(data[key]), int)  # bool is not an integer in this contract.
+        self.assertEqual(data["v"], 1)
+        self.assertEqual(data["atMs"], 1_800_000_000_123)
+        self.assertEqual(data["ncpu"], 16)
+        for key, expected in (("load1", 1.25), ("load5", 2.5), ("load15", 3.75)):
+            self.assertIn(type(data[key]), (int, float))
+            self.assertEqual(data[key], expected)
+        self.assertEqual(set(data["therm"]), {
+            "cpuSpeedLimit", "cpuSchedulerLimit", "cpuAvailableCpus", "thermalWarningLevel",
+        })
+        for value in data["therm"].values():
+            self.assertTrue(value is None or type(value) is int)
+
+    def test_exact_contract_with_absent_and_all_thermal_fields(self):
+        for fixture, expected in [
+            (self.no_therm, dict(cpuSpeedLimit=None, cpuSchedulerLimit=None,
+                                cpuAvailableCpus=None, thermalWarningLevel=None)),
+            (self.all_therm, dict(cpuSpeedLimit=80, cpuSchedulerLimit=90,
+                                 cpuAvailableCpus=12, thermalWarningLevel=5)),
+        ]:
+            with self.subTest(fixture=fixture):
+                self.outputs[host_load.PMSET, "-g", "therm"] = fixture
+                self.assertEqual(host_load.main(), 0)
+                data = json.loads(self.target.read_text())
+                self.assert_contract(data)
+                self.assertEqual(data["therm"], expected)
+        self.assertEqual(self.command.call_count, 6)
+
+    def test_warning_only_and_unparseable_thermal_fields(self):
+        for fixture, expected in [
+            ("Thermal Warning Level: 0\n", dict(cpuSpeedLimit=None, cpuSchedulerLimit=None,
+                                               cpuAvailableCpus=None, thermalWarningLevel=0)),
+            ("CPU_Speed_Limit = unknown\nCPU_Scheduler_Limit = 12.5\n"
+             "CPU_Available_CPUs = NaN\nThermal Warning Level: -1\n",
+             dict(cpuSpeedLimit=None, cpuSchedulerLimit=None,
+                  cpuAvailableCpus=None, thermalWarningLevel=None)),
+        ]:
+            with self.subTest(fixture=fixture):
+                self.outputs[host_load.PMSET, "-g", "therm"] = fixture
+                self.assertEqual(host_load.main(), 0)
+                data = json.loads(self.target.read_text())
+                self.assert_contract(data)
+                self.assertEqual(data["therm"], expected)
+
+    def test_atomic_publication_first_and_subsequent_sample_under_private_umask(self):
+        replace = host_load.os.replace
+        previous = None
+        observed = []
+
+        def check_replace(src, dst):
+            self.assertEqual(Path(src).parent, self.directory)
+            self.assertEqual(dst, self.target)
+            self.assertEqual(Path(src).stat().st_mode & 0o777, 0o644)
+            self.assert_contract(json.loads(Path(src).read_text()))
+            # Even immediately before rename, the public pathname is absent
+            # or still contains the entire previous sample.
+            if previous is None:
+                self.assertFalse(dst.exists())
+            else:
+                self.assertEqual(dst.read_bytes(), previous)
+            observed.append(src)
+            replace(src, dst)
+
+        old_umask = os.umask(0o077)
+        try:
+            with patch.object(host_load.os, "replace", side_effect=check_replace):
+                self.assertEqual(host_load.main(), 0)
+                previous = self.target.read_bytes()
+                self.outputs[host_load.PMSET, "-g", "therm"] = self.all_therm
+                self.assertEqual(host_load.main(), 0)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(len(observed), 2)
+        self.assertNotEqual(self.target.read_bytes(), previous)
+        self.assertEqual(self.directory.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(list(self.directory.iterdir()), [self.target])
+
+    def test_failed_samples_keep_previous_bytes_mtime_and_permissions(self):
+        self.assertEqual(host_load.main(), 0)
+        previous = self.target.read_bytes()
+        os.utime(self.target, ns=(1_000_000_000, 1_000_000_000))
+        expected_stat = self.target.stat()
+        failures = [
+            ((host_load.SYSCTL, "-n", "vm.loadavg"), value)
+            for value in ("{ 1 2 }", "{ nan 2 3 }", "{ -1 2 3 }", "{ 1 2 3 } extra",
+                          "{ " + "9" * 400 + " 2 3 }")
+        ] + [
+            ((host_load.SYSCTL, "-n", "hw.ncpu"), value)
+            for value in ("", "0", "-1", "16.0", "16\nmore", "true")
+        ] + [
+            (command, error) for command in self.outputs for error in (
+                FileNotFoundError(), subprocess.CalledProcessError(1, "fixture"),
+                subprocess.TimeoutExpired("fixture", 3),
+            )
+        ]
+        for command, output in failures:
+            with self.subTest(command=command, output=output), redirect_stderr(io.StringIO()) as log:
+                with patch.dict(self.outputs, {command: output}):
+                    self.assertEqual(host_load.main(), 1)
+                self.assertEqual(log.getvalue(), "ci-host-load: sample failed; previous file retained\n")
+                self.assertEqual(self.target.read_bytes(), previous)
+                self.assertEqual(self.target.stat().st_mtime_ns, expected_stat.st_mtime_ns)
+                self.assertEqual(self.target.stat().st_mode, expected_stat.st_mode)
+
+    def test_write_failures_and_invalid_json_never_replace_previous_file(self):
+        self.assertEqual(host_load.main(), 0)
+        previous = self.target.read_bytes()
+        for operation in ("fsync", "fchmod", "replace"):
+            with self.subTest(operation=operation), \
+                    patch.object(host_load.os, operation, side_effect=OSError), \
+                    redirect_stderr(io.StringIO()):
+                self.assertEqual(host_load.main(), 1)
+            self.assertEqual(self.target.read_bytes(), previous)
+            self.assertEqual(list(self.directory.iterdir()), [self.target])
+        with self.assertRaises(ValueError):
+            host_load.publish(self.directory, {"load1": float("nan")})
+        self.assertEqual(self.target.read_bytes(), previous)
+
+    def test_failed_first_sample_creates_no_file(self):
+        self.outputs[host_load.PMSET, "-g", "therm"] = OSError()
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(host_load.main(), 1)
+        self.assertFalse(self.directory.exists())
+
+
 class HeavyLockTest(unittest.TestCase):
     def test_each_host_renders_its_own_lock_identity(self):
         template = source.with_name("heavy-lock.py").read_text()
