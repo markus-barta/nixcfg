@@ -31,6 +31,9 @@ def read_command(*args):
 
 
 def parse_therm(text):
+    # All fields are best-effort: null unless exactly one unambiguous standalone
+    # label/value line is found. Full-line matching excludes leading timestamps.
+    # These parser labels are not a guarantee of any Intel pmset output format.
     fields = {
         "cpuSpeedLimit": r"CPU_Speed_Limit",
         "cpuSchedulerLimit": r"CPU_Scheduler_Limit",
@@ -68,7 +71,7 @@ def sample():
         raise SampleError("ncpu") from None
     try:
         therm = parse_therm(read_command(PMSET, "-g", "therm"))
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         therm = parse_therm("")
     return {
         "v": 1, "atMs": time.time_ns() // 1_000_000,

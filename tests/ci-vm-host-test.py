@@ -8,6 +8,7 @@ import json
 import os
 import runpy
 import signal
+import stat
 import tempfile
 from pathlib import Path
 import struct
@@ -42,11 +43,11 @@ load_spec.loader.exec_module(host_load)
 
 
 class HostLoadTest(unittest.TestCase):
-    no_therm = """Note: No thermal warning level has been recorded
-Note: No performance warning level has been recorded
-Note: No CPU power status has been recorded
-"""
-    tabbed_therm = source.parents[3] / "tests/fixtures/ci-vm/pmset-therm.txt"
+    fixtures = source.parents[3] / "tests/fixtures/ci-vm"
+    # Captured by MAC-OPS on the Apple Silicon host (OPS-1020).
+    no_therm = (fixtures / "pmset-therm-apple-silicon.txt").read_text()
+    # Synthetic tabbed parser input, not a captured Intel pmset transcript.
+    tabbed_therm = fixtures / "pmset-therm.txt"
     all_therm = tabbed_therm.read_text()
 
     def setUp(self):
@@ -114,7 +115,7 @@ Note: No CPU power status has been recorded
         self.assertEqual(self.command.call_count, 8)
         self.assertEqual(self.load.call_count, 4)
 
-    def test_real_pmset_tabs_are_byte_exact(self):
+    def test_synthetic_pmset_fixture_preserves_tabs(self):
         self.assertEqual(self.tabbed_therm.read_bytes(),
                          b"CPU Power notify\n\tCPU_Speed_Limit \t= 100\n"
                          b"\tCPU_Scheduler_Limit \t= 100\n\tCPU_Available_CPUs \t= 16\n")
@@ -140,13 +141,27 @@ Note: No CPU power status has been recorded
 
     def test_pmset_failures_publish_load_with_all_thermal_fields_null(self):
         for error in (FileNotFoundError(), subprocess.CalledProcessError(1, "fixture"),
-                      subprocess.TimeoutExpired("fixture", 3)):
+                      subprocess.TimeoutExpired("fixture", 3), ValueError("fixture"),
+                      UnicodeDecodeError("utf-8", b"\xff", 0, 1, "fixture")):
             with self.subTest(error=type(error).__name__):
                 self.outputs[host_load.PMSET, "-g", "therm"] = error
                 self.assertEqual(host_load.main(), 0)
                 data = json.loads(self.target.read_text())
                 self.assert_contract(data)
                 self.assertTrue(all(value is None for value in data["therm"].values()))
+
+    def test_timestamped_thermal_lines_are_not_numeric_samples(self):
+        # Synthetic inputs exercise the full-line boundary for every field.
+        self.outputs[host_load.PMSET, "-g", "therm"] = (
+            "2026-12-09 07:15:00 +0100 CPU_Speed_Limit = 100\n"
+            "2026-12-09 07:15:00 +0100 CPU_Scheduler_Limit = 100\n"
+            "2026-12-09 07:15:00 +0100 CPU_Available_CPUs = 16\n"
+            "2026-12-09 07:15:00 +0100 Thermal Warning Level: 5\n"
+        )
+        self.assertEqual(host_load.main(), 0)
+        data = json.loads(self.target.read_text())
+        self.assert_contract(data)
+        self.assertTrue(all(value is None for value in data["therm"].values()))
 
     def test_warning_only_and_unparseable_thermal_fields(self):
         for fixture, expected in [
@@ -235,12 +250,30 @@ Note: No CPU power status has been recorded
     def test_write_failures_and_invalid_json_never_replace_previous_file(self):
         self.assertEqual(host_load.main(), 0)
         previous = self.target.read_bytes()
+        expected_stat = self.target.stat()
+        fchmod = host_load.os.fchmod
         for operation in ("fsync", "fchmod", "replace"):
+            failed_temporaries = []
+
+            def fail_publication(*args):
+                if operation == "fchmod" and stat.S_ISDIR(os.fstat(args[0]).st_mode):
+                    return fchmod(*args)
+                temporaries = list(self.directory.glob(".host-load-*.tmp"))
+                self.assertEqual(len(temporaries), 1)
+                if operation == "fchmod":
+                    self.assertTrue(os.path.samestat(os.fstat(args[0]), temporaries[0].stat()))
+                failed_temporaries.extend(temporaries)
+                raise OSError
+
             with self.subTest(operation=operation), \
-                    patch.object(host_load.os, operation, side_effect=OSError), \
+                    patch.object(host_load.os, operation, side_effect=fail_publication), \
                     redirect_stderr(io.StringIO()):
                 self.assertEqual(host_load.main(), 1)
+            self.assertEqual(len(failed_temporaries), 1)
+            self.assertFalse(failed_temporaries[0].exists())
             self.assertEqual(self.target.read_bytes(), previous)
+            self.assertEqual(self.target.stat().st_mtime_ns, expected_stat.st_mtime_ns)
+            self.assertEqual(self.target.stat().st_mode, expected_stat.st_mode)
             self.assertEqual(list(self.directory.iterdir()), [self.target])
         with self.assertRaises(ValueError):
             host_load.publish(self.directory, {"load1": float("nan")})

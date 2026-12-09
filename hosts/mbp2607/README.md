@@ -405,18 +405,21 @@ path is `/var/lib/ci-host-load/host-load.json`. The existing `ProtectHome`
 and `ProtectSystem=strict` policy needs no additional hardening exception;
 the offline unit-text check does not prove live mount readability. The sampler,
 activation and dispatcher refuse symlinked, non-directory or foreign-owned
-host-load paths. Paths are normalised before the public/private tree check.
+host-load paths. Paths are lexically normalised before the public/private tree
+check.
 
 Contract v1 contains exactly `v` (integer 1), `atMs` (epoch milliseconds,
 integer), `load1`, `load5`, `load15` (finite nonnegative numbers from
 `os.getloadavg()`), `ncpu` (positive integer from `sysctl -n hw.ncpu`),
 and `therm`. That object contains exactly `cpuSpeedLimit`, `cpuSchedulerLimit`,
 `cpuAvailableCpus`, and `thermalWarningLevel`, each an integer or `null` parsed
-from `pmset -g therm`. Missing or unparseable fields, including “No thermal
-warning level has been recorded”, remain `null`; absence does not establish a
-measured zero. If `pmset` fails or times out, the load is still published with
-all four thermal fields `null`. No process, user, host or app identifiers are
-published.
+from `pmset -g therm`. All four fields are best-effort: they remain `null`
+unless one unambiguous standalone label/value line is found. Lines with a
+leading timestamp are ignored. Missing or unparseable fields, including “No
+thermal warning level has been recorded”, remain `null`; absence does not
+establish a measured zero. If `pmset` fails, times out or cannot be decoded, the
+load is still published with all four thermal fields `null`. No process, user,
+host or app identifiers are published.
 
 The helper runs with `python3 -I`. Its two remaining commands have a three-second
 timeout and an explicit C locale and system-only PATH. `atMs` is taken after

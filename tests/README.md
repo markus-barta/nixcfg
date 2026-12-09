@@ -594,12 +594,15 @@ OPS-1020 extends the existing module gate with the exact two-directory,
 read-only mount list, the 15-second user launchd sampler, public directory
 permissions, custom XDG state paths and disabled-module behavior. The host
 fixtures exercise the production sampler with stubbed `os.getloadavg()` and
-`sysctl`/`pmset` output: exact v1 keys and numeric/null types, byte-exact tabbed
-pmset output and both Apple Silicon absence variants, the explicit subprocess
+`sysctl`/`pmset` output: exact v1 keys and numeric/null types, synthetic tabbed
+pmset input, a captured Apple Silicon absence fixture and a synthetic variant,
+timestamp-prefixed line rejection, the explicit subprocess
 environment, timestamps after commands, atomic replacement and private-umask
-permissions. They check that thermal-command failures publish load with null
-thermal fields, while load, CPU-count or publication failures retain the old
-sample. They also cover symlink/non-directory/foreign-owner rejection, private
+permissions. They check that thermal-command failures (including decode errors)
+publish load with null thermal fields, while load, CPU-count or publication
+failures retain the old sample. Publication failure injection reaches the
+temporary file's descriptor and verifies cleanup. They also cover
+symlink/non-directory/foreign-owner rejection, private
 persisted status that logs only failure/reason/recovery transitions, and real
 subprocess SIGTERM cleanup. They never sample the Mac. Evaluation forces helper
 paths for custom XDG and second-host configurations, rejects private-tree path
