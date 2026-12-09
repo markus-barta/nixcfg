@@ -376,10 +376,13 @@ to `checks.aarch64-linux.*`. That repository's workflows are maintained there.
 
 Only Colima profile `ci` is managed. It uses VZ, nested virtualization,
 **4 vCPUs, 16 GiB RAM and one 150 GiB disk** (`runtime: none`, no container
-engine). Nix stores and runner workspaces live inside that disk. The only
-host mount is `~/.local/state/ci-vm/secrets`, mode 0700, mounted read-only at
+engine). Nix stores and runner workspaces live inside that disk. Exactly two
+host directories are mounted, both read-only. `~/.local/state/ci-vm/secrets`,
+mode 0700, is mounted at
 `/etc/ci-vm-private/secrets`; its root-owned guest parent is 0700 so virtiofs
-cannot expose host-owned token files to job users. `/Users/markus` is not shared. SSH-agent forwarding,
+cannot expose host-owned token files to job users. The separate
+`${config.xdg.stateHome}/ci-host-load` directory is mounted at
+`/var/lib/ci-host-load` for numeric host-load samples. The host home is not shared. SSH-agent forwarding,
 Docker/Kubernetes context activation, Rosetta and application port forwarding
 are disabled. The starter copies the declared config into
 `~/.config/colima/ci/colima.yaml` before each stopped start; Colima may rewrite this
@@ -390,6 +393,45 @@ helper. With this host's XDG configuration, `ci` lives alongside the other
 profiles in `~/.config/colima`; the dispatcher refuses missing or mismatched
 homes before calling Colima or creating directories. The QoS pidfile is
 `$COLIMA_HOME/_lima/colima-ci/ha.pid`.
+
+#### Host-load samples (OPS-1020)
+
+The user Home Manager launchd agent `ci-host-load` samples the Mac every 15 s
+without root or sudo, allowing CI quiet-night proofs to account for host load
+as well as guest load. It is enabled with `services.ciVm`. The host directory
+`${config.xdg.stateHome}/ci-host-load` (normally `~/.local/state/ci-host-load`)
+is 0755, outside the private `ci-vm` tree; `host-load.json` is 0644. The guest
+path is `/var/lib/ci-host-load/host-load.json`. The existing `ProtectHome`
+and `ProtectSystem=strict` policy needs no additional hardening exception;
+the offline unit-text check does not prove live mount readability. The sampler,
+activation and dispatcher refuse symlinked, non-directory or foreign-owned
+host-load paths. Paths are lexically normalised before the public/private tree
+check.
+
+Contract v1 contains exactly `v` (integer 1), `atMs` (epoch milliseconds,
+integer), `load1`, `load5`, `load15` (finite nonnegative numbers from
+`os.getloadavg()`), `ncpu` (positive integer from `sysctl -n hw.ncpu`),
+and `therm`. That object contains exactly `cpuSpeedLimit`, `cpuSchedulerLimit`,
+`cpuAvailableCpus`, and `thermalWarningLevel`, each an integer or `null` parsed
+from `pmset -g therm`. All four fields are best-effort: they remain `null`
+unless one unambiguous standalone label/value line is found. Lines with a
+leading timestamp are ignored. Missing or unparseable fields, including “No
+thermal warning level has been recorded”, remain `null`; absence does not
+establish a measured zero. If `pmset` fails, times out or cannot be decoded, the
+load is still published with all four thermal fields `null`. No process, user,
+host or app identifiers are published.
+
+The helper runs with `python3 -I`. Its two remaining commands have a three-second
+timeout and an explicit C locale and system-only PATH. `atMs` is taken after
+those commands, just before serialisation. Each sample uses a same-directory
+temporary file renamed atomically over the destination; SIGTERM unwinds cleanup
+and removes an interrupted temporary file. Load, CPU-count or publication
+failure leaves the previous sample untouched. Value-free status in the private
+`ci-vm/host-load.status` file suppresses repeat log messages: only failure,
+changed failure reason and recovery are logged. If private status cannot be
+written, the helper stays silent. The reader owns refusal of missing, invalid
+or older-than-60-second samples; the sampler does not turn stale data into a
+quiet-night result.
 
 Every boot verifies the pinned Nix 2.31.2 installer archive and Actions runner
 2.338.2 archive against the SHA256 literals in `modules/ci-vm/default.nix`.

@@ -15,8 +15,11 @@ let
     export COLIMA_HOME=${lib.escapeShellArg colimaHome}
     export LIMA_HOME="$COLIMA_HOME/_lima"
   '';
-  stateDir = "${home}/.local/state/ci-vm";
+  # Lexically normalise before comparing public/private paths (no filesystem I/O).
+  stateDir = toString (/. + "${home}/.local/state/ci-vm");
   secretsDir = "${stateDir}/secrets";
+  # Public numeric telemetry must remain outside the private 0700 ci-vm tree.
+  hostLoadDir = toString (/. + "${config.xdg.stateHome}/ci-host-load");
   logDir = "${home}/.local/share/ops-qa/state";
   repos = lib.mapAttrsToList (id: repo: {
     inherit id;
@@ -76,6 +79,11 @@ let
           mountPoint = "/etc/ci-vm-private/secrets";
           writable = false;
         }
+        {
+          location = hostLoadDir;
+          mountPoint = "/var/lib/ci-host-load";
+          writable = false;
+        }
       ];
       provision = [
         {
@@ -111,6 +119,18 @@ let
       [ cfg.hostName (builtins.toJSON cfg.heavyLockPath) ]
       (builtins.readFile ./files/heavy-lock.py)
   );
+  hostLoadHelper = pkgs.writeText "ci-host-load.py" (
+    lib.replaceStrings
+      (map builtins.toJSON [
+        "@hostLoadDir@"
+        "@hostLoadStatus@"
+      ])
+      (map builtins.toJSON [
+        hostLoadDir
+        "${stateDir}/host-load.status"
+      ])
+      (builtins.readFile ./files/host-load.py)
+  );
   dispatcher = pkgs.writeShellScriptBin "ci-vm" ''
     ${colimaEnvironment}
     export PATH=${
@@ -125,6 +145,7 @@ let
     export CI_VM_HEAVY_LOCK_HELPER=${heavyLockHelper}
     export CI_VM_HEAVY_LOCK=${lib.escapeShellArg cfg.heavyLockPath}
     export CI_VM_HOST_HELPER=${hostHelper}
+    export CI_VM_HOST_LOAD_DIR=${lib.escapeShellArg hostLoadDir}
     ${runtimeEnvironment}exec /bin/bash ${dispatcherSource} "$@"
   '';
 in
@@ -214,6 +235,10 @@ in
         message = "ciVm requires at least 16 GiB for its fixed 9G Nix and 6G runner caps.";
       }
       {
+        assertion = hostLoadDir != stateDir && !lib.hasPrefix "${stateDir}/" hostLoadDir;
+        message = "ciVm host-load samples must remain outside the private ci-vm state tree.";
+      }
+      {
         assertion =
           repos != [ ] && lib.all (repo: builtins.match "[a-z][a-z0-9-]{0,23}" repo.id != null) repos;
         message = "ciVm requires repositories with safe Unix-user suffixes (1–24 lowercase letters/digits/hyphens).";
@@ -229,10 +254,35 @@ in
     home.activation.ciVmDirectories =
       lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ]
         ''
+          if [ -L ${lib.escapeShellArg hostLoadDir} ] || {
+            [ -e ${lib.escapeShellArg hostLoadDir} ] && {
+              [ ! -d ${lib.escapeShellArg hostLoadDir} ] || [ ! -O ${lib.escapeShellArg hostLoadDir} ]
+            }
+          }; then
+            echo 'ci-vm: refusing unsafe host-load directory' >&2
+            exit 1
+          fi
           run mkdir -p ${lib.escapeShellArg logDir}
           run mkdir -p ${lib.escapeShellArg secretsDir}
           run chmod 0700 ${lib.escapeShellArg stateDir} ${lib.escapeShellArg secretsDir}
+          run mkdir -p ${lib.escapeShellArg hostLoadDir}
+          run chmod 0755 ${lib.escapeShellArg hostLoadDir}
         '';
+    launchd.agents.ci-host-load = {
+      enable = true;
+      config = {
+        ProgramArguments = [
+          "${pkgs.python3}/bin/python3"
+          "-I"
+          "${hostLoadHelper}"
+        ];
+        # A launchd job has at most one running instance. No KeepAlive/retry loop.
+        StartInterval = 15;
+        RunAtLoad = true;
+        StandardOutPath = "${logDir}/ci-host-load.log";
+        StandardErrorPath = "${logDir}/ci-host-load.log";
+      };
+    };
     launchd.agents.ci-vm-dispatcher = {
       enable = true;
       config = {

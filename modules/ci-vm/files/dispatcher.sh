@@ -11,6 +11,7 @@ if [ "${COLIMA_HOME:-}" != "${XDG_CONFIG_HOME:-$HOME/.config}/colima" ] ||
 fi
 state=${CI_VM_STATE_DIR:-$HOME/.local/state/ci-vm}
 secrets="$state/secrets"
+host_load=${CI_VM_HOST_LOAD_DIR:-$HOME/.local/state/ci-host-load}
 profile="$COLIMA_HOME/ci"
 helper=${CI_VM_HOST_HELPER:-$(dirname "$0")/host.py}
 heavy_helper=${CI_VM_HEAVY_LOCK_HELPER:-$(dirname "$0")/heavy-lock.py}
@@ -258,6 +259,12 @@ vm_status() {
 }
 
 prepare() {
+  if [ -L "$host_load" ] || {
+    [ -e "$host_load" ] && { [ ! -d "$host_load" ] || [ ! -O "$host_load" ]; }
+  }; then
+    log 'refusing unsafe host-load directory'
+    return 1
+  fi
   # Refuse an unrelated pre-existing profile; never adopt someone else's data.
   if [ -e "$profile/colima.yaml" ] && [ ! -f "$profile/.nixcfg-ci-vm" ]; then
     log 'ci profile already exists without the nixcfg ownership marker'
@@ -267,8 +274,9 @@ prepare() {
     log 'refusing symlinked ci configuration or secrets directory'
     return 1
   fi
-  mkdir -p "$profile" "$secrets" || return 1
+  mkdir -p "$profile" "$secrets" "$host_load" || return 1
   chmod 0700 "$state" "$secrets" || return 1
+  chmod 0755 "$host_load" || return 1
   # Colima rewrites YAML on start. An immutable Nix-store symlink cannot work.
   cp "$CI_VM_CONFIG" "$profile/colima.yaml.next" || return 1
   chmod 0600 "$profile/colima.yaml.next" || return 1

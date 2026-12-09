@@ -19,6 +19,19 @@ root, work, module_file = map(Path, sys.argv[1:])
 provision = json.loads(module_file.read_text())["colima"]["provision"][0]["script"]
 control = (root / "modules/ci-vm/files/control.sh").read_text()
 unit_template = re.search(r'cat >"/etc/systemd/system/ci-runner-\$id.service" <<UNIT\n(.*?)\nUNIT', provision, re.S)[1]
+# This is a unit-policy check, not a live systemd namespace proof. /var/lib is
+# readable under ProtectSystem=strict; ProtectHome hides only the home trees.
+# Refuse new namespace overrides until host-load visibility is reviewed again.
+namespace_keys = {
+    "ProtectHome", "ProtectSystem", "ReadWritePaths", "ReadOnlyPaths",
+    "InaccessiblePaths", "TemporaryFileSystem", "RootDirectory", "RootImage",
+    "BindPaths", "BindReadOnlyPaths",
+}
+namespace_policy = [line for line in unit_template.splitlines()
+                    if line.split("=", 1)[0] in namespace_keys]
+assert namespace_policy == ["ProtectSystem=strict", "ReadWritePaths=$dir", "ProtectHome=true"], \
+    "review host-load mount visibility under the changed runner namespace policy"
+print("ok guest unit text: runner namespace directives match the reviewed policy")
 register = (root / "modules/ci-vm/files/register.sh").read_text()
 bash = shutil.which("bash")
 fixture_count = 0

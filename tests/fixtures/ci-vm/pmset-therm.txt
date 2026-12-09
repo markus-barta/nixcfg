@@ -1,0 +1,4 @@
+CPU Power notify
+	CPU_Speed_Limit 	= 100
+	CPU_Scheduler_Limit 	= 100
+	CPU_Available_CPUs 	= 16

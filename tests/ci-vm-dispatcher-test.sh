@@ -34,7 +34,7 @@ if [[ "${CI_VM_TEST_IDENTITY_ONLY:-0}" != 1 ]]; then
   cp "$root/hosts/mbp2607/README.md" "$mutant_root/hosts/mbp2607/README.md"
   cp "$root/hosts/mbp2607/home.nix" "$mutant_root/hosts/mbp2607/home.nix"
   cp "$root/hosts/mbp2606/home-ci.nix" "$mutant_root/hosts/mbp2606/home-ci.nix"
-  for mutation in cpu background low-io low-background-io starter; do
+  for mutation in cpu background low-io low-background-io starter host-load-writable extra-host-mount; do
     python3 - "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix" "$mutation" <<'PY'
 from pathlib import Path
 import sys
@@ -45,6 +45,9 @@ old, new = {
     'low-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityIO = true;'),
     'low-background-io': ('ProcessType = "Standard";', 'ProcessType = "Standard"; LowPriorityBackgroundIO = true;'),
     'starter': ('exec /bin/bash', 'exec /usr/sbin/taskpolicy -b -c background /bin/bash'),
+    'host-load-writable': ('mountPoint = "/var/lib/ci-host-load";\n          writable = false;',
+                           'mountPoint = "/var/lib/ci-host-load";\n          writable = true;'),
+    'extra-host-mount': ('mounts = [', 'mounts = [ { location = home; mountPoint = "/host-home"; writable = false; }'),
 }[sys.argv[3]]
 assert source.count(old) == 1
 Path(sys.argv[2]).write_text(source.replace(old, new))
@@ -55,11 +58,13 @@ PY
     case "$mutation" in
     cpu) contract=hardCaps ;;
     starter) contract=noBackgroundStarter ;;
+    host-load-writable) contract=hostLoadReadOnly ;;
+    extra-host-mount) contract=onlyReadOnlyMounts ;;
     *) contract=standardPolicy ;;
     esac
     grep -q "OPS-669 eval failed:.*$contract" "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
   done
-  echo 'ok eval must-fail: cpu=6, ProcessType=Background, LowPriorityIO, LowPriorityBackgroundIO and taskpolicy starter wrapper are rejected by their contracts'
+  echo 'ok eval must-fail: CPU/QoS regressions, writable host-load and extra host mounts rejected by their contracts'
   cp "$root/modules/ci-vm/default.nix" "$mutant_root/modules/ci-vm/default.nix"
   for mutation in wrong-heavy-path heavy-cli-env; do
     python3 - "$root/modules/ci-vm/files/heavy-lock.py" "$mutant_root/modules/ci-vm/files/heavy-lock.py" "$mutation" <<'PY_HEAVY_EVAL'
@@ -79,6 +84,24 @@ PY_HEAVY_EVAL
     grep -q 'Heavy helper must bake a constant absolute path and reject CLI path overrides' "$work/$mutation.err" || fail "$mutation eval failed for the wrong reason"
   done
   echo 'ok eval heavy must-fail: wrong baked path and production CLI environment access rejected'
+  cp "$root/modules/ci-vm/files/heavy-lock.py" "$mutant_root/modules/ci-vm/files/heavy-lock.py"
+  for mutation in default-only custom-only; do
+    python3 - "$root/modules/ci-vm/files/host-load.py" "$mutant_root/modules/ci-vm/files/host-load.py" "$mutation" <<'PY_LOAD_EVAL'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+old = 'HOST_LOAD_DIR = "@hostLoadDir@"'
+new = ('HOST_LOAD_DIR = "/Users/markus/.local/state/ci-host-load"' if sys.argv[3] == 'default-only'
+       else 'HOST_LOAD_DIR = "/Users/markus/ci-state-test/ci-host-load"')
+assert source.count(old) == 1
+Path(sys.argv[2]).write_text(source.replace(old, new))
+PY_LOAD_EVAL
+    if nix-instantiate --readonly-mode --eval --strict --json --arg root "$mutant_root" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/$mutation.json" 2>"$work/$mutation.err"; then
+      fail "$mutation host-load path mutant survived"
+    fi
+    grep -q 'Host-load helper must pin its per-user XDG state directory' "$work/$mutation.err" || fail "$mutation host-load eval failed for the wrong reason"
+  done
+  echo 'ok eval host-load must-fail: helpers fixed to the default or custom home rejected'
 else
   echo 'SKIP full module evaluation and its mutants: identity-only mode'
 fi
@@ -358,6 +381,7 @@ new_case() {
   mkdir -p "$COLIMA_HOME/ci"
   touch "$COLIMA_HOME/ci/.nixcfg-ci-vm"
   export CI_VM_STATE_DIR="$case_dir/state" CI_VM_CONFIG="$work/declared.yaml"
+  export CI_VM_HOST_LOAD_DIR="$HOME/.local/state/ci-host-load"
   export CI_VM_REPOSITORIES="$case_dir/repos.json" CI_VM_AGENT_TOKEN_FILE="$case_dir/agent.env"
   export CI_VM_HOST_HELPER="$case_dir/host.py"
   export CI_VM_HEAVY_LOCK="$case_dir/ci-locks/mbp2607-heavy.lock.d"
@@ -505,6 +529,62 @@ if (
 fi
 [[ ! -s "$case_dir/calls" && ! -e "$HOME/.colima" ]] || fail 'missing home caused side effects'
 echo 'ok homes: every Colima/Lima stub requires the XDG homes; dispatcher refuses a missing home'
+
+for kind in symlink dangling file; do
+  for action in prepare start; do
+    new_case
+    mkdir -p "$(dirname "$CI_VM_HOST_LOAD_DIR")" "$case_dir/outside"
+    chmod 0700 "$case_dir/outside"
+    printf 'unchanged\n' >"$case_dir/outside/host-load.json"
+    case "$kind" in
+    symlink) ln -s "$case_dir/outside" "$CI_VM_HOST_LOAD_DIR" ;;
+    dangling) ln -s "$case_dir/missing" "$CI_VM_HOST_LOAD_DIR" ;;
+    file) printf 'unchanged\n' >"$CI_VM_HOST_LOAD_DIR" ;;
+    esac
+    if /bin/bash "$dispatcher" "$action" >"$case_dir/out" 2>&1; then
+      fail "$action accepted a $kind host-load path"
+    fi
+    [[ "$(calls 'colima start')" == 0 ]] || fail "$action started Colima with a $kind host-load path"
+    grep -q 'refusing unsafe host-load directory' "$case_dir/out" || fail 'missing host-load refusal'
+    [[ "$(<"$case_dir/outside/host-load.json")" == unchanged ]] || fail 'refusal wrote through the symlink'
+    [[ "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$case_dir/outside")" == 0o700 ]] || fail 'refusal chmodded through the symlink'
+  done
+done
+echo 'ok host-load prepare/start: symlink, dangling symlink and non-directory refused before Colima starts'
+
+new_case
+python3 - "$work/module.json" "$case_dir" <<'PY_LOAD_ACTIVATION'
+import json, subprocess, sys
+from pathlib import Path
+activation = json.loads(Path(sys.argv[1]).read_text())["activation"]
+for kind in ('directory', 'symlink', 'dangling', 'file'):
+    base = Path(sys.argv[2]) / ('activation-' + kind)
+    home = base / 'home'
+    target = home / '.local/state/ci-host-load'
+    target.parent.mkdir(parents=True)
+    outside = base / 'outside'
+    outside.mkdir(mode=0o700)
+    sentinel = outside / 'host-load.json'
+    sentinel.write_bytes(b'unchanged\n')
+    if kind == 'symlink':
+        target.symlink_to(outside, target_is_directory=True)
+    elif kind == 'dangling':
+        target.symlink_to(base / 'missing', target_is_directory=True)
+    elif kind == 'file':
+        target.write_bytes(b'unchanged\n')
+    script = activation.replace('/Users/markus', str(home))
+    assert '/Users/markus/.local/' not in script, 'activation still targets the real home'
+    result = subprocess.run(['bash', '-c', 'run() { "$@"; }\n' + script], capture_output=True)
+    if kind == 'directory':
+        assert result.returncode == 0, result.stderr
+        assert target.is_dir() and target.stat().st_mode & 0o777 == 0o755
+    else:
+        assert result.returncode != 0 and b'refusing unsafe host-load directory' in result.stderr
+        assert not (home / '.local/state/ci-vm').exists(), 'unsafe activation performed writes'
+    assert outside.stat().st_mode & 0o777 == 0o700, 'activation chmodded through symlink'
+    assert sentinel.read_bytes() == b'unchanged\n'
+print('ok host-load activation: creates a real directory; rejects links and files without chmod or writes')
+PY_LOAD_ACTIVATION
 
 new_case
 export XDG_CONFIG_HOME="$HOME/custom-xdg"

@@ -7,6 +7,8 @@ import io
 import json
 import os
 import runpy
+import signal
+import stat
 import tempfile
 from pathlib import Path
 import struct
@@ -33,6 +35,352 @@ heavy_source.write_text(source.with_name("heavy-lock.py").read_text()
 heavy_spec = importlib.util.spec_from_file_location("heavy_lock", heavy_source)
 heavy = importlib.util.module_from_spec(heavy_spec)
 heavy_spec.loader.exec_module(heavy)
+
+
+load_spec = importlib.util.spec_from_file_location("host_load", source.with_name("host-load.py"))
+host_load = importlib.util.module_from_spec(load_spec)
+load_spec.loader.exec_module(host_load)
+
+
+class HostLoadTest(unittest.TestCase):
+    fixtures = source.parents[3] / "tests/fixtures/ci-vm"
+    # Captured by MAC-OPS on the Apple Silicon host (OPS-1020).
+    no_therm = (fixtures / "pmset-therm-apple-silicon.txt").read_text()
+    # Synthetic tabbed parser input, not a captured Intel pmset transcript.
+    tabbed_therm = fixtures / "pmset-therm.txt"
+    all_therm = tabbed_therm.read_text()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name) / "ci-host-load"
+        self.target = self.directory / "host-load.json"
+        self.status = Path(self.temp.name) / "ci-vm/host-load.status"
+        self.status.parent.mkdir(mode=0o700)
+        self.outputs = {
+            (host_load.SYSCTL, "-n", "hw.ncpu"): "16\n",
+            (host_load.PMSET, "-g", "therm"): self.no_therm,
+        }
+
+        def command(args, **kwargs):
+            self.assertEqual(kwargs, dict(check=True, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, timeout=3,
+                                         env={"LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}))
+            output = self.outputs[args]  # Reject any additional host-data source.
+            if isinstance(output, Exception):
+                raise output
+            return subprocess.CompletedProcess(args, 0, stdout=output)
+
+        self.command = self.enterContext(patch.object(host_load.subprocess, "run", side_effect=command))
+        self.load = self.enterContext(patch.object(host_load.os, "getloadavg", return_value=(1.25, 2.5, 3.75)))
+        self.enterContext(patch.object(host_load.time, "time_ns", return_value=1_800_000_000_123_456_789))
+        self.enterContext(patch.object(host_load, "HOST_LOAD_DIR", str(self.directory)))
+        self.enterContext(patch.object(host_load, "HOST_LOAD_STATUS", str(self.status)))
+
+    def assert_contract(self, data):
+        self.assertEqual(set(data), {"v", "atMs", "load1", "load5", "load15", "ncpu", "therm"})
+        for key in ("v", "atMs", "ncpu"):
+            self.assertIs(type(data[key]), int)  # bool is not an integer in this contract.
+        self.assertEqual(data["v"], 1)
+        self.assertEqual(data["atMs"], 1_800_000_000_123)
+        self.assertEqual(data["ncpu"], 16)
+        for key, expected in (("load1", 1.25), ("load5", 2.5), ("load15", 3.75)):
+            self.assertIn(type(data[key]), (int, float))
+            self.assertEqual(data[key], expected)
+        self.assertEqual(set(data["therm"]), {
+            "cpuSpeedLimit", "cpuSchedulerLimit", "cpuAvailableCpus", "thermalWarningLevel",
+        })
+        for value in data["therm"].values():
+            self.assertTrue(value is None or type(value) is int)
+
+    def test_exact_contract_with_absent_and_all_thermal_fields(self):
+        for fixture, expected in [
+            (self.no_therm, dict(cpuSpeedLimit=None, cpuSchedulerLimit=None,
+                                cpuAvailableCpus=None, thermalWarningLevel=None)),
+            (self.no_therm.replace("Note: ", ""),
+             dict(cpuSpeedLimit=None, cpuSchedulerLimit=None,
+                  cpuAvailableCpus=None, thermalWarningLevel=None)),
+            (self.all_therm, dict(cpuSpeedLimit=100, cpuSchedulerLimit=100,
+                                 cpuAvailableCpus=16, thermalWarningLevel=None)),
+            ("Thermal Warning Level: 5\n" + self.all_therm,
+             dict(cpuSpeedLimit=100, cpuSchedulerLimit=100,
+                  cpuAvailableCpus=16, thermalWarningLevel=5)),
+        ]:
+            with self.subTest(fixture=fixture):
+                self.outputs[host_load.PMSET, "-g", "therm"] = fixture
+                self.assertEqual(host_load.main(), 0)
+                data = json.loads(self.target.read_text())
+                self.assert_contract(data)
+                self.assertEqual(data["therm"], expected)
+        self.assertEqual(self.command.call_count, 8)
+        self.assertEqual(self.load.call_count, 4)
+
+    def test_synthetic_pmset_fixture_preserves_tabs(self):
+        self.assertEqual(self.tabbed_therm.read_bytes(),
+                         b"CPU Power notify\n\tCPU_Speed_Limit \t= 100\n"
+                         b"\tCPU_Scheduler_Limit \t= 100\n\tCPU_Available_CPUs \t= 16\n")
+
+    def test_commands_use_only_fixed_c_locale_and_system_path(self):
+        self.assertEqual(host_load.main(), 0)
+        self.assertEqual([call.args[0] for call in self.command.call_args_list], [
+            (host_load.SYSCTL, "-n", "hw.ncpu"), (host_load.PMSET, "-g", "therm"),
+        ])
+        for call in self.command.call_args_list:
+            self.assertEqual(call.kwargs["env"],
+                             {"LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+
+    def test_timestamp_is_taken_after_commands(self):
+        def clock():
+            self.assertEqual(self.load.call_count, 1)
+            self.assertEqual(self.command.call_count, 2)
+            return 1_800_000_000_123_456_789
+
+        with patch.object(host_load.time, "time_ns", side_effect=clock):
+            self.assertEqual(host_load.main(), 0)
+        self.assert_contract(json.loads(self.target.read_text()))
+
+    def test_pmset_failures_publish_load_with_all_thermal_fields_null(self):
+        for error in (FileNotFoundError(), subprocess.CalledProcessError(1, "fixture"),
+                      subprocess.TimeoutExpired("fixture", 3), ValueError("fixture"),
+                      UnicodeDecodeError("utf-8", b"\xff", 0, 1, "fixture")):
+            with self.subTest(error=type(error).__name__):
+                self.outputs[host_load.PMSET, "-g", "therm"] = error
+                self.assertEqual(host_load.main(), 0)
+                data = json.loads(self.target.read_text())
+                self.assert_contract(data)
+                self.assertTrue(all(value is None for value in data["therm"].values()))
+
+    def test_timestamped_thermal_lines_are_not_numeric_samples(self):
+        # Synthetic inputs exercise the full-line boundary for every field.
+        self.outputs[host_load.PMSET, "-g", "therm"] = (
+            "2026-12-09 07:15:00 +0100 CPU_Speed_Limit = 100\n"
+            "2026-12-09 07:15:00 +0100 CPU_Scheduler_Limit = 100\n"
+            "2026-12-09 07:15:00 +0100 CPU_Available_CPUs = 16\n"
+            "2026-12-09 07:15:00 +0100 Thermal Warning Level: 5\n"
+        )
+        self.assertEqual(host_load.main(), 0)
+        data = json.loads(self.target.read_text())
+        self.assert_contract(data)
+        self.assertTrue(all(value is None for value in data["therm"].values()))
+
+    def test_warning_only_and_unparseable_thermal_fields(self):
+        for fixture, expected in [
+            ("Thermal Warning Level: 0\n", dict(cpuSpeedLimit=None, cpuSchedulerLimit=None,
+                                               cpuAvailableCpus=None, thermalWarningLevel=0)),
+            ("CPU_Speed_Limit = unknown\nCPU_Scheduler_Limit = 12.5\n"
+             "CPU_Available_CPUs = NaN\nThermal Warning Level: -1\n",
+             dict(cpuSpeedLimit=None, cpuSchedulerLimit=None,
+                  cpuAvailableCpus=None, thermalWarningLevel=None)),
+        ]:
+            with self.subTest(fixture=fixture):
+                self.outputs[host_load.PMSET, "-g", "therm"] = fixture
+                self.assertEqual(host_load.main(), 0)
+                data = json.loads(self.target.read_text())
+                self.assert_contract(data)
+                self.assertEqual(data["therm"], expected)
+
+    def test_atomic_publication_first_and_subsequent_sample_under_private_umask(self):
+        replace = host_load.os.replace
+        previous = None
+        observed = []
+
+        def check_replace(src, dst):
+            self.assertEqual(Path(src).parent, self.directory)
+            self.assertEqual(dst, self.target)
+            self.assertEqual(Path(src).stat().st_mode & 0o777, 0o644)
+            self.assert_contract(json.loads(Path(src).read_text()))
+            # Even immediately before rename, the public pathname is absent
+            # or still contains the entire previous sample.
+            if previous is None:
+                self.assertFalse(dst.exists())
+            else:
+                self.assertEqual(dst.read_bytes(), previous)
+            observed.append(src)
+            replace(src, dst)
+
+        old_umask = os.umask(0o077)
+        try:
+            with patch.object(host_load.os, "replace", side_effect=check_replace):
+                self.assertEqual(host_load.main(), 0)
+                previous = self.target.read_bytes()
+                self.outputs[host_load.PMSET, "-g", "therm"] = self.all_therm
+                self.assertEqual(host_load.main(), 0)
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(len(observed), 2)
+        self.assertNotEqual(self.target.read_bytes(), previous)
+        self.assertEqual(self.directory.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(list(self.directory.iterdir()), [self.target])
+
+    def test_failed_samples_keep_previous_bytes_mtime_and_permissions(self):
+        self.assertEqual(host_load.main(), 0)
+        previous = self.target.read_bytes()
+        os.utime(self.target, ns=(1_000_000_000, 1_000_000_000))
+        expected_stat = self.target.stat()
+        failures = [
+            ((host_load.SYSCTL, "-n", "hw.ncpu"), value)
+            for value in ("", "0", "-1", "16.0", "16\nmore", "true")
+        ] + [
+            ((host_load.SYSCTL, "-n", "hw.ncpu"), error) for error in (
+                FileNotFoundError(), subprocess.CalledProcessError(1, "fixture"),
+                subprocess.TimeoutExpired("fixture", 3),
+            )
+        ]
+        for command, output in failures:
+            with self.subTest(command=command, output=output), redirect_stderr(io.StringIO()) as log:
+                self.status.write_text("ok\n")
+                with patch.dict(self.outputs, {command: output}):
+                    self.assertEqual(host_load.main(), 1)
+                self.assertEqual(log.getvalue(), "ci-host-load: sample failed (ncpu); previous file retained\n")
+                self.assertEqual(self.target.read_bytes(), previous)
+                self.assertEqual(self.target.stat().st_mtime_ns, expected_stat.st_mtime_ns)
+                self.assertEqual(self.target.stat().st_mode, expected_stat.st_mode)
+
+        for output in ((1, 2), (float("nan"), 2, 3), (-1, 2, 3),
+                       (float("inf"), 2, 3), OSError("fixture-sensitive-error")):
+            with self.subTest(load=output), redirect_stderr(io.StringIO()):
+                self.load.side_effect = output if isinstance(output, Exception) else None
+                self.load.return_value = output
+                self.assertEqual(host_load.main(), 1)
+                self.assertEqual(self.target.read_bytes(), previous)
+                self.assertEqual(self.target.stat().st_mtime_ns, expected_stat.st_mtime_ns)
+                self.assertEqual(self.target.stat().st_mode, expected_stat.st_mode)
+
+    def test_write_failures_and_invalid_json_never_replace_previous_file(self):
+        self.assertEqual(host_load.main(), 0)
+        previous = self.target.read_bytes()
+        expected_stat = self.target.stat()
+        fchmod = host_load.os.fchmod
+        for operation in ("fsync", "fchmod", "replace"):
+            failed_temporaries = []
+
+            def fail_publication(*args):
+                if operation == "fchmod" and stat.S_ISDIR(os.fstat(args[0]).st_mode):
+                    return fchmod(*args)
+                temporaries = list(self.directory.glob(".host-load-*.tmp"))
+                self.assertEqual(len(temporaries), 1)
+                if operation == "fchmod":
+                    self.assertTrue(os.path.samestat(os.fstat(args[0]), temporaries[0].stat()))
+                failed_temporaries.extend(temporaries)
+                raise OSError
+
+            with self.subTest(operation=operation), \
+                    patch.object(host_load.os, operation, side_effect=fail_publication), \
+                    redirect_stderr(io.StringIO()):
+                self.assertEqual(host_load.main(), 1)
+            self.assertEqual(len(failed_temporaries), 1)
+            self.assertFalse(failed_temporaries[0].exists())
+            self.assertEqual(self.target.read_bytes(), previous)
+            self.assertEqual(self.target.stat().st_mtime_ns, expected_stat.st_mtime_ns)
+            self.assertEqual(self.target.stat().st_mode, expected_stat.st_mode)
+            self.assertEqual(list(self.directory.iterdir()), [self.target])
+        with self.assertRaises(ValueError):
+            host_load.publish(self.directory, {"load1": float("nan")})
+        self.assertEqual(self.target.read_bytes(), previous)
+
+    def test_failed_first_sample_creates_no_file(self):
+        self.load.side_effect = OSError()
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(host_load.main(), 1)
+        self.assertFalse(self.target.exists())
+
+    def test_unsafe_sample_directory_is_never_written_or_chmodded(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir(mode=0o700)
+        sentinel = outside / "host-load.json"
+        sentinel.write_bytes(b"previous sample\n")
+        self.directory.symlink_to(outside, target_is_directory=True)
+        for uid in (os.getuid(), os.getuid() + 1):
+            with self.subTest(uid=uid), patch.object(host_load.os, "getuid", return_value=uid), \
+                    patch.object(host_load.os, "fchmod") as chmod, redirect_stderr(io.StringIO()):
+                self.assertEqual(host_load.main(), 1)
+                chmod.assert_not_called()
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(sentinel.read_bytes(), b"previous sample\n")
+        self.assertEqual(list(outside.iterdir()), [sentinel])
+        self.directory.unlink()
+        self.directory.write_bytes(b"not a directory\n")
+        with patch.object(host_load.os, "fchmod") as chmod, redirect_stderr(io.StringIO()):
+            self.assertEqual(host_load.main(), 1)
+            chmod.assert_not_called()
+        self.assertEqual(self.directory.read_bytes(), b"not a directory\n")
+        self.directory.unlink()
+        self.directory.mkdir(mode=0o700)
+        with patch.object(host_load.os, "getuid", return_value=os.getuid() + 1), \
+                patch.object(host_load.os, "fchmod") as chmod, redirect_stderr(io.StringIO()):
+            self.assertEqual(host_load.main(), 1)
+            chmod.assert_not_called()
+        self.assertEqual(self.directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(list(self.directory.iterdir()), [])
+        self.command.assert_not_called()
+        self.load.assert_not_called()
+
+    def test_log_only_changes_in_persisted_value_free_state(self):
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(host_load.main(), 0)
+            self.load.side_effect = OSError("fixture-sensitive-value")
+            for _ in range(3):
+                self.assertEqual(host_load.main(), 1)
+            self.load.side_effect = None
+            self.outputs[host_load.SYSCTL, "-n", "hw.ncpu"] = "fixture-sensitive-value"
+            for _ in range(3):
+                self.assertEqual(host_load.main(), 1)
+            self.outputs[host_load.SYSCTL, "-n", "hw.ncpu"] = "16\n"
+            for _ in range(3):
+                self.assertEqual(host_load.main(), 0)
+        self.assertEqual(log.getvalue().splitlines(), [
+            "ci-host-load: sample failed (load); previous file retained",
+            "ci-host-load: sample failed (ncpu); previous file retained",
+            "ci-host-load: sample recovered",
+        ])
+        self.assertEqual(self.status.read_text(), "ok\n")
+        self.assertEqual(self.status.stat().st_mode & 0o777, 0o600)
+
+    def test_symlink_failures_are_deduplicated_in_private_status(self):
+        self.directory.symlink_to(Path(self.temp.name) / "missing", target_is_directory=True)
+        with redirect_stderr(io.StringIO()) as log:
+            for _ in range(3):
+                self.assertEqual(host_load.main(), 1)
+        self.assertEqual(log.getvalue(), "ci-host-load: sample failed (directory); previous file retained\n")
+        self.assertFalse(self.directory.exists())
+
+    def test_status_symlink_is_not_followed_and_unwritable_status_stays_silent(self):
+        sentinel = Path(self.temp.name) / "unrelated"
+        sentinel.write_bytes(b"unchanged\n")
+        self.status.symlink_to(sentinel)
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(host_load.main(), 0)
+            self.load.side_effect = OSError("fixture-sensitive-error")
+            for _ in range(3):
+                self.assertEqual(host_load.main(), 1)
+        self.assertEqual(sentinel.read_bytes(), b"unchanged\n")
+        self.assertEqual(log.getvalue(), "")
+
+    def test_sigterm_during_real_subprocess_write_removes_temporary_file(self):
+        self.assertEqual(host_load.main(), 0)
+        previous = self.target.read_bytes()
+        script = """
+import importlib.util, os, signal, sys
+spec = importlib.util.spec_from_file_location('sampler', sys.argv[1])
+sampler = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sampler)
+sampler.HOST_LOAD_DIR, sampler.HOST_LOAD_STATUS = sys.argv[2:]
+sampler.sample = lambda: {'fixture': 1}
+def interrupt(_fd):
+    os.kill(os.getpid(), signal.SIGTERM)
+sampler.os.fsync = interrupt
+sys.exit(sampler.main())
+"""
+        # Popen bypasses the subprocess.run stub; this child never invokes host CLIs.
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c", script,
+                               str(source.with_name("host-load.py")), str(self.directory), str(self.status)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            stdout, stderr = child.communicate(timeout=10)
+        self.assertEqual(child.returncode, 128 + signal.SIGTERM, stderr)
+        self.assertEqual((stdout, stderr), (b"", b""))
+        self.assertEqual(self.target.read_bytes(), previous)
+        self.assertEqual(list(self.directory.iterdir()), [self.target])
 
 
 class HeavyLockTest(unittest.TestCase):

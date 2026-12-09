@@ -17,6 +17,7 @@ let
     options = {
       home.homeDirectory = lib.mkOption { type = lib.types.str; };
       xdg.configHome = lib.mkOption { type = lib.types.str; };
+      xdg.stateHome = lib.mkOption { type = lib.types.str; };
       home.packages = lib.mkOption { type = lib.types.listOf lib.types.package; };
       home.file = lib.mkOption { type = lib.types.attrs; };
       home.activation = lib.mkOption { type = lib.types.attrs; };
@@ -26,6 +27,7 @@ let
     config = {
       home.homeDirectory = "/Users/markus";
       xdg.configHome = "/Users/markus/.config";
+      xdg.stateHome = "/Users/markus/.local/state";
       services.ciVm = {
         enable = true;
         repositories.hausnetz.repository = "inspr-at/hausnetz";
