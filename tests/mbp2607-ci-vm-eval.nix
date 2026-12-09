@@ -44,8 +44,14 @@ let
       assert lib.assertMsg (
         name != "ci-host-load.py"
         || (
-          lib.hasInfix ("HOST_LOAD_DIR = " + builtins.toJSON "${expectedState}/ci-host-load") text
+          lib.hasInfix (
+            "HOST_LOAD_DIR = " + builtins.toJSON (toString (/. + "${expectedState}/ci-host-load"))
+          ) text
+          && lib.hasInfix (
+            "HOST_LOAD_STATUS = " + builtins.toJSON "${expectedHome}/.local/state/ci-vm/host-load.status"
+          ) text
           && !lib.hasInfix "@hostLoadDir@" text
+          && !lib.hasInfix "@hostLoadStatus@" text
         )
       ) "Host-load helper must pin its per-user XDG state directory";
       (write name text)
@@ -173,6 +179,15 @@ let
     builtins.filter (line: lib.hasPrefix "export CI_VM_HEAVY_LOCK_HELPER=" line) (
       lib.splitString "\n" (builtins.head cfg.home.packages).text
     );
+  # Forcing ProgramArguments forces writeText's baked-path assertion, including
+  # in evaluations that previously inspected only the agent's enable flag.
+  loadArguments =
+    cfg:
+    cfg.launchd.agents.ci-host-load.config.ProgramArguments == [
+      "/fixture/python3/bin/python3"
+      "-I"
+      "/fixture/ci-host-load.py"
+    ];
   disabled = evaluate { services.ciVm.enable = false; };
   invalid = evaluate {
     services.ciVm = {
@@ -190,8 +205,27 @@ let
       repositories.hausnetz.repository = "inspr-at/hausnetz";
     };
   };
-  privateXdg = evaluate {
-    xdg.stateHome = "/Users/markus/.local/state/ci-vm";
+  privateXdg =
+    map
+      (
+        path:
+        evaluate {
+          xdg.stateHome = path;
+          services.ciVm = {
+            enable = true;
+            repositories.hausnetz.repository = "inspr-at/hausnetz";
+          };
+        }
+      )
+      [
+        "/Users/markus/.local/state/ci-vm"
+        "/Users/markus/.local/state//ci-vm"
+        "/Users/markus/.local/state/public/../ci-vm"
+        "/Users/markus/.local/state/ci-vm/."
+        "/Users/markus/.local/state/ci-vm/ci-host-load/.."
+      ];
+  normalisedXdg = evaluate {
+    xdg.stateHome = "/Users/markus/public/../.local//state";
     services.ciVm = {
       enable = true;
       repositories.hausnetz.repository = "inspr-at/hausnetz";
@@ -241,6 +275,7 @@ let
           writable = false;
         }
       && second.launchd.agents.ci-host-load.enable
+      && loadArguments second
       && second.launchd.agents.ci-vm-dispatcher.config.EnvironmentVariables.HOME == "/Users/ci"
       && lib.all (a: a.assertion) second.assertions;
     configurableSize =
@@ -284,21 +319,27 @@ let
         }
       ];
     hostLoadReadOnly = !(builtins.elemAt colima.mounts 1).writable;
-    privateHostLoadRejected = !lib.all (a: a.assertion) privateXdg.assertions;
+    privateHostLoadRejected = lib.all (cfg: !lib.all (a: a.assertion) cfg.assertions) privateXdg;
+    normalisedHostLoad =
+      (builtins.elemAt
+        (builtins.fromJSON normalisedXdg.home.file.".config/ci-vm/colima.yaml".source.text).mounts
+        1
+      ).location == "/Users/markus/.local/state/ci-host-load"
+      && loadArguments normalisedXdg
+      && lib.all (a: a.assertion) normalisedXdg.assertions;
     hostLoadXdgState =
       (builtins.elemAt
         (builtins.fromJSON customXdg.home.file.".config/ci-vm/colima.yaml".source.text).mounts
         1
       ).location == "/Users/markus/ci-state-test/ci-host-load"
       && lib.hasInfix "mkdir -p /Users/markus/ci-state-test/ci-host-load" customXdg.home.activation.ciVmDirectories.data
-      && customXdg.launchd.agents.ci-host-load.enable;
+      && customXdg.launchd.agents.ci-host-load.enable
+      && loadArguments customXdg
+      && lib.hasInfix "export CI_VM_HOST_LOAD_DIR=/Users/markus/ci-state-test/ci-host-load" (builtins.head customXdg.home.packages)
+      .text;
     hostLoadAgent =
       loadAgent.enable
-      &&
-        module.launchd.agents.ci-host-load.config.ProgramArguments == [
-          "/fixture/python3/bin/python3"
-          "/fixture/ci-host-load.py"
-        ]
+      && loadArguments module
       && loadLaunch.StartInterval == 15
       && loadLaunch.RunAtLoad
       && ((loadLaunch.KeepAlive or null) == null || !loadLaunch.KeepAlive)
@@ -411,6 +452,7 @@ let
           "onlyReadOnlyMounts"
           "hostLoadReadOnly"
           "privateHostLoadRejected"
+          "normalisedHostLoad"
           "hostLoadXdgState"
           "hostLoadAgent"
           "publicHostLoadDirectory"
@@ -430,4 +472,5 @@ assert lib.assertMsg (lib.all (x: x) (lib.attrValues checks))
   }";
 {
   inherit checks colima repos;
+  activation = module.home.activation.ciVmDirectories.data;
 }

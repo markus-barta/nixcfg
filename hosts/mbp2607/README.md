@@ -401,22 +401,34 @@ without root or sudo, allowing CI quiet-night proofs to account for host load
 as well as guest load. It is enabled with `services.ciVm`. The host directory
 `${config.xdg.stateHome}/ci-host-load` (normally `~/.local/state/ci-host-load`)
 is 0755, outside the private `ci-vm` tree; `host-load.json` is 0644. The guest
-runner reads `/var/lib/ci-host-load/host-load.json`. Its existing `ProtectHome`
-and `ProtectSystem=strict` allow this read without a hardening exception.
+path is `/var/lib/ci-host-load/host-load.json`. The existing `ProtectHome`
+and `ProtectSystem=strict` policy needs no additional hardening exception;
+the offline unit-text check does not prove live mount readability. The sampler,
+activation and dispatcher refuse symlinked, non-directory or foreign-owned
+host-load paths. Paths are normalised before the public/private tree check.
 
 Contract v1 contains exactly `v` (integer 1), `atMs` (epoch milliseconds,
 integer), `load1`, `load5`, `load15` (finite nonnegative numbers from
-`sysctl -n vm.loadavg`), `ncpu` (positive integer from `sysctl -n hw.ncpu`),
+`os.getloadavg()`), `ncpu` (positive integer from `sysctl -n hw.ncpu`),
 and `therm`. That object contains exactly `cpuSpeedLimit`, `cpuSchedulerLimit`,
 `cpuAvailableCpus`, and `thermalWarningLevel`, each an integer or `null` parsed
 from `pmset -g therm`. Missing or unparseable fields, including “No thermal
 warning level has been recorded”, remain `null`; absence does not establish a
-measured zero. No process, user, host or app identifiers are published.
+measured zero. If `pmset` fails or times out, the load is still published with
+all four thermal fields `null`. No process, user, host or app identifiers are
+published.
 
-Each sample uses bounded commands and a same-directory temporary file renamed
-atomically over the destination. A failed sample leaves the previous file
-untouched. The reader owns refusal of missing, invalid or older-than-60-second
-samples; the sampler does not turn stale data into a quiet-night result.
+The helper runs with `python3 -I`. Its two remaining commands have a three-second
+timeout and an explicit C locale and system-only PATH. `atMs` is taken after
+those commands, just before serialisation. Each sample uses a same-directory
+temporary file renamed atomically over the destination; SIGTERM unwinds cleanup
+and removes an interrupted temporary file. Load, CPU-count or publication
+failure leaves the previous sample untouched. Value-free status in the private
+`ci-vm/host-load.status` file suppresses repeat log messages: only failure,
+changed failure reason and recovery are logged. If private status cannot be
+written, the helper stays silent. The reader owns refusal of missing, invalid
+or older-than-60-second samples; the sampler does not turn stale data into a
+quiet-night result.
 
 Every boot verifies the pinned Nix 2.31.2 installer archive and Actions runner
 2.338.2 archive against the SHA256 literals in `modules/ci-vm/default.nix`.

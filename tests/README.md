@@ -585,18 +585,28 @@ per-user paths and automatic aeon-builder CLI wiring. Run:
 
 ```bash
 nix-instantiate --readonly-mode --eval --strict --json --arg root "$PWD" tests/mbp2607-ci-vm-eval.nix
-bash tests/ci-vm-dispatcher-test.sh # Bash >= 4
-python3 -B tests/ci-vm-host-test.py
+bash tests/ci-vm-dispatcher-test.sh # Bash 5 + GNU coreutils on macOS
+python3 -B tests/ci-vm-host-test.py # Python >= 3.11
 bash tests/T126-ci-vm-cgroup-delegation.sh
 ```
 
 OPS-1020 extends the existing module gate with the exact two-directory,
 read-only mount list, the 15-second user launchd sampler, public directory
 permissions, custom XDG state paths and disabled-module behavior. The host
-fixtures exercise the production sampler with stubbed `sysctl`/`pmset` output:
-exact v1 keys and numeric/null types, absent and populated thermal fields,
-atomic replacement, private-umask permissions, and preservation of the old
-sample on command, parse or publication failure. They never sample the Mac.
+fixtures exercise the production sampler with stubbed `os.getloadavg()` and
+`sysctl`/`pmset` output: exact v1 keys and numeric/null types, byte-exact tabbed
+pmset output and both Apple Silicon absence variants, the explicit subprocess
+environment, timestamps after commands, atomic replacement and private-umask
+permissions. They check that thermal-command failures publish load with null
+thermal fields, while load, CPU-count or publication failures retain the old
+sample. They also cover symlink/non-directory/foreign-owner rejection, private
+persisted status that logs only failure/reason/recovery transitions, and real
+subprocess SIGTERM cleanup. They never sample the Mac. Evaluation forces helper
+paths for custom XDG and second-host configurations, rejects private-tree path
+aliases containing `//`, `.` or `..`, and requires isolated Python execution.
+Dispatcher fixtures execute activation and prepare/start refusal cases against
+disposable paths. The guest unit-text test checks namespace directives only;
+live mount readability still requires the live guest proof.
 
 The full module gate runs read-only without Nix daemon access. For only the
 identity/provisioning subset:

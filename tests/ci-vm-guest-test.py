@@ -31,7 +31,7 @@ namespace_policy = [line for line in unit_template.splitlines()
                     if line.split("=", 1)[0] in namespace_keys]
 assert namespace_policy == ["ProtectSystem=strict", "ReadWritePaths=$dir", "ProtectHome=true"], \
     "review host-load mount visibility under the changed runner namespace policy"
-print("ok guest unit policy: /var/lib/ci-host-load remains readable with existing hardening")
+print("ok guest unit text: runner namespace directives match the reviewed policy")
 register = (root / "modules/ci-vm/files/register.sh").read_text()
 bash = shutil.which("bash")
 fixture_count = 0
