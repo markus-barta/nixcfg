@@ -21,10 +21,11 @@ HSB0_BASELINE = "67e15fad20c946975e9ce9012ee3d103af0fd18d"
 HSB0_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r16d-202610201800'
 CANDIDATE_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230'
 LEGACY = 'db621bf7f00a4c609b0930ef7d5020f3c8935ee9'
-PUBLISHED = '8e38f6325e453109eacd1c0b1be5c47b292fca77'
-PUBLISHED_TREE = '748dd446ead5639815643c07b9fb237cc9b6062c'
-CONTRACT_SET_SHA256 = 'c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b'
-CONTRACTS_JSON_SHA256 = 'de73dcc195e3054bb0ea53882c994f7255adb3f5567e5af1adb9eb6069c19747'
+PUBLISHED = '31a75e1e880eea4061e47f48260efcbf20d9fcfb'
+PUBLISHED_TREE = '1f4a04a0a590cffd0768858ac97a2f0dfeba1040'
+DEPLOYED_CONTRACT_SET_SHA256 = 'c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b'
+PUBLISHED_CONTRACT_SET_SHA256 = '43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f'
+PUBLISHED_CONTRACTS_JSON_SHA256 = 'd2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212'
 SHA = re.compile(r'[0-9a-f]{64}')
 REV = re.compile(r'[0-9a-f]{40}')
 
@@ -291,10 +292,10 @@ def check(source=None):
         else:
             require(board['data_schema'] == 'v2', 'unknown board data schema')
             require(board['rev'] == PUBLISHED, 'published v2 revision mismatch')
-            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261209003050.0.0' and board['release_sequence'] == 49, 'published canonical CalVer3 metadata mismatch')
+            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261209142652.0.0' and board['release_sequence'] == 50, 'published canonical CalVer3 metadata mismatch')
             contracts = item['contracts']
             digest = contracts['contract_set_sha256']
-            require(SHA.fullmatch(digest) and digest == CONTRACT_SET_SHA256, 'published contract digest mismatch')
+            require(SHA.fullmatch(digest) and digest == DEPLOYED_CONTRACT_SET_SHA256, 'deployed downstream contract digest mismatch')
             require(contracts['manifest_revision'] == 11, 'published contract manifest revision mismatch')
             expected = {'data': ['inspr.joe.household.v2'], 'history': ['inspr.joe.household.history.v2'], 'results': ['inspr.joe.household.results.v2'], 'fleet-config': ['inspr.joe.fleet-config.v1'], 'healthz': ['inspr.joe.healthz.v2']}
             require(contracts['compatibility'] == expected and contracts['participants']['board']['accepts'] == expected, 'exact compatibility IDs required')
@@ -310,9 +311,15 @@ def check(source=None):
         for field in ('version_scheme', 'version', 'release_sequence'):
             require(release['sets']['v2']['board'][field] == candidate_version[field], 'candidate version metadata mismatch')
         contracts_bytes = (source / 'release/contracts.json').read_bytes()
-        require(hashlib.sha256(contracts_bytes).hexdigest() == CONTRACTS_JSON_SHA256, 'published contracts.json hash mismatch')
+        require(hashlib.sha256(contracts_bytes).hexdigest() == PUBLISHED_CONTRACTS_JSON_SHA256, 'published contracts.json hash mismatch')
         expected = json.loads(contracts_bytes)
-        require(release['sets']['v2']['contracts'] == expected, 'candidate differs from authoritative contracts.json')
+        require(expected['contract_set_sha256'] == PUBLISHED_CONTRACT_SET_SHA256, 'published contract-set digest mismatch')
+        normalized = copy.deepcopy(expected)
+        normalized['contract_set_sha256'] = DEPLOYED_CONTRACT_SET_SHA256
+        for participant in ('pusher', 'executor', 'producer'):
+            require(expected['participants'][participant]['required_contract_set_sha256'] == PUBLISHED_CONTRACT_SET_SHA256, 'published participant contract digest mismatch')
+            normalized['participants'][participant]['required_contract_set_sha256'] = DEPLOYED_CONTRACT_SET_SHA256
+        require(release['sets']['v2']['contracts'] == normalized, 'published contract change exceeds the declared hash transition')
         revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         require(release['sets']['v2']['board']['rev'] == revision, 'candidate revision mismatch')
         tree = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD^{tree}'], text=True).strip()

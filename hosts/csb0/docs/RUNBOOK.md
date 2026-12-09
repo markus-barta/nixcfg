@@ -833,8 +833,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main 8e38f6325e453109eacd1c0b1be5c47b292fca77
-(JoeDesk release-coordinate PR #169, published by its merge to main, release 49 (no release ticket recorded): History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line (JOED-204); contracts unchanged from release 48); supersedes
+active v2 source is main 31a75e1e880eea4061e47f48260efcbf20d9fcfb
+(JoeDesk release-coordinate PR #176, published by its merge to main, release 50 / integration #175: the phone Market title keeps its state on its own line (#171, JOED-205); Results reject duplicate daily summaries under the unique-day rule (#172); an unreadable inbox token secret fails closed (#173); the contract set changed from release 49); supersedes
+8e38f632 / 261209003050.0.0 / sequence 49, adoption record missing (JoeDesk release-coordinate PR #169, published by its merge to main, release 49 (no release ticket recorded): History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line (JOED-204); contracts unchanged from release 48),
 1097160c / 261208140953.0.0 / sequence 48, adoption record missing (JoeDesk release-coordinate PR #164, published by its merge to main, JOED-203 release 48: JOED-201 makes the Positions Updated column name its day when the update is not from today; JOED-202 hardens the Fleet audit-key uniqueness invariant; contracts unchanged from release 47),
 dad48e07 / 261119221928.0.0 / sequence 47, adoption record missing (JoeDesk publication PR #161, release PR #160, JOED-199 release 47: changes only a CI check, board behaviour and contracts unchanged from release 46; JOED-197 timing breach after an unsatisfied quiet wait is inconclusive),
 6d5d2570 / 261111154448.0.0 / sequence 46, live 2026-11-12T10:28:41Z (JoeDesk publication PR #158, release PR #157, JOED-193 release 46: changes only CI checks, board behaviour and contracts unchanged from release 45; JOED-190 sharded signed-out matrix, JOED-191, JOED-192 push Results plan + nightly full Results),
@@ -854,22 +855,23 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 748dd446ead5639815643c07b9fb237cc9b6062c,
-`inspr-calver-3` / 261209003050.0.0 / sequence 49. Version and sequence come
-from that checkout's `release.json` and `release/preparation.json` (no release-49 ticket recorded; JOED-203 was the previous release set).
-The release set comes from JoeDesk main CI run `48212809321` attempt 1 (all green, reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 1f4a04a0a590cffd0768858ac97a2f0dfeba1040,
+`inspr-calver-3` / 261209142652.0.0 / sequence 50. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `48349473708` attempt 1 (all green, reproducible identical);
 `release-set.json` SHA256 is
-`14ac7463a03f0f89608c33458d7a45d7b8de61d6c33abf133d8395f54395b0ed`.
-Image `csb0-joe-board:source-8e38f6325e453109eacd1c0b1be5c47b292fca77`
-has digest `sha256:8a3cf458c647f13ae57cf37b7e69dd89ef5e216d8306338e7a9c583a7a8a2c33`.
+`72b941d532d98757f4b1c93f603c205578721fb53222b40498d7be3cbcb007e7`.
+Its source closure SHA256 is `c9e05adf4b4843441c55303cb909123bde60227a48dd0fde95ea21385fb88f34`.
+Image `csb0-joe-board:source-31a75e1e880eea4061e47f48260efcbf20d9fcfb`
+has digest `sha256:10c7022a01affb459483d80123710e31b9724a06200d1fc1afe2fd497d92eec8`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-retained tag `csb0-joe-board:source-1097160cf8c5722c3859ba97eaab6492ebb24337` (sequence 48, image digest
-`sha256:0872f365c5c3c68ed4175bccdf262665b5b4d8db4917d6f4fcf92176947f1a70`) is reused, no build.
+retained tag `csb0-joe-board:source-8e38f6325e453109eacd1c0b1be5c47b292fca77` (sequence 49, image digest
+`sha256:8a3cf458c647f13ae57cf37b7e69dd89ef5e216d8306338e7a9c583a7a8a2c33`) is reused, no build. Release 49 has no verified adoption record or live timestamp.
 db621bf stays the v1 rollback.
-Contracts manifest revision 11 has set SHA256
-`c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`;
-`release/contracts.json` SHA256 is
-`de73dcc195e3054bb0ea53882c994f7255adb3f5567e5af1adb9eb6069c19747`.
+The published release-50 contracts manifest revision 11 has set SHA256
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`;
+published `release/contracts.json` SHA256 is
+`d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`.
+This changes the release-49 set for the Results unique-day rule. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`; before any csb0 switch, a read-only check must prove that live Results contain no duplicate dates. The unauthenticated board read is SSO-gated, so this pin PR leaves that deploy precondition open and uses no production credentials.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored
