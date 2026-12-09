@@ -77,18 +77,17 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c17e33c389f7aba32f58fba36bd6b0c95a002409";
       flake = false;
     };
-    # HNET pin 117: v261208213619.0.0 (sequence 188; hausnetz main 69390c89 = merge of release PR #645). Since 116,
-    # visible: the light previews on the Control page stay steady instead of blanking every few seconds, and Play
-    # preview works wherever hausnetz knows the scene's colours (a light's built-in effect says why there is none).
-    # Web UI, release data and QA scripts only: no nix, flake, Go, Go module or capability-manifest change. No hsb0
-    # config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since
-    # HNET-735 step 2).
-    # Manual switch by MAC-LEAD (OPS-1018). Rollback: previous generation (pin 116); the floor is pin 111 while no saved
+    # HNET pin 118: v261209034142.0.0 (sequence 189; hausnetz main b8b45375 = merge of release PR #648). Since 117,
+    # visible: each light's thumbnail shows its real shape (such as the Canvas panels as they hang on the wall and the
+    # Sky's pixel grid); hidden: a test-only CI fix. Web UI, release data, QA scripts and one Go test file only: no nix,
+    # flake, Go product code, Go module or capability-manifest change. No hsb0 config change (lights.farbspiel,
+    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD (OPS-1019). Rollback: previous generation (pin 117); the floor is pin 111 while no saved
     # site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes one).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=69390c8981191d51f9047c42ab623bcbf8c90263";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b8b4537501dc58e75c475a2d9d9047c23aaad1cd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
