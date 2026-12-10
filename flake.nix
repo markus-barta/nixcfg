@@ -56,7 +56,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/31a75e1e880eea4061e47f48260efcbf20d9fcfb";
+      url = "github:markus-barta/joedesk/bbcc4c01abe95b4431accc02b648a9c517c2251a";
       flake = false;
     };
     # HOSTD-95: push relay and Joe stager cards, row for containers without a card (#40).
