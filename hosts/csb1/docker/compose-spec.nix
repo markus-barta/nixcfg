@@ -886,6 +886,9 @@ in
       ];
       environment = {
         RESTIC_BACKUP_OPTIONS = "-r sftp:u387549-sub1@u387549.your-storagebox.de:/";
+        # OPS-918: identity for key-rotation tooling and ad-hoc `restic` in the
+        # container (same value; the scripts keep passing -r explicitly).
+        RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:/";
         # OPS-175: Resend accepts From only on the verified barta.cm domain.
         MAIL_FROM = "fleet@barta.cm";
         MAIL_SUBJECT = "💾 Restic Backup netcup csb1 (hetzner)";
