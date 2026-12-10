@@ -42,6 +42,16 @@
     mode = "always-on";
     hostName = "mbp2606";
     repositories.hausnetz.repository = "inspr-at/hausnetz";
+    # OPS-1025 (HNET-828): hausnetz-browser routes browser-heavy hausnetz jobs
+    # here (Markus 2026-12-10). Added live via the runner-labels API on
+    # 2026-12-10; this keeps it on re-enrollment. mbp2607 deliberately does
+    # not carry it (its on-demand VM would boot on battery).
+    repositories.hausnetz.labels = [
+      "mbp2606"
+      "hausnetz"
+      "kvm"
+      "hausnetz-browser"
+    ];
   };
 
   # OPS-871: on this 36 GiB host, NEVER run ci-vm and aeon-builder together.
