@@ -875,8 +875,8 @@ in
         "/home:/backup/home:ro"
         "/root:/backup/root:ro"
         "/etc:/backup/etc:ro"
-        # SSH private key now sourced from agenix (was: ./restic-cron/id_rsa)
-        "/run/agenix/csb1-restic-cron-id-rsa:/root/.ssh/id_rsa:ro"
+        # SSH private key from agenix: the shared sub1 key (OPS-918)
+        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_backup.sh:ro"
         "./restic-cron/hetzner/run_check.sh:/usr/local/bin/run_check.sh:ro"
