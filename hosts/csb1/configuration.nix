@@ -1996,11 +1996,12 @@ in
     mode = "0400";
   };
 
-  # SSH private key for restic-cron (was plaintext on disk pre-NIX-110).
-  # Stricter mode (0400) since this is an SSH identity, not just env vars.
-  age.secrets.csb1-restic-cron-id-rsa = {
-    file = secretPath "csb1-restic-cron-id-rsa.age";
-    path = "/run/agenix/csb1-restic-cron-id-rsa";
+  # SSH private key for restic-cron: the Storage Box sub1 key shared with
+  # csb0/hsb0/hsb8/hsb9 (OPS-918, Markus Desk 663f1127 "shared", 2026-12-10).
+  # Replaces csb1-restic-cron-id-rsa (same key material). Root 0400: an SSH
+  # identity mounted into the root-run restic container.
+  age.secrets.restic-hetzner-ssh-key = {
+    file = secretPath "restic-hetzner-ssh-key.age";
     owner = "root";
     group = "root";
     mode = "0400";
