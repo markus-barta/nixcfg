@@ -257,6 +257,7 @@ let
             "mbp2606"
             "hausnetz"
             "kvm"
+            "hausnetz-browser"
           ];
         }
       ]
