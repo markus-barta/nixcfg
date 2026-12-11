@@ -77,18 +77,18 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=65f741b72a2adf0fde23d743998905f631dadaf6";
       flake = false;
     };
-    # HNET pin 120: v261211071225.0.0 (sequence 191; hausnetz main 0bcf5edd = merge of release PR #659). Since 119,
-    # visible: a light's press result (start, stop, dim) is still shown after leaving Control and coming back
-    # (HNET-824); hidden: no default focus box on a page's arrival target after an address change (HNET-829). Web UI,
-    # README, release data and QA scripts only: no nix, flake, Go, Go module, justfile or capability-manifest change
-    # (capability-free). No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before;
-    # hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD (OPS-1032). Rollback: previous generation (pin 119); the floor is pin 111 while no saved
+    # HNET pin 121: v261211111037.0.0 (sequence 192; hausnetz main 54416ba2 = merge of release PR #661). Since 120,
+    # hidden only: the Lights detail kinds move into web/src/lights-detail.ts with the same relative read paths under
+    # the existing farbspiel route (HNET-832), and a QA script's partial-house miss says what the area row showed
+    # (HNET-831). Web UI, README, release data and QA scripts only: no nix, flake, Go, Go module, justfile or
+    # capability-manifest change (capability-free). No hsb0 config change (lights.farbspiel, lights.farbspielLabel
+    # and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD (OPS-1035). Rollback: previous generation (pin 120); the floor is pin 111 while no saved
     # site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes one).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0bcf5eddaef6e14c54c107240a76606c6c79c23f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=54416ba20b1d2054e4aaed0f238455157f1eb0d2";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
