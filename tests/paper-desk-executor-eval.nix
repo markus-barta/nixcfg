@@ -8,6 +8,7 @@
   bookClientId ? null,
   tailnetContract ? false,
   mailboxEnabled ? true,
+  brakes ? null,
 }:
 let
   lib = import <nixpkgs/lib>;
@@ -85,7 +86,8 @@ let
           // lib.optionalAttrs (clientIds != null) { inherit clientIds; }
           // lib.optionalAttrs (ownershipClientIds != null) { inherit ownershipClientIds; }
           // lib.optionalAttrs (marketDataClientId != null) { inherit marketDataClientId; }
-          // lib.optionalAttrs (bookClientId != null) { inherit bookClientId; };
+          // lib.optionalAttrs (bookClientId != null) { inherit bookClientId; }
+          // lib.optionalAttrs (brakes != null) { inherit brakes; };
           nixcfg.composeStack = {
             enable = true;
             spec.services = {
@@ -142,5 +144,8 @@ else
     ) cfg.nixcfg.paperDeskExecutor.serviceSpec.environment;
     retentionEnvironment = builtins.filter (
       item: lib.hasPrefix "PAPER_DESK_RECON_RETENTION_HOURS=" item
+    ) cfg.nixcfg.paperDeskExecutor.serviceSpec.environment;
+    brakesEnvironment = builtins.filter (
+      item: lib.hasPrefix "PAPER_DESK_BRAKES=" item
     ) cfg.nixcfg.paperDeskExecutor.serviceSpec.environment;
   }

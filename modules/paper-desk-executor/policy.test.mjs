@@ -4,11 +4,14 @@ import test from "node:test";
 
 import {
   ACCOUNT,
+  DESKS,
+  LIMITS,
   activeHalt,
   activityAttribution,
   belongsToDesk,
   brakeUsage,
   evaluatePlacement,
+  loadBrakeOverrides,
   newYorkDay,
   mergeExecutions,
   ownedPositions,
@@ -403,4 +406,204 @@ test("breakeven is an exclusive true-only modify-stop instruction", () => {
   assert.deepEqual(parseIntent(raw).order, { breakeven: true });
   for (const order of [{ breakeven: false }, { breakeven: "true" }, { breakeven: 1 }, { breakeven: null }, { breakeven: true, stopPrice: 100 }, { breakeven: true, limitPrice: 100 }]) assert.throws(() => parseIntent({ ...raw, order }));
   assert.throws(() => parseIntent(valid({ order: { ...valid().order, breakeven: true } })), /unsupported/);
+});
+
+function withBrakes(raw, run) {
+  try {
+    loadBrakeOverrides(raw);
+    return run();
+  } finally {
+    loadBrakeOverrides("");
+  }
+}
+
+test("default brakes stay at the Stage-0 caps and the fleet ceiling preserves the EUR 50 daily sum", () => {
+  const usage = brakeUsage(emptyState());
+  assert.equal(usage.newPerDay, LIMITS.newPerDay);
+  assert.equal(usage.concurrent, LIMITS.concurrent);
+  assert.equal(usage.fleetConcurrent, 6);
+  assert.equal(usage.dailyRiskEur, 0);
+  assert.equal(usage.dailyRiskEurLimit, 50);
+  assert.equal(usage.perNameRiskEur, 25);
+  assert.equal(usage.notionalEur, 1000);
+  for (const desk of DESKS) {
+    assert.equal(usage.perDesk[desk].newPerDay, 2);
+    assert.equal(usage.perDesk[desk].concurrentLimit, 3);
+    assert.equal(usage.perDesk[desk].dailyRiskEur, 0);
+    assert.equal(usage.perDesk[desk].dailyRiskEurLimit, 50);
+  }
+  const intent = parseIntent(valid());
+  const opts = { stockType: "COMMON", usdToEur: 0.9 };
+  const day = newYorkDay();
+  assert.throws(
+    () => evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: [{ day, desk: "j", riskEur: 49, status: "submitted" }] }, opts),
+    /desk daily risk/,
+  );
+  assert.throws(
+    () => evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: [{ day, desk: "joe", riskEur: 49, status: "submitted" }] }, opts),
+    /fleet daily risk/,
+  );
+  assert.equal(
+    evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: [{ day, desk: "joe", riskEur: 40, status: "submitted" }] }, opts).riskEur,
+    1.84,
+  );
+});
+
+test("malformed brake overrides are rejected and leave the Stage-0 caps in force", () => {
+  const bad = [
+    "{",
+    "null",
+    "[]",
+    "42",
+    '{"perNameRiskEur":1}',
+    '{"notionalEur":1}',
+    '{"minStopFraction":0.001}',
+    '{"fleetConcurrent":0}',
+    '{"fleetConcurrent":1.5}',
+    '{"fleetConcurrent":null}',
+    '{"fleetDailyRiskEur":0}',
+    '{"desks":[]}',
+    '{"desks":{"ghost":{"newPerDay":25}}}',
+    '{"desks":{"j":{"newPerDay":0}}}',
+    '{"desks":{"j":{"newPerDay":2.5}}}',
+    '{"desks":{"j":{"concurrent":10}}}',
+    '{"desks":{"j":{"dailyRiskEur":300}}}',
+    '{"fleetDailyRiskEur":100,"desks":{"j":{"dailyRiskEur":300}}}',
+    '{"fleetConcurrent":9,"desks":{"j":{"concurrent":10}}}',
+    '{"desks":{"j":{"perNameRiskEur":100}}}',
+    '{"__proto__":{"newPerDay":25}}',
+    '{"desks":{"__proto__":{"newPerDay":25}}}',
+  ];
+  for (const raw of bad) {
+    try {
+      assert.throws(() => loadBrakeOverrides(raw), (error) => error.publicCode === "invalid_brakes", raw);
+    } finally {
+      loadBrakeOverrides("");
+    }
+  }
+  const usage = brakeUsage(emptyState());
+  assert.equal(usage.fleetConcurrent, 6);
+  assert.equal(usage.dailyRiskEurLimit, 50);
+  assert.equal(usage.perDesk.j.newPerDay, 2);
+  assert.equal(usage.perDesk.j.dailyRiskEurLimit, 50);
+});
+
+test("raised desks admit 25 new orders, 10 names and EUR 300 while quiet desks and the fleet ceiling stay closed", () => {
+  const active = { newPerDay: 25, concurrent: 10, dailyRiskEur: 300 };
+  const raw = JSON.stringify({
+    fleetConcurrent: 40,
+    fleetDailyRiskEur: 1350,
+    desks: Object.fromEntries(["j", "j2", "j5", "joe"].map((desk) => [desk, active])),
+  });
+  withBrakes(raw, () => {
+    const opts = { stockType: "COMMON", usdToEur: 0.9 };
+    const day = newYorkDay();
+    const usage = brakeUsage({
+      ...emptyState(),
+      placements: [
+        { day, desk: "j", riskEur: 10, status: "submitted" },
+        { day, desk: "joe", riskEur: 20, status: "submitted" },
+        { day, desk: "j3", riskEur: 5, status: "rejected" },
+      ],
+    });
+    assert.equal(usage.newPerDay, 2);
+    assert.equal(usage.concurrent, 3);
+    assert.equal(usage.fleetConcurrent, 40);
+    assert.equal(usage.dailyRiskEur, 30);
+    assert.equal(usage.dailyRiskEurLimit, 1350);
+    assert.equal(usage.perNameRiskEur, 25);
+    assert.equal(usage.notionalEur, 1000);
+    assert.equal(usage.minStopFraction, LIMITS.minStopFraction);
+    assert.deepEqual(usage.keep, ["SXR8", "TSLA"]);
+    for (const desk of ["j", "j2", "j5", "joe"]) {
+      assert.equal(usage.perDesk[desk].newPerDay, 25);
+      assert.equal(usage.perDesk[desk].concurrentLimit, 10);
+      assert.equal(usage.perDesk[desk].dailyRiskEurLimit, 300);
+    }
+    for (const desk of ["j3", "j4", "joel"]) {
+      assert.equal(usage.perDesk[desk].newPerDay, 2);
+      assert.equal(usage.perDesk[desk].concurrentLimit, 3);
+      assert.equal(usage.perDesk[desk].dailyRiskEurLimit, 50);
+    }
+    assert.equal(usage.perDesk.j.newToday, 1);
+    assert.equal(usage.perDesk.j.dailyRiskEur, 10);
+    assert.equal(usage.perDesk.joe.dailyRiskEur, 20);
+    assert.equal(usage.perDesk.j3.newToday, 0);
+    assert.equal(usage.perDesk.j3.dailyRiskEur, 0);
+
+    const intent = parseIntent(valid());
+    const quiet = parseIntent(valid({ desk: "j3", intentId: "j3-20261005-01" }));
+    const many = Array.from({ length: 24 }, () => ({ day, desk: "j", riskEur: 1, status: "submitted" }));
+    assert.equal(evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: many }, opts).riskEur, 1.84);
+    assert.throws(
+      () => evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: [...many, { day, desk: "j", riskEur: 1, status: "submitted" }] }, opts),
+      /daily new-order limit 25/,
+    );
+    const quietFull = [1, 2].map(() => ({ day, desk: "j3", riskEur: 1, status: "submitted" }));
+    assert.throws(() => evaluatePlacement(quiet, emptySnapshot, { ...emptyState(), placements: quietFull }, opts), /daily new-order limit 2/);
+    assert.equal(evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: quietFull }, opts).riskEur, 1.84);
+    assert.throws(
+      () => evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: [{ day, desk: "j", riskEur: 299, status: "submitted" }] }, opts),
+      /desk daily risk would exceed EUR 300/,
+    );
+    assert.equal(
+      evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: [{ day, desk: "joe", riskEur: 300, status: "submitted" }] }, opts).riskEur,
+      1.84,
+    );
+    const fleetRows = [
+      { day, desk: "j", riskEur: 280, status: "submitted" },
+      ...["j2", "j5", "joe"].map((desk) => ({ day, desk, riskEur: 300, status: "submitted" })),
+      ...["j3", "j4", "joel"].map((desk) => ({ day, desk, riskEur: 50, status: "submitted" })),
+      { day, desk: "ghost", riskEur: 20, status: "submitted" },
+    ];
+    assert.throws(
+      () => evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: fleetRows }, opts),
+      /fleet daily risk would exceed EUR 1350/,
+    );
+    const names = ["MSFT", "NVDA", "META", "AMD", "INTC", "ORCL", "IBM", "KO", "DIS", "NFLX"];
+    const deskPositions = names.map((symbol) => ({ desk: "j", symbol, quantity: 1 }));
+    assert.throws(
+      () => evaluatePlacement(intent, { positions: [], openOrders: [], deskPositions }, emptyState(), opts),
+      /desk concurrent-name limit 10/,
+    );
+    assert.equal(
+      evaluatePlacement(intent, { positions: [], openOrders: [], deskPositions: deskPositions.slice(0, 9) }, emptyState(), opts).riskEur,
+      1.84,
+    );
+    const quietNames = ["MSFT", "NVDA", "META"].map((symbol) => ({ desk: "j3", symbol, quantity: 1 }));
+    assert.throws(
+      () => evaluatePlacement(quiet, { positions: [], openOrders: [], deskPositions: quietNames }, emptyState(), opts),
+      /desk concurrent-name limit 3/,
+    );
+    const fleetNames = Array.from({ length: 40 }, (_, index) => ({ symbol: `S${index}`, position: 1 }));
+    assert.throws(
+      () => evaluatePlacement(intent, { positions: fleetNames, openOrders: [], deskPositions: [] }, emptyState(), opts),
+      /fleet concurrent-name limit 40/,
+    );
+    assert.equal(
+      evaluatePlacement(intent, { positions: fleetNames.slice(0, 39), openOrders: [], deskPositions: [] }, emptyState(), opts).riskEur,
+      1.84,
+    );
+    assert.throws(() => evaluatePlacement(intent, emptySnapshot, emptyState(), { ...opts, halt: true }), /HALT/);
+    assert.throws(() => parseIntent(valid({ order: { ...valid().order, symbol: "TSLA" } })), /KEEP/);
+    assert.throws(() => parseIntent(valid({ order: { ...valid().order, symbol: "SXR8" } })), /KEEP/);
+    const highRisk = parseIntent(valid({ order: { ...valid().order, quantity: 30 } }));
+    assert.throws(() => evaluatePlacement(highRisk, emptySnapshot, emptyState(), opts), /per-name risk|notional/);
+  });
+  assert.equal(brakeUsage(emptyState()).fleetConcurrent, 6);
+  assert.equal(brakeUsage(emptyState()).dailyRiskEurLimit, 50);
+  assert.equal(brakeUsage(emptyState()).perDesk.j.newPerDay, 2);
+});
+
+test("a partial desk override inherits the Stage-0 caps it does not set", () => {
+  withBrakes(JSON.stringify({ desks: { j: { newPerDay: 5 } } }), () => {
+    const usage = brakeUsage(emptyState());
+    assert.equal(usage.perDesk.j.newPerDay, 5);
+    assert.equal(usage.perDesk.j.concurrentLimit, 3);
+    assert.equal(usage.perDesk.j.dailyRiskEurLimit, 50);
+    assert.equal(usage.perDesk.j2.newPerDay, 2);
+    assert.equal(usage.fleetConcurrent, 6);
+    assert.equal(usage.dailyRiskEurLimit, 50);
+    assert.equal(usage.newPerDay, 2);
+  });
 });

@@ -13,6 +13,9 @@ export const EXECUTOR_CLIENT_IDS = Object.freeze([700, 705]);
 export const RETIRED_EXECUTOR_CLIENT_IDS = Object.freeze([701, 702, 703, 704, 706]);
 const HOST_EXECUTOR_CLIENT_IDS = Object.freeze([...EXECUTOR_CLIENT_IDS, ...Object.values(JSON.parse(process.env.IB_DESK_CLIENT_IDS || "{}"))]);
 export const FOREIGN_ALERT_SINCE = "2026-10-12T00:00:00Z";
+// Stage-0 defaults. PAPER_DESK_BRAKES may raise per-desk newPerDay, concurrent
+// and dailyRiskEur, plus fleetConcurrent and the fleet daily-risk ceiling.
+// perNameRiskEur, notionalEur and the stop rules stay fixed.
 export const LIMITS = Object.freeze({
   perNameRiskEur: 25,
   dailyRiskEur: 50,
@@ -29,6 +32,81 @@ function fail(message, publicCode = "invalid_intent") {
   const error = new Error(message);
   error.publicCode = publicCode;
   throw error;
+}
+
+const BRAKE_TOP_FIELDS = Object.freeze(["fleetConcurrent", "fleetDailyRiskEur", "desks"]);
+const BRAKE_DESK_FIELDS = Object.freeze(["newPerDay", "concurrent", "dailyRiskEur"]);
+
+function positiveInt(value, label) {
+  if (!Number.isSafeInteger(value) || value <= 0) fail(`${label} must be a positive integer`, "invalid_brakes");
+  return value;
+}
+
+function defaultDeskLimits() {
+  return Object.freeze({
+    newPerDay: LIMITS.newPerDay,
+    concurrent: LIMITS.concurrent,
+    dailyRiskEur: LIMITS.dailyRiskEur,
+  });
+}
+
+// Absent or empty config keeps today's caps, including the account-wide EUR 50
+// daily ceiling. A present document is fail-closed: unknown desks or fields,
+// non-integers, and a fleet cap below any desk cap refuse startup.
+export function parseBrakeOverrides(raw = process.env.PAPER_DESK_BRAKES) {
+  if (raw === undefined || raw === "") {
+    const desks = Object.fromEntries(DESKS.map((desk) => [desk, defaultDeskLimits()]));
+    return Object.freeze({ fleetConcurrent: LIMITS.fleetConcurrent, fleetDailyRiskEur: LIMITS.dailyRiskEur, desks: Object.freeze(desks) });
+  }
+  if (typeof raw !== "string") fail("PAPER_DESK_BRAKES must be a JSON object", "invalid_brakes");
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch { fail("PAPER_DESK_BRAKES is not valid JSON", "invalid_brakes"); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("PAPER_DESK_BRAKES must be an object", "invalid_brakes");
+  const extra = Object.keys(parsed).filter((key) => !BRAKE_TOP_FIELDS.includes(key));
+  if (extra.length) fail(`PAPER_DESK_BRAKES has unsupported field(s): ${extra.join(", ")}`, "invalid_brakes");
+  const fleetConcurrent = parsed.fleetConcurrent === undefined ? LIMITS.fleetConcurrent : positiveInt(parsed.fleetConcurrent, "fleetConcurrent");
+  const fleetDailyRiskEur = parsed.fleetDailyRiskEur === undefined ? LIMITS.dailyRiskEur : positiveInt(parsed.fleetDailyRiskEur, "fleetDailyRiskEur");
+  const desksIn = parsed.desks === undefined ? {} : parsed.desks;
+  if (!desksIn || typeof desksIn !== "object" || Array.isArray(desksIn)) fail("PAPER_DESK_BRAKES desks must be an object", "invalid_brakes");
+  const overrides = {};
+  for (const name of Object.keys(desksIn)) {
+    if (!DESKS.includes(name)) fail(`PAPER_DESK_BRAKES desk ${name} is not authorized`, "invalid_brakes");
+    const override = desksIn[name];
+    if (!override || typeof override !== "object" || Array.isArray(override)) fail(`PAPER_DESK_BRAKES desk ${name} must be an object`, "invalid_brakes");
+    const deskExtra = Object.keys(override).filter((key) => !BRAKE_DESK_FIELDS.includes(key));
+    if (deskExtra.length) fail(`PAPER_DESK_BRAKES desk ${name} has unsupported field(s): ${deskExtra.join(", ")}`, "invalid_brakes");
+    overrides[name] = {
+      ...(override.newPerDay !== undefined ? { newPerDay: positiveInt(override.newPerDay, `${name} newPerDay`) } : {}),
+      ...(override.concurrent !== undefined ? { concurrent: positiveInt(override.concurrent, `${name} concurrent`) } : {}),
+      ...(override.dailyRiskEur !== undefined ? { dailyRiskEur: positiveInt(override.dailyRiskEur, `${name} dailyRiskEur`) } : {}),
+    };
+  }
+  const desks = {};
+  for (const desk of DESKS) {
+    const override = overrides[desk] || {};
+    const limits = Object.freeze({
+      newPerDay: override.newPerDay ?? LIMITS.newPerDay,
+      concurrent: override.concurrent ?? LIMITS.concurrent,
+      dailyRiskEur: override.dailyRiskEur ?? LIMITS.dailyRiskEur,
+    });
+    if (limits.concurrent > fleetConcurrent) fail(`fleetConcurrent ${fleetConcurrent} is below ${desk} concurrent ${limits.concurrent}`, "invalid_brakes");
+    if (limits.dailyRiskEur > fleetDailyRiskEur) fail(`fleet daily risk EUR ${fleetDailyRiskEur} is below ${desk} daily risk EUR ${limits.dailyRiskEur}`, "invalid_brakes");
+    desks[desk] = limits;
+  }
+  return Object.freeze({ fleetConcurrent, fleetDailyRiskEur, desks: Object.freeze(desks) });
+}
+
+let brakeConfig = parseBrakeOverrides();
+
+export function loadBrakeOverrides(raw = process.env.PAPER_DESK_BRAKES) {
+  const next = parseBrakeOverrides(raw);
+  brakeConfig = next;
+  return brakeConfig;
+}
+
+function deskLimits(desk) {
+  return brakeConfig.desks[desk] || defaultDeskLimits();
 }
 
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -215,8 +293,13 @@ function activeSymbols(snapshot) {
 export function brakeUsage(state, epoch = Date.now(), { blockOnInitDay = false } = {}) {
   const day = newYorkDay(epoch);
   const today = (state?.placements || []).filter((row) => row.day === day && row.status !== "rejected");
-  const dailyRiskEur = Math.round(today.reduce((sum, row) => sum + Number(row.riskEur || 0), 0) * 100) / 100;
+  const sumRisk = (rows) => Math.round(rows.reduce((sum, row) => sum + Number(row.riskEur || 0), 0) * 100) / 100;
+  const dailyRiskEur = sumRisk(today);
   const initializedAt = Date.parse(state?.initializedAt);
+  // Top-level newPerDay and concurrent stay the Stage-0 desk defaults so
+  // existing readers, including the results producer, keep a positive finite
+  // value. dailyRiskEur is the fleet sum and dailyRiskEurLimit is the fleet
+  // ceiling. Each desk's live caps are on perDesk.
   return {
     day,
     newToday: today.length,
@@ -224,22 +307,28 @@ export function brakeUsage(state, epoch = Date.now(), { blockOnInitDay = false }
     newOrderLimitScope: "per_desk",
     concurrentObservedAt: state.concurrentObservedAt || null,
     dailyRiskEur,
-    dailyRiskEurLimit: LIMITS.dailyRiskEur,
+    dailyRiskEurLimit: brakeConfig.fleetDailyRiskEur,
     perNameRiskEur: LIMITS.perNameRiskEur,
     notionalEur: LIMITS.notionalEur,
     concurrent: LIMITS.concurrent,
-    fleetConcurrent: LIMITS.fleetConcurrent,
-    perDesk: Object.fromEntries(DESKS.map((desk) => [desk, {
-      newToday: today.filter((row) => row.desk === desk).length,
-      newPerDay: LIMITS.newPerDay,
-      concurrent: new Set([
-        ...(state.ownershipComplete === false ? state.accountActiveSymbols || [] : []),
-        ...(state.deskPositions || []).filter((row) => row.desk === desk && row.quantity !== 0 && !KEEP.includes(row.symbol)).map((row) => row.symbol),
-        ...(state.activeOrders || []).filter((row) => row.desk === desk && !KEEP.includes(row.symbol) && !["filled", "cancelled", "inactive", "apicancelled"].includes(String(row.status).toLowerCase())).map((row) => row.symbol),
-        ...(state.placements || []).filter((row) => row.desk === desk && ["reserved", "uncertain", "partial"].includes(row.status)).map((row) => row.symbol),
-      ]).size,
-      concurrentLimit: LIMITS.concurrent,
-    }])),
+    fleetConcurrent: brakeConfig.fleetConcurrent,
+    perDesk: Object.fromEntries(DESKS.map((desk) => {
+      const limits = deskLimits(desk);
+      const rows = today.filter((row) => row.desk === desk);
+      return [desk, {
+        newToday: rows.length,
+        newPerDay: limits.newPerDay,
+        concurrent: new Set([
+          ...(state.ownershipComplete === false ? state.accountActiveSymbols || [] : []),
+          ...(state.deskPositions || []).filter((row) => row.desk === desk && row.quantity !== 0 && !KEEP.includes(row.symbol)).map((row) => row.symbol),
+          ...(state.activeOrders || []).filter((row) => row.desk === desk && !KEEP.includes(row.symbol) && !["filled", "cancelled", "inactive", "apicancelled"].includes(String(row.status).toLowerCase())).map((row) => row.symbol),
+          ...(state.placements || []).filter((row) => row.desk === desk && ["reserved", "uncertain", "partial"].includes(row.status)).map((row) => row.symbol),
+        ]).size,
+        concurrentLimit: limits.concurrent,
+        dailyRiskEur: sumRisk(rows),
+        dailyRiskEurLimit: limits.dailyRiskEur,
+      }];
+    })),
     minStopFraction: LIMITS.minStopFraction,
     fxSafetyBuffer: LIMITS.fxSafetyBuffer,
     keep: KEEP,
@@ -261,9 +350,13 @@ export function evaluatePlacement(intent, snapshot, state, { halt = false, stock
     fail("new orders are refused on the ledger initialization day; prior daily risk is unproven");
   }
   const today = (state.placements || []).filter((row) => row.day === day && row.status !== "rejected");
-  if (today.filter((row) => row.desk === intent.desk).length >= LIMITS.newPerDay) fail(`daily new-order limit ${LIMITS.newPerDay} reached`);
-  const dailyRisk = today.reduce((sum, row) => sum + Number(row.riskEur || 0), 0);
-  if (dailyRisk + budget.riskEur > LIMITS.dailyRiskEur) fail(`daily risk would exceed EUR ${LIMITS.dailyRiskEur}`);
+  const limits = deskLimits(intent.desk);
+  const deskToday = today.filter((row) => row.desk === intent.desk);
+  if (deskToday.length >= limits.newPerDay) fail(`daily new-order limit ${limits.newPerDay} reached`);
+  const deskRisk = deskToday.reduce((sum, row) => sum + Number(row.riskEur || 0), 0);
+  if (deskRisk + budget.riskEur > limits.dailyRiskEur) fail(`desk daily risk would exceed EUR ${limits.dailyRiskEur}`);
+  const fleetRisk = today.reduce((sum, row) => sum + Number(row.riskEur || 0), 0);
+  if (fleetRisk + budget.riskEur > brakeConfig.fleetDailyRiskEur) fail(`fleet daily risk would exceed EUR ${brakeConfig.fleetDailyRiskEur}`);
   const symbols = activeSymbols(snapshot);
   if (symbols.has(intent.order.symbol)) fail("symbol already has account position or working order; piling is refused");
   const deskSymbols = new Set((snapshot.deskPositions || []).filter((row) => row.desk === intent.desk && row.quantity !== 0 && !KEEP.includes(row.symbol)).map((row) => row.symbol));
@@ -278,8 +371,8 @@ export function evaluatePlacement(intent, snapshot, state, { halt = false, stock
     }
   }
   if (symbols.has(intent.order.symbol)) fail("symbol already has account position, working order or unresolved placement; piling is refused");
-  if (deskSymbols.size >= LIMITS.concurrent) fail(`desk concurrent-name limit ${LIMITS.concurrent} reached`);
-  if (symbols.size >= LIMITS.fleetConcurrent) fail(`fleet concurrent-name limit ${LIMITS.fleetConcurrent} reached`);
+  if (deskSymbols.size >= limits.concurrent) fail(`desk concurrent-name limit ${limits.concurrent} reached`);
+  if (symbols.size >= brakeConfig.fleetConcurrent) fail(`fleet concurrent-name limit ${brakeConfig.fleetConcurrent} reached`);
   if ((state.placements || []).some((row) => thesisKey(row.orderRef) === thesisKey(intent.orderRef) && ["reserved", "uncertain", "partial"].includes(row.status))) fail("thesis has an unresolved intent; reconcile before retry");
   if ([...(state.intents || new Map())].some(([id, row]) => id !== intent.intentId && thesisKey(row.orderRef) === thesisKey(intent.orderRef) && ["claimed", "uncertain"].includes(row.status))) fail("thesis has an unresolved intent; reconcile before retry");
   return { ...budget, day, concurrentBefore: symbols.size, usdToEur, fxSafetyBuffer: LIMITS.fxSafetyBuffer };

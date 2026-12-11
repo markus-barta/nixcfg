@@ -347,6 +347,27 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # JOED-43 capture-only (Amy 2026-10-18, Markus Desk 0da0c361): durable Results
   # capture remains fail-open in the executor and shares the producer's KEEP set.
   nixcfg.paperDeskExecutor.resultsCaptureEnabled = true;
+  # High-volume paper learning. j, j2, j5 and joe: 25 new orders a New York
+  # day, 10 concurrent names, EUR 300 daily risk. j3, j4 and joel stay at the
+  # Stage-0 defaults (2, 3, EUR 50). Fleet caps are 40 names and EUR 1350
+  # (4 * 300 + 3 * 50). perNameRiskEur, notional, KEEP and HALT stay put.
+  nixcfg.paperDeskExecutor.brakes = {
+    fleetConcurrent = 40;
+    fleetDailyRiskEur = 1350;
+    desks =
+      lib.genAttrs
+        [
+          "j"
+          "j2"
+          "j5"
+          "joe"
+        ]
+        (_desk: {
+          newPerDay = 25;
+          concurrent = 10;
+          dailyRiskEur = 300;
+        });
+  };
 
   # OPS-272 — caller identity comes from the tailnet source address.
   nixcfg.agentMailbox.enable = true;

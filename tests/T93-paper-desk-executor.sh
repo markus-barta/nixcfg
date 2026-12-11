@@ -27,7 +27,7 @@ def evaluate(options):
 
 default = evaluate("{}")
 assert default.returncode == 0, default.stderr
-assert json.loads(default.stdout) == {"reconRetentionHours": 48, "resultsHealthPort": 8472, "retentionEnvironment": ["PAPER_DESK_RECON_RETENTION_HOURS=48"], "envFile": ["/run/agenix/hsb0-ib-desk-env"], "accountEnvironment": []}
+assert json.loads(default.stdout) == {"reconRetentionHours": 48, "resultsHealthPort": 8472, "retentionEnvironment": ["PAPER_DESK_RECON_RETENTION_HOURS=48"], "envFile": ["/run/agenix/hsb0-ib-desk-env"], "accountEnvironment": [], "brakesEnvironment": ["PAPER_DESK_BRAKES={}"]}
 for port in ["8471", "8470", "8473"]:
     result = evaluate("{ resultsHealthPort = " + port + "; }")
     assert result.returncode != 0, port
@@ -52,9 +52,43 @@ for options in ['{ clientIds.executor = 709; }', '{ clientIds.recon = 709; }', '
     assert "client" in rejected.stderr.lower(), rejected.stderr
 print("JOED-20 reserved FX client 709 rejects executor, recon, legacy, market and book collisions")
 print("OPS-331 retention module evaluation passed: default, 4 valid overrides, 5 bounds failures, invalid type")
+active = {"newPerDay": 25, "concurrent": 10, "dailyRiskEur": 300}
+raised = evaluate("""{
+  brakes = {
+    fleetConcurrent = 40;
+    fleetDailyRiskEur = 1350;
+    desks.j = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
+    desks.j2 = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
+    desks.j5 = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
+    desks.joe = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
+  };
+}""")
+assert raised.returncode == 0, raised.stderr
+raised_env = json.loads(raised.stdout)["brakesEnvironment"]
+assert len(raised_env) == 1
+assert json.loads(raised_env[0].split("=", 1)[1]) == {
+    "fleetConcurrent": 40,
+    "fleetDailyRiskEur": 1350,
+    "desks": {desk: active for desk in ("j", "j2", "j5", "joe")},
+}
+for options, needle in [
+    ("{ brakes.desks.j.dailyRiskEur = 300; }", "fleetDailyRiskEur must be at least every desk"),
+    ("{ brakes.desks.j.concurrent = 10; }", "fleetConcurrent must be at least every desk"),
+    ("{ brakes = { fleetDailyRiskEur = 100; desks.j.dailyRiskEur = 300; }; }", "fleetDailyRiskEur must be at least every desk"),
+    ("{ brakes.desks.nope.newPerDay = 25; }", "does not exist"),
+    ("{ brakes.desks.j.perNameRiskEur = 100; }", "does not exist"),
+    ("{ brakes.fleetConcurrent = 0; }", "positive"),
+]:
+    rejected = evaluate(options)
+    assert rejected.returncode != 0, options
+    assert needle in rejected.stderr, rejected.stderr
+print("paper desk brake overrides: hsb0 caps publish, quiet defaults stay, unsafe caps are rejected")
 PY
 
 grep -Fq 'nixcfg.paperDeskExecutor.enable = true' "$host"
+grep -Fq 'fleetConcurrent = 40' "$host"
+grep -Fq 'fleetDailyRiskEur = 1350' "$host"
+grep -Fq 'dailyRiskEur = 300' "$host"
 grep -Fq '../../modules/paper-desk-executor' "$host"
 # The ${} is Nix interpolation in the module source, not a shell expansion.
 # shellcheck disable=SC2016
@@ -67,6 +101,8 @@ grep -Fq -- '-i tailscale0 -s ${peer}' "$nix_module"
 grep -Fq '100.64.0.6' "$nix_module"
 grep -Fq '8470' "$nix_module"
 grep -Fq 'PAPER_DESK_PEERS_FILE=/run/tailnet-peers/peers.json' "$nix_module"
+# shellcheck disable=SC2016
+grep -Fq 'PAPER_DESK_BRAKES=${brakeConfigJson}' "$nix_module"
 grep -Fq '100.64.0.14' "$nix_module"
 grep -Fq 'user = "1000:1000"' "$nix_module"
 grep -Fq 'read_only = true' "$nix_module"

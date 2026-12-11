@@ -415,15 +415,23 @@ or incomplete evidence, a remaining working order, or a fill leaves the
 cancel outcome uncertain and requires reconciliation before retry.
 
 KEEP, never sell, flatten, or close: **SXR8** (1401 shares) and **TSLA**
-(1 share). Brakes: EUR 25 per name, EUR 50 per New York day, EUR 1000
-notional, at most 2 new names per desk per New York day, at most 3 concurrent
-names per desk and 6 across the fleet, new-entry stop at least 0.5% from entry
-(trigger for STP-LMT); modify-stop at least 0.5% from the fresh mark except
-exact proven non-marketable breakeven; USD COMMON or ADR
-only, a fresh IB USD/EUR rate plus a 2% buffer, and no adding to a name that
-already has a position or working order. The paper-only initialization-day
-brake is optional (`nixcfg.paperDeskExecutor.blockOnInitDay`, default false).
-`GET /v1/health` reports daily usage and last-reconciled concurrent usage by desk.
+(1 share). Brakes: EUR 25 per name and EUR 1000 notional stay global. Daily
+risk, new orders and concurrent names are per desk. Stage-0 defaults, used by
+j3, j4, joel and any desk without an override, are EUR 50, 2 new names and 3
+concurrent names, with a fleet ceiling of EUR 50 and 6 concurrent names. hsb0
+raises j, j2, j5 and joe to EUR 300, 25 new names and 10 concurrent names, and
+raises the fleet ceiling to EUR 1350 (`4 * 300 + 3 * 50`) and 40 concurrent names.
+Rows with no desk count only against the fleet ceiling. New-entry stop at least
+0.5% from entry (trigger for STP-LMT); modify-stop at least 0.5% from the fresh
+mark except exact proven non-marketable breakeven; USD COMMON or ADR only, a
+fresh IB USD/EUR rate plus a 2% buffer, and no adding to a name that already
+has a position or working order. The paper-only initialization-day brake is
+optional (`nixcfg.paperDeskExecutor.blockOnInitDay`, default false).
+`GET /v1/health` reports fleet usage on the top-level brake fields and each
+desk's live caps under `brakes.perDesk` (`newPerDay`, `concurrentLimit`,
+`dailyRiskEurLimit`). Top-level `newPerDay` and `concurrent` stay the Stage-0
+defaults. Top-level `dailyRiskEur` is the fleet sum and `dailyRiskEurLimit` is
+the fleet ceiling.
 It also reports `ledgerBytes`, `ledgerMaxBytes` (16 MiB) and `ledgerPercent`;
 the executor logs one warning per crossing of 75% usage.
 
