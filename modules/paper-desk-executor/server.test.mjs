@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { runClient } from "./client/paper-intent.mjs";
 
-import { digest, parseIntent } from "./policy.mjs";
+import { DESKS, digest, parseIntent } from "./policy.mjs";
 import { createServer, createResultsSampler } from "./server.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { createFxSampler } from "./fx-sampler.mjs";
@@ -149,9 +149,20 @@ test("peer allowlist rejects every source that is not listed", async (t) => {
   assert.equal(body.gatewayReachable, true);
   assert.equal(body.halt.active, false);
   assert.equal(body.brakes.newToday, 0);
+  assert.equal(body.brakes.newPerDay, 2);
+  assert.equal(body.brakes.concurrent, 3);
+  assert.equal(body.brakes.fleetConcurrent, 6);
+  assert.equal(body.brakes.notionalEur, 1000);
+  assert.equal(body.brakes.dailyRiskEur, 0);
   assert.equal(body.brakes.dailyRiskEurLimit, 50);
   assert.equal(body.brakes.placementBlockedOnInitDay, false);
   assert.deepEqual(body.brakes.keep, ["SXR8", "TSLA"]);
+  for (const desk of DESKS) {
+    assert.equal(body.brakes.perDesk[desk].newPerDay, 2);
+    assert.equal(body.brakes.perDesk[desk].concurrentLimit, 3);
+    assert.equal(body.brakes.perDesk[desk].dailyRiskEur, 0);
+    assert.equal(body.brakes.perDesk[desk].dailyRiskEurLimit, 50);
+  }
   assert.equal(body.ledgerBytes, statSync(openLedger(allowed.stateDir).statePath).size);
   assert.equal(body.ledgerPercent, body.ledgerBytes / MAX_STATE_BYTES * 100);
   assert.equal(body.ledgerMaxBytes, MAX_STATE_BYTES);

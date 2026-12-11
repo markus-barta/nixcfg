@@ -13,6 +13,55 @@ let
   joeSet = joeRelease.sets.${joeRelease.active};
   cfg = config.nixcfg.paperDeskExecutor;
   stack = config.nixcfg.composeStack;
+  # Keep in sync with DESKS in policy.mjs. Unknown names are rejected.
+  deskNames = [
+    "j"
+    "j2"
+    "j3"
+    "j4"
+    "j5"
+    "joe"
+    "joel"
+  ];
+  deskBrakeOption =
+    _:
+    lib.mkOption {
+      type = lib.types.submodule {
+        options = {
+          newPerDay = lib.mkOption {
+            type = lib.types.nullOr lib.types.ints.positive;
+            default = null;
+            description = "New placements admitted for this desk on the New York day. Null keeps 2.";
+          };
+          concurrent = lib.mkOption {
+            type = lib.types.nullOr lib.types.ints.positive;
+            default = null;
+            description = "Concurrent non-KEEP names for this desk. Null keeps 3.";
+          };
+          dailyRiskEur = lib.mkOption {
+            type = lib.types.nullOr lib.types.ints.positive;
+            default = null;
+            description = "Daily risk ceiling in EUR for this desk. Null keeps 50.";
+          };
+        };
+      };
+      default = { };
+      description = "Brake override for one paper desk.";
+    };
+  effectiveLimit = value: default: if value == null then default else value;
+  deskLimit =
+    field: default: name:
+    effectiveLimit cfg.brakes.desks.${name}.${field} default;
+  # Null fields are omitted. An empty object keeps every Stage-0 default.
+  compactAttrs =
+    value:
+    if builtins.isAttrs value then
+      lib.filterAttrs (_name: item: item != null && item != { }) (
+        lib.mapAttrs (_name: compactAttrs) value
+      )
+    else
+      value;
+  brakeConfigJson = builtins.toJSON (compactAttrs cfg.brakes);
   localMailbox = config.nixcfg.agentMailbox.enable or false;
   ledgerName = baseNameOf cfg.ownershipLedgerFile;
   ledgerDir = dirOf cfg.ownershipLedgerFile;
@@ -70,6 +119,7 @@ let
     "PAPER_DESK_RESULTS_HEALTH_PORT=${toString cfg.resultsHealthPort}"
     "PAPER_DESK_RESULTS_CAPTURE=${lib.boolToString cfg.resultsCaptureEnabled}"
     "PAPER_DESK_RESULTS_KEEP=${builtins.toJSON cfg.resultsKeepSymbols}"
+    "PAPER_DESK_BRAKES=${brakeConfigJson}"
     "IB_DESK_MAX_DELAYED_MARK_AGE_SECONDS=${toString cfg.maxDelayedMarkAgeSeconds}"
   ]
   ++ lib.optionals localMailbox [
@@ -194,6 +244,30 @@ in
       type = lib.types.ints.positive;
       default = 1200;
       description = "Maximum delayed last data age for modify-stop, in seconds. Unknown ages are refused; recon only reports ages.";
+    };
+
+    brakes = lib.mkOption {
+      type = lib.types.submodule {
+        options = {
+          fleetConcurrent = lib.mkOption {
+            type = lib.types.nullOr lib.types.ints.positive;
+            default = null;
+            description = "Fleet concurrent-name cap. Null keeps the Stage-0 default of 6.";
+          };
+          fleetDailyRiskEur = lib.mkOption {
+            type = lib.types.nullOr lib.types.ints.positive;
+            default = null;
+            description = "Fleet-wide daily risk ceiling in EUR. Null keeps the Stage-0 default of 50, the historical account-wide daily cap.";
+          };
+          desks = lib.mkOption {
+            type = lib.types.submodule { options = lib.genAttrs deskNames deskBrakeOption; };
+            default = { };
+            description = "Per-desk overrides. Null fields keep newPerDay 2, concurrent 3 and dailyRiskEur 50.";
+          };
+        };
+      };
+      default = { };
+      description = "Stage-0 brake overrides published as PAPER_DESK_BRAKES. perNameRiskEur, notionalEur, stop rules, KEEP and HALT are not configurable here.";
     };
 
     clientIds = lib.mkOption {
@@ -328,6 +402,18 @@ in
             "TSLA"
           ];
         message = "paperDeskExecutor KEEP must remain exactly SXR8 and TSLA";
+      }
+      {
+        assertion =
+          effectiveLimit cfg.brakes.fleetDailyRiskEur 50
+          >= lib.foldl' lib.max 50 (map (deskLimit "dailyRiskEur" 50) deskNames);
+        message = "paperDeskExecutor fleetDailyRiskEur must be at least every desk dailyRiskEur (default 50)";
+      }
+      {
+        assertion =
+          effectiveLimit cfg.brakes.fleetConcurrent 6
+          >= lib.foldl' lib.max 3 (map (deskLimit "concurrent" 3) deskNames);
+        message = "paperDeskExecutor fleetConcurrent must be at least every desk concurrent limit (default 3)";
       }
       {
         assertion =
