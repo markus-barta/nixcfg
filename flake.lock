@@ -454,16 +454,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1796930099,
-        "narHash": "sha256-+fuCJi3M//GdG84SRmgqiyTnKXw9mYqRoUcVgDbCtjY=",
+        "lastModified": 1796979882,
+        "narHash": "sha256-+7gLMcLb/MImEnoRKAZ4Piu8y9GyGYivCxWSnDck570=",
         "ref": "refs/heads/main",
-        "rev": "6a49c69d93b1f7037be501aad308c0373f71dbd7",
-        "revCount": 2844,
+        "rev": "0bcf5eddaef6e14c54c107240a76606c6c79c23f",
+        "revCount": 2865,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "6a49c69d93b1f7037be501aad308c0373f71dbd7",
+        "rev": "0bcf5eddaef6e14c54c107240a76606c6c79c23f",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
