@@ -69,22 +69,24 @@ export function parseBrakeOverrides(raw = process.env.PAPER_DESK_BRAKES) {
   const fleetDailyRiskEur = parsed.fleetDailyRiskEur === undefined ? LIMITS.dailyRiskEur : positiveInt(parsed.fleetDailyRiskEur, "fleetDailyRiskEur");
   const desksIn = parsed.desks === undefined ? {} : parsed.desks;
   if (!desksIn || typeof desksIn !== "object" || Array.isArray(desksIn)) fail("PAPER_DESK_BRAKES desks must be an object", "invalid_brakes");
-  const overrides = {};
-  for (const name of Object.keys(desksIn)) {
-    if (!DESKS.includes(name)) fail(`PAPER_DESK_BRAKES desk ${name} is not authorized`, "invalid_brakes");
-    const override = desksIn[name];
-    if (!override || typeof override !== "object" || Array.isArray(override)) fail(`PAPER_DESK_BRAKES desk ${name} must be an object`, "invalid_brakes");
+  const unknown = Object.keys(desksIn).filter((name) => !DESKS.includes(name));
+  if (unknown.length) fail(`PAPER_DESK_BRAKES desk ${unknown.join(", ")} is not authorized`, "invalid_brakes");
+  // Property names are the fixed desk literals. The parsed document is only
+  // read through Object.hasOwn, so a config key cannot choose the write target.
+  const readOverride = (desk) => {
+    if (!Object.hasOwn(desksIn, desk)) return {};
+    const override = desksIn[desk];
+    if (!override || typeof override !== "object" || Array.isArray(override)) fail(`PAPER_DESK_BRAKES desk ${desk} must be an object`, "invalid_brakes");
     const deskExtra = Object.keys(override).filter((key) => !BRAKE_DESK_FIELDS.includes(key));
-    if (deskExtra.length) fail(`PAPER_DESK_BRAKES desk ${name} has unsupported field(s): ${deskExtra.join(", ")}`, "invalid_brakes");
-    overrides[name] = {
-      ...(override.newPerDay !== undefined ? { newPerDay: positiveInt(override.newPerDay, `${name} newPerDay`) } : {}),
-      ...(override.concurrent !== undefined ? { concurrent: positiveInt(override.concurrent, `${name} concurrent`) } : {}),
-      ...(override.dailyRiskEur !== undefined ? { dailyRiskEur: positiveInt(override.dailyRiskEur, `${name} dailyRiskEur`) } : {}),
+    if (deskExtra.length) fail(`PAPER_DESK_BRAKES desk ${desk} has unsupported field(s): ${deskExtra.join(", ")}`, "invalid_brakes");
+    return {
+      ...(Object.hasOwn(override, "newPerDay") ? { newPerDay: positiveInt(override.newPerDay, `${desk} newPerDay`) } : {}),
+      ...(Object.hasOwn(override, "concurrent") ? { concurrent: positiveInt(override.concurrent, `${desk} concurrent`) } : {}),
+      ...(Object.hasOwn(override, "dailyRiskEur") ? { dailyRiskEur: positiveInt(override.dailyRiskEur, `${desk} dailyRiskEur`) } : {}),
     };
-  }
-  const desks = {};
-  for (const desk of DESKS) {
-    const override = overrides[desk] || {};
+  };
+  const limitsFor = (desk) => {
+    const override = readOverride(desk);
     const limits = Object.freeze({
       newPerDay: override.newPerDay ?? LIMITS.newPerDay,
       concurrent: override.concurrent ?? LIMITS.concurrent,
@@ -92,9 +94,19 @@ export function parseBrakeOverrides(raw = process.env.PAPER_DESK_BRAKES) {
     });
     if (limits.concurrent > fleetConcurrent) fail(`fleetConcurrent ${fleetConcurrent} is below ${desk} concurrent ${limits.concurrent}`, "invalid_brakes");
     if (limits.dailyRiskEur > fleetDailyRiskEur) fail(`fleet daily risk EUR ${fleetDailyRiskEur} is below ${desk} daily risk EUR ${limits.dailyRiskEur}`, "invalid_brakes");
-    desks[desk] = limits;
-  }
-  return Object.freeze({ fleetConcurrent, fleetDailyRiskEur, desks: Object.freeze(desks) });
+    return limits;
+  };
+  const desks = Object.freeze({
+    j: limitsFor("j"),
+    j2: limitsFor("j2"),
+    j3: limitsFor("j3"),
+    j4: limitsFor("j4"),
+    j5: limitsFor("j5"),
+    joe: limitsFor("joe"),
+    joel: limitsFor("joel"),
+  });
+  if (DESKS.some((desk) => !Object.hasOwn(desks, desk))) fail("brake desk table does not match DESKS", "invalid_brakes");
+  return Object.freeze({ fleetConcurrent, fleetDailyRiskEur, desks });
 }
 
 let brakeConfig = parseBrakeOverrides();
