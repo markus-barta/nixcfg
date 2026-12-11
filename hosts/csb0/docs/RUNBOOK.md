@@ -833,8 +833,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main eaa009059bd8d42cbcb8e89bfd49f8a55c1df3a2
-(JoeDesk release-coordinate PR #183, published by its merge to main, release 52 / integration #182: phone position rows give the right-hand Open result figure a visible label and one complete accessible name (#179, JOED-207); validated Settings account starts preserve every safely representable cent in the Since start comparison and basis (#180); aborted authenticated inbox uploads leave last-good feed health and rejection storage unchanged, while complete invalid payloads remain durable rejections (#181); contracts unchanged from release 51); supersedes
+active v2 source is main eaabf7e546d7922ddf21f252b9e718a5b95b7a0b
+(JoeDesk release-coordinate PR #189, published by its merge to main, release 53 / integration #188: the real board Settings modules run under plain Node in the test suite, test-only with board behavior unchanged (#185); a History row whose only number is Open result starts its bookkeeping basis, so Results cuts at the actual boundary (#186); malformed UTF-8 bytes on the data and Results inboxes are durably rejected as `400 contract_invalid` without replacing the exact last-good snapshots (#187, #184); contracts unchanged from release 52); supersedes
+eaa00905 / 261210192410.0.0 / sequence 52, live 2026-12-11T00:23:43Z with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #183, release 52 / integration #182: phone position rows give the right-hand Open result figure a visible label and one complete accessible name (#179, JOED-207); validated Settings account starts preserve every safely representable cent in the Since start comparison and basis (#180); aborted authenticated inbox uploads leave last-good feed health and rejection storage unchanged, while complete invalid payloads remain durable rejections (#181); contracts unchanged from release 51),
 bbcc4c01 / 261209215452.0.0 / sequence 51, live 2026-12-10T03:31:58Z with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #178, release 51 / integration #177: signed-out section labels take their own line without displacing grid cells; Positions and Kept holdings separate shared panel/price health from each row's Today's-result precision and keep healthy closed phone summaries quiet; History > Desk changes omits valuation-status sentences and renders v2 issue codes in board wording; short holdings show the magnitude once without a duplicate minus; the account base-currency chip keeps its word spacing (#174, JOED-206); contracts unchanged from release 50),
 31a75e1e / 261209142652.0.0 / sequence 50, live 2026-12-09 19:22 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #176, release 50 / integration #175: the phone Market title keeps its state on its own line (#171, JOED-205); Results reject duplicate daily summaries under the unique-day rule (#172); an unreadable inbox token secret fails closed (#173); the published contract set changed from release 49),
 8e38f632 / 261209003050.0.0 / sequence 49, adoption record missing (JoeDesk release-coordinate PR #169, published by its merge to main, release 49 (no release ticket recorded): History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line (JOED-204); contracts unchanged from release 48),
@@ -857,23 +858,23 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 2ae92ae19ea1e7539162535a7330085efd311e43,
-`inspr-calver-3` / 261210192410.0.0 / sequence 52. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-The release set comes from JoeDesk main CI run `48650198738` attempt 1 (package, browser and docker validation; reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 733bc71221dbdbd9d7eea6e629a200d06816318a,
+`inspr-calver-3` / 261211103635.0.0 / sequence 53. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `48785973102` attempt 1 (package, browser and docker validation; reproducible identical);
 `release-set.json` SHA256 is
-`e69d5c8c15d4c551965d13ebd0801126b7944976749a0d57a858c31e1bd2812a`.
-Its source closure SHA256 is `f4cb3b58ed842ff4fedac6542cb52a4be4260829601caa1059fb395cc2ad1e07`.
-Image `csb0-joe-board:source-eaa009059bd8d42cbcb8e89bfd49f8a55c1df3a2`
-has digest `sha256:dfd485de7f0f3ed4f1bb364efa5fe367a20ba3590f9d7cefb5cb0062f76dea01`.
+`70f6f26fdadfacbbdb0387a823b487238221c4a9224c82fec08e7a67a74b4cff`.
+Its source closure SHA256 is `f47e2513d33ba9c8ac4515eb4526e5dd3581b8d2c25d59c0d85d5e17aadcb7cc`.
+Image `csb0-joe-board:source-eaabf7e546d7922ddf21f252b9e718a5b95b7a0b`
+has digest `sha256:8c3b46c7405a9af2e3fd8178485aa5f03d650bcbcfbf93398b3183b41a72f0d9`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-rollback target is `csb0-joe-board:source-bbcc4c01abe95b4431accc02b648a9c517c2251a` (sequence 51, image digest
-`sha256:e44b1637fac89eba6f7ae2967495923b399551c08e943c2a63674f06b72fc01c`). Release 51 went live on csb0 at 2026-12-10T03:31:58Z with `/joe/healthz` verified; no adoption record is recorded.
+rollback target is `csb0-joe-board:source-eaa009059bd8d42cbcb8e89bfd49f8a55c1df3a2` (sequence 52, image digest
+`sha256:dfd485de7f0f3ed4f1bb364efa5fe367a20ba3590f9d7cefb5cb0062f76dea01`). Release 52 went live on csb0 at 2026-12-11T00:23:43Z with `/joe/healthz` verified; no adoption record is recorded.
 db621bf stays the v1 rollback.
-The published release-52 contracts manifest revision 11 has set SHA256
+The published release-53 contracts manifest revision 11 has set SHA256
 `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`;
 published `release/contracts.json` SHA256 is
 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`.
-Both hashes are unchanged from release 51. Release 50 changed the release-49 set for the Results unique-day rule; the shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin.
+Both hashes are unchanged from release 52. Release 50 changed the release-49 set for the Results unique-day rule; the shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored
