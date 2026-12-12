@@ -145,7 +145,12 @@ in
     # Config is declarative and fleet-wide. The Karabiner-Elements app installs
     # via the Brewfile baseline (macos-common.nix commonCasks, since 2026-07-04
     # NIX-215); only the macOS Input Monitoring approval remains manual per host.
-    home.file.".config/karabiner/karabiner.json".source = ../config/karabiner.json;
+    # force: the Karabiner app rewrites this file as a real file when settings
+    # change in its GUI; replace it instead of failing on an existing backup.
+    home.file.".config/karabiner/karabiner.json" = {
+      source = ../config/karabiner.json;
+      force = true;
+    };
 
     home.activation.checkKarabinerInstall = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
       if [ "$(uname -s)" = "Darwin" ] && [ ! -d "/Applications/Karabiner-Elements.app" ]; then
