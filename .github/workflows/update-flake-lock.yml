@@ -35,6 +35,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           token: ${{ steps.nixcfg-token.outputs.token }}
+          persist-credentials: false
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@33c9ab3ef95cd57c164d9d6eb1f9a46338538d41 # main @ 2026-07-23
       - name: Prefetch locked Paimos inputs (OPS-480)

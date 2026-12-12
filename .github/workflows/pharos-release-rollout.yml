@@ -26,6 +26,7 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   propose:
@@ -71,6 +72,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ steps.nixcfg-token.outputs.token }}
+          persist-credentials: false
           ref: main
           fetch-depth: 0
 
@@ -227,9 +229,23 @@ jobs:
       - name: Resolve the public immutable image digest
         id: image
         env:
+          GHCR_TOKEN: ${{ github.token }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
+          # Buildx and Cosign use Docker credentials, not GH_TOKEN. Keep only
+          # the helper on disk and supply the job token in these two steps.
+          export DOCKER_CONFIG="$RUNNER_TEMP/pharos-ghcr"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          echo '{"credHelpers":{"ghcr.io":"pharos"}}' >"$DOCKER_CONFIG/config.json"
+          cat >"$DOCKER_CONFIG/docker-credential-pharos" <<'HELPER'
+          #!/usr/bin/env bash
+          set -eu
+          [[ "$1" == get && "$(cat)" == ghcr.io ]]
+          jq -n '{Username: env.GITHUB_ACTOR, Secret: env.GHCR_TOKEN}'
+          HELPER
+          chmod 700 "$DOCKER_CONFIG/docker-credential-pharos"
+          export PATH="$DOCKER_CONFIG:$PATH"
           image=ghcr.io/inspr-at/pharos/pharosd
           digest=$(
             docker buildx imagetools inspect "${image}:${VERSION}" |
@@ -266,9 +282,12 @@ jobs:
 
       - name: Verify the release signature and workflow identity
         env:
+          GHCR_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.image.outputs.digest }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/pharos-ghcr"
+          export PATH="$DOCKER_CONFIG:$PATH"
           cosign verify "ghcr.io/inspr-at/pharos/pharosd@${DIGEST}" \
             --certificate-identity "https://github.com/inspr-at/pharos/.github/workflows/release.yml@refs/tags/${TAG}" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" >/dev/null
@@ -277,6 +296,10 @@ jobs:
         id: existing
         env:
           GH_TOKEN: ${{ steps.nixcfg-token.outputs.token }}
+          # The selection script fetches the existing proposal from origin.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
           NIXCFG_REPOSITORY: ${{ github.repository }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}
         run: |
@@ -337,6 +360,10 @@ jobs:
           NIX_CHANGED: ${{ steps.existing.outputs.nix_changed || steps.prepared.outputs.nix_changed }}
           NIX_SHA: ${{ steps.existing.outputs.nix_sha || steps.prepared.outputs.nix_sha }}
           GH_TOKEN: ${{ steps.nixcfg-token.outputs.token }}
+          # Cover ls-remote, push and the incomplete-proposal cleanup trap.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
           NIXCFG_REPOSITORY: ${{ github.repository }}
           NIXCFG_ROOT: ${{ github.workspace }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}

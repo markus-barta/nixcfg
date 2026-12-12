@@ -479,7 +479,9 @@ With `services.ciVm.githubApp.enable`, set `githubApp.appId` and
 `githubApp.installationId` for the installation limited to `inspr-at/hausnetz`.
 The host reads a raw PEM from `githubApp.privateKeyFile` (default
 `~/.inspr/secrets/agents/CI_DISPATCHER_APP_KEY.env`) to mint a fresh installation
-token for each request. A failed mint never falls back to the workstation token.
+token for each request. Keep the PEM at mode `0600` or `0400`. The dispatcher
+refuses group- or world-readable keys before signing. Neither a rejected key
+nor a failed mint falls back to the workstation token.
 Until enabled, only the request subshell sources the workstation token.
 Both modes pass authorization to curl on stdin and keep it out of argv and
 curl's environment. The scan has a 45-second API budget. Queued jobs
@@ -748,7 +750,11 @@ to permit another create. Each run still has at most three comment attempts.
 
 The dispatcher App needs **Administration: read** to list repository runners,
 **Actions: write** to inspect and cancel runs, and **Issues: write** for issue
-creation and comments (including PR issue comments).
+creation and comments (including PR issue comments). Each token covers only
+the requested repository and one permission. GETs request read access for
+runners (Administration), runs and jobs (Actions), or issues (Issues). Only
+run cancellation requests Actions write. Issue creation and comments request
+Issues write.
 
 A foreign lock is stale only when its PID is dead **and** its start is over
 three hours old. Each owner field is parsed independently: UTC timestamps

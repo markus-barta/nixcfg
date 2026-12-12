@@ -411,12 +411,35 @@ github_curl() {
 base64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
 mint_installation_token() {
-  local epoch header payload signature repository
+  local epoch header payload signature repository permissions endpoint
   # Scope even an installation with multiple grants to this request's repo.
-  [[ "$1" =~ ^https://api\.github\.com/repos/[^/]+/([A-Za-z0-9._-]+)/ ]] || return 1
+  [[ "${2%%\?*}" =~ ^https://api\.github\.com/repos/[^/]+/([A-Za-z0-9._-]+)/(.+)$ ]] || return 1
   repository=${BASH_REMATCH[1]}
+  endpoint=$1:${BASH_REMATCH[2]}
+  # Never mint an installation-wide grant for an unrecognized endpoint.
+  if [[ "$endpoint" == GET:actions/runners ]]; then
+    permissions='{"administration":"read"}'
+  elif [[ "$endpoint" =~ ^GET:actions/runs(/[0-9]+/jobs)?$ ]]; then
+    permissions='{"actions":"read"}'
+  elif [[ "$endpoint" =~ ^GET:issues(/[0-9]+)?$ ]]; then
+    permissions='{"issues":"read"}'
+  elif [[ "$endpoint" =~ ^POST:actions/runs/[0-9]+/cancel$ ]]; then
+    permissions='{"actions":"write"}'
+  elif [[ "$endpoint" =~ ^POST:issues(/[0-9]+/comments)?$ ]]; then
+    permissions='{"issues":"write"}'
+  else
+    return 1
+  fi
   [[ ${CI_VM_APP_ID:-} =~ ^[1-9][0-9]*$ && ${CI_VM_APP_INSTALLATION_ID:-} =~ ^[1-9][0-9]*$ ]] || return 1
-  [ -r "${CI_VM_APP_KEY_FILE:-}" ] || return 1
+  # Follow symlinks like OpenSSL. Python's stat works on both Darwin and Linux.
+  if [ ! -r "${CI_VM_APP_KEY_FILE:-}" ] || ! python3 -c '
+import os, stat, sys
+mode = os.stat(sys.argv[1]).st_mode
+sys.exit(not stat.S_ISREG(mode) or bool(mode & 0o044))
+' "$CI_VM_APP_KEY_FILE" 2>/dev/null; then
+    printf 'ci-vm: refusing App key: require a readable regular PEM file without group or world read access (chmod 600)\n' >&2
+    return 1
+  fi
   epoch=$(date +%s) || return 1
   header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url) || return 1
   payload=$(printf '{"iat":%d,"exp":%d,"iss":%s}' "$((epoch - 60))" "$((epoch + 540))" "$CI_VM_APP_ID" |
@@ -427,7 +450,7 @@ mint_installation_token() {
   # Discard response diagnostics, including any malformed token material.
   github_curl "https://api.github.com/app/installations/$CI_VM_APP_INSTALLATION_ID/access_tokens" \
     --request POST --header 'Content-Type: application/json' \
-    --data-raw "{\"repositories\":[\"$repository\"]}" |
+    --data-raw "{\"repositories\":[\"$repository\"],\"permissions\":$permissions}" |
     jq -er '.token | strings | select(test("^[A-Za-z0-9_.-]+$"))' 2>/dev/null
 }
 
@@ -437,7 +460,7 @@ api_request() (
   unset GH_TOKEN
   if [ -n "${CI_VM_APP_ID+x}${CI_VM_APP_INSTALLATION_ID+x}${CI_VM_APP_KEY_FILE+x}" ]; then
     # Never downgrade to the workstation credential on a failed mint.
-    GH_TOKEN=$(mint_installation_token "$1") || exit 1
+    GH_TOKEN=$(mint_installation_token "$1" "$2") || exit 1
   else
     # shellcheck source=/dev/null
     source "${CI_VM_AGENT_TOKEN_FILE:-$HOME/.inspr/secrets/agents/GH_TOKEN.env}" || exit 1
@@ -445,11 +468,11 @@ api_request() (
     export -n GH_TOKEN
   fi
   [ -n "${GH_TOKEN:-}" ] || exit 1
-  github_curl "$@"
+  github_curl "$2" --request "$1" "${@:3}"
 )
 
-api_get() { api_request "$1"; }
-api_post() { api_request "$1" --request POST --header 'Content-Type: application/json' --data-raw "$2" "${@:3}"; }
+api_get() { api_request GET "$1"; }
+api_post() { api_request POST "$1" --header 'Content-Type: application/json' --data-raw "$2" "${@:3}"; }
 
 # Preserve both the HTTP status and transport outcome, including curl --fail.
 post_outcome() {

@@ -590,9 +590,11 @@ bash tests/T126-ci-vm-cgroup-delegation.sh
 ```
 
 OPS-911 tests the dispatcher with fake OpenSSL and curl. The suite checks
-the JWT claims, per-request repository scope, authorization via stdin, and
-the absence of tokens in arguments, logs and state. A failed mint must never
-source the workstation credential. The module checks cover missing App IDs.
+the JWT claims, per-request repository and permission scope, authorization via
+stdin, and the absence of tokens in arguments, logs and state. A group- or
+world-readable key must fail before signing. Neither an unsafe key nor a failed
+mint may trigger workstation credential fallback. The module checks cover
+enabled and disabled App authentication and missing App IDs.
 
 OPS-1020 extends the existing module gate with the exact two-directory,
 read-only mount list, the 15-second user launchd sampler, public directory

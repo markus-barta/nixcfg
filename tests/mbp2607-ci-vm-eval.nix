@@ -261,7 +261,9 @@ let
       && lib.hasInfix "export CI_VM_APP_ID=123" appCommand
       && lib.hasInfix "export CI_VM_APP_INSTALLATION_ID=456" appCommand
       && lib.hasInfix "export CI_VM_APP_KEY_FILE=/Users/markus/.inspr/secrets/agents/CI_DISPATCHER_APP_KEY.env" appCommand
-      && !lib.hasInfix "export CI_VM_APP_ID=" command;
+      && lib.hasInfix "export CI_VM_APP_ID=${toString home2607.services.ciVm.githubApp.appId}" command
+      && lib.hasInfix "export CI_VM_APP_INSTALLATION_ID=${toString home2607.services.ciVm.githubApp.installationId}" command
+      && !lib.hasInfix "export CI_VM_APP_ID=" (builtins.head sized.home.packages).text;
     missingAppIdsRejected =
       lib.all
         (

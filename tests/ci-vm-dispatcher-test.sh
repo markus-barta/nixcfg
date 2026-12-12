@@ -120,6 +120,8 @@ if args == ["base64", "-A"]:
     sys.stdout.buffer.write(base64.b64encode(data))
 else:
     assert args == ["dgst", "-sha256", "-sign", os.environ["CI_VM_APP_KEY_FILE"], "-passin", "pass:"]
+    with open(os.environ["CI_TEST_CALLS"], "a") as f:
+        f.write("SIGN\n")
     assert data.count(b".") == 1
     sys.stdout.buffer.write(b"fixture-signature")
 STUB
@@ -140,9 +142,13 @@ assert config.startswith(prefix) and config.endswith('"\n')
 bearer = config[len(prefix):-2]
 assert bearer and all(bearer not in a for a in args), "bearer in argv"
 assert bearer not in os.environ.values(), "bearer in environment"
+method = args[args.index("--request") + 1]
 if url == "https://api.github.com/app/installations/456/access_tokens":
-    assert args[args.index("--request") + 1] == "POST"
-    assert json.loads(args[args.index("--data-raw") + 1]) == {"repositories": ["hausnetz"]}
+    assert method == "POST"
+    body = json.loads(args[args.index("--data-raw") + 1])
+    permissions = body["permissions"]
+    assert body == {"repositories": ["hausnetz"], "permissions": permissions}
+    (resource, access), = permissions.items()
     header, payload, signature = bearer.split(".")
     def decode(part):
         assert "=" not in part
@@ -152,20 +158,25 @@ if url == "https://api.github.com/app/installations/456/access_tokens":
     assert json.loads(decode(payload)) == {"iat": now - 60, "exp": now + 540, "iss": 123}
     assert decode(signature) == b"fixture-signature"
     with open(os.environ["CI_TEST_CALLS"], "a") as f:
-        f.write("MINT\n")
-    print(json.dumps({"token": "fixture-installation-value"}))
+        f.write(f"MINT {resource}:{access}\n")
+    # Bind this synthetic token to the exact grant so the next call checks it.
+    print(json.dumps({"token": f"fixture-installation-value-{resource}-{access}"}))
     sys.exit(22 if os.environ.get("CI_TEST_MINT_FAIL") else 0)
-expected = "fixture-installation-value" if "CI_VM_APP_ID" in os.environ else "fixture-agent-value"
+parsed = urlparse(url)
+expected = "fixture-agent-value"
+if "CI_VM_APP_ID" in os.environ:
+    resource = "administration" if parsed.path.endswith("/runners") else "issues" if "/issues" in parsed.path else "actions"
+    access = {"GET": "read", "POST": "write"}[method]
+    expected = f"fixture-installation-value-{resource}-{access}"
 assert bearer == expected, "wrong credential"
 with open(os.environ["CI_TEST_CALLS"], "a") as f:
-    f.write(("POST " if "--request" in args else "GET ") + url + "\n")
+    f.write(f"{method} {url}\n")
 assert url.startswith("https://api.github.com/repos/inspr-at/"), url
 assert "registration-token" not in url
 scenario = os.environ["CI_TEST_SCENARIO"]
 if scenario == "failure": sys.exit(22)
 if scenario == "mixed" and "/hausnetz/" in url: sys.exit(22)
-parsed = urlparse(url)
-if "--request" in args:
+if method == "POST":
     assert "--data-raw" in args, "POST body must not be interpreted as a filename"
     payload = json.loads(args[args.index("--data-raw") + 1])
     code = 202 if parsed.path.endswith("/cancel") else 201
@@ -659,12 +670,27 @@ echo 'ok token environment: even exported/inherited GH_TOKEN never reaches curl'
 [[ "$(calls MINT)" == 0 ]] || fail 'fallback attempted a mint'
 if grep -Eq 'fixture-(agent|inherited)-value' "$case_dir/out"; then fail 'fallback token logged'; fi
 
+enable_test_app() {
+  export CI_VM_APP_ID=123 CI_VM_APP_INSTALLATION_ID=456 CI_VM_APP_KEY_FILE="$case_dir/key.fixture"
+  printf 'synthetic-key-marker\n' >"$CI_VM_APP_KEY_FILE"
+  chmod 600 "$CI_VM_APP_KEY_FILE"
+}
+
 new_case
-export CI_VM_APP_ID=123 CI_VM_APP_INSTALLATION_ID=456 CI_VM_APP_KEY_FILE="$case_dir/key.fixture"
-touch "$CI_VM_APP_KEY_FILE"
+enable_test_app
 export CI_TEST_SCENARIO=queued CI_TEST_ENROLLED=hausnetz
 # shellcheck disable=SC2016 # Expanded only if the dispatcher sources this fixture.
 printf 'touch "$CI_VM_STATE_DIR/fallback-sourced"\nGH_TOKEN=fixture-agent-value\n' >"$case_dir/agent.env"
+for unsafe_mode in 640 604; do
+  chmod "$unsafe_mode" "$CI_VM_APP_KEY_FILE"
+  run_tick
+  unchanged && [[ "$(calls 'SIGN\|MINT\|GET\|POST')" == 0 && ! -e "$CI_VM_STATE_DIR/fallback-sourced" ]] ||
+    fail "unsafe PEM mode $unsafe_mode allowed signing or fallback"
+  grep -q 'refusing App key.*group or world' "$case_dir/out" || fail 'missing PEM mode diagnostic'
+  if grep -q 'synthetic-key-marker' "$case_dir/out"; then fail 'PEM content logged'; fi
+done
+echo 'ok GitHub App: group/world-readable PEM refused before signing or fallback'
+chmod 600 "$CI_VM_APP_KEY_FILE"
 export CI_TEST_MINT_FAIL=1
 run_tick
 unchanged && [[ "$(calls MINT)" -gt 0 && "$(calls 'GET\|POST')" == 0 ]] || fail 'failed mint did not fail closed'
@@ -673,6 +699,7 @@ unset CI_TEST_MINT_FAIL
 : >"$case_dir/calls"
 run_tick
 started || fail 'App token did not authorize queued demand'
+[[ "$(calls 'MINT actions:read')" -gt 0 && "$(calls 'MINT administration:read')" -gt 0 ]] || fail 'missing run or runner GET grant'
 [[ "$(calls MINT)" -eq "$(calls 'GET\|POST')" && "$(calls MINT)" -gt 1 ]] || fail 'expected a mint per request'
 [[ ! -e "$CI_VM_STATE_DIR/fallback-sourced" ]] || fail 'App mode sourced fallback'
 if grep -ERq 'fixture-installation-value|eyJhbGci|Zml4dHVyZS1zaWduYXR1cmU' \
@@ -1137,6 +1164,7 @@ echo 'ok heavy busy PR: waits 10 minutes across ticks, cancels and comments on P
 
 new_case
 heavy_owner papp-night "$$"
+enable_test_app
 export CI_TEST_SCENARIO=queued CI_TEST_NIGHTLY=1 CI_TEST_WORKFLOW=.github/workflows/nightly.yml
 run_tick
 export CI_TEST_NOW=3699
@@ -1145,6 +1173,9 @@ run_tick
 export CI_TEST_NOW=3700
 run_tick
 [[ "$(calls 'POST .*cancel')" == 1 && "$(calls 'POST .*issues/429/comments')" == 1 && "$(calls 'POST .*/issues$')" == 1 ]] || fail 'nightly cancel did not create and comment on fixed issue'
+[[ "$(calls 'MINT actions:write')" == 1 && "$(calls 'MINT issues:read')" == 1 && "$(calls 'MINT issues:write')" == 2 ]] ||
+  fail 'expected separate grants for cancellation, issue lookup, creation and comment'
+echo 'ok GitHub App: endpoint-specific read and write permissions for runs, runners and issues'
 run_tick
 export CI_TEST_RUN_ID=12
 run_tick
