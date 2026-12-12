@@ -171,7 +171,8 @@ in
       ];
     };
     # OPS-337: bytepoets.com memorial page (BYTEPOETS 2011–2026); DNS in
-    # infrastructure/cloudflare/bytepoets.com. Every path serves the page.
+    # the private repo markus-barta/barta-iac (cloudflare/<zone>/).
+    # Every path serves the page.
     bytepoets-memorial = {
       image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
       restart = "unless-stopped";

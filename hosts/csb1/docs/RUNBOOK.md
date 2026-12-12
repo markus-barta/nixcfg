@@ -162,9 +162,9 @@ state and consent evidence live in OPS-196 and its onboarding runbook.
 BYTEPOETS logo with "2011–2026" below it. Every path serves the page, so old deep links
 land on it. Source: `hosts/csb1/web/bytepoets/` plus `hosts/csb1/web/bytepoets-nginx.conf`.
 It uses the same digest-pinned, read-only nginx as `barta-public`, and Traefik owns HTTPS
-(`default` resolver, Cloudflare DNS-01). DNS is OpenTofu in
-`infrastructure/cloudflare/bytepoets.com` (proxied apex and www, null MX, SPF -all,
-DMARC reject). The pre-change zone backup and restore steps are in OPS runbook
+(`default` resolver, Cloudflare DNS-01). OpenTofu manages DNS in the private repo
+`markus-barta/barta-iac` (`cloudflare/<zone>/`).
+The pre-change zone backup and restore steps are in OPS runbook
 `domain-bytepoets-com`. Rollback: earlier generations do not know this service and
 csb1 keeps orphan containers, so first stop and remove it explicitly
 (`docker stop csb1-bytepoets-memorial-1 && docker rm csb1-bytepoets-memorial-1`), then
@@ -197,7 +197,7 @@ Before every copy deploy OPS runs an automated privacy diff against the live pag
 emails, phones, addresses, coordinates, external loads); a hit stops the deploy.
 `hosts/csb1/web/jhw22-wp/` in this repo is a frozen copy of v2.6.3 (the seed for the
 content directory) and is no longer served.
-DNS is the `jhw22_wp_cname` record in `infrastructure/cloudflare/hausv.org` (OpenTofu).
+OpenTofu manages DNS in the private repo `markus-barta/barta-iac` (`cloudflare/<zone>/`).
 Rollback works as for the memorial: stop and remove `csb1-jhw22-wp-1` explicitly, then
 switch to the previous generation; remove the record with OpenTofu.
 

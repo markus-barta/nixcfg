@@ -16,7 +16,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 targets=(
   "$REPO_ROOT/hosts/csb0/docker/compose-spec.nix"
   "$REPO_ROOT/hosts/csb1/docker/compose-spec.nix"
-  "$REPO_ROOT/infrastructure/cloudflare/dns-barta-cm.md"
   "$REPO_ROOT/hosts/csb1/docs/RUNBOOK.md"
 )
 
@@ -35,4 +34,4 @@ if grep -Eiq 'containous/whoami|^[[:space:]]+whoami:|whoami[01]\.barta\.cm' "${t
   exit 1
 fi
 
-echo "ok: production compose specs and DNS documentation contain no legacy whoami service"
+echo "ok: production compose specs and the csb1 runbook contain no legacy whoami service"
