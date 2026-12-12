@@ -22,7 +22,12 @@ compose="$repo_root/hosts/csb1/docker/compose-spec.nix"
 host_config="$repo_root/hosts/csb1/configuration.nix"
 [[ "$(grep -Fc 'PHAROS_CURRENT_KERNEL_MODULES_DIR=/host/run/current-system/kernel-modules/lib/modules' "$compose")" == 1 ]]
 [[ "$(grep -Fc '/run/current-system/kernel-modules/lib/modules:/host/run/current-system/kernel-modules/lib/modules:ro' "$compose")" == 1 ]]
-# PHAROS-345: Pharos 2 reads none of these, and a rollback reverts this with the image.
+# OPS-911: a Pharos rollback cannot restore the revoked credential.
+if grep -Eq 'pharos-nixcfg-dispatch|nixcfg-dispatch-token' "$host_config" "$compose"; then
+  echo 'csb1 still provisions a Pharos dispatch credential' >&2
+  exit 1
+fi
+# PHAROS-345: Pharos 2 reads none of these settings.
 for gone in PHAROS_HOST_PREFERENCES_PATH PHAROS_NIXCFG_DISPATCH PHAROS_ALERT_WEBHOOK \
   PHAROS_MANIFEST_PATHS PHAROS_HTTP_PROBES_PATH PHAROS_DEPLOYED_ARTIFACT; do
   if grep -Fq "$gone" "$compose"; then
