@@ -49,6 +49,27 @@
                 "type": "basic"
               }
             ]
+          },
+          {
+            "description": "Helium: mouse back button → Cmd+Ö (toolbar Back) [OPS-1038]",
+            "manipulators": [
+              {
+                "conditions": [
+                  {
+                    "bundle_identifiers": ["^net\\.imput\\.helium$"],
+                    "type": "frontmost_application_if"
+                  }
+                ],
+                "from": { "pointing_button": "button4" },
+                "to": [
+                  {
+                    "key_code": "semicolon",
+                    "modifiers": ["left_command"]
+                  }
+                ],
+                "type": "basic"
+              }
+            ]
           }
         ]
       },
@@ -87,6 +108,14 @@
               "to": [{ "apple_vendor_top_case_key_code": "keyboard_fn" }]
             }
           ]
+        },
+        {
+          "identifiers": {
+            "is_pointing_device": true,
+            "product_id": 45108,
+            "vendor_id": 1133
+          },
+          "ignore": false
         }
       ],
       "name": "Default profile",
