@@ -291,7 +291,26 @@ assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 workflows = ('check', 'pharos-system-update', 'pharos-host-removal', 'pharos-host-settings', 'update-flake-lock', 'pharos-release-rollout')
 for name in workflows:
     text = Path(f'.github/workflows/{name}.yml').read_text()
-    assert 'GIT_CONFIG_' not in text, name
+    # OPS-911: allow only the GitHub App helper in a step env isolated from hausnetz.
+    allowed_git_config = 0
+    job_section = re.search(r'^jobs:\n(.*?)(?=^[^\s#]|\Z)', text, re.M | re.S)[1]
+    for block in re.findall(r'^    steps:\n(.*?)(?=^ {0,4}[^\s#]|\Z)', job_section, re.M | re.S):
+        for step in re.split(r'^      - ', block, flags=re.M)[1:]:
+            if 'GIT_CONFIG_' not in step:
+                continue
+            assert not re.search(r'hausnetz|GIT_SSH_COMMAND', step, re.I), name
+            env = re.search(r'(?:\A|^ {8})env:\n(.*?)(?=^ {0,8}\S|\Z)', step, re.M | re.S)
+            assert env, name
+            entries = re.split(r'^ {10}(?=\S)', env[1], flags=re.M)
+            config = sorted(entry.rstrip() for entry in entries if 'GIT_CONFIG_' in entry)
+            assert config == [
+                'GIT_CONFIG_COUNT: "1"',
+                'GIT_CONFIG_KEY_0: credential.https://github.com.helper',
+                'GIT_CONFIG_VALUE_0: "!gh auth git-credential"',
+            ], name
+            allowed_git_config += len(config)
+    # Account for every occurrence, including job/workflow env and shell scripts.
+    assert text.count('GIT_CONFIG_') == allowed_git_config, name
     assert 'HAUSNETZ_DEPLOY_KEY' not in text.split('jobs:', 1)[0], name
     uses = list(re.finditer(r'uses: \./\.github/actions/hausnetz-input\n\s+with:\n\s+deploy-key: \$\{\{ secrets\.HAUSNETZ_DEPLOY_KEY \}\}', text))
     assert len(uses) == (2 if name == 'check' else 0 if name in ('update-flake-lock', 'pharos-release-rollout') else 1), name
