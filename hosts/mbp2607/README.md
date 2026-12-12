@@ -475,9 +475,14 @@ firewall, resource limits, host-mount isolation and Mac configuration retain
 their existing hardening.
 
 The launchd agent `org.nix-community.home.ci-vm-dispatcher` polls every 60 s.
-It sources the workstation agent token **only in a request subshell**, removes
-its export attribute, and passes the curl authorization header on stdin; curl
-never inherits `GH_TOKEN`. The scan has a 45-second API budget. Queued jobs
+With `services.ciVm.githubApp.enable`, set `githubApp.appId` and
+`githubApp.installationId` for the installation limited to `inspr-at/hausnetz`.
+The host reads a raw PEM from `githubApp.privateKeyFile` (default
+`~/.inspr/secrets/agents/CI_DISPATCHER_APP_KEY.env`) to mint a fresh installation
+token for each request. A failed mint never falls back to the workstation token.
+Until enabled, only the request subshell sources the workstation token.
+Both modes pass authorization to curl on stdin and keep it out of argv and
+curl's environment. The scan has a 45-second API budget. Queued jobs
 must match every offered label (case-insensitive); in-progress jobs count only
 when `runner_name` is this runner. Matching demand starts `ci`. Idle shutdown
 requires 20 minutes without demand or a local `Runner.Worker`. Before stopping,
@@ -741,10 +746,9 @@ exists, an operator must verify the repository and prior API outcome, then trash
 only `heavy-issue-<owner>-<repo>.create-uncertain` in the dispatcher state directory
 to permit another create. Each run still has at most three comment attempts.
 
-The agent token needs **Actions: write** to cancel, **Issues: write** for the
-fixed issue, and **Pull requests: write** for PR comments. The coordinator
-verified the current classic token has `repo, workflow` scopes and repository
-admin access; retain those permissions when replacing it.
+The dispatcher App needs **Administration: read** to list repository runners,
+**Actions: write** to inspect and cancel runs, and **Issues: write** for issue
+creation and comments (including PR issue comments).
 
 A foreign lock is stale only when its PID is dead **and** its start is over
 three hours old. Each owner field is parsed independently: UTC timestamps

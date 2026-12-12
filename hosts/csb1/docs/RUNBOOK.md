@@ -337,8 +337,7 @@ sudo mv /var/lib/hausv-alerts/rollback-allowed \
 Pharos 2's nixcfg file `docker/pharos/host-probes.json` contains only host
 TCP/ICMP reachability; there is no csb1 legacy-app probe or manifest left to
 retarget. Stale dashboard cards belong to the pinned HostDash source, tracked
-with a proposed diff in **HOSTD-78**. The legacy GitHub runner below is a retained
-leftover; its retirement is separate work.
+with a proposed diff in **HOSTD-78**.
 
 ### GitHub Actions Runner
 
@@ -346,14 +345,13 @@ leftover; its retirement is separate work.
 archived `inspr-at/hausv-org` repository. After the approved csb1 switch, confirm
 `github-runner-csb1-hausv.service` has `LoadState=not-found` and
 `ActiveState=inactive` before trashing `/var/lib/github-runner/csb1-hausv`.
-Keep `csb1-hausv-ghcr-pull` (`root:users`, `0440`) for the independent GHCR pull
-path, together with the shared operator account, sudo access, Compose lock and
-scheduled backups. The GitHub runner registration is retained and will show
-offline after the switch.
+The retained GitHub runner registration will show offline after the switch.
+Keep the shared operator account, sudo access, Compose lock and scheduled
+backups. The separate HAUSV pull credential was revoked (OPS-911).
 
-**Rollback:** revert the retirement PR and apply an approved csb1 switch. The
-restored module uses `replace = true` and re-registers with the same name.
-Do not delete the GitHub registration or revoke the shared pull token.
+**Rollback:** revert the runner retirement PR and apply an approved csb1
+switch. The restored module uses `replace = true` and re-registers with the
+same name. Preserve the GitHub registration.
 
 ### All Containers (15 running)
 
@@ -495,8 +493,9 @@ All OPS-136 commands run as root under the campaign flock
 
 Pharos 2 is read-only: CVEs, updates and reachability. It sends no alerts and
 offers no host actions, so `pharosd` no longer gets the watchtower webhook, the
-dispatch token, manifests or the access policy. Those two agenix declarations stay
-for a rollback. `PHAROS_ALLOWED_OPERATORS` is the only way into the page.
+manifests or the access policy. The GitHub dispatch credential was revoked
+(OPS-911). A rollback cannot restore workflow dispatch.
+`PHAROS_ALLOWED_OPERATORS` is the only way into the page.
 
 The read-only `pharos` CLI uses one operator token. csb1 holds only its SHA-256,
 `nixcfg-secrets/csb1-pharos-operator-token-hash.age`, read once at start. The token is
@@ -563,8 +562,8 @@ OPS-514 supersedes the OPS-280 runtime state below. Pharos uses
 `PHAROS_BEACON_TOKEN_MODE=local`, requires a bearer token, and explicitly
 disables local registration. It verifies the existing host hash in
 `pharos_data`; it no longer mounts Janus hash/provider projections, managed
-setup credentials or managed-service declarations. OIDC, alerts, ordinary
-nixcfg dispatch and the hsb8 manifest remain configured.
+setup credentials or managed-service declarations. OIDC remains configured.
+Pharos 2 removed alerts, nixcfg dispatch and the hsb8 manifest.
 
 The `janus`, `janus-placeholder`, `janus-engine-staged`,
 `janus-managed-transactiond` and `janus-managed-canary` Compose services are

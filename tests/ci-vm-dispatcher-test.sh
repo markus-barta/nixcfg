@@ -111,19 +111,52 @@ mkdir -p "$work/bin"
 export CI_TEST_REAL_JQ
 CI_TEST_REAL_JQ=$(command -v jq)
 
+cat >"$work/bin/openssl" <<'STUB'
+#!/usr/bin/env python3
+import base64, os, sys
+args = sys.argv[1:]
+data = sys.stdin.buffer.read()
+if args == ["base64", "-A"]:
+    sys.stdout.buffer.write(base64.b64encode(data))
+else:
+    assert args == ["dgst", "-sha256", "-sign", os.environ["CI_VM_APP_KEY_FILE"], "-passin", "pass:"]
+    assert data.count(b".") == 1
+    sys.stdout.buffer.write(b"fixture-signature")
+STUB
 cat >"$work/bin/curl" <<'STUB'
 #!/usr/bin/env python3
-import json, os, sys
+import base64, json, os, sys
 from urllib.parse import parse_qs, urlparse
 args = sys.argv[1:]
 assert args[0] == "-q", "curl must ignore implicit user config"
 assert "--config" in args and args[args.index("--config") + 1] == "-"
 if os.environ.get("CI_TEST_FRESH_SCAN") == "1":
     assert args[args.index("--max-time") + 1] == "20", "readiness consumed the API scan budget"
-assert not any("fixture-agent-value" in a for a in args), "token in argv"
 assert "GH_TOKEN" not in os.environ, "token in curl environment"
-assert sys.stdin.read() == 'header = "Authorization: Bearer fixture-agent-value"\n', "token not transported on stdin"
+config = sys.stdin.read()
 url = args[-1]
+prefix = 'header = "Authorization: Bearer '
+assert config.startswith(prefix) and config.endswith('"\n')
+bearer = config[len(prefix):-2]
+assert bearer and all(bearer not in a for a in args), "bearer in argv"
+assert bearer not in os.environ.values(), "bearer in environment"
+if url == "https://api.github.com/app/installations/456/access_tokens":
+    assert args[args.index("--request") + 1] == "POST"
+    assert json.loads(args[args.index("--data-raw") + 1]) == {"repositories": ["hausnetz"]}
+    header, payload, signature = bearer.split(".")
+    def decode(part):
+        assert "=" not in part
+        return base64.urlsafe_b64decode(part + "==")
+    assert json.loads(decode(header)) == {"alg": "RS256", "typ": "JWT"}
+    now = int(os.environ["CI_TEST_NOW"])
+    assert json.loads(decode(payload)) == {"iat": now - 60, "exp": now + 540, "iss": 123}
+    assert decode(signature) == b"fixture-signature"
+    with open(os.environ["CI_TEST_CALLS"], "a") as f:
+        f.write("MINT\n")
+    print(json.dumps({"token": "fixture-installation-value"}))
+    sys.exit(22 if os.environ.get("CI_TEST_MINT_FAIL") else 0)
+expected = "fixture-installation-value" if "CI_VM_APP_ID" in os.environ else "fixture-agent-value"
+assert bearer == expected, "wrong credential"
 with open(os.environ["CI_TEST_CALLS"], "a") as f:
     f.write(("POST " if "--request" in args else "GET ") + url + "\n")
 assert url.startswith("https://api.github.com/repos/inspr-at/"), url
@@ -404,6 +437,7 @@ PY_HEAVY_FIXTURE
   export CI_TEST_STATUS_EXIT=0 CI_TEST_STOP_STAYS_RUNNING=0
   export CI_TEST_WORKER_NUL=0
   unset CI_VM_MODE CI_VM_AEON_BUILDER
+  unset CI_VM_APP_ID CI_VM_APP_INSTALLATION_ID CI_VM_APP_KEY_FILE CI_TEST_MINT_FAIL
   unset CI_TEST_WORKER_OUTPUT CI_TEST_DRAIN_OUTPUT CI_TEST_ENROLLED_OUTPUT
   unset CI_TEST_FRESH_SCAN
   render_host_helper "$dispatcher"
@@ -622,6 +656,30 @@ run_tick
 started || fail 'exported/inherited GH_TOKEN leaked to curl'
 unset GH_TOKEN
 echo 'ok token environment: even exported/inherited GH_TOKEN never reaches curl'
+[[ "$(calls MINT)" == 0 ]] || fail 'fallback attempted a mint'
+if grep -Eq 'fixture-(agent|inherited)-value' "$case_dir/out"; then fail 'fallback token logged'; fi
+
+new_case
+export CI_VM_APP_ID=123 CI_VM_APP_INSTALLATION_ID=456 CI_VM_APP_KEY_FILE="$case_dir/key.fixture"
+touch "$CI_VM_APP_KEY_FILE"
+export CI_TEST_SCENARIO=queued CI_TEST_ENROLLED=hausnetz
+# shellcheck disable=SC2016 # Expanded only if the dispatcher sources this fixture.
+printf 'touch "$CI_VM_STATE_DIR/fallback-sourced"\nGH_TOKEN=fixture-agent-value\n' >"$case_dir/agent.env"
+export CI_TEST_MINT_FAIL=1
+run_tick
+unchanged && [[ "$(calls MINT)" -gt 0 && "$(calls 'GET\|POST')" == 0 ]] || fail 'failed mint did not fail closed'
+cp "$case_dir/out" "$case_dir/mint-error"
+unset CI_TEST_MINT_FAIL
+: >"$case_dir/calls"
+run_tick
+started || fail 'App token did not authorize queued demand'
+[[ "$(calls MINT)" -eq "$(calls 'GET\|POST')" && "$(calls MINT)" -gt 1 ]] || fail 'expected a mint per request'
+[[ ! -e "$CI_VM_STATE_DIR/fallback-sourced" ]] || fail 'App mode sourced fallback'
+if grep -ERq 'fixture-installation-value|eyJhbGci|Zml4dHVyZS1zaWduYXR1cmU' \
+  "$case_dir/out" "$case_dir/mint-error" "$case_dir/calls" "$CI_VM_STATE_DIR"; then
+  fail 'JWT or installation token persisted or logged'
+fi
+echo 'ok GitHub App: RS256 claims, per-call mint, stdin-only tokens, failed mint never downgrades'
 
 new_case
 echo running >"$case_dir/vm"

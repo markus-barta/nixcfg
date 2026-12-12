@@ -9,11 +9,32 @@ jobs:
     name: Update and Auto-Merge
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
+      - name: Require GitHub App credentials
+        env:
+          HAS_NIXCFG_AUTOMATION: ${{ secrets.NIXCFG_AUTOMATION_APP_ID != '' && secrets.NIXCFG_AUTOMATION_APP_KEY != '' }}
+        run: |
+          if [[ "$HAS_NIXCFG_AUTOMATION" != true ]]; then
+            echo '::error::Configure NIXCFG_AUTOMATION_APP_ID and NIXCFG_AUTOMATION_APP_KEY'
+            exit 1
+          fi
+
+      - name: Mint nixcfg automation token
+        id: nixcfg-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.NIXCFG_AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.NIXCFG_AUTOMATION_APP_KEY }}
+          owner: markus-barta
+          repositories: nixcfg
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          token: ${{ steps.nixcfg-token.outputs.token }}
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@33c9ab3ef95cd57c164d9d6eb1f9a46338538d41 # main @ 2026-07-23
       - name: Prefetch locked Paimos inputs (OPS-480)
@@ -33,7 +54,7 @@ jobs:
       - name: Select automatically updated inputs (OPS-207)
         # No hsb0 evaluation: hausnetz needs no key. Release-pinned Paimos
         # inputs stay fixed; prefetch warms their exact NARs but cannot authorize
-        # resolving new private tags. GH_TOKEN_FOR_UPDATES manages only the PR.
+        # resolving new private tags. The App is scoped to nixcfg.
         id: inputs
         run: |
           inputs=$(jq -r '.nodes[.root].inputs | to_entries | map(select(.key != "hausnetz" and .key != "aeon" and .key != "paimos" and .key != "nixcfg-secrets" and (.value | type == "string")) | .key) | sort | join(" ")' flake.lock)
@@ -44,10 +65,8 @@ jobs:
         uses: DeterminateSystems/update-flake-lock@ec13d37c32ca75bc750ecc133e944e5a18164688 # main @ 2026-07-23
         with:
           inputs: ${{ steps.inputs.outputs.inputs }}
-          # https://github.com/DeterminateSystems/update-flake-lock?tab=readme-ov-file#with-a-personal-authentication-token
-          # Token needed so it can trigger the check workflow
-          # Also see https://github.com/orgs/community/discussions/65321
-          token: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
+          # An App-authored PR triggers the required pull_request checks.
+          token: ${{ steps.nixcfg-token.outputs.token }}
           commit-msg: "flake: update" # Commit message to be used
           pr-title: "Update flake.lock" # Title of PR to be created
           pr-labels: | # Labels to be set on the PR
@@ -58,14 +77,10 @@ jobs:
           # git-committer-name: 'Patrizio Bekerle'
           # git-committer-email: 'patrizio@bekerle.com'
 
-      # Auto-merge the PR immediately (user doesn't want manual merges)
-      # Tracking for this policy lives in PPM (`pm.barta.cm`)
+      # Requires Allow auto-merge and merge commits. Respect main's required checks.
       - name: Auto-merge PR
         if: steps.update.outputs.pull-request-number != ''
-        run: |
-          gh pr merge ${{ steps.update.outputs.pull-request-number }} \
-            --merge \
-            --delete-branch \
-            --admin
         env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
+          GH_TOKEN: ${{ steps.nixcfg-token.outputs.token }}
+          PR_NUMBER: ${{ steps.update.outputs.pull-request-number }}
+        run: gh pr merge "$PR_NUMBER" --auto --merge --delete-branch

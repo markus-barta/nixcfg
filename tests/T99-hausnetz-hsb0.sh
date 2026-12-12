@@ -298,7 +298,8 @@ for name in workflows:
     assert text.count('secrets.HAUSNETZ_DEPLOY_KEY') == len(uses), name
     if name == 'check':
         jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', text.split('jobs:', 1)[1], re.M | re.S))
-        assert 'GH_TOKEN_FOR_UPDATES' not in text
+        assert 'secrets.NIXCFG_AUTOMATION_APP_' not in text
+        assert 'secrets.INSPR_RELEASE_READER_APP_' not in text
         assert "if: matrix.host == 'hsb0'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
         private_shard, = [name for name, job in jobs.items()
                           if name.startswith('pharos-contracts-') and 'uses: ./.github/actions/hausnetz-input' in job]

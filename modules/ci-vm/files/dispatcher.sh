@@ -395,27 +395,57 @@ ensure_vm() {
   fi
 }
 
-# Source only inside the request subshell. curl receives the Authorization
-# header on stdin, so the agent token never appears in process arguments.
+# Both mint and API requests share the scan deadline. Only the shell builtin
+# sees the bearer value. Disable curlrc so local tracing cannot expose headers.
+github_curl() {
+  local remaining
+  remaining=$((45 - (SECONDS - scan_started)))
+  [ "$remaining" -gt 0 ] || return 1
+  if [ "$remaining" -gt 20 ]; then remaining=20; fi
+  printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+    curl -q --config - --fail --silent --show-error --max-time "$remaining" --proto '=https' \
+      --header 'Accept: application/vnd.github+json' \
+      --header 'X-GitHub-Api-Version: 2022-11-28' "${@:2}" "$1"
+}
+
+base64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+mint_installation_token() {
+  local epoch header payload signature repository
+  # Scope even an installation with multiple grants to this request's repo.
+  [[ "$1" =~ ^https://api\.github\.com/repos/[^/]+/([A-Za-z0-9._-]+)/ ]] || return 1
+  repository=${BASH_REMATCH[1]}
+  [[ ${CI_VM_APP_ID:-} =~ ^[1-9][0-9]*$ && ${CI_VM_APP_INSTALLATION_ID:-} =~ ^[1-9][0-9]*$ ]] || return 1
+  [ -r "${CI_VM_APP_KEY_FILE:-}" ] || return 1
+  epoch=$(date +%s) || return 1
+  header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64url) || return 1
+  payload=$(printf '{"iat":%d,"exp":%d,"iss":%s}' "$((epoch - 60))" "$((epoch + 540))" "$CI_VM_APP_ID" |
+    base64url) || return 1
+  signature=$(printf '%s.%s' "$header" "$payload" |
+    openssl dgst -sha256 -sign "$CI_VM_APP_KEY_FILE" -passin pass: | base64url) || return 1
+  GH_TOKEN="$header.$payload.$signature"
+  # Discard response diagnostics, including any malformed token material.
+  github_curl "https://api.github.com/app/installations/$CI_VM_APP_INSTALLATION_ID/access_tokens" \
+    --request POST --header 'Content-Type: application/json' \
+    --data-raw "{\"repositories\":[\"$repository\"]}" |
+    jq -er '.token | strings | select(test("^[A-Za-z0-9_.-]+$"))' 2>/dev/null
+}
+
 api_request() (
   set +x
   set +a
   unset GH_TOKEN
-  # shellcheck source=/dev/null
-  source "${CI_VM_AGENT_TOKEN_FILE:-$HOME/.inspr/secrets/agents/GH_TOKEN.env}" || exit 1
+  if [ -n "${CI_VM_APP_ID+x}${CI_VM_APP_INSTALLATION_ID+x}${CI_VM_APP_KEY_FILE+x}" ]; then
+    # Never downgrade to the workstation credential on a failed mint.
+    GH_TOKEN=$(mint_installation_token "$1") || exit 1
+  else
+    # shellcheck source=/dev/null
+    source "${CI_VM_AGENT_TOKEN_FILE:-$HOME/.inspr/secrets/agents/GH_TOKEN.env}" || exit 1
+    set +a
+    export -n GH_TOKEN
+  fi
   [ -n "${GH_TOKEN:-}" ] || exit 1
-  set +a
-  export -n GH_TOKEN
-  remaining=$((45 - (SECONDS - scan_started)))
-  [ "$remaining" -gt 0 ] || exit 1
-  if [ "$remaining" -gt 20 ]; then remaining=20; fi
-  printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-    (
-      unset GH_TOKEN
-      exec curl -q --config - --fail --silent --show-error --max-time "$remaining" --proto '=https' \
-        --header 'Accept: application/vnd.github+json' \
-        --header 'X-GitHub-Api-Version: 2022-11-28' "${@:2}" "$1"
-    )
+  github_curl "$@"
 )
 
 api_get() { api_request "$1"; }

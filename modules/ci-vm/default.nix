@@ -2,6 +2,7 @@
 # Activation prepares directories; launchd drives startup. See the host READMEs.
 {
   config,
+  options,
   lib,
   pkgs,
   ...
@@ -9,6 +10,9 @@
 let
   cfg = config.services.ciVm;
   home = config.home.homeDirectory;
+  app = cfg.githubApp;
+  appOptions = options.services.ciVm.githubApp;
+  appConfigured = appOptions.appId.isDefined && appOptions.installationId.isDefined;
   colimaHome = "${config.xdg.configHome}/colima";
   colimaEnvironment = ''
     export XDG_CONFIG_HOME=${lib.escapeShellArg config.xdg.configHome}
@@ -138,6 +142,7 @@ let
         pkgs.colima
         pkgs.jq
         pkgs.python3
+        pkgs.openssl
       ]
     }:/usr/bin:/bin:/usr/sbin:/sbin
     export CI_VM_CONFIG=${colimaConfig}
@@ -146,6 +151,12 @@ let
     export CI_VM_HEAVY_LOCK=${lib.escapeShellArg cfg.heavyLockPath}
     export CI_VM_HOST_HELPER=${hostHelper}
     export CI_VM_HOST_LOAD_DIR=${lib.escapeShellArg hostLoadDir}
+    unset CI_VM_APP_ID CI_VM_APP_INSTALLATION_ID CI_VM_APP_KEY_FILE
+    ${lib.optionalString (app.enable && appConfigured) ''
+      export CI_VM_APP_ID=${toString app.appId}
+      export CI_VM_APP_INSTALLATION_ID=${toString app.installationId}
+      export CI_VM_APP_KEY_FILE=${lib.escapeShellArg app.privateKeyFile}
+    ''}
     ${runtimeEnvironment}exec /bin/bash ${dispatcherSource} "$@"
   '';
 in
@@ -158,6 +169,22 @@ in
       description = "The lock-respecting ci-vm operator CLI.";
     };
     enable = lib.mkEnableOption "the memory-capped Colima CI VM";
+    githubApp = {
+      enable = lib.mkEnableOption "GitHub App authentication for on-demand dispatcher requests";
+      appId = lib.mkOption {
+        type = lib.types.ints.positive;
+        description = "Numeric dispatcher GitHub App ID.";
+      };
+      installationId = lib.mkOption {
+        type = lib.types.ints.positive;
+        description = "Numeric installation ID for the runner repositories.";
+      };
+      privateKeyFile = lib.mkOption {
+        type = lib.types.strMatching "/.+";
+        default = "${home}/.inspr/secrets/agents/CI_DISPATCHER_APP_KEY.env";
+        description = "Absolute runtime path to the host-only raw PEM key. Never source this file.";
+      };
+    };
     mode = lib.mkOption {
       type = lib.types.enum [
         "on-demand"
@@ -230,6 +257,10 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion = !app.enable || appConfigured;
+        message = "services.ciVm.githubApp.enable requires both githubApp.appId and githubApp.installationId.";
+      }
       {
         assertion = cfg.memoryGiB >= 16;
         message = "ciVm requires at least 16 GiB for its fixed 9G Nix and 6G runner caps.";

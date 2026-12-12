@@ -21,14 +21,35 @@ jobs:
     name: Validate and open review-only pull request
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     env:
       PHAROS_SOURCE_HOST: ${{ inputs.source_host }}
       PHAROS_REQUEST_ID: ${{ inputs.request_id }}
     steps:
+      - name: Require GitHub App credentials
+        env:
+          HAS_NIXCFG_AUTOMATION: ${{ secrets.NIXCFG_AUTOMATION_APP_ID != '' && secrets.NIXCFG_AUTOMATION_APP_KEY != '' }}
+        run: |
+          if [[ "$HAS_NIXCFG_AUTOMATION" != true ]]; then
+            echo '::error::Configure NIXCFG_AUTOMATION_APP_ID and NIXCFG_AUTOMATION_APP_KEY'
+            exit 1
+          fi
+
+      - name: Mint nixcfg automation token
+        id: nixcfg-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.NIXCFG_AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.NIXCFG_AUTOMATION_APP_KEY }}
+          owner: markus-barta
+          repositories: nixcfg
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout nixcfg
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.nixcfg-token.outputs.token }}
 
       - name: Install Nix
         uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
@@ -70,7 +91,7 @@ jobs:
         if: steps.prepare.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
-          token: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
+          token: ${{ steps.nixcfg-token.outputs.token }}
           add-paths: flake.lock
           branch: automation/pharos-system-update
           delete-branch: true

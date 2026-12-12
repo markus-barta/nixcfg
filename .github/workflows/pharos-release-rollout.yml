@@ -25,34 +25,59 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  packages: read
-  pull-requests: write
+  contents: read
 
 jobs:
   propose:
-    if: github.repository == 'markus-barta/nixcfg' || github.repository == 'inspr-at/nixcfg'
+    if: github.repository == 'markus-barta/nixcfg'
     runs-on: ubuntu-24.04
-    env:
-      GH_TOKEN: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
     steps:
-      - name: Require the release automation credential
+      - name: Require GitHub App credentials
+        env:
+          HAS_NIXCFG_AUTOMATION: ${{ secrets.NIXCFG_AUTOMATION_APP_ID != '' && secrets.NIXCFG_AUTOMATION_APP_KEY != '' }}
+          HAS_INSPR_RELEASE_READER: ${{ secrets.INSPR_RELEASE_READER_APP_ID != '' && secrets.INSPR_RELEASE_READER_APP_KEY != '' }}
         run: |
-          if [[ -z "$GH_TOKEN" ]]; then
-            echo 'error: GH_TOKEN_FOR_UPDATES is not configured' >&2
+          if [[ "$HAS_NIXCFG_AUTOMATION" != true ]]; then
+            echo '::error::Configure NIXCFG_AUTOMATION_APP_ID and NIXCFG_AUTOMATION_APP_KEY'
             exit 1
           fi
+          if [[ "$HAS_INSPR_RELEASE_READER" != true ]]; then
+            echo '::error::Configure INSPR_RELEASE_READER_APP_ID and INSPR_RELEASE_READER_APP_KEY'
+            exit 1
+          fi
+
+      - name: Mint nixcfg automation token
+        id: nixcfg-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.NIXCFG_AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.NIXCFG_AUTOMATION_APP_KEY }}
+          owner: markus-barta
+          repositories: nixcfg
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Mint pharos release reader token
+        id: release-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.INSPR_RELEASE_READER_APP_ID }}
+          private-key: ${{ secrets.INSPR_RELEASE_READER_APP_KEY }}
+          owner: inspr-at
+          repositories: pharos
+          permission-contents: read
 
       - name: Checkout nixcfg
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
+          token: ${{ steps.nixcfg-token.outputs.token }}
           ref: main
           fetch-depth: 0
 
       - name: Resolve one discriminated Pharos release
         id: release
         env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
           REQUESTED_TAG: ${{ inputs.tag }}
           ALLOW_ROLLBACK: ${{ inputs.allow_rollback }}
         run: |
@@ -251,6 +276,7 @@ jobs:
       - name: Select an exact existing proposal
         id: existing
         env:
+          GH_TOKEN: ${{ steps.nixcfg-token.outputs.token }}
           NIXCFG_REPOSITORY: ${{ github.repository }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}
         run: |
@@ -310,6 +336,7 @@ jobs:
           NIX_BRANCH: ${{ steps.existing.outputs.nix_branch || steps.prepared.outputs.nix_branch }}
           NIX_CHANGED: ${{ steps.existing.outputs.nix_changed || steps.prepared.outputs.nix_changed }}
           NIX_SHA: ${{ steps.existing.outputs.nix_sha || steps.prepared.outputs.nix_sha }}
+          GH_TOKEN: ${{ steps.nixcfg-token.outputs.token }}
           NIXCFG_REPOSITORY: ${{ github.repository }}
           NIXCFG_ROOT: ${{ github.workspace }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}

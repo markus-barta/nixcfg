@@ -629,8 +629,8 @@ switch`**; if that fails, use `just nix-switch`. The
 declarative known-host entry uses GitHub's published Ed25519 key. CI uses its
 own read-only deploy key, repository secret `HAUSNETZ_DEPLOY_KEY`, scoped to
 jobs that can evaluate hsb0, with a 0600 runner-temp key file, `IdentitiesOnly`
-and pinned known_hosts. `GH_TOKEN_FOR_UPDATES` only manages existing update
-PRs; it cannot read hausnetz. Both automated lock-update jobs still exclude
+and pinned known_hosts. The nixcfg automation App is restricted to nixcfg
+and cannot read hausnetz. Both automated lock-update jobs still exclude
 hausnetz from their input selection.
 
 For each pin bump, update the explicit revision in `flake.nix` and only the

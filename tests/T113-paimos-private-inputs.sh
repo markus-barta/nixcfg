@@ -113,6 +113,8 @@ trusted_keys = "${{ github.actor != 'dependabot[bot]' && (github.event_name != '
 for path in sorted(Path('.github/workflows').glob('*')):
     if path.suffix not in ('.yml', '.yaml'):
         continue
+    # OPS-911: no workflow may recover the legacy cross-repository PAT.
+    assert 'GH_TOKEN_FOR_UPDATES' not in path.read_text().upper(), path
     for name, job in yaml(path)['jobs'].items():
         identity = (path.name, name)
         steps = job.get('steps', [])
@@ -160,6 +162,57 @@ verify = next(s for s in jobs['aeon-pin-gate']['steps'] if 'scripts/aeon-pin-gat
 assert verify['env']['PAIMOS_DEPLOY_KEY'] == '${{ secrets.PAIMOS_DEPLOY_KEY }}'
 assert 'GH_TOKEN' not in verify['env']
 assert jobs['check']['steps'][1]['uses'] == yaml('.github/actions/pharos-nix/action.yml')['runs']['steps'][0]['uses']
+# OPS-911: limit each installation to the one repository it serves. Verify
+# consumers too, especially the two identities in the Pharos rollout job.
+writer = '${{ steps.nixcfg-token.outputs.token }}'
+reader = '${{ steps.release-token.outputs.token }}'
+for workflow_name in ('update-flake-lock', 'pharos-host-removal', 'pharos-host-settings',
+                      'pharos-system-update', 'pharos-release-rollout', 'janus-engine-pin-check'):
+    job, = yaml(f'.github/workflows/{workflow_name}.yml')['jobs'].values()
+    steps = job['steps']
+    assert 'GH_TOKEN' not in job.get('env', {}), workflow_name
+    expected = {}
+    if workflow_name != 'janus-engine-pin-check':
+        expected['nixcfg-token'] = ('NIXCFG_AUTOMATION', 'markus-barta', 'nixcfg')
+    if workflow_name in ('pharos-release-rollout', 'janus-engine-pin-check'):
+        expected['release-token'] = ('INSPR_RELEASE_READER', 'inspr-at', workflow_name.split('-')[0])
+    mints = {s['id']: s for s in steps if s.get('uses', '').startswith('actions/create-github-app-token@')}
+    assert mints.keys() == expected.keys(), workflow_name
+    for key, (prefix, owner, repo) in expected.items():
+        assert re.fullmatch(r'actions/create-github-app-token@[0-9a-f]{40}', mints[key]['uses'])
+        inputs = mints[key]['with']
+        assert inputs['owner'] == owner and inputs['repositories'] == repo
+        for field, suffix in [('app-id', 'ID'), ('private-key', 'KEY')]:
+            secret = f'{prefix}_APP_{suffix}'
+            assert inputs[field] == '${{ secrets.' + secret + ' }}'
+            assert secret in steps[0]['env']['HAS_' + prefix] and secret in steps[0]['run']
+        if key == 'release-token':
+            assert {k: v for k, v in inputs.items() if k.startswith('permission-')} == {'permission-contents': 'read'}
+    # Exercise the actual guard without putting credentials in the fixture.
+    guard = steps[0]
+    for missing in [None, *guard['env']]:
+        flags = {k: 'false' if k == missing else 'true' for k in guard['env']}
+        result = subprocess.run([os.environ['CONTRACT_BASH'], '-e', '-c', guard['run']],
+                                env=flags, capture_output=True, text=True)
+        assert result.returncode == (1 if missing else 0), (workflow_name, missing)
+        if missing:
+            assert '::error::' in result.stdout and missing[4:] in result.stdout
+    for step in steps:
+        action = step.get('uses', '').split('@')[0]
+        if 'nixcfg-token' in expected and action in ('actions/checkout', 'peter-evans/create-pull-request',
+                                                     'DeterminateSystems/update-flake-lock'):
+            assert step['with']['token'] == writer, workflow_name
+        run = step.get('run', '')
+        if 'gh pr ' in run or re.search(r'(select|publish)-pharos-release-candidates\.sh', run):
+            assert step['env']['GH_TOKEN'] == writer, workflow_name
+        if 'repos/inspr-at/pharos/' in run:
+            assert step['env']['GH_TOKEN'] == reader
+        if 'scripts/janus-engine-pin-check.sh' in run:
+            assert step['env']['JANUS_ENGINE_GITHUB_TOKEN'] == reader
+    if workflow_name == 'update-flake-lock':
+        merge, = [s['run'] for s in steps if 'gh pr merge' in s.get('run', '')]
+        assert '--auto' in merge and '--merge' in merge and '--admin' not in merge
+
 # Both updaters must preserve reviewed private/release pins.
 for source in (yaml('.github/workflows/update-flake-lock.yml')['jobs']['update-and-merge']['steps'],
                [{'run': Path('scripts/prepare-pharos-system-update.sh').read_text()}]):

@@ -18,6 +18,7 @@ let
   pkgs = expectedHome: expectedHeavyPath: expectedState: {
     colima = "/fixture/colima";
     jq = "/fixture/jq";
+    openssl = "/fixture/openssl";
     python3 = "/fixture/python3";
     writeText =
       name: text:
@@ -121,6 +122,20 @@ let
   };
   home2606 = import (root + "/hosts/mbp2606/home-ci.nix") { pkgs = { }; };
   module = evaluate { services.ciVm = home2607.services.ciVm; };
+  withApp =
+    ids:
+    evaluate {
+      services.ciVm = home2607.services.ciVm // {
+        githubApp = ids // {
+          enable = true;
+        };
+      };
+    };
+  app = withApp {
+    appId = 123;
+    installationId = 456;
+  };
+  appCommand = (builtins.head app.home.packages).text;
   host =
     if moduleOnly then
       module
@@ -241,6 +256,22 @@ let
     builtins.attrNames (lib.filterAttrs (_: kind: kind == "regular") (builtins.readDir ciFiles))
   );
   allChecks = {
+    appRuntime =
+      lib.all (a: a.assertion) app.assertions
+      && lib.hasInfix "export CI_VM_APP_ID=123" appCommand
+      && lib.hasInfix "export CI_VM_APP_INSTALLATION_ID=456" appCommand
+      && lib.hasInfix "export CI_VM_APP_KEY_FILE=/Users/markus/.inspr/secrets/agents/CI_DISPATCHER_APP_KEY.env" appCommand
+      && !lib.hasInfix "export CI_VM_APP_ID=" command;
+    missingAppIdsRejected =
+      lib.all
+        (
+          ids: lib.any (a: !a.assertion && lib.hasInfix "githubApp.appId" a.message) (withApp ids).assertions
+        )
+        [
+          { }
+          { appId = 123; }
+          { installationId = 456; }
+        ];
     secondRuntime =
       lib.hasInfix "export CI_VM_MODE=always-on" (builtins.head second.home.packages).text
       && lib.hasInfix "export CI_VM_AEON_BUILDER=/fixture/aeon-builder/bin/aeon-builder" (builtins.head second.home.packages)
