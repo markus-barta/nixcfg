@@ -205,6 +205,8 @@ in
       ping = "/sbin/ping";
       traceroute = "/usr/sbin/traceroute";
       netstat = "/usr/sbin/netstat";
+      # OPS-1036: run the nixcfg recipe from any folder (just runs it inside nixcfg)
+      update-ai-clis = "just --justfile ~/Code/nixcfg/justfile update-ai-clis";
     };
 
     # macOS-specific abbreviations
