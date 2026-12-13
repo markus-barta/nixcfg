@@ -26,11 +26,17 @@ checks = json.loads(result.stdout)
 failed = [name for name, passed in checks.items() if passed is not True]
 if not checks or failed:
     raise SystemExit("OPS-678 preservation checks failed: " + repr(failed))
-print("OPS-678 full csb1 evaluation: runner/unit absent; pull token preserved", flush=True)
+print("OPS-678 full csb1 evaluation: runner, unit and HAUSV pull token absent", flush=True)
 
 # Even a disabled runner entry violates the retirement contract. Mutate the
 # evaluated config in memory, without editing source files or touching a host.
 mutations = [
+    (
+        "pull credential",
+        "age = system.config.age // { secrets = system.config.age.secrets // "
+        '{ "${system.config.networking.hostName}-hausv-ghcr-pull" = {}; }; };',
+        "OPS-911: retired HAUSV pull credential must be absent",
+    ),
     (
         "runner",
         "services = system.config.services // { github-runners = "

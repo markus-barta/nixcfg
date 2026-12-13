@@ -217,11 +217,10 @@ bash tests/T123-csb1-hausv-runner.sh
 ```
 
 Evaluates the complete csb1 configuration offline without building. It asserts
-that both the `csb1-hausv` runner entry and its systemd unit are absent, while
-preserving the GHCR pull-token path, permissions and operator access. In-memory
-runner and unit mutations must fail at their respective assertions. CI runs
-this gate in the csb1 evaluation job. Run from a clean commit: the repository's
-deployment-provenance guard requires a Git revision.
+that the `csb1-hausv` runner entry, its systemd unit and its retired GHCR pull
+credential are absent. In-memory mutations must fail at their respective
+assertions. CI runs this gate in the csb1 evaluation job. Run from a clean
+commit because the deployment evidence requires a Git revision.
 
 ## Aqara nightlight (T117 / OPS-496)
 
@@ -589,6 +588,13 @@ bash tests/ci-vm-dispatcher-test.sh # Bash 5 + GNU coreutils on macOS
 python3 -B tests/ci-vm-host-test.py # Python >= 3.11
 bash tests/T126-ci-vm-cgroup-delegation.sh
 ```
+
+OPS-911 tests the dispatcher with fake OpenSSL and curl. The suite checks
+the JWT claims, per-request repository and permission scope, authorization via
+stdin, and the absence of tokens in arguments, logs and state. A group- or
+world-readable key must fail before signing. Neither an unsafe key nor a failed
+mint may trigger workstation credential fallback. The module checks cover
+enabled and disabled App authentication and missing App IDs.
 
 OPS-1020 extends the existing module gate with the exact two-directory,
 read-only mount list, the 15-second user launchd sampler, public directory

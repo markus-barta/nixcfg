@@ -200,6 +200,14 @@ in
     enable = true;
     hostName = "mbp2607";
     repositories.hausnetz.repository = "inspr-at/hausnetz";
+    # OPS-911: per-call installation tokens from the inspr-at App
+    # inspr-mbp2607-ci-dispatcher (hausnetz only: actions rw, administration r,
+    # issues rw). Key: agents/host/mbp2607/CI_DISPATCHER_APP_KEY.age.
+    githubApp = {
+      enable = true;
+      appId = 6182731;
+      installationId = 192045690;
+    };
   };
 
   # ============================================================================

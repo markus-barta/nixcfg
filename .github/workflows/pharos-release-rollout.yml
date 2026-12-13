@@ -25,34 +25,61 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
   packages: read
-  pull-requests: write
 
 jobs:
   propose:
-    if: github.repository == 'markus-barta/nixcfg' || github.repository == 'inspr-at/nixcfg'
+    if: github.repository == 'markus-barta/nixcfg'
     runs-on: ubuntu-24.04
-    env:
-      GH_TOKEN: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
     steps:
-      - name: Require the release automation credential
+      - name: Require GitHub App credentials
+        env:
+          HAS_NIXCFG_AUTOMATION: ${{ secrets.NIXCFG_AUTOMATION_APP_ID != '' && secrets.NIXCFG_AUTOMATION_APP_KEY != '' }}
+          HAS_INSPR_RELEASE_READER: ${{ secrets.INSPR_RELEASE_READER_APP_ID != '' && secrets.INSPR_RELEASE_READER_APP_KEY != '' }}
         run: |
-          if [[ -z "$GH_TOKEN" ]]; then
-            echo 'error: GH_TOKEN_FOR_UPDATES is not configured' >&2
+          if [[ "$HAS_NIXCFG_AUTOMATION" != true ]]; then
+            echo '::error::Configure NIXCFG_AUTOMATION_APP_ID and NIXCFG_AUTOMATION_APP_KEY'
             exit 1
           fi
+          if [[ "$HAS_INSPR_RELEASE_READER" != true ]]; then
+            echo '::error::Configure INSPR_RELEASE_READER_APP_ID and INSPR_RELEASE_READER_APP_KEY'
+            exit 1
+          fi
+
+      - name: Mint nixcfg automation token
+        id: nixcfg-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.NIXCFG_AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.NIXCFG_AUTOMATION_APP_KEY }}
+          owner: markus-barta
+          repositories: nixcfg
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Mint pharos release reader token
+        id: release-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.INSPR_RELEASE_READER_APP_ID }}
+          private-key: ${{ secrets.INSPR_RELEASE_READER_APP_KEY }}
+          owner: inspr-at
+          repositories: pharos
+          permission-contents: read
 
       - name: Checkout nixcfg
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GH_TOKEN_FOR_UPDATES }}
+          token: ${{ steps.nixcfg-token.outputs.token }}
+          persist-credentials: false
           ref: main
           fetch-depth: 0
 
       - name: Resolve one discriminated Pharos release
         id: release
         env:
+          GH_TOKEN: ${{ steps.release-token.outputs.token }}
           REQUESTED_TAG: ${{ inputs.tag }}
           ALLOW_ROLLBACK: ${{ inputs.allow_rollback }}
         run: |
@@ -202,9 +229,23 @@ jobs:
       - name: Resolve the public immutable image digest
         id: image
         env:
+          GHCR_TOKEN: ${{ github.token }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
+          # Buildx and Cosign use Docker credentials, not GH_TOKEN. Keep only
+          # the helper on disk and supply the job token in these two steps.
+          export DOCKER_CONFIG="$RUNNER_TEMP/pharos-ghcr"
+          mkdir -m 700 "$DOCKER_CONFIG"
+          echo '{"credHelpers":{"ghcr.io":"pharos"}}' >"$DOCKER_CONFIG/config.json"
+          cat >"$DOCKER_CONFIG/docker-credential-pharos" <<'HELPER'
+          #!/usr/bin/env bash
+          set -eu
+          [[ "$1" == get && "$(cat)" == ghcr.io ]]
+          jq -n '{Username: env.GITHUB_ACTOR, Secret: env.GHCR_TOKEN}'
+          HELPER
+          chmod 700 "$DOCKER_CONFIG/docker-credential-pharos"
+          export PATH="$DOCKER_CONFIG:$PATH"
           image=ghcr.io/inspr-at/pharos/pharosd
           digest=$(
             docker buildx imagetools inspect "${image}:${VERSION}" |
@@ -241,9 +282,12 @@ jobs:
 
       - name: Verify the release signature and workflow identity
         env:
+          GHCR_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.image.outputs.digest }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/pharos-ghcr"
+          export PATH="$DOCKER_CONFIG:$PATH"
           cosign verify "ghcr.io/inspr-at/pharos/pharosd@${DIGEST}" \
             --certificate-identity "https://github.com/inspr-at/pharos/.github/workflows/release.yml@refs/tags/${TAG}" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" >/dev/null
@@ -251,6 +295,11 @@ jobs:
       - name: Select an exact existing proposal
         id: existing
         env:
+          GH_TOKEN: ${{ steps.nixcfg-token.outputs.token }}
+          # The selection script fetches the existing proposal from origin.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
           NIXCFG_REPOSITORY: ${{ github.repository }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}
         run: |
@@ -310,6 +359,11 @@ jobs:
           NIX_BRANCH: ${{ steps.existing.outputs.nix_branch || steps.prepared.outputs.nix_branch }}
           NIX_CHANGED: ${{ steps.existing.outputs.nix_changed || steps.prepared.outputs.nix_changed }}
           NIX_SHA: ${{ steps.existing.outputs.nix_sha || steps.prepared.outputs.nix_sha }}
+          GH_TOKEN: ${{ steps.nixcfg-token.outputs.token }}
+          # Cover ls-remote, push and the incomplete-proposal cleanup trap.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
           NIXCFG_REPOSITORY: ${{ github.repository }}
           NIXCFG_ROOT: ${{ github.workspace }}
           RELEASE_METADATA: ${{ steps.release.outputs.metadata }}

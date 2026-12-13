@@ -122,7 +122,7 @@ if grep -Eiq 'dsccfg|dsc0' \
   exit 1
 fi
 if grep -Fq 'Authenticate to the private Pharos package' "$rollout_workflow" ||
-  grep -Fq "password: \${{ secrets.GH_TOKEN_FOR_UPDATES }}" "$rollout_workflow"; then
+  grep -Eq 'docker/login-action@|docker login|^[[:space:]]*password:' "$rollout_workflow"; then
   printf 'pharos_rollout=failed reason=public_registry_uses_private_credential\n' >&2
   exit 1
 fi

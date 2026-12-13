@@ -1769,8 +1769,6 @@ in
     mode = "0400";
   };
 
-  # Raw GitHub token consumed through pharosd's file-only dispatcher setting.
-  # Numeric ownership matches the non-root pharos user in the container image.
   # PHAROS-344: pharosd runs as 10001:992 and reads this once at start.
   age.secrets.csb1-pharos-operator-token-hash = {
     file = secretPath "csb1-pharos-operator-token-hash.age";
@@ -1778,14 +1776,6 @@ in
     owner = "root";
     group = "pharos-container";
     mode = "0440";
-  };
-
-  age.secrets.csb1-pharos-nixcfg-dispatch-token = {
-    file = secretPath "csb1-pharos-nixcfg-dispatch-token.age";
-    path = "/run/agenix/csb1-pharos-nixcfg-dispatch-token";
-    owner = "10001";
-    group = "pharos-container";
-    mode = "0400";
   };
 
   # Dedicated private key for the root-only managed provisioning executor.
@@ -1828,23 +1818,6 @@ in
       {
         file = secretPath "csb1-hausv-org-env.age";
         path = "/run/agenix/csb1-hausv-org-env";
-        owner = "root";
-        group = "users";
-        mode = "0440";
-      };
-
-  # Retained GHCR pull token for independent HAUSV Compose pulls (OPS-678).
-  # Manual deploy tooling can use `docker login ghcr.io --username x-access-token
-  # --password-stdin`; this credential does not depend on the retired runner.
-  # Contents: raw GitHub fine-grained token (single line). Janus capability name
-  # (when enrolled): ghcr.pull.inspr-at/hausv-org.
-  # 0440 root:users so mba (the SSH deploy user) can read it; docker runs as root but
-  # the deployment SSH session is mba, which sources this via password-stdin.
-  age.secrets.csb1-hausv-ghcr-pull =
-    lib.mkIf (builtins.pathExists "${secretsDir}/csb1-hausv-ghcr-pull.age")
-      {
-        file = secretPath "csb1-hausv-ghcr-pull.age";
-        path = "/run/agenix/csb1-hausv-ghcr-pull";
         owner = "root";
         group = "users";
         mode = "0440";
