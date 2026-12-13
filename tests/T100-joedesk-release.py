@@ -21,8 +21,8 @@ HSB0_BASELINE = "67e15fad20c946975e9ce9012ee3d103af0fd18d"
 HSB0_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r16d-202610201800'
 CANDIDATE_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230'
 LEGACY = 'db621bf7f00a4c609b0930ef7d5020f3c8935ee9'
-PUBLISHED = 'fe130b4f09235cd5dec0c52f57f1b4b20f945022'
-PUBLISHED_TREE = '572efab38feeb0ba3e319d6a24a4f8182069e4c1'
+PUBLISHED = 'f3e13b4d7c34a715dd5e5200a73e80f647c9dd35'
+PUBLISHED_TREE = 'dbd7ef21005d6b1b5618a4ffbcad54d8ef2af341'
 DEPLOYED_CONTRACT_SET_SHA256 = 'c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b'
 DEPLOYED_CONTRACT_MANIFEST_REVISION = 11
 PUBLISHED_CONTRACT_SET_SHA256 = '67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8'
@@ -294,7 +294,7 @@ def check(source=None):
         else:
             require(board['data_schema'] == 'v2', 'unknown board data schema')
             require(board['rev'] == PUBLISHED, 'published v2 revision mismatch')
-            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261213080134.0.0' and board['release_sequence'] == 56, 'published canonical CalVer3 metadata mismatch')
+            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261213152118.0.0' and board['release_sequence'] == 57, 'published canonical CalVer3 metadata mismatch')
             contracts = item['contracts']
             digest = contracts['contract_set_sha256']
             require(SHA.fullmatch(digest) and digest == DEPLOYED_CONTRACT_SET_SHA256, 'deployed downstream contract digest mismatch')
@@ -317,8 +317,8 @@ def check(source=None):
         expected = json.loads(contracts_bytes)
         require(expected['contract_set_sha256'] == PUBLISHED_CONTRACT_SET_SHA256, 'published contract-set digest mismatch')
         require(expected['manifest_revision'] == PUBLISHED_CONTRACT_MANIFEST_REVISION, 'published contract manifest revision mismatch')
-        # This board-only pin keeps the deployed release-49 declaration. Revision 12 changes only these
-        # pinned publication metadata fields within release/contracts.json; downstream runtime pins do not move.
+        # This board-only pin keeps the deployed release-49 declaration. The published revision-12 file is
+        # unchanged from release 56; downstream runtime pins do not move.
         deployed_contracts = release['sets']['v2']['contracts']
         normalized = copy.deepcopy(expected)
         normalized['contract_set_sha256'] = DEPLOYED_CONTRACT_SET_SHA256
@@ -326,7 +326,10 @@ def check(source=None):
         for participant in ('pusher', 'executor', 'producer'):
             require(expected['participants'][participant]['required_contract_set_sha256'] == PUBLISHED_CONTRACT_SET_SHA256, 'published participant contract digest mismatch')
             normalized['participants'][participant]['required_contract_set_sha256'] = DEPLOYED_CONTRACT_SET_SHA256
-            normalized['participants'][participant]['status'] = deployed_contracts['participants'][participant]['status']
+            status = expected['participants'][participant]['status']
+            require(status.count('revision 12') == 1 and status.count('rev-12') == 1,
+                    'published participant status must name revision 12 exactly')
+            normalized['participants'][participant]['status'] = status.replace('revision 12', 'revision 11').replace('rev-12', 'rev-11')
         require(deployed_contracts == normalized, 'published contract change exceeds the declared digest/revision/status transition')
         revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         require(release['sets']['v2']['board']['rev'] == revision, 'candidate revision mismatch')
