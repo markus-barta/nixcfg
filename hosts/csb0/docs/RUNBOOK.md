@@ -833,8 +833,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main fe130b4f09235cd5dec0c52f57f1b4b20f945022
-(JoeDesk release-coordinate PR #205, published by its merge to main, release 56 / integration #204: Account tooltips treat an instant strictly after the last observation inside a visible trailing no-data interval as unrecorded while the exact last endpoint remains readable (#201); Fleet Config reports a valid unrejected static revision as `current` with its real age rather than `fresh` (#202); Settings change logs and send messages use the setting names shown on the page (#203); the published contract set changes to revision 12 because Fleet Config healthz adds `current`, and external smoke checks must accept it); supersedes
+active v2 source is main f3e13b4d7c34a715dd5e5200a73e80f647c9dd35
+(JoeDesk release-coordinate PR #210, published by its merge to main, release 57 / integration #209: Settings keeps a fleet-settings draft when a newer version is saved, names that version, marks same-setting conflicts and requires review again; saved release-56 drafts are migrated when possible or retained with an explanation (#206); Results labels repeated Vienna fallback-hour times with CEST or CET so the two real instants stay distinct while ordinary compact times stay unchanged (#207); Fleet Config keeps an already-committed normalized config available and enforced while a stranded audit write remains pending for retry and can later finalize (#208); contracts unchanged from release 56); supersedes
+fe130b4 / 261213080134.0.0 / sequence 56, live 2026-12-13 11:28 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #205, release 56 / integration #204: Account tooltips treat an instant strictly after the last observation inside a visible trailing no-data interval as unrecorded while the exact last endpoint remains readable (#201); Fleet Config reports a valid unrejected static revision as `current` with its real age rather than `fresh` (#202); Settings change logs and send messages use the setting names shown on the page (#203); the published contract set changes to revision 12 because Fleet Config healthz adds `current`, and external smoke checks must accept it),
 673f122 / 261212190328.0.0 / sequence 55, live 2026-12-13 04:44 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #200, release 55 / integration #199: refused fleet-setting reasons remain at their fields and in the edit bar until fixed (#196, JOED-208); Account tooltips treat an instant strictly inside a visible history gap as unrecorded while exact edges remain readable (#197); Results keeps the executor's own daily close for every finished day and uses the board's last exact observation only where none was supplied (#198), correcting release 54's incomplete #192 note; contracts unchanged from release 54),
 3d28755 / 261212040337.0.0 / sequence 54, live 2026-12-12 07:32 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #195, release 54 / integration #193 with follow-up #194: Settings About keeps the six newest releases visible and puts older release history in a collapsible disclosure (#190); Today percentage derives its starting baseline only when the cells share a contract-valid receipt instant (#191); an exact per-desk close ledger filled null or omitted producer closes and also replaced supplied producer closes that differed from the board's last exact observation, without carrying money across an unobserved Vienna date (#192); closed older-release rows leave layout and manual refresh waits for its pending render (#194); contracts unchanged from release 53),
 eaabf7e5 / 261211103635.0.0 / sequence 53, live 2026-12-11T14:51:22Z with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #189, release 53 / integration #188: the real board Settings modules run under plain Node in the test suite, test-only with board behavior unchanged (#185); a History row whose only number is Open result starts its bookkeeping basis, so Results cuts at the actual boundary (#186); malformed UTF-8 bytes on the data and Results inboxes are durably rejected as `400 contract_invalid` without replacing the exact last-good snapshots (#187, #184); contracts unchanged from release 52),
@@ -861,23 +862,23 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 572efab38feeb0ba3e319d6a24a4f8182069e4c1,
-`inspr-calver-3` / 261213080134.0.0 / sequence 56. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-The release set comes from JoeDesk main CI run `49091637829` attempt 1 (package, browser and docker validation; reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree dbd7ef21005d6b1b5618a4ffbcad54d8ef2af341,
+`inspr-calver-3` / 261213152118.0.0 / sequence 57. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `49133427227` attempt 1 (package, browser and docker validation; reproducible identical);
 `release-set.json` SHA256 is
-`d64c3998a464f5c219ff52a52659f31e2d1150fdedabf2cc02489054c746c341`.
-Its source closure SHA256 is `d99a37c4b25e8b8117e1aabfa7019f9d5fbd0f5d142a51386c9a7bab39da60d7`.
-Image `csb0-joe-board:source-fe130b4f09235cd5dec0c52f57f1b4b20f945022`
-has digest `sha256:ef48994d2348df1d21bae32208ec01b785b5c87c06472d797ffbb988ab9347dc`.
+`4798839652fb43264bd099d9233f4f0934c27c806db72005f47e2e77b396f07e`.
+Its source closure SHA256 is `ebf61e92cd7c815d64264c3a35668351fce55f6768b7a9dab61654f47316c3f9`.
+Image `csb0-joe-board:source-f3e13b4d7c34a715dd5e5200a73e80f647c9dd35`
+has digest `sha256:7d50f3c380cb2196a162eed7fb0f8c426b6b8ac888ca1538952c9237ace53c4c`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-rollback target is `csb0-joe-board:source-673f12273c5903b146b4f0cbd9d1226dfa9607e6` (sequence 55, image digest
-`sha256:ec7cc3ab8205595ba5a22970f3a1b7c342f680f7310715fbd3cb282ffdc9b1e3`). Release 55 went live on csb0 at 2026-12-13 04:44 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
+rollback target is `csb0-joe-board:source-fe130b4f09235cd5dec0c52f57f1b4b20f945022` (sequence 56, image digest
+`sha256:ef48994d2348df1d21bae32208ec01b785b5c87c06472d797ffbb988ab9347dc`). Release 56 went live on csb0 at 2026-12-13 11:28 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
 db621bf stays the v1 rollback.
-The published release-56 contracts manifest revision 12 has set SHA256
+The published release-57 contracts manifest revision 12 has set SHA256
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`;
 published `release/contracts.json` SHA256 is
 `d3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f`.
-Both hashes changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the exact published revision-12 file and permits only its digest, manifest-revision and participant-status metadata transition over the deployed declaration.
+Both hashes are unchanged from release 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored
