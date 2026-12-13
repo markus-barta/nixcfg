@@ -300,7 +300,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261211101221.0.0-cli@sha256:11314f379310eb52c43e03bc038c16e71a3ffa0ccbb453ce4b04535674c38d06"; # release 161 Mighty Meter (AEON-2826), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261212182814.0.0-cli@sha256:a23514b308d8a8793b2d3e3ca4cd5b3d9d1ce0442d1d3357fbcdba799022c37a"; # release 162 Plucky Phase (AEON-2841), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
