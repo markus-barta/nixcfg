@@ -2245,9 +2245,21 @@ links, so each data directory appears once.
   Docker, `containerd`, `ncps` and `ncps-db` under `/var/lib` because images,
   layers and binary caches can be rebuilt.
 - Skip generated `/var/lib/videos`, crash dumps in `/var/lib/systemd/coredump`,
-  cache contents (`*/cache/*`) and logs (`*.log*`). Under `/home` and `/root`,
+  cache contents (`/backup/**/cache/*`) and logs ending in `.log`, `.log.gz`
+  or a numbered rotation such as `.log.1.gz`. Under `/home` and `/root`,
   also skip `.cache`, `.npm`, `.cargo/registry`, `node_modules`, `.local/share/Trash`
   and `go/pkg/mod`.
+- Skip temporary writes in Hausnetz and Joe state directories, including the
+  pusher's `*.tmp` files and v2 staging and retirement directories. Keep
+  published state and committed `pair-*` directories.
+
+Restic exit 3 means the snapshot was saved with some files missing or
+unreadable. Pharos updates `last_success_at` and warns “snapshot saved, some
+files changed during backup”. A failed repository check still takes priority.
+Check the affected files before relying on that snapshot for a restore.
+If cleanup at 03:15 encounters a lock, it exits until the next scheduled run.
+Supervisor settings are baked into the image. Rebuild and recreate the
+backup container to pick up changes to `supervisor_restic.ini`.
 
 #### Hausnetz export and recovery
 
@@ -2266,9 +2278,10 @@ the backup report flags it and Pharos shows a warning on an otherwise
 healthy backup.
 
 - Keep raw JSON, floor plans and icons under `/var/lib/private/hausnetz`
-  (`/var/lib/hausnetz`). Exclude `fritzbox-source.json*` and `ai-assist.json*`
-  at every depth, including backup and temporary copies. Logins must stay
-  on the host. Also skip transient `*.lock` files.
+  (`/var/lib/hausnetz`). Exclude `fritzbox-source.json*`, `ai-assist.json*`
+  and their temporary names `.fritzbox-source-*` and `.ai-assist-*` at every
+  depth. Reject ZIPs containing any of these names. Logins must stay on the
+  host. Also skip transient locks and files awaiting rename.
 - Skip `.import-stage` and `.import-prev` unless `.import-commit` exists at
   the data root. That marker signals an interrupted import. Keep both trees
   for recovery, still excluding logins and locks.
@@ -2339,18 +2352,21 @@ progress in `/var/lib/joe-household-v2-stage-checkpoint` (0700, uid 1000, via
 gives startup its own 60 s watchdog (the 5 s limit now applies to jobs after
 readiness). A resumed start still hashes the whole receipt prefix; the checkpoint
 bounds the expensive JSON and binding validation, not the bytes hashed.
-The directory is mounted **only into the stager**:
+Only the stager may write the checkpoint. Isolating it from the pusher matters
+for two reasons.
 
 - The pusher has rw on all of `/var/lib/joe-board-pusher`, which reaches `v2/` on the v1 schema too.
 - It shares the `/run/joe-household-v2` IPC dir under the same uid.
 
 A checkpoint the pusher could write could therefore hide malformed receipts.
-An eval-time assertion in `configuration.nix` refuses any other service that
-mounts a path at, under or above the checkpoint (paths compared canonically,
-including `volumes_from` the stager and named volumes bound to a host path), or
-names the variable. It also
-refuses a stager whose environment or volumes lost the entry, such as an
-overlay that replaced the list instead of appending to it. Recovery is
+An eval-time assertion in `configuration.nix` blocks other services from
+naming the variable or mounting paths at, under or above the checkpoint.
+It checks canonical paths, `volumes_from` the stager and named volumes bound
+to host paths. The only exception is `restic-cron-hetzner` with the exact
+bind `/var/lib:/backup/var/lib:ro`. This read-only backup mount cannot write
+the checkpoint. All other mounts on that service remain subject to the guard.
+The assertion also refuses a stager that lost the variable or mount, for
+example when an overlay replaced a list instead of appending to it. Recovery is
 always safe: an empty, missing or corrupt checkpoint makes the next start do the
 original full strict scan, and rollback ignores it. After a stager restart, a
 `v2_stage_ready` line with `scanMode` `"tail"` and no
@@ -3163,9 +3179,9 @@ temp-write + file fsync + rename + directory fsync. Outcomes are immutable by
 `(vienna_day, desk)` and logically append-only; replay adds no bytes and a
 conflict is rejected/logged. Outcomes commit before state advances. Retain
 both paths; do not rotate, truncate, reconstruct or hand-edit either.
-The current hsb0 restic mounts cover **AdGuardHome, ncps and `/etc` only**
-(`compose-spec.nix`); these two paths are **not automatically backed up**.
-Manual backup: stop the pusher, copy both files together to an owner-only
+Nightly Restic covers both files through the read-only `/var/lib` mount.
+Restic can read them on opposite sides of a publish. For a matched manual
+backup, stop the pusher, copy both files together to an owner-only
 off-host archive (directory 0700, files 0600), verify a matched restore in an
 isolated location, then restart the pusher. Outcomes cannot be reconstructed.
 Startup cleans only this writer's stale UUID `.tmp` files. Repeated recorder

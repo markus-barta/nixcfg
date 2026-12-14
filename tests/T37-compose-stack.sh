@@ -222,18 +222,36 @@ fi
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
   cd "$repo"
+  # The public compose CI job lacks the private hausnetz input. CI evaluates
+  # hsb0 in its dedicated flake job. Locally check the merged assertions too.
+  if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+    nix eval --impure --raw --file tests/compose-stack-eval.nix hsb0.checkAssertions
+  fi
+  # shellcheck disable=SC2016 # Nix interpolates the service name.
   export_script=$(nix eval --impure --raw --expr '
     let
-      host = import ./hosts/hsb0/configuration.nix {
-        config = {}; inputs = {}; lib = {};
+      spec = import ./hosts/hsb0/docker/compose-spec.nix;
+      withSpec = compose: import ./hosts/hsb0/configuration.nix {
+        config.nixcfg.composeStack.spec = compose;
+        config.nixcfg.composeStack.projectDirectory = host.nixcfg.composeStack.projectDirectory;
+        inputs = {};
+        lib = (builtins.getFlake ("git+file://" + toString ./.)).inputs.nixpkgs.lib;
         pkgs = { coreutils = "coreutils"; curl = "curl"; unzip = "unzip"; };
       };
+      host = withSpec spec;
+      allows = name: mount: builtins.all (a: a.assertion) (withSpec {
+        services.${name}.volumes = (spec.services.${name}.volumes or []) ++ [ mount ];
+      }).assertions;
       job = host.systemd.services.hausnetz-export;
       timer = host.systemd.timers.hausnetz-export;
-      service = (import ./hosts/hsb0/docker/compose-spec.nix).services.restic-cron-hetzner;
+      service = spec.services.restic-cron-hetzner;
       mounts = builtins.filter (v: builtins.match ".+:/backup/.*" v != null) service.volumes;
       roots = [ "/etc" "/var/lib" "/home" "/root" ];
     in
+    assert builtins.all (a: a.assertion) host.assertions;
+    assert !(allows "other" "/var/lib:/backup/var/lib:ro");
+    assert !(allows "restic-cron-hetzner" "/var/lib:/backup/var/lib:rw");
+    assert !(allows "restic-cron-hetzner" "/var/lib:/other:ro");
     assert builtins.length mounts == builtins.length roots;
     assert builtins.all (p: builtins.elem (p + ":/backup" + p + ":ro") mounts) roots;
     assert service.environment.CRON_BACKUP_EXPRESSION == "0 2 * * *";
@@ -251,12 +269,16 @@ fi
   ')
   python3 - "$export_script" <<'PY'
 from pathlib import Path
-import os, subprocess, sys, tempfile, zipfile
+import configparser, json, os, subprocess, sys, tempfile, zipfile
 
 script = sys.argv[1]
 assert "--fail --max-time 120" in script and "Host: hausnetz.lan" in script
 assert "http://127.0.0.1:8377/api/export" in script
-backup = Path("hosts/hsb0/docker/restic-cron/hetzner/run_backup.sh").read_text()
+restic_dir = Path("hosts/hsb0/docker/restic-cron/hetzner")
+backup = (restic_dir / "run_backup.sh").read_text()
+supervisor = configparser.ConfigParser()
+supervisor.read(restic_dir / "supervisor_restic.ini")
+assert supervisor["program:restic_cleanup"]["autorestart"] == "false"
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     # Exercise the evaluated script with no network or access to host data.
@@ -272,7 +294,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert run_export().returncode and sorted(work.glob("*.zip")) == old
     response = work / "response"
     response.write_bytes(b"invalid")
-    for member in [None, "nested/ai-assist.json.bak", "fritzbox-source.json.tmp", "data.json"]:
+    for member in [None, "nested/ai-assist.json.bak", "fritzbox-source.json.tmp",
+                   ".fritzbox-source-123", "nested/.ai-assist-456.tmp", "data.json"]:
         if member:
             with zipfile.ZipFile(response, "w") as archive:
                 archive.writestr(member, "{}")
@@ -286,6 +309,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert saved[:-1] == old[1:] and saved[-1].read_bytes() == response.read_bytes()
 
     # Capture actual Restic arguments for both import states without a repository.
+    # python3 tests/hsb0-restic.py also checks saved snapshots and a real exit 3.
     stub = 'capture() { printf "%s\\n" "$@" > args; }\n'
     root = "./backup/var/lib"
     data = root + "/private/hausnetz"
@@ -303,12 +327,40 @@ with tempfile.TemporaryDirectory() as directory:
         args = (work / "args").read_text().splitlines()
         assert args[-4:] == ["./backup/etc", root, "./backup/home", "./backup/root"]
         excludes = {args[i+1] for i, arg in enumerate(args) if arg == "--exclude"}
-        for pattern in ["fritzbox-source.json*", "ai-assist.json*", "*.lock"]:
-            assert data + "/**/" + pattern in excludes
+        for base in [data, root + "/hausnetz"]:
+            for pattern in ["fritzbox-source.json*", "ai-assist.json*", ".fritzbox-source-*",
+                            ".ai-assist-*", "*.lock", "*.tmp", ".mesh-follow-*", ".leases-*"]:
+                assert base + "/**/" + pattern in excludes
         for name in [".import-stage", ".import-prev"]:
             assert (data + "/**/" + name in excludes) == (not interrupted)
         assert root + "/hausnetz-sheets-backup/strom-elternhaus-*" in excludes
         assert root + "/hausnetz-export/.partial.*" in excludes
+
+    # A saved partial snapshot takes precedence over any diagnostic text.
+    status = work / "status.json"
+    warning = "snapshot saved, some files changed during backup"
+    for code, message, state, summary in [
+        (3, "Fatal: unable to create lock in backend", "warning", warning),
+        (1, "Fatal: unable to create lock in backend: repository is already locked by PID 7",
+         "warning", "restic repository locked"),
+        (1, "repository is already locked exclusively by PID 7", "warning", "restic repository locked"),
+        (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
+        (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
+        (1, "error: open /backup/home/block/password.lock: permission denied", "failed", "restic backup failed"),
+    ]:
+        status.write_text('{"last_success_at":1}')
+        result = subprocess.run(["sh", "-c", 'simulate() { echo "$MSG"; return "$CODE"; }\n'
+                                 + backup.replace("/backup/", "./backup/")], cwd=work,
+                                env={"PATH": os.environ["PATH"], "RESTIC_BIN": "simulate",
+                                     "MSG": message, "CODE": str(code), "PHAROS_BACKUP_STATUS_FILE": str(status)},
+                                text=True, capture_output=True)
+        assert result.returncode == code, result.stderr
+        record = json.loads(status.read_text())
+        assert (record["state"], record["summary"]) == (state, summary), record
+        assert record["last_attempt_state"] == ("succeeded" if code == 3 else "failed")
+        assert record["last_success_at"] == (record["last_attempt_at"] if code == 3 else 1)
+        if code == 3:
+            assert warning in result.stdout and "failed" not in result.stdout
 print("OPS-1051 hsb0 export and backup contract OK")
 PY
 )

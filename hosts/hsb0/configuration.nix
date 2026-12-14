@@ -20,7 +20,7 @@ let
   joePushV2 = joeSet.board.data_schema == "v2";
   # OPS-392: disable only staging for rollback; preserve its durable high water.
   joeHouseholdV2StageEnabled = true;
-  # JOED-102: stager-only receipt-scan checkpoint; must match compose-spec.nix and the contract tests.
+  # JOED-102: only the stager may write the receipt-scan checkpoint.
   joeStageCheckpointDir = "/var/lib/joe-household-v2-stage-checkpoint";
   # OPS-774 / HNET-236: keep the pinned board aligned with this host's routes and status.
   hostdashHsb0 =
@@ -310,7 +310,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
       unzip -t "$tmp" >/dev/null
       # Restic cannot filter individual members if the export format changes.
       members=$(unzip -Z1 "$tmp")
-      if [[ "$members" == *fritzbox-source.json* || "$members" == *ai-assist.json* ]]; then
+      if [[ "$members" == *fritzbox-source.json* || "$members" == *ai-assist.json* ||
+            "$members" == *.fritzbox-source-* || "$members" == *.ai-assist-* ]]; then
         echo "Refusing Hausnetz export containing a login file" >&2
         exit 1
       fi
@@ -536,8 +537,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
     );
   };
 
-  # JOED-102 (L1): the stager-only checkpoint stays stager-only in the EVALUATED compose spec, whichever
-  # overlay produced it, so a list-replacing overlay or a new mount fails the build before any switch.
+  # JOED-102 (L1): protect the checkpoint from other writers in the evaluated compose spec,
+  # so a list-replacing overlay or a new mount fails the build before any switch.
   # Paths are compared canonically (repeated slashes, ".", "..", relative and "~" sources), indirect
   # mounts (volumes_from the stager, named volumes bound to a host path) count as mounts, and the
   # environment is judged by its effective value (bare keys inherit; the last assignment wins).
@@ -643,7 +644,11 @@ assert joeSet.pusher != null && joeSet.executor != null;
           name: s:
           name != stageName
           && (
-            lib.any (v: overlaps (hostPath v)) (s.volumes or [ ])
+            # OPS-1051: this exact read-only backup bind cannot write the checkpoint.
+            # Check every other mount, even on the backup service.
+            lib.any (
+              v: !(name == "restic-cron-hetzner" && v == "/var/lib:/backup/var/lib:ro") && overlaps (hostPath v)
+            ) (s.volumes or [ ])
             || lib.any fromStage (s.volumes_from or [ ])
             || lib.any (pair: pair.key == checkpointVar) (envPairs s)
           )
@@ -662,7 +667,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
       }
       {
         assertion = leaking == [ ];
-        message = "JOED-102: only joe-household-v2-stage may mount (directly, via volumes_from or a bound named volume) or name ${joeStageCheckpointDir}; offending services: ${lib.concatStringsSep ", " leaking}";
+        message = "JOED-102: only joe-household-v2-stage may mount or name ${joeStageCheckpointDir} except for restic-cron-hetzner's exact read-only /var/lib bind; offending services: ${lib.concatStringsSep ", " leaking}";
       }
     ];
 
