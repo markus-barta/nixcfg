@@ -218,6 +218,29 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1050: check the hsb8-home binds and recreate trigger even on a dirty tree.
+(
+  cd "$repo"
+  nix-instantiate --eval --strict --expr '
+    let
+      host = import ./hosts/hsb8/configuration.nix {
+        config = {}; inputs = {}; lib = {};
+        pkgs.runCommand = _: _: _: null;
+      };
+      stack = host.nixcfg.composeStack;
+      volumes = stack.spec.services.hsb8-home.volumes;
+      snippet = host.environment.etc."hsb8-home-strom.conf".source;
+    in
+    assert builtins.elem "d /var/lib/strom 0755 mba users - -" host.systemd.tmpfiles.rules;
+    assert builtins.elem "/var/lib/strom:/srv/strom:ro" volumes;
+    assert builtins.elem "/etc/hsb8-home-strom.conf:/etc/nginx/hostdash-extra/strom.conf:ro" volumes;
+    assert snippet == ./hosts/hsb8/docker/hsb8-home-strom.conf && builtins.pathExists snippet;
+    assert builtins.elem snippet stack.extraRestartTriggers;
+    assert builtins.elem "hsb8-home" stack.postRecreate;
+    true
+  ' >/dev/null
+)
+
 # NIX-385: hsb8 intentionally has no host notification transport. Keep the
 # operational decision visible both on its dashboard and in the runbook until a
 # reviewed fleet-wide transport exists; do not silently regress to an implied

@@ -127,6 +127,7 @@ in
     extraRestartTriggers = [
       hostdashHsb8
       ../../modules/files/hostdash-nginx.conf
+      ./docker/hsb8-home-strom.conf
     ];
     # Safe HERE: all 5 project-docker containers are declared in the spec
     # (verified live) — reaps the retired watchtower container.
@@ -784,6 +785,12 @@ in
   # (OPS-116/123), same pattern as hsb1/hsb9/hsb0.
 
   environment.etc."hostdash/hsb8".source = hostdashHsb8;
+
+  # OPS-1050: keep /strom/ content outside the immutable HostDash package.
+  environment.etc."hsb8-home-strom.conf".source = ./docker/hsb8-home-strom.conf;
+  systemd.tmpfiles.rules = [
+    "d /var/lib/strom 0755 mba users - -"
+  ];
 
   services.hostdash.status = {
     enable = true;
