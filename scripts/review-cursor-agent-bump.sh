@@ -324,7 +324,8 @@ if [ "$offline" = 0 ]; then
   sri=$(nix hash convert --hash-algo sha256 --to sri "$prefetched_hash") || die "cannot convert prefetched hash to SRI"
   nix_root=$(printf '%s' "$repo_root" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
   review_expr="let f = builtins.getFlake (toString \"$nix_root\"); pkgs = f.inputs.nixpkgs.legacyPackages.$system; in f.packages.$system.cursor-agent.overrideAttrs (o: { version = \"$release\"; src = pkgs.fetchurl { url = \"$url\"; hash = \"$sri\"; }; doInstallCheck = false; })"
-  new_tree=$(nix build --impure --no-link --print-out-paths --expr "$review_expr") || die "review build failed for $release"
+  new_tree=$(nix build --impure --no-link --print-out-paths --expr "$review_expr") ||
+    die "review build failed for $release. If --replace-fail missed a minified name, update the substitutions in pkgs/cursor-agent/default.nix first."
   old_tree=$(nix build --no-link --print-out-paths "$repo_root#packages.$system.cursor-agent") || die "pinned package build failed"
   old_bundle=$old_tree/share/cursor-agent
   new_bundle=$new_tree/share/cursor-agent
@@ -523,6 +524,9 @@ cat >>"$report" <<'EOF'
 - [ ] There is no new update or write path.
 
 ## Pin steps after owner approval
+
+If minified names changed and `--replace-fail` fails, update the substitutions in
+`pkgs/cursor-agent/default.nix` first. Rerun `just cursor-review` on the patched bundle before pinning.
 
 1. Write the reviewer findings into `candidate-review.json`.
 2. Copy it to `pkgs/cursor-agent/auto-update-review.json`.

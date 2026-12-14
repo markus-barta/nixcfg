@@ -155,7 +155,7 @@ releases=$(
 [ "$(printf '%s\n' "$releases" | wc -l | tr -d ' ')" = 1 ] ||
   die "the installer names several releases: $(printf '%s ' "$releases")"
 latest=$releases
-printf '%s\n' "$latest" | grep -Eq '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{7,40}$' ||
+grep -Eq '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{7,40}$' <<<"$latest" ||
   die "unexpected release format: $latest"
 
 if [ "$latest" = "$current" ]; then
@@ -208,7 +208,7 @@ pin_written=1
 mv "$temp" "$sources"
 
 out=$(nix build --no-link --print-out-paths "$repo_root#packages.$system.cursor-agent") ||
-  die "build of $latest failed"
+  die "build of $latest failed. If --replace-fail missed a minified name, update the substitutions in pkgs/cursor-agent/default.nix first, then rerun just cursor-review."
 [ -n "$out" ] || die "build of $latest returned no store path"
 built=$("$out/bin/cursor-agent" --version) || die "$out/bin/cursor-agent --version failed"
 [ "$built" = "$latest" ] || die "built CLI reports $built, expected $latest"
