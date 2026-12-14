@@ -22,6 +22,7 @@ expected='commonPackages
 darwinDefaults
 ghosttyCheckActivation
 ghosttyConfig
+loginPath
 loginShellCheckActivation
 mkBrewfile
 playwrightSessionVars'
@@ -41,4 +42,4 @@ while IFS= read -r export_name; do
   fi
 done <<<"$exports"
 
-printf 'macos_common_exports=passed exports=7 unconsumed=0\n'
+printf 'macos_common_exports=passed exports=8 unconsumed=0\n'

@@ -88,6 +88,7 @@ in
       # Fish functions via Home Manager's programs.fish.functions
       functions =
         { }
+        // lib.optionalAttrs cfg.fish.functions.just { inherit (fishFunctions) just; }
         // lib.optionalAttrs cfg.fish.functions.pingt { inherit (fishFunctions) pingt; }
         // lib.optionalAttrs cfg.fish.functions.sourcefish { inherit (fishFunctions) sourcefish; }
         // lib.optionalAttrs cfg.fish.functions.stress { inherit (fishFunctions) stress; }
@@ -99,6 +100,7 @@ in
 
       # Shell aliases from uzumaki/fish
       shellAliases = fishAliases;
+      completions.j = lib.mkIf cfg.fish.functions.just fishModule.justAliasCompletion;
 
       # Shell abbreviations from uzumaki/fish
       shellAbbrs = fishAbbrs;

@@ -10,6 +10,7 @@
 #   - mkBrewfile { ... }           Renders ~/.config/homebrew/Brewfile from
 #                                   commonCasks/Taps + per-host extras (NIX-107)
 #   - commonPackages               Default macOS Nix packages (CLI tools)
+#   - loginPath                    Homebrew and Nix directories in lookup order
 #   - playwrightSessionVars        Stable Chrome executable path for browser QA
 #   - darwinDefaults               `targets.darwin.defaults` — macOS `defaults`
 #                                  written declaratively by Home Manager
@@ -78,6 +79,15 @@ let
   chromiumAppPath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 in
 {
+  # Fish prepends these in reverse. LaunchAgents can use the order directly.
+  # OPS-312: Homebrew before system tools, including formulae installed to sbin.
+  loginPath = home: [
+    "/opt/homebrew/bin"
+    "/opt/homebrew/sbin"
+    "/nix/var/nix/profiles/default/bin"
+    "${home}/.nix-profile/bin"
+  ];
+
   # ============================================================================
   # NIX-288: headless-browser QA export (declarative agent screenshots)
   # ============================================================================

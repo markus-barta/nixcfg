@@ -9,7 +9,8 @@
 #                                       # a daemon-attached Codex session is running.
 #   ./scripts/codex-doctor.sh --after-update # Repair without asking when no daemon-attached
 #                                            # session runs; defer successfully otherwise.
-#                                            # Repair failures still fail.
+#                                            # Home Manager on macOS retries deferred
+#                                            # repairs after 15 min, then hourly (6 tries).
 #
 # Why (NIX-435, 2026-09-06): `just update-ai-clis` bumps the npm CLI, but every
 # Codex TUI attaches to a long-running app-server daemon. Per the upstream
@@ -60,9 +61,8 @@
 #      (2026-11-10): 0.167.0 requires `--from-cli`; plain `--yes` failed with
 #      "required arguments were not provided: --from-cli". An explicit
 #      replacement turns off automatic package updates (openai/codex #45580), so
-#      the daemon then follows the CLI that `just update-ai-clis` installs. Any
-#      drift runs it, a stale cache alone included, so a package the update
-#      loop had moved ahead of the CLI goes back to the CLI's version.
+#      the daemon then follows the CLI that `just update-ai-clis` installs.
+#      Cache-only drift skips this step, even after a failed refresh.
 #   2. `codex debug models` refreshes the models cache; then report again
 #
 # Never: kills a process, edits config.toml, touches auth.json.
@@ -84,6 +84,7 @@ case "${1:-}" in
 --check) MODE=check ;;
 --fix) MODE=fix ;;
 --after-update) MODE=after-update ;;
+--retry) MODE=retry ;; # Internal launchd entry point.
 -h | --help)
   sed -n '/^# codex-doctor.sh/,/^set -euo pipefail/{ /^#/s/^# \{0,1\}//p; }' "$0"
   exit 0
@@ -94,11 +95,102 @@ case "${1:-}" in
   ;;
 esac
 
+STATE="$HOME/.local/state/codex-doctor"
+PENDING="$STATE/repair-pending"
+MAX_ATTEMPTS=6
+# One atomic record: absolute CODEX_HOME, then state / attempts / next Unix
+# time, then an optional failure message. A legacy path alone is due now.
+marker=""
+target=""
+status=""
+attempts=0
+due=0
+failure=""
+if [ -f "$PENDING" ]; then
+  marker="$(<"$PENDING")"
+  {
+    IFS= read -r target
+    read -r status attempts due || {
+      status=pending
+      attempts=0
+      due=0
+    }
+    IFS= read -r failure || true
+  } <<<"$marker"
+fi
+
+write_marker() {
+  local tmp
+  (umask 077 && mkdir -p "$STATE")
+  tmp="$(mktemp "$PENDING.XXXXXX")"
+  marker="$(printf '%s\n%s %s %s\n%s' "$CODEX_HOME_DIR" "$1" "$attempts" "$2" "${3:-}")"
+  printf '%s\n' "$marker" >"$tmp"
+  mv -f "$tmp" "$PENDING"
+}
+
+# Do not clear or fail another profile's newly queued repair.
+same_marker() {
+  [ -f "$PENDING" ] && [ "$(<"$PENDING")" = "$marker" ]
+}
+
+give_up() {
+  write_marker failed 0 "gave up: $reason"
+  echo "Codex automatic repair gave up: $reason" >&2
+}
+
+if [ "$MODE" = retry ]; then
+  [ "$status" = pending ] || exit 0
+  [[ "$target" = /* && "$attempts" =~ ^[0-9]+$ && "$due" =~ ^[0-9]+$ ]] || exit 2
+  now="$(date +%s)"
+  [ "$now" -ge "$due" ] || exit 0
+  export CODEX_HOME="$target"
+elif [ "$status" = failed ]; then
+  printf '\033[1;31mWARNING: Codex automatic repair %s (%s). See %s/retry.log\033[0m\n' \
+    "$failure" "$target" "$STATE" >&2
+fi
+
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
+[[ "$CODEX_HOME_DIR" = /* ]] || CODEX_HOME_DIR="$PWD/$CODEX_HOME_DIR"
 CACHE="$CODEX_HOME_DIR/models_cache.json"
 CONFIG="$CODEX_HOME_DIR/config.toml"
 DEDICATED="$CODEX_HOME_DIR/packages/app-server-daemon/current"
 STANDALONE="$CODEX_HOME_DIR/packages/standalone/current"
+
+TMP=""
+finish() {
+  local file
+  if [ -n "$TMP" ]; then
+    for file in "$TMP"/*; do
+      [ ! -f "$file" ] || unlink "$file"
+    done
+    rmdir "$TMP"
+  fi
+  if [ "$MODE" = retry ] && [ "$attempts" -ge "$MAX_ATTEMPTS" ] && same_marker; then
+    give_up
+  fi
+}
+
+if [ "$MODE" = retry ]; then
+  same_marker || exit 0
+  # Keep the log private without changing the restarted daemon's umask.
+  caller_umask="$(umask)"
+  umask 077
+  exec >"$STATE/retry.log" 2>&1
+  umask "$caller_umask"
+  date
+  reason="previous attempt interrupted"
+  if [ "$attempts" -ge "$MAX_ATTEMPTS" ]; then
+    give_up
+    exit 1
+  fi
+  # Charge even a failed probe or interrupted job. Early ticks don't touch
+  # the log, run Codex or reset the budget.
+  attempts=$((attempts + 1))
+  write_marker pending "$((now + 3600))"
+  reason="could not inspect CLI or daemon status"
+  echo "Automatic attempt $attempts of $MAX_ATTEMPTS"
+fi
+trap finish EXIT
 
 for tool in codex node ps; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -108,8 +200,6 @@ for tool in codex node ps; do
 done
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/codex-doctor.XXXXXX")"
-# Leave diagnostics in the per-user system temp directory for OS cleanup.
-# Do not retain process command lines here or move diagnostics into the Trash.
 
 DRIFT=0
 ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -312,6 +402,8 @@ live_sessions() {
 # ── Report ───────────────────────────────────────────────────────────────────
 report() {
   DRIFT=0
+  DAEMON_DRIFT=0
+  CACHE_DRIFT=0
   CLI_BIN="$(command -v codex)"
   CLI_VER="$(version_of "$CLI_BIN")"
   [ -n "$CLI_VER" ] || {
@@ -330,10 +422,14 @@ report() {
   if [ -n "$other_paths" ]; then
     while IFS= read -r p; do
       other_ver="$(version_of "$p")"
-      if [ "$other_ver" = "$CLI_VER" ]; then
-        warn "another codex on PATH: $p ($other_ver) — same version today, will drift"
-      else
+      if [ "$other_ver" != "$CLI_VER" ]; then
         bad "another codex on PATH: $p (${other_ver:-unreadable}) ≠ CLI $CLI_VER"
+      elif [[ "$CLI_BIN" == */*-inspr-agent-guard-shadow-bin/bin/codex ]] &&
+        [ "$p" = "$HOME/.npm-global/bin/codex" ] &&
+        grep -Fxq "exec $p \"\$@\"" "$CLI_BIN"; then
+        info "guard launcher uses $p"
+      else
+        warn "another codex on PATH: $p ($other_ver) — same version today, will drift"
       fi
     done <<<"$other_paths"
   else
@@ -360,10 +456,12 @@ report() {
   else
     case "$pkg_path" in
     */packages/standalone/*)
+      DAEMON_DRIFT=1
       bad "daemon package is the legacy standalone package ${pkg_ver:-unreadable} (no update loop; the repair moves it to the dedicated package)"
       ;;
     *)
       if older_than_cli "$pkg_ver"; then
+        DAEMON_DRIFT=1
         bad "daemon package ${pkg_ver:-unreadable} older than CLI $CLI_VER ($pkg_path)"
       elif [ "$pkg_ver" = "$CLI_VER" ]; then
         ok "daemon package $pkg_ver matches CLI"
@@ -382,6 +480,7 @@ report() {
   DAEMON_VER="$(json_get "$TMP/daemon.json" appServerVersion)"
   if [ "$DAEMON_STATUS" = "running" ]; then
     if older_than_cli "$DAEMON_VER"; then
+      DAEMON_DRIFT=1
       bad "app-server daemon running on ${DAEMON_VER:-?}, older than CLI $CLI_VER (serves the model catalog to every TUI)"
     else
       ok "app-server daemon running on $DAEMON_VER"
@@ -395,6 +494,7 @@ report() {
   if [ -f "$CACHE" ]; then
     CACHE_VER="$(json_get "$CACHE" client_version)"
     if older_than_cli "$CACHE_VER"; then
+      CACHE_DRIFT=1
       bad "models cache written by client ${CACHE_VER:-?}, older than CLI $CLI_VER ($CACHE)"
     else
       ok "models cache written by client $CACHE_VER"
@@ -441,18 +541,56 @@ After closing Codex TUI sessions (exec workers may keep running), run from a reg
 STEPS
 }
 
+schedule_retry() {
+  if [ "$(uname -s)" != Darwin ]; then
+    manual_steps
+    return
+  fi
+  if [ "$target" = "$CODEX_HOME_DIR" ] && [ "$status" = failed ]; then
+    manual_steps
+    return
+  fi
+  if [ "$target" != "$CODEX_HOME_DIR" ]; then
+    attempts=0
+    write_marker pending "$(($(date +%s) + 900))"
+  fi
+  echo "Home Manager will retry automatically on macOS (15 min, then hourly, up to $MAX_ATTEMPTS attempts)."
+  echo "Check with: just codex-doctor --check"
+}
+
 defer_repair() {
-  warn "AI CLI update completed; Codex repair deferred: $1."
-  echo "The running Codex runtime has not been upgraded."
-  manual_steps
+  reason="$1"
+  warn "AI CLI update completed; Codex repair deferred: $reason."
+  if [ "$MODE" = after-update ]; then
+    schedule_retry
+  fi
   exit 0
+}
+
+clear_pending() {
+  if [ "$MODE" != check ] && [ "$target" = "$CODEX_HOME_DIR" ] && same_marker; then
+    # A failed daemon query can hide drift when the cache is already current.
+    if [ -z "$DAEMON_STATUS" ]; then
+      reason="unknown daemon status"
+      echo "codex-doctor: unknown daemon status, keeping repair pending" >&2
+      exit 2
+    fi
+    unlink "$PENDING"
+  fi
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 report
 if [ "$DRIFT" -eq 0 ]; then
+  clear_pending
   echo "No drift."
   exit 0
+fi
+
+if [ "$DAEMON_DRIFT" = 0 ] && [ "$CACHE_DRIFT" = 0 ]; then
+  reason="conflicting Codex installations on PATH"
+  echo "Resolve $reason before retrying."
+  exit 1
 fi
 
 if [ "$MODE" = check ]; then
@@ -461,9 +599,10 @@ if [ "$MODE" = check ]; then
   exit 1
 fi
 
+reason="cannot verify whether clients are attached"
 LIVE="$(live_sessions)"
 if [ -n "$LIVE" ]; then
-  if [ "$MODE" = after-update ]; then
+  if [ "$MODE" = after-update ] || [ "$MODE" = retry ]; then
     defer_repair "Codex sessions are attached to the daemon"
   fi
   printf '\033[31mRefusing the repair: daemon-attached Codex clients are running.\033[0m\n'
@@ -478,7 +617,11 @@ if [ "$MODE" = ask ]; then
     manual_steps
     exit 1
   fi
-  printf 'Run the repair now? codex app-server daemon update --from-cli (pins the daemon to this CLI) → refresh models cache [y/N] '
+  if [ "$DAEMON_DRIFT" = 1 ]; then
+    printf 'Pin the daemon to this CLI and refresh the models cache [y/N] '
+  else
+    printf 'Refresh the models cache only [y/N] '
+  fi
   IFS= read -r -n 1 ANSWER || ANSWER=""
   echo
   case "$ANSWER" in
@@ -494,25 +637,36 @@ fi
 # A session may have started while the user was reading the prompt.
 LIVE="$(live_sessions)"
 if [ -n "$LIVE" ]; then
-  if [ "$MODE" = after-update ]; then
+  if [ "$MODE" = after-update ] || [ "$MODE" = retry ]; then
     defer_repair "a Codex session attached before the repair"
   fi
   echo "Refusing the repair: a Codex session attached before the repair." >&2
   exit 1
 fi
 
-if repair; then
-  if ! codex debug models >"$TMP/catalog.json" 2>/dev/null; then
-    warn "could not refresh model catalog; the next Codex session will retry"
+if [ "$DAEMON_DRIFT" = 1 ]; then
+  reason="daemon update failed"
+  if ! repair; then
+    echo "Repair failed — see ✗ lines above."
+    exit 1
   fi
-  echo
-  report
-  if [ "$DRIFT" -eq 0 ]; then
-    echo "Fixed."
-    exit 0
+fi
+reason="models cache refresh failed"
+if ! codex debug models >"$TMP/catalog.json" 2>/dev/null; then
+  warn "could not refresh model catalog; check connectivity and Codex login"
+fi
+echo
+report
+if [ "$DRIFT" -ne 0 ]; then
+  if [ "$DAEMON_DRIFT" = 1 ]; then
+    reason="daemon or package still outdated after update"
+  elif [ "$CACHE_DRIFT" = 0 ]; then
+    reason="conflicting Codex installations on PATH"
+  elif [ "$MODE" = after-update ]; then
+    schedule_retry
   fi
   echo "Repair ran but drift remains — see ✗ lines above."
   exit 1
 fi
-echo "Repair failed — see ✗ lines above."
-exit 1
+clear_pending
+echo "Fixed."
