@@ -18,22 +18,6 @@ write_pharos_backup_status() {
   summary="restic backup failed"
   run_state="failed"
 
-  if [ "$restic_status" -eq 0 ]; then
-    state="healthy"
-    summary="last backup succeeded"
-    run_state="succeeded"
-  elif tr '[:upper:]' '[:lower:]' <"$message_file" | grep -q 'lock'; then
-    state="warning"
-    summary="restic repository locked"
-  elif tr '[:upper:]' '[:lower:]' <"$message_file" | grep -Eq \
-    'unable to open config file|repository does not exist|no repository'; then
-    state="missing"
-    summary="restic repository missing"
-  elif tr '[:upper:]' '[:lower:]' <"$message_file" | grep -Eq \
-    'password|authentication|permission denied'; then
-    summary="restic authentication failed"
-  fi
-
   last_success="null"
   last_check_at="null"
   last_check_state=""
@@ -45,12 +29,30 @@ write_pharos_backup_status() {
     [ -z "$previous_check_at" ] || last_check_at="$previous_check_at"
     last_check_state="$previous_check_state"
   fi
-  if [ "$restic_status" -eq 0 ]; then
+  # Restic 0.15.2 saves a snapshot on exit 3, even if some files were unreadable.
+  if [ "$restic_status" -eq 0 ] || [ "$restic_status" -eq 3 ]; then
     last_success="$now"
+    run_state="succeeded"
     if [ "$last_check_state" = "failed" ]; then
       state="failed"
       summary="repository check failed"
+    elif [ "$restic_status" -eq 3 ]; then
+      state="warning"
+      summary="$partial_summary"
+    else
+      state="healthy"
+      summary="last backup succeeded"
     fi
+  # Match repository diagnostics at line start. Source paths and read errors
+  # can contain words like "lock", "password" and "permission denied".
+  elif grep -Eiq '^(Fatal: )?(unable to create lock in backend: )?repository is already locked(:| |$)' "$message_file"; then
+    state="warning"
+    summary="restic repository locked"
+  elif grep -Eiq '^(Fatal: )?(unable to open config file:|please specify repository location |repository does not exist$)' "$message_file"; then
+    state="missing"
+    summary="restic repository missing"
+  elif grep -Eiq '^(Fatal: )?(wrong password or no key found|an empty password is not a password|authentication failed)$' "$message_file"; then
+    summary="restic authentication failed"
   fi
 
   tmp_file="$(mktemp "${status_file}.tmp.XXXXXX")" || return 1
@@ -102,15 +104,48 @@ message_file="$(mktemp)" || exit 70
 trap 'rm -f "$message_file"' EXIT
 
 echo 'Starting hsb1 backup.'
-"$RESTIC_BIN" backup --host hsb1 \
-  --exclude '*/cache/*' --exclude '*.log*' \
+# Restic prunes excluded directories. Skip Docker's other children so the
+# volumes dataset stays reachable, even when Docker adds new storage drivers.
+set -- --exclude '/backup/var/lib/docker/.*'
+for entry in /backup/var/lib/docker/*; do
+  [ "$entry" != /backup/var/lib/docker/volumes ] || continue
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  set -- "$@" --exclude "$entry"
+done
+
+# Preserve main's cache and *.log* filters on the original roots. Match
+# only log files under /var/lib so names such as x.login.json survive there.
+for base in /backup/home /backup/root /backup/etc; do
+  set -- "$@" --exclude "$base/**/cache/*" --exclude "$base/**/*.log*"
+done
+
+# Keep Plex databases, Media and Metadata. Re-claim the server after restore.
+plex='/backup/var/lib/docker/volumes/plex-config/Library/Application Support/Plex Media Server'
+"$RESTIC_BIN" backup --host hsb1 "$@" \
+  --exclude "$plex/Cache" --exclude "$plex/Logs" \
+  --exclude "$plex/Preferences.xml" \
+  --exclude '/backup/var/lib/nixcfg-secrets-access' \
+  --exclude '/backup/var/lib/tailscale' \
+  --exclude '/backup/var/lib/systemd/credential.secret' \
+  --exclude '/backup/var/lib/samba/private' \
+  --exclude '/backup/var/lib/**/cache/*' \
+  --exclude '/backup/var/lib/**/*.log' --exclude '/backup/var/lib/**/*.log.[0-9]*' --exclude '/backup/var/lib/**/*.log.gz' \
+  --exclude '/backup/var/lib/ncps' \
+  --exclude '/backup/var/lib/ncps-db' \
+  --exclude '/backup/var/lib/systemd/coredump' \
+  --exclude '/backup/var/lib/containerd' \
   --exclude "${RESTIC_EXCLUDE_NIGHTLIGHT_KEYS:-*/aqara-nightlight/desk-keys}" \
-  /backup/home /backup/root /backup/etc \
+  /backup/etc /backup/var/lib /backup/home /backup/root \
   >"$message_file" 2>&1
 restic_status="$?"
 
+partial_summary="snapshot saved; some files changed or were unreadable during backup"
 if [ "$restic_status" -eq 0 ]; then
   result="Backup completed successfully."
+elif [ "$restic_status" -eq 3 ]; then
+  # Keep affected paths in the container log, out of Pharos and email.
+  grep -Ei '^(error|warning):' "$message_file"
+  result="Warning: $partial_summary."
 else
   result="Backup failed with exit status ${restic_status}. Review the hsb1 backup service."
 fi
