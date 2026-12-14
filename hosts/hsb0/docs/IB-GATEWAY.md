@@ -283,11 +283,49 @@ Market data uses its own clientId **707**, checked against all configured
 order/legacy IDs and pusher IDs 92 and 94, and a separate serial lock.
 Connections close after each request, with at least a one-second gap before
 reconnecting; IB error 326 (client ID in use) is retried once after that gap.
-Quotes cache for 15 seconds; bars cache for 60 seconds per symbol and can
-serve smaller counts. A shared
-data token bucket permits six IB lookup/data calls initially and refills
-one per second. Historical requests additionally allow at most 60 per rolling
-ten minutes and one per contract per 15 seconds, including failed requests.
+Quotes cache for 15 seconds. A shared data token bucket permits six IB
+lookup/data calls initially and refills one per second.
+
+**Bars (shared cache, one IB request per symbol).** Every bars request fetches
+the newest 78 five-minute TRADES regular-hours bars, so one IB request serves
+any `count` from 1 to 78 for any desk. The cache key is symbol, bar size,
+`whatToShow`, `useRTH` and the fetched count; entries live 60 seconds (a fifth
+of a bar; the forming bar is flagged `partial`). Identical requests that arrive
+while one is already on its way to IB join it (`cached: true`,
+`coalesced: true`) and cost no queue slot, token or budget; the request is
+cancelled only when every waiting desk has disconnected. Historical requests
+are limited by:
+
+- one per contract per 15 seconds, all desks and counts, including failed
+  requests (IB's identical-request rule, applied more strictly);
+- a fleet budget of **150 historical requests per rolling ten minutes**
+  (`scope: "fleet"`, `limit: "bars_budget"` when exhausted); and
+- a fair share of that budget: desks that asked for bars in the last ten minutes
+  are active, each active desk is guaranteed `floor(150 / active)` requests, and
+  a desk past its share may only use what remains after the unused share of
+  every other active desk is held back (`scope: "desk"`,
+  `limit: "bars_desk_share"`, with the `desk` name). A lone desk may use the
+  whole budget. A refused desk counts as active, so its share is held for it
+  while older requests age out. Only the desk whose request reaches IB is
+  charged.
+
+IB's published historical pacing rules (about 60 requests per ten minutes, no
+identical request within 15 seconds, no six requests for the same contract
+within two seconds, 50 open requests) are "pacing violations for small bars
+(30 seconds or less)"; IB has lifted the hard limits for bars of one minute and
+above and only load-balances softly. These are 5-minute bars on one serialized
+connection (one open request, at least a one-second gap per request), so the
+2-second and 50-open rules cannot be reached, and 150 per ten minutes is 15
+small requests a minute. IB error 162 pacing still returns 503 and starts the
+ten-minute data cooldown for quotes and bars; if it ever appears, lower
+`HISTORY_BUDGET` in `market-data.mjs`.
+
+`GET /v1/health` includes `marketData.bars`: `cache` (`hits`, `misses`,
+`coalesced`, live `entries`, `ttlSeconds`, `fetchCount`), `budget` (`limit`,
+`windowSeconds`, `used`, `remaining`, `byDesk`, `activeDesks`, `fairShare`,
+`contractSpacingSeconds`, `cooldownSeconds`) and `limited` (429 counts by
+scope since start). Counters reset when the executor restarts.
+
 Resolved contracts cache per symbol for one hour. History pacing is checked
 before connecting or looking up a contract, using its cached conId when known;
 a newly resolved conId is checked again before requesting history.
@@ -296,7 +334,10 @@ the paper account that bars return without a realtime data subscription;
 IB error 162 returns 503 (fail closed).
 These in-memory limits cover this executor; other Gateway clients and
 restarts need operational pacing coordination. Limits return 429 with
-an integer `retry_after_s` of at least 1; token, cooldown and history limits
+an integer `retry_after_s` of at least 1 (also sent as a `Retry-After` header),
+a `scope` (`fleet` or `desk`) and a `limit` name (`bars_budget`,
+`bars_desk_share`, `contract_spacing`, `data_tokens`, `pacing_cooldown`,
+`queue`); token, cooldown and history limits
 report the actual wait. Only queue replies are capped at one request budget. Broker/permission
 failures and the 12-second broker deadline return 503; quotes with received
 price ticks preserve partial data at the deadline. The deadline starts after
