@@ -116,13 +116,14 @@ function assertCheckpointIsolated(services) {
   for (const [name, other] of Object.entries(services)) {
     if (name === "joe-household-v2-stage") continue;
     for (const volume of other.volumes ?? []) {
+      if (name === "restic-cron-hetzner" && volume === "/var/lib:/backup/var/lib:ro") continue;
       const rawSource = typeof volume === "string" ? volume.split(":")[0] : volume.source;
       if (!rawSource || !path.posix.isAbsolute(rawSource)) continue;
       const mountSource = path.posix.resolve(rawSource);
       assert.ok(mountSource !== checkpointDir
         && !mountSource.startsWith(`${checkpointDir}/`)
         && !checkpointDir.startsWith(mountSource === "/" ? "/" : `${mountSource}/`),
-      `${name} volume source overlaps the stager-only checkpoint directory`);
+      `${name} volume source overlaps the protected checkpoint directory`);
     }
   }
 }

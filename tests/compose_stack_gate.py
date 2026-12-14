@@ -79,13 +79,17 @@ def run(cmd: list[str]) -> str:
     return result.stdout
 
 
+def compose_option(host: str, option: str) -> dict:
+    fixture = REPO / "tests/compose-stack-eval.nix"
+    return json.loads(run(["nix", "eval", "--impure", "--json", "--file", str(fixture), f"{host}.{option}"]))
+
+
 def original_spec(host: str) -> dict:
     path = REPO / "hosts" / host / "docker" / "docker-compose.yml"
     if not path.exists():
         # The spec option includes intentional host additions (e.g. the system
         # CA bind mounts). Importing compose-spec.nix directly would omit them.
-        attr = f".#nixosConfigurations.{host}.config.nixcfg.composeStack.spec"
-        return json.loads(run(["nix", "eval", "--json", attr]))
+        return compose_option(host, "spec")
     spec = json.loads(run(["yq", "-o=json", ".", str(path)]))
     # The x-host-dns anchors are the interim OPS-113 pinning that composeStack
     # replaces. They are extension fields, invisible to compose itself.
@@ -99,8 +103,7 @@ def original_spec(host: str) -> dict:
 
 
 def rendered_spec(host: str) -> dict:
-    attr = f".#nixosConfigurations.{host}.config.nixcfg.composeStack.renderedSpec"
-    return json.loads(run(["nix", "eval", "--json", attr]))
+    return compose_option(host, "renderedSpec")
 
 
 def diff_paths(expected, actual, path: str = "") -> list[str]:

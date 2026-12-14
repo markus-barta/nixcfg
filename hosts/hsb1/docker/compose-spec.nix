@@ -295,9 +295,12 @@ in
       restart = "unless-stopped";
       volumes = [
         "/etc/localtime:/etc/localtime:ro"
+        "/etc:/backup/etc:ro"
+        # OPS-1055: include DynamicUser state and the nested Docker volumes dataset.
+        # run_backup.sh prunes the other Docker children and disposable caches.
+        "/var/lib:/backup/var/lib:ro"
         "/home:/backup/home:ro"
         "/root:/backup/root:ro"
-        "/etc:/backup/etc:ro"
         # Use SSH key from agenix
         "/run/agenix/hsb1-restic-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
