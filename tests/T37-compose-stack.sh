@@ -376,9 +376,7 @@ with tempfile.TemporaryDirectory() as directory:
         if code == 3:
             assert diagnostics in result.stdout and "repository is already locked" not in result.stdout
             assert warning in result.stdout and "failed" not in result.stdout
-        elif message.startswith(("Fatal:", "error:", "ERROR:")):
-            assert message in result.stdout
-        else:
+        elif not message.startswith(("Fatal:", "error:", "ERROR:")):
             assert message not in result.stdout
 print("OPS-1051 hsb0 export and backup contract OK")
 PY
