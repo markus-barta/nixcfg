@@ -1,4 +1,4 @@
-"""OPS-1051. Run as an ordinary user with restic and jq, using only synthetic data."""
+"""OPS-1051 / OPS-1059. Run as an ordinary user with restic and jq, using only synthetic data."""
 
 import json
 import os
@@ -47,6 +47,38 @@ def fixture(work):
         "var/lib/joe-results-producer/equity-close-diagnostics.json.abc.tmp",
         "var/lib/hausnetz-smarthome/automations.json.tmp", "var/lib/hausnetz-smarthome/automations.json.bak.tmp",
     }
+    skip.update({
+        "var/lib/nixcfg-secrets-access/deploy_ed25519", "var/lib/tailscale/tailscaled.state",
+        "var/lib/systemd/credential.secret", "var/lib/samba/private/passdb.tdb",
+        "var/lib/docker/volumes/fleetcom-agent-bridge-keys/_data/private.pem",
+        "var/lib/speedtest-tracker/keys/cert.key", "home/x/docker/smtp/variables.env",
+        "home/x/backups/speedtest-tracker/pre-app-key-rotation-test/config.tar.gz",
+        "var/lib/archive/openclaw-20261205.tar.zst",
+    })
+    keep.update({
+        "var/lib/systemd/timers/stamp", "var/lib/samba/public/data",
+        "var/lib/docker/volumes/fleetcom-agent-bridge-keys/_data/public.pem",
+        "var/lib/speedtest-tracker/keys/cert.crt", "var/lib/archive/other.tar.zst",
+        "home/x/backups/speedtest-tracker/pre-app-key-rotation-test/database.sqlite",
+        "home/x/project/id_example", "home/x/Preferences.xml", "home/x/.ssh/config.d/host",
+    })
+    for data in ("var/lib/AdGuardHome", "var/lib/private/AdGuardHome"):
+        skip.add(f"{data}/AdGuardHome.yaml")
+        keep.add(f"{data}/data/leases.json")
+    for base in ("var/lib/docker/volumes/plex-config/Library/Application Support", "home/x", "root"):
+        skip.add(f"{base}/Plex Media Server/Preferences.xml")
+        keep.add(f"{base}/Plex Media Server/Plug-in Support/Databases/library.db")
+    for home in ("home/x", "root"):
+        for key in ("id_ed25519_github_deploy", "id_custom", "work_ed25519", "work_rsa",
+                    "work_ecdsa", "work_dsa", "work_ed25519_sk", "work_ecdsa_sk",
+                    "hausnetz_deploy", "identity", "keys/work.pem", "work.key"):
+            skip.add(f"{home}/.ssh/{key}")
+            keep.add(f"{home}/.ssh/{key}.pub")
+        for name in ("config", "known_hosts", "authorized_keys"):
+            keep.add(f"{home}/.ssh/{name}")
+        for name in (".codex/auth.json", ".config/codexbar/config.json", ".secrets/github-token",
+                     ".docker/.token_seed", ".docker/config.json", ".local/share/atuin/key"):
+            skip.add(f"{home}/{name}")
     recovery = set()
     markers = set()
     for data in ("var/lib/hausnetz", "var/lib/private/hausnetz"):
