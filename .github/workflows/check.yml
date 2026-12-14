@@ -478,9 +478,9 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T55-inspr-cli-fleet-config.sh
 
-      - name: Verify justfile SSH fallbacks avoid dead routes (NIX-342)
+      - name: Verify justfile SSH routes and Fish fallback (NIX-342, OPS-1053)
         if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p bash python3 just --run "bash tests/T60-justfile-ssh-fallbacks.sh"
+        run: nix-shell -p bash python3 just fish --run "bash tests/T60-justfile-ssh-fallbacks.sh && python3 tests/test_just_fallback.py"
 
       - name: Verify classic Paimos workstation surface is retired (NIX-584)
         if: steps.pin.outputs.pin_only != 'true'

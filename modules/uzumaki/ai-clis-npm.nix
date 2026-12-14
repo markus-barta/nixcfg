@@ -28,6 +28,33 @@
 
 let
   npmPrefix = "${config.home.homeDirectory}/.npm-global";
+  macosCommon = import ./macos-common.nix { inherit pkgs lib; };
+  # A restarted daemon inherits this PATH, including named MCP servers. Match
+  # fish's final lookup order and keep a store Node fallback for fresh logins.
+  doctorPath = lib.concatStringsSep ":" (
+    lib.optional guard.enable "${guard.shadowBin}/bin"
+    ++ macosCommon.loginPath config.home.homeDirectory
+    ++ [
+      "${npmPrefix}/bin"
+      "/usr/local/bin"
+      "${pkgs.nodejs}/bin"
+      "/usr/bin"
+      "/bin"
+      "/usr/sbin"
+      "/sbin"
+    ]
+  );
+  doctorRetry = pkgs.writeShellScript "codex-doctor-retry" ''
+    set -eu
+    export PATH=${lib.escapeShellArg doctorPath}
+    ${lib.optionalString guard.enable ''
+      ${guard.envOnlyExports}
+      # Never fall through to a vendor binary if the shadow launcher is missing.
+      [[ "$(command -v codex)" = "${guard.shadowBin}/bin/codex" ]] || exit 1
+    ''}
+    exec ${pkgs.runtimeShell} ${../../scripts/codex-doctor.sh} --retry
+  '';
+
   # Both entry points use the same package pins and install-script approvals.
   # Exact-pinned bird stays pinned; the four AI CLIs still resolve latest.
   updater = pkgs.writeShellApplication {
@@ -66,6 +93,15 @@ let
 in
 {
   home.packages = lib.optional (!cursorGuarded) pkgs.cursor-agent;
+
+  launchd.agents.codex-doctor-retry = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+    enable = true;
+    config = {
+      ProgramArguments = [ "${doctorRetry}" ];
+      StartInterval = 900;
+      # Keep launchd's normal priority for the daemon spawned by this job.
+    };
+  };
 
   # NIX-521: Claude Code must not update itself. Its background updater and the
   # manual `claude update` both run a plain `npm install -g` WITHOUT the

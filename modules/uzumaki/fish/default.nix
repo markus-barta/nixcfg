@@ -21,6 +21,9 @@
   # Fish aliases (gitc, gitps, ll, etc.)
   aliases = (import ./config.nix).fishAliases;
 
+  # With no j.fish, fish can replace the alias's --wraps with history completion.
+  justAliasCompletion = "complete -c j -w just";
+
   # Fish abbreviations (ping→pingt, tmux→zellij, ssh shortcuts, etc.)
   abbreviations = (import ./config.nix).fishAbbrs;
 }
