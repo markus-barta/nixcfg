@@ -2726,7 +2726,8 @@ Off-host backup exclusion is explicit in hsb1's evaluated restic Compose config:
 `RESTIC_EXCLUDE_NIGHTLIGHT_KEYS="*/aqara-nightlight/desk-keys"`, consumed by the
 managed backup script as `--exclude`, with the same safe default. It matches both
 normal and DynamicUser `/var/lib/private` roots. The read-only `/var/lib` bind
-includes settings and metadata. Keep the desk-key exclusion in both Compose
+now exposes the desk keys to the backup container alongside settings and metadata.
+Only the Restic filter keeps the keys out of snapshots. Keep it in both Compose
 and the script. Re-enter keys after restore. Do not copy keys to the Nix store,
 repository, logs or backup archives.
 
@@ -3714,6 +3715,26 @@ ncps-db, systemd coredumps, Plex Cache and Logs, lowercase cache contents,
 `/root` it also skips `.cache`, `.npm`, `.cargo/registry`, `node_modules`,
 `.local/share/Trash` and `go/pkg/mod`.
 
+**Credentials to recover separately (OPS-1055)**
+
+- Activation recreates the nixcfg-secrets deploy key and reseeds Samba's private
+  password database from agenix. Reauthenticate Tailscale and GitHub runners.
+  Leave systemd's credential key and random seed, NetworkManager's secret key
+  and Bluetooth pairing keys on the original host.
+- Home and root SSH backups keep only `config`, `known_hosts`, `authorized_keys`
+  and `*.pub`. Reprovision private keys. Docker logins, desktop cookies, Atuin
+  keys, vdirsyncer config and local secret directories are also excluded.
+- Recreate `AdGuardHome.yaml` in the active state directory (regular or private).
+  Both layouts retain `data/` with leases. Re-claim Plex after restore because
+  `Preferences.xml` contains `PlexOnlineToken`. Restic also skips
+  `Preferences.json` and `.LocalAdminToken`. On 2026-12-14 `du -sh` showed
+  167M for `Media/` and 329M for `Metadata/`. Both stay in the backup.
+- Restore app credentials separately. Filters cover Home Assistant auth,
+  integration entries and secrets, Node-RED settings and credentials, Portainer,
+  Apprise, MQTT, Pi-hole, Scrypted, Matter and Zigbee2MQTT login or pairing
+  data. Known home and HA archives can contain the same keys and are skipped.
+  Expect to reconfigure integrations and pair devices again.
+
 The Compose reconcile must recreate the backup container for the new mount.
 Check the first snapshot for both `/backup/var/lib/private` and
 `/backup/var/lib/docker/volumes`. Exit 3 means Restic saved a partial snapshot.
@@ -3950,8 +3971,9 @@ configuration and use the host's normal approved HA reload or Node-RED deploy
 procedure. This snapshot service never applies a restore. **Do not overwrite
 live `settings.js` with the filtered copy**: retain/recover the real
 `credentialSecret` separately or encrypted Node-RED credentials become
-unreadable. Live secrets and full disaster recovery remain in the encrypted
-restic backup, not this filtered history.
+unreadable. Neither the filtered history nor new Restic snapshots contain
+the live Node-RED settings and credential files. See **Restore from Backup
+(Restic/Hetzner)** for the exclusions.
 
 To add an input, change the positive rules in `home-config-snapshot.py`, add a
 source watch in `home-config.nix` when appropriate, and extend the fixtures and

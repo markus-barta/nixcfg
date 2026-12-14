@@ -120,10 +120,67 @@ for base in /backup/home /backup/root; do
   done
 done
 
-# Plex uses capitalized names. Keep its databases, metadata and media indexes.
+# Host identities and password stores are provisioned locally. AdGuard's
+# leases live beside its configuration, so exclude only the credential file.
+set -- "$@" \
+  --exclude '/backup/var/lib/nixcfg-secrets-access' \
+  --exclude '/backup/var/lib/tailscale' \
+  --exclude '/backup/var/lib/systemd/credential.secret' \
+  --exclude '/backup/var/lib/systemd/random-seed' \
+  --exclude '/backup/var/lib/samba/private' \
+  --exclude '/backup/var/lib/NetworkManager/secret_key' \
+  --exclude '/backup/var/lib/bluetooth/*/*/info' \
+  --exclude '/backup/var/lib/lightdm/.Xauthority' \
+  --exclude '/backup/var/lib/archive/merlin-home-*' \
+  --exclude '/backup/var/lib/ops517-backup/ha-*.tgz'
+for state in /backup/var/lib /backup/var/lib/private; do
+  set -- "$@" --exclude "$state/AdGuardHome/AdGuardHome.yaml" --exclude "$state/github-runner"
+done
+
+# SSH identities can have arbitrary filenames. Restic 0.15.2 supports !
+# exceptions, so keep only public keys and client/access configuration.
+for account in '/backup/home/*' /backup/root; do
+  set -- "$@" --exclude "$account/.ssh/*" \
+    --exclude "!$account/.ssh/*.pub" --exclude "!$account/.ssh/config" \
+    --exclude "!$account/.ssh/known_hosts" --exclude "!$account/.ssh/authorized_keys" \
+    --exclude "$account/.docker/config.json" --exclude "$account/.docker/.token_seed*" \
+    --exclude "$account/.Xauthority" --exclude "$account/.config/pulse/cookie" \
+    --exclude "$account/.config/vdirsyncer/config" --exclude "$account/.local/share/atuin/key" \
+    --exclude "$account/.secrets" --exclude "$account/secrets" \
+    --exclude "$account/local_backup/*.env" --exclude "$account/ha-config-backup-*.tgz" \
+    --exclude "$account/backups/**/core.config_entries*"
+done
+
+# Live app logins, pairing secrets and their local backup copies. Preserve
+# unrelated state such as automations, registries, flows and device databases.
+mounts='/backup/home/mba/docker/mounts'
+ha="$mounts/homeassistant"
+set -- "$@" --exclude "$ha/secrets.yaml*" --exclude "$ha/tesla_fleet.key" \
+  --exclude "$ha/.cloud" --exclude "$ha/backups" --exclude "$ha/!archiv/core*.config_entries*" \
+  --exclude "$mounts/apprise/config" --exclude "$mounts/mosquitto/config/mosquitto_passwd" \
+  --exclude "$mounts/pihole/etc/pihole/tls.pem" --exclude "$mounts/pihole/etc/pihole/pihole.toml" \
+  --exclude "$mounts/scrypted/volume/scrypted.db*" --exclude "$mounts/matter-server/chip.json" \
+  --exclude "$mounts/matter-server/chip_config.ini" --exclude "$mounts/matter-server/chip_factory.ini" \
+  --exclude "$mounts/zigbee2mqtt/**/configuration*.yaml*" \
+  --exclude "$mounts/zigbee2mqtt/**/coordinator_backup*.json*"
+for name in 'auth*' http.auth application_credentials 'core.config_entries*' androidtv_remote_key.pem \
+  'homekit.*.state' icloud mobile_app roborock smartthings sonoff; do
+  set -- "$@" --exclude "$ha/.storage/$name"
+done
+for name in 'flows_cred.json*' '.flows_cred.json*' '.config.users.json*' '.config.runtime.json*' \
+  settings.js 'settings.js.*' 'homekit-persist/AccessoryInfo.*.json'; do
+  set -- "$@" --exclude "$mounts/nodered/**/$name"
+done
+portainer='/backup/var/lib/docker/volumes/docker_portainer_data/_data'
+set -- "$@" --exclude "$portainer/portainer.key" --exclude "$portainer/portainer.db" \
+  --exclude "$portainer/certs/key.pem" --exclude "$portainer/chisel/private-key.pem" \
+  --exclude "$portainer/docker_config/config.json"
+
+# Keep Plex databases, Media and Metadata. Re-claim the server after restore.
 plex='/backup/var/lib/docker/volumes/plex-config/Library/Application Support/Plex Media Server'
 "$RESTIC_BIN" backup --host hsb1 "$@" \
   --exclude "$plex/Cache" --exclude "$plex/Logs" \
+  --exclude "$plex/Preferences.xml" --exclude "$plex/Preferences.json" --exclude "$plex/.LocalAdminToken" \
   --exclude '/backup/**/cache/*' \
   --exclude '/backup/**/*.log' --exclude '/backup/**/*.log.[0-9]*' --exclude '/backup/**/*.log.gz' \
   --exclude '/backup/var/lib/ncps' \
