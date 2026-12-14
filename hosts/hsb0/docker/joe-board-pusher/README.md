@@ -447,7 +447,7 @@ ownership/modes, inconsistent sequences/digests or torn log lines disable stagin
 and preserve evidence. v1 state is untouched.
 
 Receipt recovery uses an optional, atomically replaced 0600 checkpoint named
-`receipts-checkpoint.json` in **stager-only persistent storage**. Its directory
+`receipts-checkpoint.json` in persistent storage **writable only by the stager**. Its directory
 comes only from the absolute `JOE_V2_STAGE_CHECKPOINT_DIR` environment variable.
 Unset or empty disables all checkpoint reads/writes and uses the original full
 scan. The directory must already exist as a real directory (no symlink), owned
@@ -502,10 +502,11 @@ runs as the same UID as the network-less stager. Mode 0600, ownership and
 O_NOFOLLOW therefore do not separate those writers. A matching SHA256 proves
 byte equality, not that the prefix was previously validated: a forged checkpoint
 could conceal malformed history or decreasing sequences and hide a retained
-receipt. OPS-392's trust boundary requires the checkpoint directory to be
-mounted **only into the stager**, never into the pusher, even read-only. The
-pusher's `v2/` mount remains read-only. The checkpoint is trusted validation
-progress only within this isolated mount; prefix hashing detects changes to
+receipt. Under OPS-392, only the stager may write the checkpoint. The pusher
+must never see it, even read-only. The only other service with access is
+`restic-cron-hetzner` through the exact bind `/var/lib:/backup/var/lib:ro`.
+The pusher's `v2/` mount remains read-only. With these restrictions the stager
+can trust the checkpoint. Prefix hashing detects changes to
 the receipt bytes, and boundary/tail/pair validation still runs.
 
 OPS must include these exact host changes in the same PR (this source patch

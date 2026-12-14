@@ -11,9 +11,11 @@
 # - `resume`, `ls` (chat commands no raw parser reads): after their name;
 #   `sandbox` gets the flag there too, harmlessly: it does not load the chat
 #   chunk containing the background updater guard;
-# - anything else passes unchanged, including a prompt given first, which then
-#   still auto-updates, and the internal `--cursor-persist-restore <id> <name>`
+# - anything else passes unchanged, including a prompt given first and the
+#   internal `--cursor-persist-restore <id> <name>`
 #   re-exec, which the persist parser recognises only as exactly three words.
+#   default.nix disables the timer in the bundle for these paths too, and
+#   skips startup reconciliation, which runs before option parsing.
 #
 # Each name execs the launcher through its own link: the launcher exports
 # CURSOR_INVOKED_AS from its $0, so `agent` stays `agent`.
@@ -21,6 +23,25 @@ libexec=@libexec@
 name=${0##*/}
 [ "$name" = agent ] || name=cursor-agent
 launcher=$libexec/$name
+
+# OPS-1052: the worker can download and exec an unpatched signed CLI even
+# without the bundled SEA. Commander accepts worker options before or after
+# start, and global options can precede worker. Match whole arguments only.
+worker=0
+start=0
+computer_use=0
+for arg in "$@"; do
+  case "$arg" in
+  --) break ;;
+  worker) worker=1 ;;
+  start) start=1 ;;
+  --computer-use | --computer-use=*) computer_use=1 ;;
+  esac
+done
+if ((worker && start && computer_use)); then
+  echo "$name: worker start --computer-use is disabled because it launches an unpatched signed CLI (OPS-1052)" >&2
+  exit 1
+fi
 
 case "${1-}" in
 --cursor-persist-restore)

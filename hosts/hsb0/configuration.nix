@@ -20,7 +20,7 @@ let
   joePushV2 = joeSet.board.data_schema == "v2";
   # OPS-392: disable only staging for rollback; preserve its durable high water.
   joeHouseholdV2StageEnabled = true;
-  # JOED-102: stager-only receipt-scan checkpoint; must match compose-spec.nix and the contract tests.
+  # JOED-102: only the stager may write the receipt-scan checkpoint.
   joeStageCheckpointDir = "/var/lib/joe-household-v2-stage-checkpoint";
   # OPS-774 / HNET-236: keep the pinned board aligned with this host's routes and status.
   hostdashHsb0 =
@@ -284,6 +284,61 @@ assert joeSet.pusher != null && joeSet.executor != null;
     Nice = 10;
   };
 
+  # OPS-1051: capture in-memory state before the independent 02:00 Restic run.
+  systemd.services.hausnetz-export = {
+    description = "Save a verified Hausnetz export for Restic";
+    after = [ "hausnetz.service" ];
+    path = with pkgs; [
+      coreutils
+      curl
+      unzip
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      UMask = "0077";
+      WorkingDirectory = "/var/lib/hausnetz-export";
+      TimeoutStartSec = "3min";
+    };
+    script = ''
+      set -euo pipefail
+      export LC_ALL=C
+      tmp=$(mktemp .partial.XXXXXXXX)
+      trap 'unlink "$tmp"' EXIT
+      curl --disable --fail --max-time 120 --silent --show-error --noproxy '*' \
+        --header 'Host: hausnetz.lan' --output "$tmp" http://127.0.0.1:8377/api/export
+      unzip -t "$tmp" >/dev/null
+      # Restic cannot filter individual members if the export format changes.
+      members=$(unzip -Z1 "$tmp")
+      if [[ "$members" == *fritzbox-source.json* || "$members" == *ai-assist.json* ||
+            "$members" == *.fritzbox-source-* || "$members" == *.ai-assist-* ]]; then
+        echo "Refusing Hausnetz export containing a login file" >&2
+        exit 1
+      fi
+
+      stamp=$(date -u +%Y%m%dT%H%M%SZ)
+      dest="hausnetz-export-$stamp.zip"
+      [[ ! -e "$dest" ]]
+      mv "$tmp" "$dest"
+      trap - EXIT
+
+      # Fixed-width UTC names sort oldest first. Prune only after publication.
+      archives=(hausnetz-export-????????T??????Z.zip)
+      for ((i = 0; i < ''${#archives[@]} - 7; i++)); do
+        unlink "''${archives[i]}"
+      done
+    '';
+  };
+  systemd.timers.hausnetz-export = {
+    description = "Daily Hausnetz export before Restic";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 01:50:00";
+      Persistent = true;
+      Unit = "hausnetz-export.service";
+    };
+  };
+
   # HNET-45: Shelly recovery credentials, read only by systemd through the
   # hausnetz unit's LoadCredential. Telegram is token then chat id, and the
   # allowlist is one MAC per line, so no MAC is ever in this public repo.
@@ -482,8 +537,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
     );
   };
 
-  # JOED-102 (L1): the stager-only checkpoint stays stager-only in the EVALUATED compose spec, whichever
-  # overlay produced it, so a list-replacing overlay or a new mount fails the build before any switch.
+  # JOED-102 (L1): protect the checkpoint from other writers in the evaluated compose spec,
+  # so a list-replacing overlay or a new mount fails the build before any switch.
   # Paths are compared canonically (repeated slashes, ".", "..", relative and "~" sources), indirect
   # mounts (volumes_from the stager, named volumes bound to a host path) count as mounts, and the
   # environment is judged by its effective value (bare keys inherit; the last assignment wins).
@@ -589,7 +644,11 @@ assert joeSet.pusher != null && joeSet.executor != null;
           name: s:
           name != stageName
           && (
-            lib.any (v: overlaps (hostPath v)) (s.volumes or [ ])
+            # OPS-1051: this exact read-only backup bind cannot write the checkpoint.
+            # Check every other mount, even on the backup service.
+            lib.any (
+              v: !(name == "restic-cron-hetzner" && v == "/var/lib:/backup/var/lib:ro") && overlaps (hostPath v)
+            ) (s.volumes or [ ])
             || lib.any fromStage (s.volumes_from or [ ])
             || lib.any (pair: pair.key == checkpointVar) (envPairs s)
           )
@@ -608,7 +667,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
       }
       {
         assertion = leaking == [ ];
-        message = "JOED-102: only joe-household-v2-stage may mount (directly, via volumes_from or a bound named volume) or name ${joeStageCheckpointDir}; offending services: ${lib.concatStringsSep ", " leaking}";
+        message = "JOED-102: only joe-household-v2-stage may mount or name ${joeStageCheckpointDir} except for restic-cron-hetzner's exact read-only /var/lib bind; offending services: ${lib.concatStringsSep ", " leaking}";
       }
     ];
 
@@ -1433,6 +1492,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # otherwise auto-create /var/lib/ncps-db as root:root. tmpfiles is idempotent;
   # live hosts already have these (set once, persisted on-disk).
   systemd.tmpfiles.rules = [
+    "d /var/lib/hausnetz-export 0700 root root - -"
     "d /var/lib/ncps    0700 994 992 - -"
     "d /var/lib/ncps-db 0755 994 992 - -"
     # Official node:22-alpine runs the Dockerfile's USER node as uid/gid 1000.
@@ -1441,7 +1501,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # OPS-556: uid 1000 owns both services; no additional group access is needed.
     "d /var/lib/joe-desk-equity-closes 0700 1000 1000 - -"
     "d /run/joe-household-v2 0700 1000 1000 - -"
-    # JOED-102: stager-only receipt-scan checkpoint (never mounted by the pusher or any other service).
+    # JOED-102: only the stager writes the checkpoint. Restic reads it via /var/lib. The pusher has no access.
     "d ${joeStageCheckpointDir} 0700 1000 1000 - -"
     # OPS-353: In-flight page content; mba pushes index.html, hsb0-home reads it (ro mount).
     "d /var/lib/inflight 0755 mba users - -"

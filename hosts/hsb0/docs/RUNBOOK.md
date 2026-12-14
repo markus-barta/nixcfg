@@ -2234,11 +2234,78 @@ sudo zfs rollback zroot/root@SNAPSHOT_NAME
 3. Commit and push: `git add . && git commit -m "restore: from Time Machine backup"`
 4. Deploy to hsb0: `ssh mba@hsb0 "cd ~/Code/nixcfg && git pull && flock -w 900 /run/hsb0-deploy.lock just switch"`
 
+### Nightly Restic backup
+
+`restic-cron-hetzner` reads `/etc`, `/var/lib`, `/home` and `/root` through
+read-only mounts under `/backup`. Restore AdGuardHome, hausnetz and uptime-kuma
+data from `/backup/var/lib/private/`. Restic saves their service symlinks as
+links, so each data directory appears once.
+
+- Keep Docker named volumes under `/var/lib/docker/volumes`. Skip the rest of
+  Docker, `containerd`, `ncps` and `ncps-db` under `/var/lib` because images,
+  layers and binary caches can be rebuilt.
+- Skip generated `/var/lib/videos`, crash dumps in `/var/lib/systemd/coredump`,
+  cache contents (`/backup/**/cache/*`) and logs ending in `.log`, `.log.gz`
+  or a numbered rotation such as `.log.1.gz`. Under `/home` and `/root`,
+  also skip `.cache`, `.npm`, `.cargo/registry`, `node_modules`, `.local/share/Trash`
+  and `go/pkg/mod`.
+- Skip temporary writes in Hausnetz and Joe state directories, including the
+  pusher's `*.tmp` files and v2 staging and retirement directories. Keep
+  published state and committed `pair-*` directories.
+
+On Restic exit 3, Pharos updates `last_success_at` and warns “snapshot saved;
+some files changed or were unreadable during backup”. A failed repository
+check still takes priority. The backup script writes Restic's `error:` and
+`warning:` lines to container stdout before deleting its temporary log.
+Run `docker logs --since 24h restic-cron-hetzner` to identify affected paths.
+Check for repeated read errors and verify the files you need before restoring.
+
+Only an explicit “repository is already locked” message counts as a lock
+warning. Other lock creation errors count as backup failures. Cleanup at
+03:15 and the monthly repository check both wait for their next scheduled
+run after a failure. Rebuild the image and recreate the backup container
+to apply the Supervisor settings in `supervisor_restic.ini`.
+
+#### Hausnetz export and recovery
+
+`hausnetz-export.timer` runs `hausnetz-export.service` daily at 01:50 local
+time. It requests `/api/export` on loopback port 8377 with `Host: hausnetz.lan`.
+The ZIP includes in-memory changes that may be missing from the raw files.
+The service tests the ZIP with `unzip -t`, rejects login filenames and publishes
+it atomically in `/var/lib/hausnetz-export` (root only, 0700). It keeps the
+newest seven `hausnetz-export-<UTC timestamp>.zip` files. The existing
+`/var/lib` mount includes these ZIPs. Restic skips partial downloads.
+
+A failed download or validation leaves earlier ZIPs intact. Check
+`systemctl status hausnetz-export.service` and `journalctl -u hausnetz-export.service`.
+Restic runs independently at 02:00. If no ZIP is less than 12 hours old,
+the backup report flags it. Pharos shows “no recent Hausnetz export” on a
+successful backup and appends it to the partial snapshot warning on exit 3.
+
+- Keep raw JSON, floor plans and icons under `/var/lib/private/hausnetz`
+  (`/var/lib/hausnetz`). Exclude `fritzbox-source.json*`, `ai-assist.json*`
+  and their temporary names `.fritzbox-source-*` and `.ai-assist-*` at every
+  depth. Reject ZIPs containing any of these names. Logins must stay on the
+  host. Also skip transient locks and files awaiting rename.
+- Skip `.import-stage` and `.import-prev` unless `.import-commit` exists at
+  the data root. That marker signals an interrupted import. Keep both trees
+  for recovery, still excluding logins and locks.
+- Copy `/var/lib/hausnetz-smarthome/` and `/var/lib/hausnetz-sheets/` as-is.
+  Exclude `/var/lib/hausnetz-sheets-backup/strom-elternhaus-*` because the
+  old pages must stay on the host pending deletion.
+
+**Restore on a workstation only.** Recover the newest ZIP from
+`/backup/var/lib/hausnetz-export/` in Restic, verify it with `unzip -t` and
+import it into a throwaway Hausnetz instance. Never test a restore or import
+on hsb0. Re-enter the FRITZ!Box login after restore.
+
 ### Backup Frequency
 
 | Backup Type        | Frequency                 | Location               |
 | ------------------ | ------------------------- | ---------------------- |
 | Git repository     | On each commit/push       | GitHub (remote origin) |
+| Hausnetz export    | Daily at 01:50            | Local, included below  |
+| Restic             | Daily at 02:00            | Hetzner Storage Box    |
 | ZFS auto-snapshots | Hourly/Daily (if enabled) | Local zroot pool       |
 | Time Machine       | Automatic (on Mac)        | External drive / NAS   |
 
@@ -2290,18 +2357,21 @@ progress in `/var/lib/joe-household-v2-stage-checkpoint` (0700, uid 1000, via
 gives startup its own 60 s watchdog (the 5 s limit now applies to jobs after
 readiness). A resumed start still hashes the whole receipt prefix; the checkpoint
 bounds the expensive JSON and binding validation, not the bytes hashed.
-The directory is mounted **only into the stager**:
+Only the stager may write the checkpoint. Isolating it from the pusher matters
+for two reasons.
 
 - The pusher has rw on all of `/var/lib/joe-board-pusher`, which reaches `v2/` on the v1 schema too.
 - It shares the `/run/joe-household-v2` IPC dir under the same uid.
 
 A checkpoint the pusher could write could therefore hide malformed receipts.
-An eval-time assertion in `configuration.nix` refuses any other service that
-mounts a path at, under or above the checkpoint (paths compared canonically,
-including `volumes_from` the stager and named volumes bound to a host path), or
-names the variable. It also
-refuses a stager whose environment or volumes lost the entry, such as an
-overlay that replaced the list instead of appending to it. Recovery is
+An eval-time assertion in `configuration.nix` blocks other services from
+naming the variable or mounting paths at, under or above the checkpoint.
+It checks canonical paths, `volumes_from` the stager and named volumes bound
+to host paths. The only exception is `restic-cron-hetzner` with the exact
+bind `/var/lib:/backup/var/lib:ro`. This read-only backup mount cannot write
+the checkpoint. All other mounts on that service remain subject to the guard.
+The assertion also refuses a stager that lost the variable or mount, for
+example when an overlay replaced a list instead of appending to it. Recovery is
 always safe: an empty, missing or corrupt checkpoint makes the next start do the
 original full strict scan, and rollback ignores it. After a stager restart, a
 `v2_stage_ready` line with `scanMode` `"tail"` and no
@@ -3114,9 +3184,9 @@ temp-write + file fsync + rename + directory fsync. Outcomes are immutable by
 `(vienna_day, desk)` and logically append-only; replay adds no bytes and a
 conflict is rejected/logged. Outcomes commit before state advances. Retain
 both paths; do not rotate, truncate, reconstruct or hand-edit either.
-The current hsb0 restic mounts cover **AdGuardHome, ncps and `/etc` only**
-(`compose-spec.nix`); these two paths are **not automatically backed up**.
-Manual backup: stop the pusher, copy both files together to an owner-only
+Nightly Restic covers both files through the read-only `/var/lib` mount.
+Restic can read them on opposite sides of a publish. For a matched manual
+backup, stop the pusher, copy both files together to an owner-only
 off-host archive (directory 0700, files 0600), verify a matched restore in an
 isolated location, then restart the pusher. Outcomes cannot be reconstructed.
 Startup cleans only this writer's stale UUID `.tmp` files. Repeated recorder
