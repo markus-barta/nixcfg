@@ -31,6 +31,7 @@ class CodexDoctorTests(unittest.TestCase):
         self.home = self.root / "codex-home"
         self.home.mkdir()
         self.log = self.root / "calls"
+        self.pending = self.root / "user-home/.local/state/codex-doctor/repair-pending"
         self.env = dict(os.environ, HOME=str(self.root / "user-home"), CODEX_HOME=str(self.home),
                         PATH=f"{self.bin}:{os.environ['PATH']}",
                         TEST_CALLS=str(self.log), TEST_DAEMON_VERSION="0.153.4",
@@ -207,8 +208,67 @@ exit 99
         result = self.run_command("bash", str(DOCTOR), "--after-update")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("repair deferred", result.stdout)
-        self.assertIn("just codex-doctor --fix", result.stdout)
+        self.assertIn("automatically", result.stdout)
+        self.assertIn("just codex-doctor --check", result.stdout)
+        self.assertNotIn("--fix", result.stdout)
+        self.assertEqual(self.pending.read_text().strip(), str(self.home))
         self.assert_read_only(before)
+
+    def test_retry_rechecks_sessions_and_clears_only_after_verified_repair(self):
+        before = self.cache.read_bytes()
+        for live, lsof in (("late", "ok"), ("proxy", "client47")):
+            self.env.update(TEST_LIVE=live, TEST_LSOF=lsof)
+            result = self.run_command("bash", str(DOCTOR), "--after-update")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("repair deferred", result.stdout)
+            self.assertTrue(self.pending.is_file())
+            self.assert_read_only(before)
+        self.env.update(TEST_LIVE="0", TEST_LSOF="fail")
+        self.assertEqual(self.run_command("bash", str(DOCTOR), "--after-update").returncode, 2)
+        self.assertTrue(self.pending.is_file())
+        self.assert_read_only(before)
+        self.env.update(TEST_LSOF="ok", TEST_UPDATE_EXIT="3")
+        self.assertEqual(self.run_command("bash", str(DOCTOR), "--after-update").returncode, 1)
+        self.assertTrue(self.pending.is_file())
+        self.env.update(TEST_UPDATE_EXIT="0", TEST_UPDATE_TO="0.153.4")
+        self.assertEqual(self.run_command("bash", str(DOCTOR), "--after-update").returncode, 1)
+        self.assertTrue(self.pending.is_file())
+        self.env["TEST_UPDATE_TO"] = "0.154.0"
+        self.assert_repaired(self.run_command("bash", str(DOCTOR), "--after-update"))
+        self.assertFalse(self.pending.exists())
+
+    def test_no_drift_disarms_retry_but_check_is_read_only(self):
+        self.assertEqual(self.run_command("bash", str(DOCTOR), "--after-update").returncode, 0)
+        (self.home / ".stub-daemon").write_text("0.154.0 dedicated\n")
+        self.cache.write_text(json.dumps({"client_version": "0.154.0"}))
+        before = self.cache.read_bytes()
+        self.assertEqual(self.run_command("bash", str(DOCTOR), "--check").returncode, 0)
+        self.assertTrue(self.pending.is_file())
+        self.env["TEST_DAEMON_JSON"] = "fail"
+        self.assertEqual(self.run_command("bash", str(DOCTOR), "--after-update").returncode, 2)
+        self.assertTrue(self.pending.is_file())
+        self.env["TEST_DAEMON_JSON"] = "ok"
+        self.assertEqual(self.run_command("bash", str(DOCTOR), "--after-update").returncode, 0)
+        self.assertFalse(self.pending.exists())
+        self.assert_read_only(before)
+
+    def test_only_confirmed_guard_target_is_exempt_from_duplicate_warning(self):
+        guard = self.root / "test-inspr-agent-guard-shadow-bin/bin"
+        guard.mkdir(parents=True)
+        target = Path(self.env["HOME"]) / ".npm-global/bin/codex"
+        target.parent.mkdir(parents=True)
+        target.symlink_to(self.bin / "codex")
+        self.stub("which", f'printf "%s\\n" "{guard}/codex" "{target}"')
+        self.env["PATH"] = f"{guard}:{self.env['PATH']}"
+        wrapper = guard / "codex"
+        wrapper.write_text(f'#!/bin/sh\nexec {target} "$@"\n')
+        wrapper.chmod(0o755)
+        result = self.run_command("bash", str(DOCTOR), "--check")
+        self.assertIn("guard launcher uses", result.stdout)
+        self.assertNotIn("another codex", result.stdout)
+        wrapper.write_text(f'#!/bin/sh\nexec {self.bin}/codex "$@"\n')
+        result = self.run_command("bash", str(DOCTOR), "--check")
+        self.assertIn("another codex", result.stdout)
 
     def test_check_and_fix_stay_strict_with_live_sessions(self):
         for mode in ("--check", "--fix"):

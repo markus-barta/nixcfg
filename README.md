@@ -197,6 +197,11 @@ just hsb1-switch
 
 ## Essential Commands
 
+In Uzumaki Fish shells, `just` and `j` use the nearest justfile. When there
+is none, they announce and use `~/Code/nixcfg/justfile` if it exists. Explicit
+paths and file operations such as `just --init` keep their usual behavior.
+Use `command just` to bypass the fallback.
+
 `just update-ai-clis` and Home Manager switches check the latest Claude Code,
 Codex, Grok, and pi versions, while bird and gog stay exactly pinned. Working CLIs at
 those versions are not reinstalled. Changed or broken packages are installed
@@ -253,9 +258,13 @@ daemon's dedicated package and pins it there. Running `codex exec …` workers d
 not block this. A client connected to the daemon (an open Codex TUI,
 an SSH `app-server proxy`) or enabled remote control defers the repair without
 failing the successful npm update. Remote control is a persistent daemon setting:
-disable it before the repair. After closing those
-sessions, run `just codex-doctor --fix`, then `just codex-doctor --check` to
-verify. The check is read-only and returns nonzero if drift remains; installation
+disable it before the repair. On macOS, the Home Manager LaunchAgent retries
+every 15 minutes while `~/.local/state/codex-doctor/repair-pending` exists.
+Close Codex windows and disconnect proxies to let the next retry finish.
+The latest attempt is logged alongside the marker in `retry.log`. To retry
+manually, run `just codex-doctor --fix` with those sessions closed.
+Use `just codex-doctor --check` to verify. The check is read-only and
+returns nonzero if drift remains. Installation
 and repair failures still fail the update command.
 
 | Command         | Description                     |

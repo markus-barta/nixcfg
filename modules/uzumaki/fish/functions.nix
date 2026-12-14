@@ -7,6 +7,7 @@
 #
 # Format: Each function is an attribute set with:
 #   - description: String shown in `functions -D <name>`
+#   - wraps: Optional command whose completions to inherit
 #   - body: The function implementation
 #
 # Used by:
@@ -16,6 +17,61 @@
 # of the uzumaki module restructure (Phase 3).
 #
 {
+  just = {
+    description = "Run just with a fallback to ~/Code/nixcfg";
+    wraps = "just";
+    body = ''
+      set -l repo ~/Code/nixcfg
+      if not test -f "$repo/justfile"; or set -q JUST_JUSTFILE; or set -q JUST_WORKING_DIRECTORY; \
+          or set -q JUST_JUSTFILE_NAME; or set -q JUST_CEILING
+        command just $argv
+        return $status
+      end
+
+      # Respect explicit searches, file operations and standalone commands.
+      # Stop at the recipe so its own flags and path arguments pass through.
+      set -l skip 0
+      for arg in $argv
+        if test $skip -gt 0
+          set skip (math $skip - 1)
+          continue
+        end
+        if string match -qr -- '^(-[nquv]*[fdgcehV]|--(justfile|justfile-name|working-directory|global-justfile|ceiling)(=|$))' "$arg"
+          command just $argv
+          return $status
+        end
+        switch "$arg"
+          case --init --edit --fmt --command --help --version --completions --man --changelog --clean
+            command just $argv
+            return $status
+          case --set
+            set skip 2
+          case --alias-style --chooser --color --command-color --cygpath --group --indentation --jobs \
+              --list-heading --list-prefix --shell --shell-arg --tempdir --timestamp-format \
+              --dump-format --evaluate-format -E -F --dotenv-path --dotenv-filename --dotenv-command
+            set skip 1
+          case '-*' '*=*'
+            continue
+          case '*/*'  # just path/to/recipe selects a search directory
+            command just $argv
+            return $status
+          case '*'
+            break
+        end
+      end
+
+      # Only a missing justfile permits fallback. A broken local file must
+      # still report its own error, never run a same-named nixcfg recipe.
+      set -l diagnostic (command just --color never --summary 2>&1 >/dev/null)
+      if test "$diagnostic" = "error: no justfile found"
+        printf '\e[2mjust: using ~/Code/nixcfg/justfile\e[0m\n' >&2
+        command just --justfile "$repo/justfile" --working-directory "$repo" $argv
+      else
+        command just $argv
+      end
+    '';
+  };
+
   # ════════════════════════════════════════════════════════════════════════════
   # PINGT - Timestamped ping with color-coded output
   # ════════════════════════════════════════════════════════════════════════════

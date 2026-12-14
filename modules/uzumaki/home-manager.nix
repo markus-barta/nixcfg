@@ -88,6 +88,7 @@ in
       # Fish functions via Home Manager's programs.fish.functions
       functions =
         { }
+        // lib.optionalAttrs cfg.fish.functions.just { inherit (fishFunctions) just; }
         // lib.optionalAttrs cfg.fish.functions.pingt { inherit (fishFunctions) pingt; }
         // lib.optionalAttrs cfg.fish.functions.sourcefish { inherit (fishFunctions) sourcefish; }
         // lib.optionalAttrs cfg.fish.functions.stress { inherit (fishFunctions) stress; }

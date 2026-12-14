@@ -57,14 +57,17 @@ let
   # Convert function definitions to inline Fish functions for interactiveShellInit
   # ════════════════════════════════════════════════════════════════════════════
   mkFishFunction = name: def: ''
-    function ${name} --description '${def.description}'
+    function ${name} --description '${def.description}'${
+      lib.optionalString (def ? wraps) " --wraps ${lib.escapeShellArg def.wraps}"
+    }
       ${def.body}
     end
   '';
 
   # Build the fish init string based on enabled functions
   fishInitFunctions = lib.concatStrings (
-    lib.optional cfg.fish.functions.pingt (mkFishFunction "pingt" fishFunctions.pingt)
+    lib.optional cfg.fish.functions.just (mkFishFunction "just" fishFunctions.just)
+    ++ lib.optional cfg.fish.functions.pingt (mkFishFunction "pingt" fishFunctions.pingt)
     ++ lib.optional cfg.fish.functions.sourcefish (mkFishFunction "sourcefish" fishFunctions.sourcefish)
     ++ lib.optional cfg.fish.functions.stress (mkFishFunction "stress" fishFunctions.stress)
     ++ lib.optional cfg.fish.functions.stasysmod (mkFishFunction "stasysmod" fishFunctions.stasysmod)

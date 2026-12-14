@@ -28,6 +28,23 @@
 
 let
   npmPrefix = "${config.home.homeDirectory}/.npm-global";
+  # launchd has no interactive PATH. Use Darwin's ps/lsof and the same npm
+  # launch link as the updater. Keep only the last attempt in the log.
+  doctorRetry = pkgs.writeShellScript "codex-doctor-retry" ''
+    set -eu
+    state="$HOME/.local/state/codex-doctor"
+    [ -f "$state/repair-pending" ] || exit 0
+    umask 077
+    exec >"$state/retry.log" 2>&1
+    export PATH="${pkgs.nodejs}/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.npm-global/bin"
+    date
+    # launchd doesn't inherit the updating shell's Codex profile.
+    IFS= read -r CODEX_HOME < "$state/repair-pending"
+    [[ "$CODEX_HOME" = /* ]] || exit 1
+    export CODEX_HOME
+    exec ${pkgs.runtimeShell} ${../../scripts/codex-doctor.sh} --after-update
+  '';
+
   # Both entry points use the same package pins and install-script approvals.
   # Exact-pinned bird stays pinned; the four AI CLIs still resolve latest.
   updater = pkgs.writeShellApplication {
@@ -66,6 +83,15 @@ let
 in
 {
   home.packages = lib.optional (!cursorGuarded) pkgs.cursor-agent;
+
+  launchd.agents.codex-doctor-retry = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+    enable = true;
+    config = {
+      ProgramArguments = [ "${doctorRetry}" ];
+      StartInterval = 900;
+      ProcessType = "Background";
+    };
+  };
 
   # NIX-521: Claude Code must not update itself. Its background updater and the
   # manual `claude update` both run a plain `npm install -g` WITHOUT the

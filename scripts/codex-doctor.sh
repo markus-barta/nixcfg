@@ -9,7 +9,8 @@
 #                                       # a daemon-attached Codex session is running.
 #   ./scripts/codex-doctor.sh --after-update # Repair without asking when no daemon-attached
 #                                            # session runs; defer successfully otherwise.
-#                                            # Repair failures still fail.
+#                                            # Home Manager on macOS retries deferred
+#                                            # repairs every 15 minutes. Failures still fail.
 #
 # Why (NIX-435, 2026-09-06): `just update-ai-clis` bumps the npm CLI, but every
 # Codex TUI attaches to a long-running app-server daemon. Per the upstream
@@ -95,10 +96,13 @@ case "${1:-}" in
 esac
 
 CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
+[[ "$CODEX_HOME_DIR" = /* ]] || CODEX_HOME_DIR="$PWD/$CODEX_HOME_DIR"
 CACHE="$CODEX_HOME_DIR/models_cache.json"
 CONFIG="$CODEX_HOME_DIR/config.toml"
 DEDICATED="$CODEX_HOME_DIR/packages/app-server-daemon/current"
 STANDALONE="$CODEX_HOME_DIR/packages/standalone/current"
+STATE="$HOME/.local/state/codex-doctor"
+PENDING="$STATE/repair-pending"
 
 for tool in codex node ps; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -330,10 +334,14 @@ report() {
   if [ -n "$other_paths" ]; then
     while IFS= read -r p; do
       other_ver="$(version_of "$p")"
-      if [ "$other_ver" = "$CLI_VER" ]; then
-        warn "another codex on PATH: $p ($other_ver) — same version today, will drift"
-      else
+      if [ "$other_ver" != "$CLI_VER" ]; then
         bad "another codex on PATH: $p (${other_ver:-unreadable}) ≠ CLI $CLI_VER"
+      elif [[ "$CLI_BIN" == */*-inspr-agent-guard-shadow-bin/bin/codex ]] &&
+        [ "$p" = "$HOME/.npm-global/bin/codex" ] &&
+        grep -Fxq "exec $p \"\$@\"" "$CLI_BIN"; then
+        info "guard launcher uses $p"
+      else
+        warn "another codex on PATH: $p ($other_ver) — same version today, will drift"
       fi
     done <<<"$other_paths"
   else
@@ -443,14 +451,32 @@ STEPS
 
 defer_repair() {
   warn "AI CLI update completed; Codex repair deferred: $1."
-  echo "The running Codex runtime has not been upgraded."
-  manual_steps
+  # Publish the target atomically so launchd never reads a partial path.
+  local marker
+  (umask 077 && mkdir -p "$STATE")
+  marker="$(mktemp "$PENDING.XXXXXX")"
+  printf '%s\n' "$CODEX_HOME_DIR" >"$marker"
+  mv -f "$marker" "$PENDING"
+  echo "Home Manager on macOS will repair automatically once Codex windows are closed (retries every 15 minutes)."
+  echo "Check with: just codex-doctor --check"
   exit 0
+}
+
+clear_pending() {
+  if [ "$MODE" != check ] && [ -f "$PENDING" ] && [ "$(<"$PENDING")" = "$CODEX_HOME_DIR" ]; then
+    # A failed daemon query can hide drift when the cache is already current.
+    if [ -z "$DAEMON_STATUS" ]; then
+      echo "codex-doctor: unknown daemon status, keeping repair pending" >&2
+      exit 2
+    fi
+    unlink "$PENDING"
+  fi
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 report
 if [ "$DRIFT" -eq 0 ]; then
+  clear_pending
   echo "No drift."
   exit 0
 fi
@@ -508,6 +534,7 @@ if repair; then
   echo
   report
   if [ "$DRIFT" -eq 0 ]; then
+    clear_pending
     echo "Fixed."
     exit 0
   fi
