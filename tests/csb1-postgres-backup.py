@@ -162,7 +162,8 @@ python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' 
         for job in ("backup", "cleanup", "check"):
             self.assertFalse(supervisor.getboolean("program:restic_" + job, "autorestart"))
         self.helper("simulate", '''printf '%s\\n' "$@" >args
-echo "$MSG"
+echo "progress: error: unrelated output"
+echo "$MSG" >&2
 exit "$CODE"
 ''')
         script = (RESTIC / "hetzner/run_backup.sh").read_text()
@@ -176,12 +177,16 @@ exit "$CODE"
             (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
             (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
             (1, "error: open /backup/home/password.lock: permission denied", "failed", "restic backup failed"),
+            (12, "ERROR: backend unavailable\nFatal: upload failed", "failed", "restic backup failed"),
         ):
             settings = dict(self.context, RESTIC_BIN="simulate", MSG=msg, CODE=str(code),
                             PHAROS_BACKUP_STATUS_FILE=str(status))
             result = subprocess.run(["sh", "-c", script], cwd=self.root, env=settings,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, code, result.stderr)
+            self.assertNotIn("unrelated output", result.stdout)
+            if code not in (0, 3):
+                self.assertIn(msg, result.stdout)
             record = json.loads(status.read_text())
             self.assertEqual((record["state"], record["summary"]), (state, summary))
             self.assertEqual(record["last_attempt_state"], "succeeded" if code in (0, 3) else "failed")

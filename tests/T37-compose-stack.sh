@@ -357,6 +357,7 @@ with tempfile.TemporaryDirectory() as directory:
         (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
         (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
         (1, "error: open /backup/home/block/password.lock: permission denied", "failed", "restic backup failed"),
+        (12, "ERROR: backend unavailable\nFatal: upload failed", "failed", "restic backup failed"),
         (3, diagnostics, "warning", warning + "; no recent Hausnetz export"),
     ]:
         if "no recent Hausnetz export" in summary:
@@ -375,6 +376,10 @@ with tempfile.TemporaryDirectory() as directory:
         if code == 3:
             assert diagnostics in result.stdout and "repository is already locked" not in result.stdout
             assert warning in result.stdout and "failed" not in result.stdout
+        elif message.startswith(("Fatal:", "error:", "ERROR:")):
+            assert message in result.stdout
+        else:
+            assert message not in result.stdout
 print("OPS-1051 hsb0 export and backup contract OK")
 PY
 )

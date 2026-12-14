@@ -92,7 +92,10 @@ case "$restic_status" in
   grep -Ei '^(error|warning):' "$message_file"
   result="Warning: $partial_summary."
   ;;
-*) result="Backup failed with exit status $restic_status. Review the csb1 backup service." ;;
+*)
+  grep -Ei '^(Fatal|error):' "$message_file"
+  result="Backup failed with exit status $restic_status. Review the csb1 backup service."
+  ;;
 esac
 printf '%s\n' "$result"
 if [ -n "${MAIL_TO:-}" ]; then

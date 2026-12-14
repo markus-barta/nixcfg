@@ -186,6 +186,8 @@ A failed dump or validation leaves the previous pair in place. Check the
 service result and UTC marker for freshness even when Restic reports success.
 Restic skips the five dump staging directories and still captures the raw
 volumes. Exit 3 means a partial snapshot was saved. Check its contents.
+If the backup fails, check the `restic-cron-hetzner` container log for
+Restic's `Fatal:` and `error:` lines. Email and Pharos show summaries only.
 
 **Restore order**
 
