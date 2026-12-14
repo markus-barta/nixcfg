@@ -46,6 +46,12 @@
       };
 
       functions = {
+        just = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Fall back to ~/Code/nixcfg when just finds no local justfile";
+        };
+
         pingt = lib.mkOption {
           type = lib.types.bool;
           default = true;

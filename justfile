@@ -1389,10 +1389,11 @@ pixoo-logs:
 # older binary keeps serving an old model catalog — NIX-435 (2026-09-06): CLI
 # 0.153.4, daemon 0.150.1, and "gpt-6-astra requires a newer version of Codex"
 # on the newest CLI; NIX-609 (2026-10-10): daemon 0.158.0 for twelve days and
-# "gpt-6.1-sol is not supported" in the TUI. After an update the doctor repairs
+# "gpt-6.1-sol is not supported" in the TUI. The doctor repairs daemon drift
 # with `codex app-server daemon update --from-cli` (pins the daemon package to
 # the new CLI; required since 0.167.0, OPS-586) unless a daemon-attached
-# session (a TUI) is running; then it defers successfully.
+# session (a TUI) is running; then it defers successfully. Cache-only drift
+# needs just a catalog refresh and never restarts the daemon.
 # `codex exec` workers never block it. Explicit --check and --fix stay strict.
 # The Cursor CLI is not an npm package but a hash-pinned Nix package (NIX-514):
 # scripts/update-cursor-agent.sh bumps pkgs/cursor-agent/sources.json to the
