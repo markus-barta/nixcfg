@@ -43,7 +43,7 @@ repair_worker() {
   current_main=$(main_sha "$APP")
   latest=$(pr "$APP" "$number")
   [[ $(jq -r .headRefOid <<<"$latest") == "$head" && $(jq -r .state <<<"$latest") == OPEN &&
-    $(jq -r .headRefName <<<"$latest") == "$branch" && "$current_main" == "$main" ]] ||
+  $(jq -r .headRefName <<<"$latest") == "$branch" && "$current_main" == "$main" ]] ||
     stop "main or worker changed during reseal"
   verify_origin "$JOE" "$APP"
   git_auth push origin "HEAD:refs/heads/$branch" || stop "worker changed or reseal push refused"

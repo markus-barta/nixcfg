@@ -20,10 +20,12 @@ dry=false replay=false patch=false once=false base_arg='' scratch=''
 args=()
 log() { TZ=Europe/Vienna printf '%(%FT%T%z)T %s\n' -1 "$*" >&2; }
 stop() {
-  echo "JD-STOP: $*" >&2; exit 1
+  echo "JD-STOP: $*" >&2
+  exit 1
 }
 retry() {
-  log "retry later — $*"; exit 75
+  log "retry later — $*"
+  exit 75
 }
 child_failure() {
   if (($1 != 75)); then echo "JD-STOP: $2 (exit $1)" >&2; fi
@@ -36,7 +38,8 @@ options() {
   while (($#)); do
     case $1 in
     --help | -h)
-      usage; exit 0
+      usage
+      exit 0
       ;;
     --dry-run) dry=true ;;
     --once)
@@ -46,7 +49,8 @@ options() {
     --base)
       [[ ${2:-} =~ ^[0-9a-f]{7,40}$ ]] || stop "expected base SHA"
       base_arg=$2
-      replay=true; shift
+      replay=true
+      shift
       ;;
     --print-diff) patch=true ;;
     -*) stop "unknown flag $1" ;;

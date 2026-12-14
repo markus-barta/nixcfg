@@ -83,7 +83,8 @@ tick() {
     exit 1
   fi
   if [[ $message != 'merge requested' && -e $dir/requests ]]; then
-    echo "Unexpected merge" >&2; exit 1
+    echo "Unexpected merge" >&2
+    exit 1
   fi
 }
 await_file() {

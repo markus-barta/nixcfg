@@ -66,7 +66,8 @@ main_test() {
   local rc=$1 needle=$2 status=0
   bash -c 'source "$1/lib/common.sh"; main_ci "$MAIN"' _ "$bin" >"$tmp/log" 2>&1 || status=$?
   if [[ $status != "$rc" ]] || ! grep -Fq "$needle" "$tmp/log"; then
-    cat "$tmp/log" >&2; exit 1
+    cat "$tmp/log" >&2
+    exit 1
   fi
 }
 main_test 75 'pending'
@@ -96,6 +97,7 @@ bash -c 'source "$1/lib/common.sh"
     wait_checks "$first" "$second"
     touch "$FIXTURE/bad.done"' _ "$bin" >"$tmp/log" 2>&1 || rc=$?
 [[ $rc == 37 && -f $tmp/second && ! -e $tmp/bad.done ]] || {
-  cat "$tmp/log" >&2; exit 1
+  cat "$tmp/log" >&2
+  exit 1
 }
 echo 'Builder guard regressions passed.'
