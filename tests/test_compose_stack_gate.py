@@ -33,7 +33,8 @@ class ComposeStackGateTest(unittest.TestCase):
             ) as run:
                 self.assertEqual(gate.original_spec("hsb1"), {"services": {}})
                 run.assert_called_once_with(
-                    ["nix", "eval", "--json", ".#nixosConfigurations.hsb1.config.nixcfg.composeStack.spec"]
+                    ["nix", "eval", "--impure", "--json", "--file",
+                     str(Path(directory) / "tests/compose-stack-eval.nix"), "hsb1.spec"]
                 )
 
     def test_rendering_still_rejects_changed_services_mounts_and_dns(self):
