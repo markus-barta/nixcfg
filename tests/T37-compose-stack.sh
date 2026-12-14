@@ -218,6 +218,13 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1056: exercise the generated csb1 services and the actual Restic wrapper
+# even in a dirty worktree. The merged evaluation also checks module assertions.
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" csb1.checkAssertions
+fi
+python3 -B "${repo}/tests/csb1-postgres-backup.py"
+
 # OPS-1051: keep the hsb0 backup roots and read-only mounts in sync. A separate
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
@@ -413,6 +420,7 @@ def check_backup(work, host, apps, backup, check):
         (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
         (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
         (1, "error: open /backup/home/block/password.lock: permission denied", "failed", "restic backup failed"),
+        (12, "ERROR: backend unavailable\nFatal: upload failed", "failed", "restic backup failed"),
         (3, diagnostics, "warning", warning + "; no recent Hausnetz export"),
     ]:
         if "no recent Hausnetz export" in summary:
@@ -439,6 +447,10 @@ def check_backup(work, host, apps, backup, check):
             checked = json.loads(status.read_text())
             assert checked["last_check_state"] == "passed" and checked["state"] == "warning"
             assert checked["summary"] == summary
+        elif code == 0:
+            assert "Backup completed successfully." in result.stdout
+        elif not message.startswith(("Fatal:", "error:", "ERROR:")):
+            assert message not in result.stdout
 
 
 verify_backup("hsb0", None)
@@ -446,6 +458,26 @@ verify_backup("hsb8", "srv/hsb8/mounts")
 verify_backup("hsb9", "mounts")
 print("OPS-1051 hsb0 export and hsb0/hsb8/hsb9 backup contracts OK")
 PY
+)
+
+# OPS-1055: check the rendered hsb1 mounts and all merged host assertions.
+(
+  cd "$repo"
+  nix eval --impure --raw --file tests/compose-stack-eval.nix hsb1 --apply '
+    host:
+    let
+      service = host.renderedSpec.services.restic-cron-hetzner;
+      mounts = builtins.filter (v: builtins.match ".+:/backup/.*" v != null) service.volumes;
+      roots = [ "/etc" "/var/lib" "/home" "/root" ];
+    in
+    assert builtins.length mounts == builtins.length roots;
+    assert builtins.all (p: builtins.elem (p + ":/backup" + p + ":ro") mounts) roots;
+    assert service.environment.CRON_BACKUP_EXPRESSION == "30 1 * * *";
+    assert service.environment.RESTIC_EXCLUDE_NIGHTLIGHT_KEYS == "*/aqara-nightlight/desk-keys";
+    assert service.environment.PHAROS_BACKUP_STATUS_FILE == "/pharos-backup-status/restic-cron-hetzner.json";
+    host.checkAssertions
+  '
+  python3 tests/hsb1-restic.py --contract-only
 )
 
 # OPS-1057: force merged assertions and pin the rendered backup mounts, schedule

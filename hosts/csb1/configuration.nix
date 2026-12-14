@@ -191,6 +191,71 @@ let
     ${pkgs.coreutils}/bin/rm -rf "$previous_dir"
     echo "aeon-postgres recovery point published"
   '';
+
+  # OPS-1056: these three postgres:16 services use their image's local
+  # bootstrap role. Resolve it inside the container, never in the store.
+  # Docmost and Paperless have no Docker healthcheck, so probe the socket.
+  postgres16Snapshot = name: container: {
+    description = "Publish a consistent ${name} PostgreSQL recovery point";
+    requires = [ "docker.service" ];
+    after = [
+      "docker.service"
+      "compose-csb1.service"
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      TimeoutStartSec = "720";
+      ExecStart = pkgs.writeShellScript "${name}-postgres-backup-snapshot" ''
+        set -eu
+        umask 077
+
+        root=/var/lib/csb1-docker
+        snapshot_dir=$root/${name}-postgres-backup-snapshot
+        staging_dir=$root/.${name}-postgres-backup-snapshot.staging
+        previous_dir=$root/.${name}-postgres-backup-snapshot.previous
+        dump=$staging_dir/${name}.dump
+
+        ${pkgs.coreutils}/bin/rm -rf "$staging_dir"
+        ${pkgs.coreutils}/bin/install -d -m 0700 "$staging_dir"
+        if ! ${pkgs.docker}/bin/docker exec --user postgres ${container} sh -eu -c '
+          role="''${POSTGRES_USER:-postgres}"
+          db="''${POSTGRES_DB:-$role}"
+          pg_isready -q -U "$role" -d "$db"
+          exec pg_dump -U "$role" -d "$db" -Fc
+        ' >"$dump"; then
+          echo "${container} unavailable or pg_dump failed; keeping the previous recovery point" >&2
+          exit 1
+        fi
+        [ -s "$dump" ]
+        ${pkgs.postgresql_16}/bin/pg_restore --list "$dump" >/dev/null
+        ${pkgs.coreutils}/bin/date -u +%Y-%m-%dT%H:%M:%SZ >"$staging_dir/SNAPSHOT-CREATED-UTC"
+        ${pkgs.coreutils}/bin/sync "$staging_dir"
+
+        if [ -e "$snapshot_dir" ]; then
+          ${pkgs.coreutils}/bin/rm -rf "$previous_dir"
+          ${pkgs.coreutils}/bin/mv -T "$snapshot_dir" "$previous_dir"
+        fi
+        if ! ${pkgs.coreutils}/bin/mv -T "$staging_dir" "$snapshot_dir"; then
+          if [ -e "$previous_dir" ]; then
+            ${pkgs.coreutils}/bin/mv -T "$previous_dir" "$snapshot_dir"
+          fi
+          exit 1
+        fi
+        ${pkgs.coreutils}/bin/rm -rf "$previous_dir"
+        echo "${name}-postgres recovery point published"
+      '';
+    };
+  };
+
+  postgres16Timer = name: time: {
+    description = "Dump ${name} PostgreSQL before the daily restic backup";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* ${time}:00";
+      Persistent = true;
+      Unit = "${name}-postgres-backup-snapshot.service";
+    };
+  };
 in
 {
   imports = [
@@ -1079,6 +1144,9 @@ in
       # Aeon uses gcr.io/distroless/static:nonroot (UID/GID 65532).
       "d ${dockerRoot}/aeon-files 0750 65532 65532 -"
       "d ${dockerRoot}/aeon-postgres-backup-snapshot 0700 root root -"
+      "d ${dockerRoot}/docmost-postgres-backup-snapshot 0700 root root -"
+      "d ${dockerRoot}/paperless-postgres-backup-snapshot 0700 root root -"
+      "d ${dockerRoot}/zitadel-postgres-backup-snapshot 0700 root root -"
       "d ${dockerRoot}/hausv-org 0750 65532 65532 -"
       # OPS-343: WEG page content (copy deploys; nginx in jhw22-wp reads it read-only).
       "d ${dockerRoot}/jhw22-wp 0755 mba users -"
@@ -1158,6 +1226,9 @@ in
       "hausv-alerts.timer"
       "compose-csb1-update.timer"
       "aeon-postgres-backup-snapshot.timer"
+      "docmost-postgres-backup-snapshot.timer"
+      "paperless-postgres-backup-snapshot.timer"
+      "zitadel-postgres-backup-snapshot.timer"
       "hausv-postgres-backup-snapshot.timer"
       "fleet-peer-watch.timer"
       "tailnet-watch.timer"
@@ -1170,6 +1241,14 @@ in
       pharosd = "http://127.0.0.1:8088/healthz";
     };
   };
+
+  # OPS-1056: allow 12 minutes per dump in separate 15-minute slots before AEON.
+  systemd.services.docmost-postgres-backup-snapshot = postgres16Snapshot "docmost" "csb1-docmost-db-1";
+  systemd.services.paperless-postgres-backup-snapshot = postgres16Snapshot "paperless" "csb1-paperless-db-1";
+  systemd.services.zitadel-postgres-backup-snapshot = postgres16Snapshot "zitadel" "zitadel-postgres";
+  systemd.timers.docmost-postgres-backup-snapshot = postgres16Timer "docmost" "00:05";
+  systemd.timers.paperless-postgres-backup-snapshot = postgres16Timer "paperless" "00:20";
+  systemd.timers.zitadel-postgres-backup-snapshot = postgres16Timer "zitadel" "00:35";
 
   # HAUSV-918 / OPS-675: hausv-backup-snapshot's script, unit and 01:20
   # timer are retired. Keep both data directories and their tmpfiles rules;

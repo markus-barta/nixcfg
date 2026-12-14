@@ -23,7 +23,7 @@ record_check_status() {
       | .last_check_state = $check_state
       | if $check_state == "failed" then
           .state = "failed" | .summary = "repository check failed"
-        elif .last_attempt_state == "succeeded" then
+        elif .last_attempt_state == "succeeded" and .state != "warning" then
           .state = "healthy" | .summary = "last backup succeeded"
         else . end
     ' "$status_file" >"$tmp_file"; then
