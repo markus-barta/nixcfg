@@ -46,6 +46,8 @@ fi
 
 # Test 2: Container stable
 echo -n "Test 2: Container stable... "
+# Run $(docker ps ...) on the remote host.
+# shellcheck disable=SC2016
 RESTARTS=$($TIMEOUT_CMD ssh -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$HOST" 'docker inspect --format "{{.RestartCount}}" $(docker ps -q --filter name=mosquitto) 2>/dev/null' 2>/dev/null | head -1 || echo "999")
 if [[ "$RESTARTS" -lt 5 ]]; then
   echo -e "${GREEN}✅ PASS${NC} ($RESTARTS restarts)"
@@ -56,6 +58,8 @@ fi
 
 # Test 3: Config file exists
 echo -n "Test 3: Config file exists... "
+# Run $(docker ps ...) on the remote host.
+# shellcheck disable=SC2016
 if $TIMEOUT_CMD ssh -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$HOST" 'docker exec $(docker ps -q --filter name=mosquitto) test -f /mosquitto/config/mosquitto.conf' &>/dev/null; then
   echo -e "${GREEN}✅ PASS${NC}"
 else
@@ -65,6 +69,8 @@ fi
 
 # Test 4: MQTT port listening (inside container)
 echo -n "Test 4: MQTT port 1883 listening... "
+# Run $(docker ps ...) on the remote host.
+# shellcheck disable=SC2016
 if $TIMEOUT_CMD ssh -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$HOST" 'docker exec $(docker ps -q --filter name=mosquitto) sh -c "netstat -tln 2>/dev/null || ss -tln" | grep -q ":1883"' &>/dev/null; then
   echo -e "${GREEN}✅ PASS${NC}"
 else
