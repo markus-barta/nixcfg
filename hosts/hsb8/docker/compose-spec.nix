@@ -119,6 +119,8 @@
         # Outside the immutable app root; nginx aliases it at /status/.
         "/var/lib/hostdash-status:/srv/hostdash-status:ro"
         "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+        "/var/lib/strom:/srv/strom:ro"
+        "/etc/hsb8-home-strom.conf:/etc/nginx/hostdash-extra/strom.conf:ro"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=true"

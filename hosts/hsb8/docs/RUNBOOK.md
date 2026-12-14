@@ -419,6 +419,17 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 - Configuration: **declarative** — `hosts/hsb8/docker/compose-spec.nix` in nixcfg,
   rendered into the system closure and reconciled by `compose-hsb8.service`.
   Never hand-edit compose on the host.
+- `hsb8-home` serves `/strom/` from `/var/lib/strom`, mounted read-only at
+  `/srv/strom`. Until the first `index.html` exists, `/strom/` returns 403.
+  Keep content outside Git and the Nix store. To publish, copy to a hidden
+  file in the same directory so the rename is atomic. Dotfiles return 404.
+  No container restart is needed.
+
+  ```bash
+  scp -q index.html hsb8:/var/lib/strom/.index.html.tmp &&
+    ssh hsb8 'mv -f /var/lib/strom/.index.html.tmp /var/lib/strom/index.html'
+  ```
+
 - Data lives under `/srv/hsb8/mounts/` (NIX-236 moved it off `/home/gb`).
   `/home/gb/docker/` is **retired and gone** — if a doc still points there, it is stale.
 
