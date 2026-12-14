@@ -419,6 +419,9 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 - Configuration: **declarative** — `hosts/hsb8/docker/compose-spec.nix` in nixcfg,
   rendered into the system closure and reconciled by `compose-hsb8.service`.
   Never hand-edit compose on the host.
+- `hsb8-home` serves `/strom/` from `/var/lib/strom` (owned by `mba`, mounted
+  read-only at `/srv/strom`). Publish content there separately, outside Git
+  and the Nix store. Content updates require no container restart.
 - Data lives under `/srv/hsb8/mounts/` (NIX-236 moved it off `/home/gb`).
   `/home/gb/docker/` is **retired and gone** — if a doc still points there, it is stale.
 
