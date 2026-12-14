@@ -79,6 +79,22 @@ existing private cache and `nosniff` headers. Only `hsb9-home` is force-recreate
 after reconciliation; media app changes instead update a compose content-hash
 label. Introducing that label also recreates media once on the first reconcile.
 
+## Nightly Restic backup (OPS-1057)
+
+At 03:00, `restic-cron-hetzner` reads `/etc`, `/var/lib`, `/home` and `/root`
+through read-only mounts under `/backup`. Restore Home Assistant and Mosquitto
+from `/backup/mounts`. The wrapper skips duplicate directories under
+`/backup/home` when they resolve to the same device and inode. DynamicUser
+state lives under `/backup/var/lib/private`. Docker volumes are included.
+`docker/restic-cron/hetzner/run_backup.sh` filters other Docker storage,
+containerd, core dumps, caches, logs and Hausnetz login files.
+
+Pharos is the only reporting channel. Exit 3 advances the snapshot timestamp
+with a warning. A failed repository check takes priority. Check the container
+log for skipped files before restoring. Rebuild the image and recreate the
+backup container after Supervisor changes. Cleanup and check failures wait
+for their next scheduled run.
+
 ## Fernsehaufnahmen (OPS-729, OPS-739)
 
 Open `http://hsb9.lan/fernsehen/` on the home network (or use the host's

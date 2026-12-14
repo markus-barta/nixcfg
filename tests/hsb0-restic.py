@@ -1,4 +1,4 @@
-"""OPS-1051. Run as an ordinary user with restic and jq, using only synthetic data."""
+"""OPS-1051/1057. Run as an ordinary user with restic and jq, using only synthetic data."""
 
 import json
 import os
@@ -8,9 +8,9 @@ import subprocess
 import tempfile
 
 
-def fixture(work):
+def fixture(work, host):
     root = work / "backup"
-    script = Path(__file__).resolve().parents[1] / "hosts/hsb0/docker/restic-cron/hetzner/run_backup.sh"
+    script = Path(__file__).resolve().parents[1] / f"hosts/{host}/docker/restic-cron/hetzner/run_backup.sh"
     # Use an absolute test root so Restic sees the same anchored patterns as in Docker.
     wrapper = script.read_text().replace("/backup/", f"{root}/")
     status = work / "status.json"
@@ -31,22 +31,39 @@ def fixture(work):
 
     keep = {
         "etc/settings", "home/x.logo.svg", "root/x.login.json", "home/unrelated.tmp",
-        "var/lib/docker/volumes/test/data", "var/lib/hausnetz-export/hausnetz-export-test.zip",
-        "var/lib/joe-board-pusher/family-ledger.json", "var/lib/joe-board-pusher/v2/pair-5/data",
-        "var/lib/joe-board-pusher/desk-equity-observations.json", "var/lib/joe-desk-equity-closes/outcomes.jsonl",
+        "var/lib/docker/volumes/test/data", "var/lib/strom/state.json",
+        "var/lib/private/hausnetz/energy/invoice.pdf", "var/lib/hausnetz/energy/invoice.pdf",
+        "var/lib/other/node_modules/state",
     }
     skip = {
         "home/app.log", "root/app.log.1.gz", "etc/app.log.gz", "var/lib/app/cache/nested/data",
-        "var/lib/docker/overlay2/file", "var/lib/hausnetz-export/.partial.123",
-        "var/lib/joe-board-pusher/.family-ledger.json.21.tmp", "var/lib/joe-board-pusher/v2-post-state.json.tmp",
-        "var/lib/joe-board-pusher/desk-equity-observations.json.abc.tmp",
-        "var/lib/joe-board-pusher/v2/.sequence-state.tmp", "var/lib/joe-board-pusher/v2/.current.tmp",
-        "var/lib/joe-board-pusher/v2/.next-6/data", "var/lib/joe-board-pusher/v2/.retired-4/data",
-        "var/lib/joe-household-v2-stage-checkpoint/.receipts-checkpoint.tmp",
-        "var/lib/joe-desk-equity-closes/outcomes.jsonl.abc.tmp",
-        "var/lib/joe-results-producer/equity-close-diagnostics.json.abc.tmp",
-        "var/lib/hausnetz-smarthome/automations.json.tmp", "var/lib/hausnetz-smarthome/automations.json.bak.tmp",
+        "var/lib/docker/overlay2/file", "var/lib/docker/.hidden", "var/lib/docker/new-driver/file",
+        "var/lib/containerd/content/data", "var/lib/systemd/coredump/core",
+        "root/.cache/item", "home/user/.npm/cache.db", "home/user/src/node_modules/package/file",
+        "home/user/.cargo/registry/file", "root/.local/share/Trash/item", "root/go/pkg/mod/pkg",
     }
+    if host == "hsb0":
+        keep.update({
+            "var/lib/hausnetz-export/hausnetz-export-test.zip",
+            "var/lib/joe-board-pusher/family-ledger.json", "var/lib/joe-board-pusher/v2/pair-5/data",
+            "var/lib/joe-board-pusher/desk-equity-observations.json", "var/lib/joe-desk-equity-closes/outcomes.jsonl",
+        })
+        skip.update({
+            "var/lib/hausnetz-export/.partial.123",
+            "var/lib/joe-board-pusher/.family-ledger.json.21.tmp", "var/lib/joe-board-pusher/v2-post-state.json.tmp",
+            "var/lib/joe-board-pusher/desk-equity-observations.json.abc.tmp",
+            "var/lib/joe-board-pusher/v2/.sequence-state.tmp", "var/lib/joe-board-pusher/v2/.current.tmp",
+            "var/lib/joe-board-pusher/v2/.next-6/data", "var/lib/joe-board-pusher/v2/.retired-4/data",
+            "var/lib/joe-household-v2-stage-checkpoint/.receipts-checkpoint.tmp",
+            "var/lib/joe-desk-equity-closes/outcomes.jsonl.abc.tmp",
+            "var/lib/joe-results-producer/equity-close-diagnostics.json.abc.tmp",
+            "var/lib/hausnetz-smarthome/automations.json.tmp", "var/lib/hausnetz-smarthome/automations.json.bak.tmp",
+        })
+    else:
+        mounts = "srv/hsb8/mounts" if host == "hsb8" else "mounts"
+        keep.update({f"{mounts}/homeassistant/state.db", f"{mounts}/mosquitto/data.db"})
+        if host == "hsb9":
+            keep.add("home/other/Code/nixcfg/hosts/hsb9/docker/mounts/homeassistant/independent.db")
     recovery = set()
     markers = set()
     for data in ("var/lib/hausnetz", "var/lib/private/hausnetz"):
@@ -90,6 +107,7 @@ def fixture(work):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-        fixture(Path(directory).resolve())
-    print("hsb0 Restic snapshot filtering, interrupted import and exit 3 OK")
+    for host in ("hsb0", "hsb8", "hsb9"):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            fixture(Path(directory).resolve(), host)
+        print(f"{host} Restic snapshot filtering, interrupted import and exit 3 OK")
