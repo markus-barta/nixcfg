@@ -218,6 +218,13 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1056: exercise the generated csb1 services and the actual Restic wrapper
+# even in a dirty worktree. The merged evaluation also checks module assertions.
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" csb1.checkAssertions
+fi
+python3 -B "${repo}/tests/csb1-postgres-backup.py"
+
 # OPS-1051: keep the hsb0 backup roots and read-only mounts in sync. A separate
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
