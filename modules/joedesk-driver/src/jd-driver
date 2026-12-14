@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# State filters passed to save() use jq variables.
+# shellcheck disable=SC2016
+# JD_CYCLE selects a unique worker batch. JD_LANES defaults to "data server ux".
+# JD_DONE_DIR supplies <cycle>-<lane>.done. JD_STATE_DIR holds the lock, state and live evidence.
+# JD_INTERVAL defaults to 30 seconds. JD_JOEDESK_DIR, JD_NIXCFG_DIR, JD_TMP_ROOT, JD_GH
+# select local tools. JD_LIVE_VERSION / JD_LIVE_AT bootstrap the previous health observation.
+# JD_WORKER_HOOK, JD_SWITCH_HOOK, JD_NOTIFY_HOOK and JD_NEXT_CYCLE_HOOK are trusted Bash commands.
+# JD_HEALTHZ_URL defaults to https://cs0.barta.cm/joe/healthz.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/worker.sh
+source "$BIN/lib/worker.sh"
+usage() {
+  echo 'Usage: jd-driver [--once] [--dry-run]'
+  echo 'Poll JoeDesk workers, release and pin PRs, then hooks and health. Set JD_CYCLE to arm.'
+}
+options "$@"
+((${#args[@]} == 0)) || stop "unexpected arguments"
+interval=${JD_INTERVAL:-30}
+[[ $interval =~ ^[1-9][0-9]*$ ]] || stop "invalid poll interval"
+file=$STATE/state.json
+done_dir=${JD_DONE_DIR:-$BIN/..}
+if ! $dry; then
+  mkdir -p "$STATE"
+  exec 9>"$STATE/lock"
+  flock -n 9 || stop "another driver owns $STATE"
+fi
+save() {
+  local phase=$1
+  shift
+  log "$cycle -> $phase"
+  if $dry; then return; fi
+  jq -ce --arg phase "$phase" "$@" <<<"$state" >"$file.tmp"
+  mv "$file.tmp" "$file"
+}
+worker_tick() {
+  local lane branch number info head status main seen=0 waiting=false marker last merged tip=false
+  local -a lanes repair=()
+  read -ra lanes <<<"${JD_LANES:-data server ux}"
+  ((${#lanes[@]})) || stop "empty worker roster"
+  for lane in "${lanes[@]}"; do
+    [[ $lane =~ ^[a-z0-9][a-z0-9_-]*$ ]] || stop "invalid lane"
+  done
+  if [[ -n ${JD_WORKER_HOOK:-} ]] && ! jq -e '.workersStarted==true' <<<"$state" >/dev/null; then
+    if $dry; then
+      log "dry run, would launch workers for $cycle"
+    else
+      JD_CYCLE=$cycle JD_LANES="${lanes[*]}" JD_DONE_DIR="$done_dir" \
+        bash -euo pipefail -c "$JD_WORKER_HOOK" 9>&- >&2 || child_failure "$?" "worker launch failed for $cycle"
+      save workers '.workersStarted=true'
+    fi
+  fi
+  main=$(main_sha "$APP")
+  for lane in "${lanes[@]}"; do
+    branch=work/joed-$cycle-$lane
+    marker=$done_dir/$cycle-$lane.done
+    if [[ -s $marker && $(<"$marker") != rc=0 ]]; then stop "$lane worker did not report success"; fi
+    number=$(find_pr "$APP" "$branch")
+    if [[ -z $number ]]; then
+      if [[ ! -f $marker ]]; then
+        log "waiting for $branch"
+        waiting=true; continue
+      fi
+      log "$lane finished without a PR"
+      continue
+    fi
+    info=$(pr "$APP" "$number")
+    [[ $(jq -r .headRefName <<<"$info") == "$branch" ]] || stop "worker PR branch changed"
+    jq -r .url <<<"$info"
+    head=$(jq -r .headRefOid <<<"$info")
+    case $(jq -r .state <<<"$info") in
+    MERGED)
+      merged=$(jq -er '.mergeCommit.oid | select(test("^[a-f0-9]{40}$"))' <<<"$info") || retry "missing merge for #$number"
+      if ! $dry; then
+        object "$JOE" "$main"
+        last=$(git -C "$JOE" log -1 --first-parent --format=%H "$main" -- release.json)
+        git -C "$JOE" merge-base --is-ancestor "$merged" "$main" || retry "waiting for main to include #$number"
+        if git -C "$JOE" merge-base --is-ancestor "$merged" "$last"; then stop "stale cycle, #$number already released"; fi
+        verify_merge "$JOE" "$merged" "$head"
+      fi
+      if [[ $merged == "$main" ]]; then tip=true; fi
+      ((++seen))
+      continue
+      ;;
+    OPEN) waiting=true ;;
+    CLOSED) stop "#$number closed without merge" ;;
+    *) retry "missing PR state" ;;
+    esac
+    [[ $(jq -r .baseRefOid <<<"$info") == "$main" ]] || retry "main moved during worker poll"
+    check_conflict "$number" "$info"
+    start_review "$APP" "$number" "$head" "$main"
+    status=$(checks "$APP" "$info")
+    log "worker #$number $head $status"
+    if [[ $(jq .isDraft <<<"$info") != false ]]; then continue; fi
+    if [[ $status == failed ]]; then
+      # A failed prerequisite can skip the dependent release-set job.
+      # This permits a repair attempt only, never a skipped-check merge.
+      jq -e --argjson skips "$app_skips" '
+                any(.statusCheckRollup[]; .conclusion=="FAILURE" and (.name=="package" or .name=="docker")) and
+                all(.statusCheckRollup[]; .name as $n |
+                    .conclusion=="SUCCESS" or
+                    (.conclusion=="SKIPPED" and ($n=="release-set" or ($skips|index($n))!=null)) or
+                    (.conclusion=="FAILURE" and ($n=="package" or $n=="docker")))' <<<"$info" >/dev/null ||
+        stop "non-closure CI failure on #$number"
+    fi
+    if ! $dry; then
+      object "$JOE" "$head"
+      object "$JOE" "$main"
+    fi
+    if [[ $status == failed || $(jq -r .mergeStateStatus <<<"$info") == BEHIND ]] ||
+      { ! $dry && ! git -C "$JOE" merge-base --is-ancestor "$main" "$head"; }; then
+      # A ready sibling may land first and change the base for this repair.
+      if ((${#repair[@]} == 0)); then repair=("$number" "$branch" "$head" "$main"); fi
+      continue
+    fi
+    if [[ $status == pending ]]; then continue; fi
+    merge_if_ready "$APP" "$number" "$info"
+    if $merge_requested; then return; fi
+  done
+  if ((${#repair[@]})); then
+    repair_worker "${repair[@]}"; return
+  fi
+  if $waiting || ((seen == 0)); then
+    log "waiting for cycle $cycle workers"; return
+  fi
+  $tip || stop "main is not the latest worker merge of cycle $cycle"
+  # Guard against an unregistered worker. Never infer completion from an
+  # empty search alone.
+  local open extra
+  open=$(json api --paginate --slurp "repos/$APP/pulls?state=open&per_page=100")
+  jq -e 'type=="array" and length>0 and all(.[];type=="array" and all(.[]; .number and .head.ref))' <<<"$open" >/dev/null ||
+    retry "incomplete open PR inventory"
+  extra=$(jq -r --arg prefix "work/joed-$cycle-" '.[][]|select(.head.ref|startswith($prefix))|.number' <<<"$open")
+  [[ -z $extra ]] || stop "unaccounted open worker PR(s) $extra, check JD_LANES"
+  main_ci "$main"
+  if $dry; then
+    log "dry run, would build jd-release at $main"; return
+  fi
+  build_pr release "$main"
+}
+verify_merge() {
+  local clone=$1 sha=$2 head=$3 base=${4:-} parents
+  parents=$(git -C "$clone" show -s --format=%P "$sha")
+  [[ $parents == "${base:-${parents%% *}} $head" ]] || stop "unexpected $phase merge parents"
+  git -C "$clone" diff --quiet "$sha" "$head" || stop "unexpected $phase merge tree"
+}
+build_pr() {
+  local kind=$1 main=$2 repo url data head branch number source version
+  if [[ $kind == release ]]; then
+    repo=$APP
+    url=$(JD_EXPECT_BASE=$main "$BIN/jd-release")
+  else
+    repo=$CFG
+    source=$(jq -er .source <<<"$state")
+    version=$(jq -er .version <<<"$state")
+    url=$(JD_EXPECT_BASE=$main JD_EXPECT_SOURCE=$source "$BIN/jd-pin" "$version")
+  fi
+  [[ $url == "https://github.com/$repo/pull/"* ]] || retry "$kind PR not confirmed"
+  echo "$url"
+  number=${url##*/}
+  [[ $number =~ ^[1-9][0-9]*$ && $url == "https://github.com/$repo/pull/$number" ]] || stop "invalid $kind PR URL"
+  data=$(pr "$repo" "$number")
+  branch=$(jq -r .headRefName <<<"$data")
+  head=$(jq -r .headRefOid <<<"$data")
+  [[ $branch =~ ^work/joed-r[0-9]+-$kind$ && $(jq -r .baseRefOid <<<"$data") == "$main" ]] ||
+    stop "unexpected $kind PR branch or base"
+  [[ $(jq -r .state <<<"$data") == OPEN ]] || stop "expected open $kind PR"
+  start_review "$repo" "$number" "$head" "$main"
+  save "$kind" --arg number "$number" --arg head "$head" --arg base "$main" --arg branch "$branch" \
+    '. + {phase:$phase,number:$number,head:$head,base:$base,branch:$branch}'
+}
+pr_tick() {
+  local repo=$APP number info sha status version clone=$JOE base pin_required
+  if [[ $phase == pin ]]; then
+    repo=$CFG
+    clone=$NIX
+  fi
+  number=$(jq -er .number <<<"$state")
+  info=$(pr "$repo" "$number")
+  jq -r .url <<<"$info"
+  jq -e --argjson s "$state" '.headRefOid==$s.head and .headRefName==$s.branch' <<<"$info" >/dev/null ||
+    stop "$phase PR #$number changed head"
+  case $(jq -r .state <<<"$info") in
+  OPEN)
+    base=$(jq -er .base <<<"$state")
+    [[ $(jq -r .baseRefOid <<<"$info") == "$base" ]] || stop "$phase PR base moved"
+    check_conflict "$number" "$info"
+    start_review "$repo" "$number" "$(jq -er .headRefOid <<<"$info")" "$base"
+    if [[ $repo == "$CFG" ]]; then
+      pin_required=$(previous_pin_checks "$base")
+      validate_names "$pin_required" required
+    fi
+    status=$(checks "$repo" "$info")
+    case $status in
+    failed) stop "$phase PR #$number CI failed" ;;
+    pending) log "pending checks on #$number" ;;
+    green) merge_if_ready "$repo" "$number" "$info" ;;
+    esac
+    ;;
+  MERGED)
+    sha=$(jq -er '.mergeCommit.oid | select(test("^[0-9a-f]{40}$"))' <<<"$info") || retry "awaiting merge SHA"
+    if $dry; then
+      log "dry run, would verify $phase merge $sha"; return
+    fi
+    object "$clone" "$sha"
+    verify_merge "$clone" "$sha" "$(jq -er .head <<<"$state")" "$(jq -er .base <<<"$state")"
+    if [[ $phase == release ]]; then
+      version=$(git -C "$JOE" show "$sha:release.json" | jq -er .version)
+      save pin-build --arg source "$sha" --arg version "$version" \
+        '. + {phase:$phase,source:$source,version:$version,releasePR:.number}'
+    else
+      git -C "$NIX" show "$sha:hosts/csb0/joedesk-release.json" |
+        jq -e --argjson s "$state" '.active=="v2" and .sets.v2.board.rev==$s.source and .sets.v2.board.version==$s.version' >/dev/null ||
+        stop "merged pin does not select the released source"
+      save switch --arg pin "$sha" '. + {phase:$phase,pin:$pin,pinPR:.number}'
+    fi
+    ;;
+  CLOSED) stop "$phase PR #$number closed without merge" ;;
+  *) retry "unconfirmed PR state" ;;
+  esac
+}
+after_pin() {
+  local response command next at
+  JD_VERSION=$(jq -er .version <<<"$state")
+  JD_SOURCE=$(jq -er .source <<<"$state")
+  JD_PIN_SHA=$(jq -er .pin <<<"$state")
+  export JD_CYCLE=$cycle JD_VERSION JD_SOURCE JD_PIN_SHA
+  if $dry; then
+    log "dry run, would process $phase for $JD_VERSION without calling hooks or healthz"; return
+  fi
+  case $phase in
+  switch)
+    if [[ -z ${JD_SWITCH_HOOK:-} ]]; then
+      log "switch needed for $JD_VERSION"
+    else
+      bash -euo pipefail -c "$JD_SWITCH_HOOK" 9>&- || child_failure "$?" "switch hook failed"
+    fi
+    save health '.phase=$phase'
+    ;;
+  health)
+    response=$(curl -fsS --max-time 20 -- "${JD_HEALTHZ_URL:-https://cs0.barta.cm/joe/healthz}" 2>/dev/null) ||
+      retry "healthz unavailable"
+    if ! jq -e --arg v "$JD_VERSION" '.version==$v' <<<"$response" >/dev/null 2>&1; then
+      log "switch needed, waiting for healthz $JD_VERSION"
+      return
+    fi
+    at=$(date -u +%FT%TZ)
+    jq -n --arg version "$JD_VERSION" --arg source "$JD_SOURCE" --arg at "$at" \
+      '{version:$version,source:$source,at:$at}' >"$STATE/live.tmp"
+    mv "$STATE/live.tmp" "$STATE/live.json"
+    save notify '.phase=$phase'
+    ;;
+  notify)
+    if [[ -n ${JD_NOTIFY_HOOK:-} ]]; then
+      bash -euo pipefail -c "$JD_NOTIFY_HOOK" 9>&- || child_failure "$?" "notification hook failed"
+    else log "healthz verified $JD_VERSION"; fi
+    save next '.phase=$phase'
+    ;;
+  next)
+    command=${JD_NEXT_CYCLE_HOOK:-}
+    if [[ -z $command ]]; then
+      save 'done' '.phase=$phase'; return
+    fi
+    next=$(bash -euo pipefail -c "$command" 9>&-) || child_failure "$?" "next-cycle hook failed"
+    [[ $next =~ ^[a-z0-9]+$ && ! $next =~ ^r[0-9]+$ && $next != "$cycle" ]] || stop "next-cycle hook must print a new cycle ID"
+    save workers --arg cycle "$next" '{phase:$phase,cycle:$cycle}'
+    ;;
+  done) log "cycle $cycle complete" ;;
+  esac
+}
+tick() {
+  local state cycle phase main source
+  if [[ -f $file ]]; then
+    state=$(jq -ce 'select(.phase and .cycle)' "$file") || stop "invalid driver state"
+  elif [[ -n ${JD_CYCLE:-} ]]; then
+    state=$(jq -cn --arg cycle "$JD_CYCLE" '{cycle:$cycle,phase:"workers"}')
+  else
+    log "idle, set JD_CYCLE to arm a worker roster"
+    if $dry; then
+      main=$(main_sha "$APP")
+      log "current JoeDesk main $main"
+      main_ci "$main"
+    fi
+    return
+  fi
+  cycle=$(jq -er .cycle <<<"$state")
+  [[ $cycle =~ ^[a-z0-9]+$ && ! $cycle =~ ^r[0-9]+$ ]] || stop "invalid or reserved cycle ID"
+  phase=$(jq -er .phase <<<"$state")
+  log "cycle $cycle, $phase"
+  case $phase in
+  workers) worker_tick ;;
+  release | pin) pr_tick ;;
+  pin-build)
+    source=$(jq -er .source <<<"$state")
+    main_ci "$source"
+    main=$(main_sha "$APP")
+    [[ $main == "$source" ]] || stop "main moved after release"
+    main=$(main_sha "$CFG")
+    if $dry; then
+      log "dry run, would build jd-pin from $source"; return
+    fi
+    build_pr pin "$main"
+    ;;
+  switch | health | notify | next | done) after_pin ;;
+  *) stop "unknown phase" ;;
+  esac
+}
+
+# Isolate each tick. A command in an if/while test would suppress errexit
+# throughout its function body, including nested GitHub reads.
+trap - ERR
+set +e
+while :; do
+  (
+    set -eE
+    trap 'failure "$?" "${BASH_SOURCE[0]}" "$LINENO"' ERR
+    tick
+  )
+  rc=$?
+  if ((rc != 0 && rc != 75)); then exit "$rc"; fi
+  if $once; then exit "$rc"; fi
+  sleep "$interval"
+done

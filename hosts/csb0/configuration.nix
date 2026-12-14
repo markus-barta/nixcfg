@@ -27,6 +27,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     ../../modules/kernel-pin.nix
     ../../modules/kernel-cve-guard.nix
     ../../modules/hostdash-status.nix # OPS-775 — same-origin board evidence
+    ../../modules/joedesk-driver/switch-target.nix # JoeDesk switch trigger (forced command) — DRAFT, disabled
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
     ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ./hardware-configuration.nix
