@@ -44,6 +44,8 @@ fi
 
 # Test 2: Container stable
 echo -n "Test 2: Container stable... "
+# Run $(docker ps ...) on the remote host.
+# shellcheck disable=SC2016
 RESTARTS=$($TIMEOUT_CMD ssh -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$HOST" 'docker inspect --format "{{.RestartCount}}" $(docker ps -q --filter name=traefik) 2>/dev/null' 2>/dev/null | head -1 || echo "999")
 if [[ "$RESTARTS" -lt 5 ]]; then
   echo -e "${GREEN}✅ PASS${NC} ($RESTARTS restarts)"
