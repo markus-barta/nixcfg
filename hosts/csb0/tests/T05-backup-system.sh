@@ -46,6 +46,8 @@ fi
 
 # Test 2: Container stable
 echo -n "Test 2: Container stable... "
+# Run $(docker ps ...) on the remote host.
+# shellcheck disable=SC2016
 RESTARTS=$($TIMEOUT_CMD ssh -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$HOST" 'docker inspect --format "{{.RestartCount}}" $(docker ps -q --filter name=restic) 2>/dev/null' 2>/dev/null | head -1 || echo "999")
 if [[ "$RESTARTS" -lt 5 ]]; then
   echo -e "${GREEN}✅ PASS${NC} ($RESTARTS restarts)"
@@ -56,6 +58,8 @@ fi
 
 # Test 3: Recent backup activity
 echo -n "Test 3: Recent backup activity... "
+# Run $(docker ps ...) on the remote host.
+# shellcheck disable=SC2016
 LAST_LOG=$($TIMEOUT_CMD ssh -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$HOST" 'docker logs $(docker ps -q --filter name=restic) 2>&1 | tail -20 | grep -i "backup\|snapshot" | tail -1' 2>/dev/null || echo "")
 if [[ -n "$LAST_LOG" ]]; then
   echo -e "${GREEN}✅ PASS${NC} (backup activity found)"
@@ -65,6 +69,8 @@ fi
 
 # Test 4: No critical errors
 echo -n "Test 4: No critical errors... "
+# Run $(docker ps ...) on the remote host.
+# shellcheck disable=SC2016
 ERRORS=$($TIMEOUT_CMD ssh -p "$SSH_PORT" $SSH_OPTS "$SSH_USER@$HOST" 'docker logs $(docker ps -q --filter name=restic) 2>&1 | tail -50 | grep -ic "error\|fatal" || echo 0' 2>/dev/null | tr -d '\n\r' | head -1)
 ERRORS=${ERRORS:-0}
 if [[ "$ERRORS" -lt 3 ]]; then
@@ -82,7 +88,3 @@ else
   echo -e "${RED}❌ $FAILURES test(s) failed${NC}"
   exit 1
 fi
-
-echo
-echo "Note: For full backup verification (snapshots, restore), run manual tests."
-echo "See: tests/T05-backup-system.md"
