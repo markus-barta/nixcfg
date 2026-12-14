@@ -10,10 +10,12 @@
 # seconds into every chat run. It installs into ~/.local/share/cursor-agent and
 # relinks ~/.local/bin/{agent,cursor-agent}, re-creating the imperative copy this
 # package replaces. wrapper.sh passes --disable-auto-update where the raw argv
-# parsers allow it. Also disable the chat timer and pre-parse Grok handoff in
-# the JS bundle itself. check-auto-update.mjs compares the installed code
-# with the reviewed baseline
-# (auto-update-review.json; re-pin with review-auto-update.mjs).
+# parsers allow it. We patch the chat timer and startup reconciliation in the
+# JS bundle and check selected JS regions against auto-update-review.json.
+# The signed cursor-agent-worker-sea and cursor-agent-sea embed unpatched
+# startup code outside that check. The worker also embeds the original chat
+# timer. Omit both and refuse worker start --computer-use in the wrapper
+# and JS so even the internal launcher cannot fetch a replacement.
 {
   lib,
   stdenvNoCC,
@@ -50,6 +52,8 @@ stdenvNoCC.mkDerivation {
     # Linux/Windows prebuilds); macOS tar folds them into xattrs, GNU tar
     # writes them out. Drop them so the tree matches the vendor install.
     find . -name '._*' -type f -delete
+    # OPS-1052: keep the standalone executables out of the installed tree.
+    mv cursor-agent-worker-sea cursor-agent-sea "$TMPDIR/"
     mkdir -p "$out/bin" "$out/libexec/cursor-agent" "$out/share/cursor-agent"
     cp -R . "$out/share/cursor-agent/"
     # OPS-1052: startup can reconcile links or hand off to an existing Grok
@@ -61,6 +65,12 @@ stdenvNoCC.mkDerivation {
       cd "$out/share/cursor-agent"
       substituteInPlace index.js \
         --replace-fail '.DID_LOAD_CONFIG);const bt=void 0===e?' '.DID_LOAD_CONFIG);const bt=false?'
+      # Without the sibling SEA the worker tries a cached or downloaded copy.
+      # Use the worker's own fatal error helper (it intercepts stderr) before
+      # loading the signed CLI resolver, even on direct JS entry.
+      substituteInPlace index.js \
+        --replace-fail 's.computerUse){const{maybeSpawnSignedCliForComputerUse:' \
+          's.computerUse){(0,o.uQ)(1,"Error: worker start --computer-use is disabled (OPS-1052)\n");const{maybeSpawnSignedCliForComputerUse:'
       chat=$(grep -Fl 'backgroundGrokSwitchFailed' ./*.index.js)
       substituteInPlace "$chat" \
         --replace-fail ',!r.disableAutoUpdate&&"static"!==nr.channel' ',false&&!r.disableAutoUpdate&&"static"!==nr.channel'

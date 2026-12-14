@@ -24,6 +24,25 @@ name=${0##*/}
 [ "$name" = agent ] || name=cursor-agent
 launcher=$libexec/$name
 
+# OPS-1052: the worker can download and exec an unpatched signed CLI even
+# without the bundled SEA. Commander accepts worker options before or after
+# start, and global options can precede worker. Match whole arguments only.
+worker=0
+start=0
+computer_use=0
+for arg in "$@"; do
+  case "$arg" in
+  --) break ;;
+  worker) worker=1 ;;
+  start) start=1 ;;
+  --computer-use | --computer-use=*) computer_use=1 ;;
+  esac
+done
+if ((worker && start && computer_use)); then
+  echo "$name: worker start --computer-use is disabled because it launches an unpatched signed CLI (OPS-1052)" >&2
+  exit 1
+fi
+
 case "${1-}" in
 --cursor-persist-restore)
   exec "$launcher" "$@"

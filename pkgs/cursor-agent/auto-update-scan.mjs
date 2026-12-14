@@ -3,8 +3,9 @@
 // (installCheck, T85) and review-auto-update.mjs (re-pinning after a review).
 //
 // It records the exact bytes, nothing normalised, of
-// - windows around option names, update markers and startup reconciliation;
-// - the updater and Grok switch entry modules and their direct callers.
+// - windows around option names, update markers, startup reconciliation
+//   and the signed worker launch;
+// - the updater, installer and Grok switch modules and their direct callers.
 //   Since December the bundle minifies even the updater exports (NB and S).
 //   Pin the whole importing module so an extra call through a local alias
 //   cannot hide outside the option windows. Keep the older named export too.
@@ -12,19 +13,24 @@
 // normalising minified names hid real changes, so the check compares these
 // bytes with a reviewed baseline instead of analysing them.
 //
-// Limit: code that reaches the updater, or decides the option, without these
-// names and outside those modules (a second copy under another name, a name
-// built at runtime) is not seen. The live check on the host (the imperative
-// directory stays absent) is the behavioural backstop.
+// Limit: only top-level .js files are scanned. The signed cursor-agent-worker-sea
+// and cursor-agent-sea embed unpatched startup reconciliation outside this scan.
+// The worker also embeds the Grok switch and updater. default.nix omits both
+// executables. The wrapper and JS refuse computer-use worker starts (OPS-1052).
+// JS outside these modules using other or dynamically built names can escape
+// detection. Check on the host that the imperative directory stays absent.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 
-const NAMES = ["updateCursorAgent", "disableAutoUpdate", "disable-auto-update", "isAutoUpdate", "reconcileSwitchAtStartup"];
+const NAMES = [
+  "updateCursorAgent", "disableAutoUpdate", "disable-auto-update", "isAutoUpdate",
+  "reconcileSwitchAtStartup", "maybeSpawnSignedCliForComputerUse",
+];
 const BEFORE = 160;
 const AFTER = 200;
 const id = "[A-Za-z_$][\\w$]*";
 const exportEntry = new RegExp(`[,{]updateCursorAgent:\\(\\)=>${id}[,}]`);
-const updaterPath = /"\.\/src\/(?:commands\/update(?:-core)?|agent-host-switch\/(?:startup|reconcile))\.ts"/;
+const updaterPath = /"\.\/src\/(?:commands\/(?:update(?:-core)?|install-core-posix)|agent-host-switch\/(?:startup|reconcile|switch-back|command-names))\.ts"/;
 const moduleKey = () => new RegExp(`"\\.{1,2}/[^"]+"\\(${id},${id},${id}\\)\\{`, "g");
 const hash = (text) => createHash("sha256").update(text).digest("hex");
 
