@@ -1,10 +1,10 @@
 {
-  "version": "2026.09.18-9a7762b",
+  "version": "2026.12.10-bbb5732",
   "assets": {
     "aarch64-darwin": {
       "os": "darwin",
       "arch": "arm64",
-      "hash": "sha256-Tme5rIDMSlbgqRs7Q3iU4LpInvfsN/Eg2AhNK/0CCV0="
+      "hash": "sha256-z1D/113RRoK+l8ywPHSCxoOv6rArSC+5zucM+1YCY38="
     }
   }
 }
