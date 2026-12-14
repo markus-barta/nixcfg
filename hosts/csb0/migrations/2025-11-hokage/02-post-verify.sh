@@ -32,7 +32,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SNAPSHOT_DIR="$SCRIPT_DIR/snapshots"
 
 # Find latest snapshot
-SNAPSHOT_FILE=$(ls -t "$SNAPSHOT_DIR"/pre-migration-*.json 2>/dev/null | head -1)
+SNAPSHOT_FILE=""
+for snapshot in "$SNAPSHOT_DIR"/pre-migration-*.json; do
+  if [[ -f "$snapshot" && (-z "$SNAPSHOT_FILE" || "$snapshot" -nt "$SNAPSHOT_FILE") ]]; then
+    SNAPSHOT_FILE="$snapshot"
+  fi
+done
 
 if [[ -z "$SNAPSHOT_FILE" ]] || [[ ! -f "$SNAPSHOT_FILE" ]]; then
   echo "ERROR: No pre-migration snapshot found in $SNAPSHOT_DIR"
