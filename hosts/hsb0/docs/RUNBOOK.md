@@ -2253,6 +2253,26 @@ links, so each data directory appears once.
   pusher's `*.tmp` files and v2 staging and retirement directories. Keep
   published state and committed `pair-*` directories.
 
+#### Credentials omitted from snapshots (OPS-1059)
+
+- Under `/var/lib`, activation restores `nixcfg-secrets-access` and agenix
+  re-seeds `samba/private`. Regenerate `systemd/credential.secret` and
+  re-authenticate Tailscale instead of restoring `tailscale` node keys.
+- Skip `AdGuardHome.yaml` and `data/sessions.db` in both AdGuardHome paths
+  to omit the admin verifier and login sessions. Keep leases and other
+  `data/` files. Skip Plex Media Server's
+  `Preferences.xml` because it holds `PlexOnlineToken`. Re-claim Plex after restore.
+- In user and root homes, re-provision private SSH keys (including deploy
+  keys), `.secrets`, Codex and CodexBar credentials, Docker login and token
+  seed, and the Atuin key. Keep only `config`, `known_hosts*`,
+  `authorized_keys` and `*.pub` directly under `.ssh/`. Recreate any
+  subdirectories such as `config.d/` separately.
+- Skip the SMTP environment file, FleetCom bridge private key and Speedtest
+  TLS key. Treat old Speedtest config archives and the retired OpenClaw
+  archive as potential credential copies and leave them out too.
+
+#### Backup status and troubleshooting
+
 On Restic exit 3, Pharos updates `last_success_at` and warns “snapshot saved;
 some files changed or were unreadable during backup”. A failed repository
 check still takes priority. The backup script writes Restic's `error:` and
