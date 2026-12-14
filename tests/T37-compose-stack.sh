@@ -361,6 +361,31 @@ def check_backup(work, host, apps, backup, check):
         assert {root + "/" + p for p in ["docker/.*", "docker/overlay2", "docker/future-driver",
                                          "systemd/coredump", "containerd"]} <= excludes
         assert root + "/docker/volumes" not in excludes
+        if apps:
+            # See tests/hsb8-hsb9-restic.py for the saved snapshot contents.
+            assert {root + "/" + p for p in [
+                "nixcfg-secrets-access", "tailscale", "systemd/credential.secret", "systemd/random-seed",
+                "samba/private", "NetworkManager/secret_key", "janus/secrets",
+                "plex/**/Preferences.xml*", "**/Plex Media Server/Preferences.xml*",
+            ]} <= excludes
+            for adguard in (root + "/private/AdGuardHome", root + "/AdGuardHome"):
+                assert {adguard + "/AdGuardHome.yaml*", adguard + "/data/sessions.db*"} <= excludes
+                assert not {adguard, adguard + "/data"} & excludes
+            for home in ("./backup/home/*", "./backup/root"):
+                ssh = home + "/.ssh/"
+                for public in ("*.pub", "known_hosts", "config", "authorized_keys"):
+                    assert options.index(ssh + "*") < options.index("!" + ssh + public)
+                assert {home + "/" + p for p in [
+                    ".secrets", "secrets", ".gnupg/private-keys-v1.d", ".config/age/keys.txt",
+                    ".codex/auth.json", ".config/codexbar/config.json", ".config/gh/hosts.yml",
+                    ".git-credentials", ".netrc", ".docker/config.json", ".docker/.token_seed",
+                    ".local/share/atuin/key", ".local/share/atuin/session", "docker/smtp/variables.env",
+                    "docker/docker-compose.yml*", "backups/*-compose-pre-pharos-token-*",
+                    "backups/pharos*/**/docker-compose.yml*", "**/Plex Media Server/Preferences.xml*",
+                ]} <= excludes
+            for base in ("./backup/" + apps, "./backup/home/*/**/mounts", "./backup/root/**/mounts"):
+                assert base + "/mosquitto/config/mosquitto_passwd*" in excludes
+                assert not any(pattern.startswith(base + "/homeassistant/") for pattern in excludes)
         if host == "hsb0":
             assert root + "/hausnetz-sheets-backup/strom-elternhaus-*" in excludes
             assert root + "/hausnetz-export/.partial.*" in excludes

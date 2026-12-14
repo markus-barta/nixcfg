@@ -89,6 +89,20 @@ state lives under `/backup/var/lib/private`. Docker volumes are included.
 `docker/restic-cron/hetzner/run_backup.sh` filters other Docker storage,
 containerd, core dumps, caches, logs and Hausnetz login files.
 
+Stop Home Assistant before restoring `/backup/mounts/homeassistant`
+to `./mounts/homeassistant`. Restore the whole directory, including
+`secrets.yaml`, `.storage` (auth, integration entries, application credentials
+and HomeKit state), `tesla_fleet.key` and `backups/`. Restore any corresponding
+state under `/backup/var/lib` from the same snapshot. Protect the restored
+files as credentials.
+
+The deploy key, Tailscale state, systemd credential secret, Samba private
+directory and Mosquitto password file are excluded. Reprovision them and
+reauthenticate Tailscale. Restore AdGuard’s `data/leases.json` and regenerate
+`AdGuardHome.yaml`. Reclaim Plex if used. Home directories (including
+`/home/gb` and `/root`) retain user data and public SSH files. Restore private
+SSH keys and CLI credentials separately.
+
 Pharos is the only reporting channel. Exit 3 advances the snapshot timestamp
 with a warning. A failed repository check takes priority. Check the container
 log for skipped files before restoring. Rebuild the image and recreate the

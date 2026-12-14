@@ -113,6 +113,47 @@ for entry in /backup/var/lib/docker/*; do
   set -- "$@" --exclude "$entry"
 done
 
+# Keep machine identities and login state local. AdGuard leases are recoverable.
+set -- "$@" \
+  --exclude '/backup/var/lib/nixcfg-secrets-access' \
+  --exclude '/backup/var/lib/tailscale' \
+  --exclude '/backup/var/lib/systemd/credential.secret' \
+  --exclude '/backup/var/lib/systemd/random-seed' \
+  --exclude '/backup/var/lib/samba/private' \
+  --exclude '/backup/var/lib/NetworkManager/secret_key' \
+  --exclude '/backup/var/lib/janus/secrets' \
+  --exclude '/backup/var/lib/private/AdGuardHome/AdGuardHome.yaml*' \
+  --exclude '/backup/var/lib/AdGuardHome/AdGuardHome.yaml*' \
+  --exclude '/backup/var/lib/private/AdGuardHome/data/sessions.db*' \
+  --exclude '/backup/var/lib/AdGuardHome/data/sessions.db*' \
+  --exclude '/backup/var/lib/plex/**/Preferences.xml*' \
+  --exclude '/backup/var/lib/**/Plex Media Server/Preferences.xml*'
+
+# Let Restic expand the home wildcard. Its ordered ! rules keep public SSH
+# files while excluding private keys even when they have nonstandard names.
+for home in '/backup/home/*' /backup/root; do
+  set -- "$@" \
+    --exclude "$home/.ssh/*" \
+    --exclude "!$home/.ssh/*.pub" \
+    --exclude "!$home/.ssh/known_hosts" \
+    --exclude "!$home/.ssh/config" \
+    --exclude "!$home/.ssh/authorized_keys" \
+    --exclude "$home/**/Plex Media Server/Preferences.xml*"
+  for login in .secrets secrets .gnupg/private-keys-v1.d .config/age/keys.txt \
+    .codex/auth.json .config/codexbar/config.json .config/gh/hosts.yml .git-credentials .netrc \
+    .docker/config.json .docker/.token_seed .local/share/atuin/key .local/share/atuin/session \
+    docker/smtp/variables.env 'docker/docker-compose.yml*' 'backups/*-compose-pre-pharos-token-*' \
+    'backups/pharos*/**/docker-compose.yml*'; do
+    set -- "$@" --exclude "$home/$login"
+  done
+done
+
+# Exclude Mosquitto passwords from live and legacy mounts. Home Assistant
+# needs its credentials, pairing state and bundled backups for a full restore.
+for mounts in /backup/mounts '/backup/home/*/**/mounts' '/backup/root/**/mounts'; do
+  set -- "$@" --exclude "$mounts/mosquitto/config/mosquitto_passwd*"
+done
+
 # Scope development caches to home directories, including nested projects.
 for base in /backup/home /backup/root; do
   for cache in .cache .npm .cargo/registry node_modules .local/share/Trash go/pkg/mod; do
