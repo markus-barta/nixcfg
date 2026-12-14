@@ -9,10 +9,10 @@
 # Self-update (NIX-516): the vendor starts a background updater about two
 # seconds into every chat run. It installs into ~/.local/share/cursor-agent and
 # relinks ~/.local/bin/{agent,cursor-agent}, re-creating the imperative copy this
-# package replaces. $out/bin/{cursor-agent,agent} is wrapper.sh, which passes
-# the hidden root option --disable-auto-update where the bundle's raw argv
-# parsers cannot see it, and check-auto-update.mjs fails the bump unless the
-# updater and option code still match the reviewed baseline
+# package replaces. wrapper.sh passes --disable-auto-update where the raw argv
+# parsers allow it. Also disable the chat timer and pre-parse Grok handoff in
+# the JS bundle itself. check-auto-update.mjs compares the installed code
+# with the reviewed baseline
 # (auto-update-review.json; re-pin with review-auto-update.mjs).
 {
   lib,
@@ -52,6 +52,19 @@ stdenvNoCC.mkDerivation {
     find . -name '._*' -type f -delete
     mkdir -p "$out/bin" "$out/libexec/cursor-agent" "$out/share/cursor-agent"
     cp -R . "$out/share/cursor-agent/"
+    # OPS-1052: startup can reconcile links or hand off to an existing Grok
+    # installation before Commander reads any flags. Take the vendor's
+    # not_switched branch. The chat timer can also switch to Grok, then fall
+    # back to a Cursor update. Disable it even for prompt-first and restored
+    # sessions, without changing argv, explicit update commands or signed code.
+    (
+      cd "$out/share/cursor-agent"
+      substituteInPlace index.js \
+        --replace-fail '.DID_LOAD_CONFIG);const bt=void 0===e?' '.DID_LOAD_CONFIG);const bt=false?'
+      chat=$(grep -Fl 'backgroundGrokSwitchFailed' ./*.index.js)
+      substituteInPlace "$chat" \
+        --replace-fail ',!r.disableAutoUpdate&&"static"!==nr.channel' ',false&&!r.disableAutoUpdate&&"static"!==nr.channel'
+    )
     # The launcher finds its bundle with realpath and exports CURSOR_INVOKED_AS
     # from its $0, so one link per name keeps both working.
     ln -s ../../share/cursor-agent/cursor-agent "$out/libexec/cursor-agent/cursor-agent"

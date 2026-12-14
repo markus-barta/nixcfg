@@ -11,9 +11,11 @@
 # - `resume`, `ls` (chat commands no raw parser reads): after their name;
 #   `sandbox` gets the flag there too, harmlessly: it does not load the chat
 #   chunk containing the background updater guard;
-# - anything else passes unchanged, including a prompt given first, which then
-#   still auto-updates, and the internal `--cursor-persist-restore <id> <name>`
+# - anything else passes unchanged, including a prompt given first and the
+#   internal `--cursor-persist-restore <id> <name>`
 #   re-exec, which the persist parser recognises only as exactly three words.
+#   default.nix disables the timer in the bundle for these paths too, and
+#   skips startup reconciliation, which runs before option parsing.
 #
 # Each name execs the launcher through its own link: the launcher exports
 # CURSOR_INVOKED_AS from its $0, so `agent` stays `agent`.

@@ -23,7 +23,7 @@ update_script="$repo_root/scripts/update-cursor-agent.sh"
 review_script="$repo_root/scripts/review-cursor-agent-bump.sh"
 
 pinned=$(jq -er '.version' "$sources_file") || fail 'sources.json has no version'
-printf '%s\n' "$pinned" | grep -Eq '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{7,40}$' ||
+grep -Eq '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{7,40}$' <<<"$pinned" ||
   fail "pinned release has an unexpected format: $pinned"
 jq -e '.assets["aarch64-darwin"] | .os == "darwin" and .arch == "arm64" and (.hash | startswith("sha256-"))' \
   "$sources_file" >/dev/null || fail 'aarch64-darwin asset is not pinned by sha256'
@@ -223,6 +223,20 @@ fi
 review_status_after=$(cd "$repo_root" && git status --porcelain)
 [ "$review_status_after" = "$review_status_before" ] || fail 'cursor review wrote inside the repository'
 
+# OPS-1052: the updater and Grok switch now have minified exports. Neither
+# the exported bodies nor an extra alias call need contain a flag name.
+core='"./src/commands/update-core.ts"(e,t,n){n.d(t,{NB:()=>f});function f(){return 1}},'
+switch='"./src/commands/update.ts"(e,t,n){n.d(t,{S:()=>h});function h(){return 2}},'
+startup='"./src/agent-host-switch/startup.ts"(e,t,n){function g(){return 3}}'
+caller='"./src/run-agent.tsx"(e,t,n){const y=n("./src/commands/update-core.ts"),l=n("./src/commands/update.ts");if(false){l.S();y.NB()}}'
+minified=$(bundle_case minified "$option_line" "$caller" "$core$switch$startup")
+(cd "$minified" && "$node_bin" "$tool_dir/review-auto-update.mjs" >"$tool_dir/auto-update-review.json" 2>/dev/null)
+check_bundle "$minified" >/dev/null || fail 'reviewed minified exports were rejected'
+expect_rejected minified-core 'a changed minified Cursor updater' "$caller" "${core/return 1/return f()}$switch$startup"
+expect_rejected minified-switch 'a changed background switch' "$caller" "$core${switch/return 2/return h()}$startup"
+expect_rejected startup 'a changed startup module' "$caller" "$core$switch${startup/return 3/return g()}"
+expect_rejected caller 'an unguarded minified call' "${caller/if(false)/y.NB();if(false)}" "$core$switch$startup"
+
 # NIX-516 — the wrapper keeps argv[2] and each name. Fake launchers print
 # their name and arguments.
 mkdir -p "$fixture_dir/libexec" "$fixture_dir/bin"
@@ -263,7 +277,7 @@ installer_fixture() {
 installer_fixture "$pinned" >"$fixture_dir/current.sh"
 installer_fixture 2099.01.01-abcdef1 >"$fixture_dir/newer.sh"
 printf 'echo nothing to see\n' >"$fixture_dir/broken.sh"
-CURSOR_INSTALL_URL="file://$fixture_dir/current.sh" "$update_script" --check | grep -Fq "pin $pinned is current" ||
+CURSOR_INSTALL_URL="file://$fixture_dir/current.sh" "$update_script" --check | grep -F "pin $pinned is current" >/dev/null ||
   fail '--check does not report a current pin'
 if CURSOR_INSTALL_URL="file://$fixture_dir/newer.sh" "$update_script" --check >"$fixture_dir/out" 2>&1; then
   fail '--check exits 0 although the vendor release is newer'
@@ -281,8 +295,21 @@ current_system=$(nix eval --impure --raw --expr builtins.currentSystem)
 if [ "$current_system" = aarch64-darwin ]; then
   cd "$repo_root"
   nix build '.#packages.aarch64-darwin.cursor-agent' --no-link
+  # A pre-existing Grok agent link triggers reconciliation even on --version
+  # upstream. It must not recreate Cursor's install root or a switch record.
+  export HOME="$fixture_dir/home"
+  export GROK_HOME="$HOME/.grok" CURSOR_CONFIG_DIR="$HOME/.cursor" CURSOR_DATA_DIR="$HOME/.cursor"
+  export AGENT_CLI_CREDENTIAL_STORE=file
+  mkdir -p "$HOME/.local/bin" "$GROK_HOME/bin" "$GROK_HOME/downloads"
+  touch "$GROK_HOME/downloads/agent-host-1.0.82-macos-aarch64"
+  ln -s "$GROK_HOME/downloads/agent-host-1.0.82-macos-aarch64" "$GROK_HOME/bin/agent-host"
+  ln -s "$GROK_HOME/bin/agent-host" "$HOME/.local/bin/agent"
   [ "$("$cursor_exe" --version)" = "$pinned" ] || fail 'realised cursor-agent version mismatch'
   [ "$("$package_out/bin/agent" --version)" = "$pinned" ] || fail 'realised agent alias version mismatch'
+  [ ! -e "$HOME/.local/share/cursor-agent" ] || fail 'startup created an imperative install root'
+  [ ! -e "$CURSOR_CONFIG_DIR/grok-switch.json" ] || fail 'startup reconciled a Grok switch'
+  grep -Fq ',false&&!r.disableAutoUpdate&&"static"!==nr.channel' "$package_out/share/cursor-agent/"*.index.js ||
+    fail 'the chat timer must stay disabled even when argv cannot carry the flag'
   grep -Fq -- '--disable-auto-update' "$cursor_exe" || fail 'realised wrapper does not pass --disable-auto-update'
   [ "$(readlink "$package_out/bin/agent")" = cursor-agent ] || fail 'agent alias bypasses the wrapper'
   for name in cursor-agent agent; do
