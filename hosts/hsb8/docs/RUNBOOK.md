@@ -496,6 +496,40 @@ To install new integrations: HACS → Integrations → Explore & Download
 
 ---
 
+### Nightly Restic backup (OPS-1057)
+
+At 02:30, `restic-cron-hetzner` reads `/etc`, `/var/lib`, `/home`, `/root`
+and the Home Assistant and Mosquitto directories under `/srv/hsb8/mounts`.
+Snapshot paths start with `/backup`. Look for Strom data in
+`/backup/var/lib/strom` and DynamicUser state in `/backup/var/lib/private`.
+Restic preserves service symlinks. Docker volumes are included. Other Docker
+storage, containerd, core dumps, caches, logs and Hausnetz login files are
+filtered by `docker/restic-cron/hetzner/run_backup.sh`.
+
+Stop Home Assistant before restoring `/backup/srv/hsb8/mounts/homeassistant`
+to `/srv/hsb8/mounts/homeassistant`. Restore the whole directory, including
+`secrets.yaml`, `.storage` (auth, integration entries, application credentials
+and HomeKit state), `tesla_fleet.key` and `backups/`. Restore any corresponding
+state under `/backup/var/lib` from the same snapshot. Protect the restored
+files as credentials.
+
+Restore `/backup/srv/hsb8/mounts/mosquitto/config/mosquitto_passwd`
+with the live Mosquitto configuration to preserve client passwords. The
+backup excludes old copies under home directories and `/root`.
+
+Reprovision the excluded deploy key, systemd credential secret and Samba
+private directory. Tailscale state is also excluded, so reauthenticate
+Tailscale. Restore AdGuard’s `data/leases.json` and regenerate
+`AdGuardHome.yaml`. Reclaim Plex if used. Home directories (including
+`/home/gb` and `/root`) retain user data and public SSH files. Restore private
+SSH keys and CLI credentials separately.
+
+Pharos is the only reporting channel. Exit 3 advances the snapshot timestamp
+with a warning. A failed repository check takes priority. Check the container
+log for skipped files before restoring. Rebuild the image and recreate the
+backup container after Supervisor changes. Cleanup and check failures wait
+for their next scheduled run.
+
 ## Maintenance
 
 ### Clean Up Disk Space

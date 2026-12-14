@@ -146,10 +146,8 @@ in
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
-    # OPS-53: off-box restic backups (HA config + mosquitto + /etc) to the
-    # shared Hetzner storagebox, per-host subpath /hsb9. Reporting is the
-    # Pharos status-file dead-man's-switch — NO mail on family servers
-    # (OPS-137 architecture decision). Mirrors hsb0 (PR #213/#214 generation).
+    # OPS-53/1057: Hetzner /hsb9, Pharos status only (OPS-137).
+    # Keep read-only backup roots in sync with hetzner/run_backup.sh.
     restic-cron-hetzner = {
       build = "./restic-cron";
       container_name = "restic-cron-hetzner";
@@ -159,6 +157,10 @@ in
         "./mounts/homeassistant:/backup/mounts/homeassistant:ro"
         "./mounts/mosquitto:/backup/mounts/mosquitto:ro"
         "/etc:/backup/etc:ro"
+        # Include DynamicUser state under private/ without following symlinks.
+        "/var/lib:/backup/var/lib:ro"
+        "/home:/backup/home:ro"
+        "/root:/backup/root:ro"
         "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_backup.sh:ro"
