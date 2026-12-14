@@ -372,6 +372,26 @@ print("OPS-1051 hsb0 export and backup contract OK")
 PY
 )
 
+# OPS-1055: check the rendered hsb1 mounts and all merged host assertions.
+(
+  cd "$repo"
+  nix eval --impure --raw --file tests/compose-stack-eval.nix hsb1 --apply '
+    host:
+    let
+      service = host.renderedSpec.services.restic-cron-hetzner;
+      mounts = builtins.filter (v: builtins.match ".+:/backup/.*" v != null) service.volumes;
+      roots = [ "/etc" "/var/lib" "/home" "/root" ];
+    in
+    assert builtins.length mounts == builtins.length roots;
+    assert builtins.all (p: builtins.elem (p + ":/backup" + p + ":ro") mounts) roots;
+    assert service.environment.CRON_BACKUP_EXPRESSION == "30 1 * * *";
+    assert service.environment.RESTIC_EXCLUDE_NIGHTLIGHT_KEYS == "*/aqara-nightlight/desk-keys";
+    assert service.environment.PHAROS_BACKUP_STATUS_FILE == "/pharos-backup-status/restic-cron-hetzner.json";
+    host.checkAssertions
+  '
+  python3 tests/hsb1-restic.py --contract-only
+)
+
 # OPS-1050: check the hsb8-home binds and recreate trigger even on a dirty tree.
 (
   cd "$repo"

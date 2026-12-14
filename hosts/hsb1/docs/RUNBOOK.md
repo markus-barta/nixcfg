@@ -2725,10 +2725,9 @@ or has unsafe modes reports “Schlüssel fehlt · neu eintragen”.
 Off-host backup exclusion is explicit in hsb1's evaluated restic Compose config:
 `RESTIC_EXCLUDE_NIGHTLIGHT_KEYS="*/aqara-nightlight/desk-keys"`, consumed by the
 managed backup script as `--exclude`, with the same safe default. It matches both
-normal and DynamicUser `/var/lib/private` roots. Current restic mounts back up
-`/home`, `/root`, `/etc` and do not expose `/var/lib/aqara-nightlight` at all.
-Keep both protections when adding backup paths. Settings/metadata may be backed
-up; keys must be re-entered after restore. Do not copy keys to the Nix store,
+normal and DynamicUser `/var/lib/private` roots. The read-only `/var/lib` bind
+includes settings and metadata. Keep the desk-key exclusion in both Compose
+and the script. Re-enter keys after restore. Do not copy keys to the Nix store,
 repository, logs or backup archives.
 
 `/tone` accepts optional `ms=200..3000` and schedules a single stop after the
@@ -3702,7 +3701,24 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 
 ### Restore from Backup (Restic/Hetzner)
 
-Docker volumes are backed up daily to Hetzner StorageBox via `restic-cron-hetzner` container.
+`restic-cron-hetzner` backs up four read-only roots daily at 01:30 to Hetzner
+StorageBox. Snapshot paths are `/backup/etc`, `/backup/var/lib`, `/backup/home`
+and `/backup/root`. Snapshots before OPS-1055 lack `/backup/var/lib`. The new
+root includes `baustellenspiel`, `funkeykid-sounds`, `child-keyboard-sounds`,
+DynamicUser state under `private/` and the nested `docker/volumes` dataset.
+`/srv` remains outside this backup.
+
+`run_backup.sh` skips Docker children other than `volumes`, containerd, ncps,
+ncps-db, systemd coredumps, Plex Cache and Logs, lowercase cache contents,
+`*.log`, `*.log.[0-9]*`, `*.log.gz` and Aqara desk keys. Under `/home` and
+`/root` it also skips `.cache`, `.npm`, `.cargo/registry`, `node_modules`,
+`.local/share/Trash` and `go/pkg/mod`.
+
+The Compose reconcile must recreate the backup container for the new mount.
+Check the first snapshot for both `/backup/var/lib/private` and
+`/backup/var/lib/docker/volumes`. Exit 3 means Restic saved a partial snapshot.
+Pharos records a warning and advances the success time. A failed repository
+check still takes precedence. Review affected paths privately in the container log.
 
 **1. List available snapshots:**
 
@@ -3717,25 +3733,15 @@ restic snapshots
 **2. Restore specific files/directories:**
 
 ```bash
-# Restore to a temp directory first
-restic restore SNAPSHOT_ID --target /tmp/restore --include /data/nodered
-
-# Or restore latest
-restic restore latest --target /tmp/restore --include /data/homeassistant
+# Inside the container, stage a selected directory away from live data.
+restic restore SNAPSHOT_ID --target /tmp/restore --include /backup/var/lib/baustellenspiel
 ```
 
-**3. Copy restored data to Docker mounts:**
+**3. Verify the staged data before recovery**
 
-```bash
-# Stop the container first
-docker stop nodered
-
-# Copy restored data
-cp -r /tmp/restore/data/nodered/* ~/docker/mounts/nodered/data/
-
-# Restart container
-docker start nodered
-```
+Inspect `/tmp/restore/backup/var/lib/baustellenspiel` inside the container.
+Copy the verified files out before recreating the container. Stop the owning
+service and preserve the current data before replacing files on the host.
 
 **Backup repository location:**
 
