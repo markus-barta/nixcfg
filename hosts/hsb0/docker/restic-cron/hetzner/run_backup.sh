@@ -126,7 +126,9 @@ set -- "$@" \
   --exclude '/backup/var/lib/systemd/credential.secret' \
   --exclude '/backup/var/lib/samba/private' \
   --exclude '/backup/var/lib/private/AdGuardHome/AdGuardHome.yaml' \
+  --exclude '/backup/var/lib/private/AdGuardHome/data/sessions.db' \
   --exclude '/backup/var/lib/AdGuardHome/AdGuardHome.yaml' \
+  --exclude '/backup/var/lib/AdGuardHome/data/sessions.db' \
   --exclude '/backup/var/lib/docker/volumes/fleetcom-agent-bridge-keys/_data/private.pem' \
   --exclude '/backup/var/lib/speedtest-tracker/keys/cert.key' \
   --exclude '/backup/var/lib/archive/openclaw-*.tar.zst' \
@@ -138,13 +140,15 @@ for base in /backup/var/lib /backup/home /backup/root; do
 done
 
 for home in '/backup/home/*' /backup/root; do
-  # Include public halves after matching private key names (including id_*).
-  for key in 'id_*' identity '*_deploy' '*_ed25519' '*_ed25519_sk' \
-    '*_rsa' '*_ecdsa' '*_ecdsa_sk' '*_dsa' '*.pem' '*.key'; do
-    set -- "$@" --exclude "$home/.ssh/**/$key"
-  done
+  # Keep .ssh traversable. Restic applies exceptions after the blanket exclude.
+  # Exclude descendants last in case an allowed name is itself a directory.
   set -- "$@" \
-    --exclude "!$home/.ssh/**/*.pub" \
+    --exclude "$home/.ssh/*" \
+    --exclude "!$home/.ssh/config" \
+    --exclude "!$home/.ssh/known_hosts*" \
+    --exclude "!$home/.ssh/authorized_keys" \
+    --exclude "!$home/.ssh/*.pub" \
+    --exclude "$home/.ssh/*/*" \
     --exclude "$home/.secrets" \
     --exclude "$home/.codex/auth.json" \
     --exclude "$home/.config/codexbar/config.json" \

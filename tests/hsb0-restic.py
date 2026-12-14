@@ -60,21 +60,26 @@ def fixture(work):
         "var/lib/docker/volumes/fleetcom-agent-bridge-keys/_data/public.pem",
         "var/lib/speedtest-tracker/keys/cert.crt", "var/lib/archive/other.tar.zst",
         "home/x/backups/speedtest-tracker/pre-app-key-rotation-test/database.sqlite",
-        "home/x/project/id_example", "home/x/Preferences.xml", "home/x/.ssh/config.d/host",
+        "home/x/project/id_example", "home/x/Preferences.xml",
     })
     for data in ("var/lib/AdGuardHome", "var/lib/private/AdGuardHome"):
         skip.add(f"{data}/AdGuardHome.yaml")
+        skip.add(f"{data}/data/sessions.db")
         keep.add(f"{data}/data/leases.json")
+        keep.add(f"{data}/data/stats.db")
     for base in ("var/lib/docker/volumes/plex-config/Library/Application Support", "home/x", "root"):
         skip.add(f"{base}/Plex Media Server/Preferences.xml")
         keep.add(f"{base}/Plex Media Server/Plug-in Support/Databases/library.db")
     for home in ("home/x", "root"):
         for key in ("id_ed25519_github_deploy", "id_custom", "work_ed25519", "work_rsa",
                     "work_ecdsa", "work_dsa", "work_ed25519_sk", "work_ecdsa_sk",
-                    "hausnetz_deploy", "identity", "keys/work.pem", "work.key"):
+                    "hausnetz_deploy", "identity", "work.key", "github", "deploy_key", "x.ppk"):
             skip.add(f"{home}/.ssh/{key}")
             keep.add(f"{home}/.ssh/{key}.pub")
-        for name in ("config", "known_hosts", "authorized_keys"):
+        for name in ("config.d/host", "authorized_keys.old", "keys/work.pem", "keys/work.pem.pub",
+                     "archive.pub/deploy_key", "known_hosts.d/github"):
+            skip.add(f"{home}/.ssh/{name}")
+        for name in ("config", "known_hosts", "known_hosts.old", "authorized_keys"):
             keep.add(f"{home}/.ssh/{name}")
         for name in (".codex/auth.json", ".config/codexbar/config.json", ".secrets/github-token",
                      ".docker/.token_seed", ".docker/config.json", ".local/share/atuin/key"):

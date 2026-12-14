@@ -2258,12 +2258,15 @@ links, so each data directory appears once.
 - Under `/var/lib`, activation restores `nixcfg-secrets-access` and agenix
   re-seeds `samba/private`. Regenerate `systemd/credential.secret` and
   re-authenticate Tailscale instead of restoring `tailscale` node keys.
-- Skip `AdGuardHome.yaml` in both AdGuardHome paths because it holds the
-  admin verifier. Keep `data/` with the leases. Skip Plex Media Server's
+- Skip `AdGuardHome.yaml` and `data/sessions.db` in both AdGuardHome paths
+  to omit the admin verifier and login sessions. Keep leases and other
+  `data/` files. Skip Plex Media Server's
   `Preferences.xml` because it holds `PlexOnlineToken`. Re-claim Plex after restore.
 - In user and root homes, re-provision private SSH keys (including deploy
   keys), `.secrets`, Codex and CodexBar credentials, Docker login and token
-  seed, and the Atuin key. Keep SSH config, known hosts and public keys.
+  seed, and the Atuin key. Keep only `config`, `known_hosts*`,
+  `authorized_keys` and `*.pub` directly under `.ssh/`. Recreate any
+  subdirectories such as `config.d/` separately.
 - Skip the SMTP environment file, FleetCom bridge private key and Speedtest
   TLS key. Treat old Speedtest config archives and the retired OpenClaw
   archive as potential credential copies and leave them out too.
