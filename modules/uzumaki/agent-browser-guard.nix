@@ -479,6 +479,14 @@ in
       description = "Rendered managed /etc/codex/requirements.toml content (never installed from Nix).";
     };
 
+    shadowBin = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      internal = true;
+      default = shadowBin;
+      description = "Same-name launchers prepended to the interactive PATH.";
+    };
+
     envOnlyExports = lib.mkOption {
       type = lib.types.lines;
       default = "";

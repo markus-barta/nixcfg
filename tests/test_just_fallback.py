@@ -13,9 +13,11 @@ class JustFallbackTests(unittest.TestCase):
     def setUpClass(cls):
         config = json.loads(subprocess.check_output([
             "nix", "eval", "--impure", "--json", "--expr",
-            "let f = import ./modules/uzumaki/fish; in { inherit (f.functions) just; inherit (f.aliases) j; }",
+            "let f = import ./modules/uzumaki/fish; in { inherit (f.functions) just; "
+            "inherit (f.aliases) j; inherit (f) justAliasCompletion; }",
         ], cwd=Path(__file__).resolve().parents[1]))
         func = config["just"]
+        cls.alias_completion = config["justAliasCompletion"]
         cls.shell = (f'function just --wraps {func["wraps"]}\n{func["body"]}\nend\n'
                      f'alias j {config["j"]}\n$argv')
         subprocess.run(["fish", "--no-config", "-n", "-c", cls.shell], check=True)
@@ -54,6 +56,33 @@ class JustFallbackTests(unittest.TestCase):
         result = self.run_just("just", "demo", "test")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("nixcfg", result.stderr)
+
+    def test_completions_follow_the_same_search_without_a_notice(self):
+        (self.repo / "justfile").write_text("demo-fallback:\n    @echo fallback\n")
+        (self.cwd / "other").write_text("demo-explicit:\n    @echo explicit\n")
+
+        (self.cwd / "j.fish").write_text(self.alias_completion)
+
+        def complete(line):
+            shell = self.shell.removesuffix("$argv") + """
+                set -g fish_complete_path "$PWD"
+                JUST_COMPLETE=fish just | source
+                complete -C "$argv[1]"
+            """
+            result = subprocess.run(["fish", "--no-config", "-c", shell, line],
+                                    env=self.env, cwd=self.cwd, capture_output=True,
+                                    text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            return result.stdout.strip()
+
+        for cmd in ("just", "j"):
+            self.assertEqual(complete(f"{cmd} demo-"), "demo-fallback")
+            self.assertEqual(complete(f"{cmd} -f other demo-"), "demo-explicit")
+        (self.cwd / "justfile").write_text("demo-local:\n    @echo local\n")
+        self.assertEqual(complete("just demo-"), "demo-local")
+        (self.cwd / "justfile").write_text("not a recipe\n")
+        self.assertNotIn("demo-fallback", complete("just demo-"))
 
     def test_explicit_intent_bypasses_fallback(self):
         (self.repo / "justfile").write_text("demo:\n    @echo fallback\n")

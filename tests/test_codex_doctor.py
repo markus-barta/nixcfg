@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -49,6 +50,7 @@ class CodexDoctorTests(unittest.TestCase):
         (self.home / "config.toml").write_text('model = "test-model"\n')
         # NIX-609: the stub daemon keeps its version and package layout in a
         # state file, so a repair (`daemon update`) changes what it reports next.
+        self.stub("uname", 'if [ "$*" = -s ]; then echo "${TEST_OS:-Darwin}"; else /usr/bin/uname "$@"; fi')
         self.stub("codex", '''
 printf 'codex %s\\n' "$*" >> "$TEST_CALLS"
 state="$CODEX_HOME/.stub-daemon"
@@ -76,9 +78,18 @@ case "$*" in
         "${TEST_DAEMON_STATUS:-running}" "$pkg" "$ver" "$sock" "$ver"
     fi ;;
   'app-server daemon update --from-cli --yes')
+    if [ -n "${TEST_GUARD:-}" ]; then
+      [ "$(command -v codex)" = "$TEST_GUARD/bin/codex" ]
+      [ "$INSPR_AGENT_BROWSER_GUARD" = env-only ]
+      [ "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" = "$TEST_REFUSAL" ]
+      [ "$PUPPETEER_EXECUTABLE_PATH" = "$TEST_REFUSAL" ]
+      [ "$CHROME_PATH" = "$TEST_REFUSAL" ]
+      [ "$NODE_OPTIONS" = "--no-warnings --require $TEST_PRELOAD" ]
+    fi
     if [ "${TEST_UPDATE_EXIT:-0}" != 0 ]; then echo 'update failed' >&2; exit "$TEST_UPDATE_EXIT"; fi
     printf '%s dedicated\\n' "${TEST_UPDATE_TO:-0.154.0}" > "$state" ;;
   'debug models')
+    if [ "${TEST_CACHE_FAIL:-0}" = 1 ]; then exit 1; fi
     printf '{"client_version":"%s","models":[{"slug":"test-model"}]}\\n' "$cli" > "$CODEX_HOME/models_cache.json"
     echo '{}' ;;
   *) echo 'unexpected mutation' >&2; exit 90 ;;
@@ -201,7 +212,7 @@ exit 99
         self.assertNotIn("daemon update", calls)
         self.assertNotIn("daemon stop", calls)
         self.assertNotIn("daemon start", calls)
-        self.assertFalse(list(self.root.glob("codex-doctor.*/processes")))
+        self.assertFalse(list(self.root.glob("codex-doctor.*")))
 
     def test_live_update_defers_successfully_without_mutation(self):
         before = self.cache.read_bytes()
@@ -211,8 +222,135 @@ exit 99
         self.assertIn("automatically", result.stdout)
         self.assertIn("just codex-doctor --check", result.stdout)
         self.assertNotIn("--fix", result.stdout)
-        self.assertEqual(self.pending.read_text().strip(), str(self.home))
+        self.assertEqual(self.pending.read_text().splitlines()[0], str(self.home))
         self.assert_read_only(before)
+
+    def test_linux_deferral_only_suggests_manual_repair(self):
+        self.env["TEST_OS"] = "Linux"
+        result = self.run_command("bash", str(DOCTOR), "--after-update")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("automatically", result.stdout)
+        self.assertIn("just codex-doctor --fix", result.stdout)
+        self.assertFalse(self.pending.exists())
+
+    def at(self, seconds, mode="--retry"):
+        self.stub("date", f"echo {seconds}")
+        return self.run_command("bash", str(DOCTOR), mode)
+
+    def test_bounded_retry_preserves_profile_log_and_failed_marker(self):
+        self.assertEqual(self.at(100, "--after-update").returncode, 0)
+        self.env.pop("CODEX_HOME")  # As in launchd.
+        calls = self.log.read_bytes()
+        log = self.pending.with_name("retry.log")
+        self.assertEqual(self.at(999).returncode, 0)
+        self.assertFalse(log.exists())
+        self.assertEqual(self.log.read_bytes(), calls)
+        self.assertEqual(self.at(1000).returncode, 0)  # Still attached.
+        self.assertIn("repair deferred", log.read_text())
+        self.assertFalse(list(self.root.glob("codex-doctor.*")))
+        self.env.update(TEST_LIVE="0", TEST_UPDATE_EXIT="3")
+        for attempt in range(1, 6):
+            due = 1000 + attempt * 3600
+            before = self.log.read_bytes(), log.read_bytes()
+            self.assertEqual(self.at(due - 1).returncode, 0)
+            self.assertEqual((self.log.read_bytes(), log.read_bytes()), before)
+            self.assertEqual(self.at(due).returncode, 1, log.read_text())
+        failed = self.pending.read_text()
+        self.assertIn("failed 6", failed)
+        self.assertIn("gave up: daemon update failed", failed)
+        before = self.log.read_bytes(), log.read_bytes()
+        self.assertEqual(self.at(100000).returncode, 0)
+        self.assertEqual((self.log.read_bytes(), log.read_bytes()), before)
+        self.env.update(CODEX_HOME=str(self.home), TEST_LIVE="1", TEST_UPDATE_EXIT="0")
+        for recipe in (("codex-doctor", "--check"), ("update-ai-clis",)):
+            result = self.run_command("just", *recipe)
+            self.assertIn("WARNING: Codex automatic repair gave up:", result.stderr)
+            self.assertEqual(self.pending.read_text(), failed)
+        self.env["TEST_LIVE"] = "0"
+        self.log.write_text("")  # Only inspect the manual repair below.
+        self.assert_repaired(self.at(100001, "--fix"))
+        self.assertFalse(self.pending.exists())
+
+    def test_cache_failure_retries_only_the_refresh(self):
+        self.env.update(TEST_LIVE="0", TEST_CACHE_FAIL="1")
+        self.assertEqual(self.at(100, "--after-update").returncode, 1)
+        self.assertTrue(self.pending.exists())
+        self.assertEqual(self.at(1000).returncode, 1)
+        self.env["TEST_CACHE_FAIL"] = "0"
+        self.assertEqual(self.at(4600).returncode, 0)
+        self.assertFalse(self.pending.exists())
+        calls = self.log.read_text()
+        self.assertEqual(calls.count("daemon update"), 1)
+        self.assertEqual(calls.count("debug models"), 3)
+        self.assertEqual(json.loads(self.cache.read_text())["client_version"], "0.154.0")
+
+    def test_cache_only_failure_gives_up_without_downgrading_newer_daemon(self):
+        self.env.update(TEST_LIVE="0", TEST_CACHE_FAIL="1", TEST_DAEMON_VERSION="0.155.0")
+        self.pending.parent.mkdir(parents=True)
+        self.pending.write_text(f"{self.home}\npending 5 0\n")
+        self.assertEqual(self.at(1000).returncode, 1)
+        self.assertIn("gave up: models cache refresh failed", self.pending.read_text())
+        self.assertNotIn("daemon update", self.log.read_text())
+
+    def test_retry_charges_inspection_errors_and_never_mutates_on_unknown(self):
+        self.env.update(TEST_LIVE="0", TEST_LSOF="fail")
+        self.pending.parent.mkdir(parents=True)
+        self.pending.write_text(f"{self.home}\npending 5 0\n")
+        before = self.cache.read_bytes()
+        self.assertEqual(self.at(1000).returncode, 2)
+        self.assertIn("gave up: cannot verify", self.pending.read_text())
+        self.assert_read_only(before)
+
+    @unittest.skipUnless(sys.platform == "darwin", "builds the Darwin guard launcher")
+    def test_launchagent_uses_fish_guard_and_preload_for_daemon_update(self):
+        # Build the actual job with only homeDirectory redirected. Never run
+        # the operator's launcher or resolve any real vendor CLI via which -a.
+        home = Path(self.env["HOME"])
+        npm = home / ".npm-global/bin/codex"
+        npm.parent.mkdir(parents=True)
+        npm.symlink_to(self.bin / "codex")
+        (home / ".nix-profile").mkdir()
+        (home / ".nix-profile/bin").symlink_to(self.bin)
+        expr = """
+          let
+            hm = (builtins.getFlake (toString ./.)).homeConfigurations.mbp2607;
+            c = (hm.extendModules { modules = [
+              ({lib,...}: { home.homeDirectory = lib.mkForce (builtins.getEnv "TEST_DOCTOR_HOME"); })
+            ]; }).config;
+            guard = c.uzumaki.agentBrowserGuard;
+          in hm.pkgs.writeText "doctor-test" (builtins.toJSON {
+            inherit (c.launchd.agents.codex-doctor-retry.config) ProgramArguments StartInterval;
+            inherit (guard) shadowBin refusalCommand preloadPath;
+            inherit (guard.envOnlyPrograms) codex;
+            inherit (c.programs.fish) loginShellInit;
+          })
+        """
+        out = subprocess.check_output(
+            ["nix", "build", "--no-link", "--print-out-paths", "--impure", "--expr", expr],
+            cwd=REPO, env=dict(os.environ, TEST_DOCTOR_HOME=str(home)), text=True)
+        cfg = json.loads(Path(out.strip()).read_text())
+        self.assertEqual(cfg["StartInterval"], 900)
+        self.assertEqual(cfg["codex"], str(npm))
+        guard = cfg["shadowBin"]
+        self.assertIn(f'exec {npm} "$@"', (Path(guard) / "bin/codex").read_text())
+        self.assertTrue(cfg["loginShellInit"].strip().endswith(f"{guard}/bin"))
+        program, = cfg["ProgramArguments"]
+        self.assertIn(f"PATH={guard}/bin:/opt/homebrew/bin:/opt/homebrew/sbin:"
+                      f"/nix/var/nix/profiles/default/bin:{home}/.nix-profile/bin:{npm.parent}:",
+                      Path(program).read_text())
+        self.env.update(TEST_GUARD=guard, TEST_REFUSAL=cfg["refusalCommand"],
+                        TEST_PRELOAD=cfg["preloadPath"], TEST_LIVE="0", TEST_BIN=f"{guard}/bin",
+                        PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="/test/native-chromium",
+                        NODE_OPTIONS="--no-warnings", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+        self.env.pop("CODEX_HOME")
+        self.pending.parent.mkdir(parents=True)
+        self.pending.write_text(f"{self.home}\n")  # Legacy path-only marker.
+        result = self.run_command(program)
+        log = self.pending.with_name("retry.log").read_text()
+        self.assertEqual(result.returncode, 0, result.stderr + log)
+        self.assertIn(f"({guard}/bin/codex)", log)
+        self.assertIn("daemon package updated", log)
+        self.assertFalse(self.pending.exists())
 
     def test_retry_rechecks_sessions_and_clears_only_after_verified_repair(self):
         before = self.cache.read_bytes()
@@ -474,7 +612,10 @@ exit 99
         self.assertIn("daemon package 0.154.0 matches CLI", result.stdout)
         self.assertIn("app-server daemon not running", result.stdout)
         self.assertIn("models cache written by client 0.153.4, older", result.stdout)
-        self.assert_repaired(self.run_command("bash", str(DOCTOR), "--fix"))
+        result = self.run_command("bash", str(DOCTOR), "--fix")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("debug models", self.log.read_text())
+        self.assertNotIn("daemon update", self.log.read_text())
 
     def test_prerelease_versions_follow_semver_order(self):
         self.env["TEST_CLI_VERSION"] = "0.163.0-alpha.2"

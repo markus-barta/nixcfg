@@ -28,10 +28,21 @@
         return $status
       end
 
+      # Fish completion calls "just -- just <tokens...>". Inspect the tokens
+      # like a normal invocation, preserving the protocol argv for just.
+      set -l args $argv
+      if set -q JUST_COMPLETE
+        if test "$JUST_COMPLETE" != fish; or test "$argv[1]" != --
+          command just $argv
+          return $status
+        end
+        set args $argv[3..-1]
+      end
+
       # Respect explicit searches, file operations and standalone commands.
       # Stop at the recipe so its own flags and path arguments pass through.
       set -l skip 0
-      for arg in $argv
+      for arg in $args
         if test $skip -gt 0
           set skip (math $skip - 1)
           continue
@@ -62,8 +73,12 @@
 
       # Only a missing justfile permits fallback. A broken local file must
       # still report its own error, never run a same-named nixcfg recipe.
-      set -l diagnostic (command just --color never --summary 2>&1 >/dev/null)
+      set -l diagnostic (JUST_COMPLETE= command just --color never --summary 2>&1 >/dev/null)
       if test "$diagnostic" = "error: no justfile found"
+        if set -q JUST_COMPLETE
+          JUST_JUSTFILE="$repo/justfile" JUST_WORKING_DIRECTORY="$repo" command just $argv
+          return $status
+        end
         printf '\e[2mjust: using ~/Code/nixcfg/justfile\e[0m\n' >&2
         command just --justfile "$repo/justfile" --working-directory "$repo" $argv
       else

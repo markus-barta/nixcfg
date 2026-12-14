@@ -110,6 +110,10 @@ in
     # Platform marker
     uzumaki.platform = "nixos";
 
+    environment.etc = lib.mkIf (cfg.fish.enable && cfg.fish.functions.just) {
+      "fish/completions/j.fish".text = fishModule.justAliasCompletion;
+    };
+
     # Fish functions via interactiveShellInit
     programs.fish.interactiveShellInit = lib.mkIf cfg.fish.enable (
       lib.mkAfter ''

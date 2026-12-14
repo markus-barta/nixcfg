@@ -200,6 +200,7 @@ just hsb1-switch
 In Uzumaki Fish shells, `just` and `j` use the nearest justfile. When there
 is none, they announce and use `~/Code/nixcfg/justfile` if it exists. Explicit
 paths and file operations such as `just --init` keep their usual behavior.
+Tab completion follows the same search without printing the notice.
 Use `command just` to bypass the fallback.
 
 `just update-ai-clis` and Home Manager switches check the latest Claude Code,
@@ -251,21 +252,24 @@ packages are skipped on that platform;
 other failures keep the prior files and are reported (Home Manager continues,
 whereas `just update-ai-clis` fails).
 
-If the Codex app-server daemon, its package or the models cache is older than
-the new CLI, the command repairs it with `codex app-server daemon update --from-cli`
-(required since Codex 0.167.0), which copies the new CLI's package into the
-daemon's dedicated package and pins it there. Running `codex exec …` workers do
-not block this. A client connected to the daemon (an open Codex TUI,
-an SSH `app-server proxy`) or enabled remote control defers the repair without
-failing the successful npm update. Remote control is a persistent daemon setting:
-disable it before the repair. On macOS, the Home Manager LaunchAgent retries
-every 15 minutes while `~/.local/state/codex-doctor/repair-pending` exists.
-Close Codex windows and disconnect proxies to let the next retry finish.
-The latest attempt is logged alongside the marker in `retry.log`. To retry
-manually, run `just codex-doctor --fix` with those sessions closed.
-Use `just codex-doctor --check` to verify. The check is read-only and
-returns nonzero if drift remains. Installation
-and repair failures still fail the update command.
+If the Codex app-server daemon or its package is older than the CLI, the doctor
+runs `codex app-server daemon update --from-cli` to copy and pin the CLI package.
+When only the models cache is stale, it runs `codex debug models` without
+restarting the daemon. Installation and repair failures fail the update command.
+
+An open Codex TUI, an SSH `app-server proxy` or enabled remote control defers
+repair without failing the npm update. Finish queued work before disconnecting.
+The doctor checks for attached clients and cannot rule out work left behind
+after a disconnect. Independent `codex exec …` workers can keep running.
+
+On macOS, the Home Manager LaunchAgent uses the same Codex launcher as Fish.
+It checks `~/.local/state/codex-doctor/repair-pending` every 15 minutes.
+The first retry is due after 15 minutes, then once an hour. Each attempt counts,
+including deferrals. After six unsuccessful attempts the marker records
+`failed` and the reason. The latest attempt stays in `retry.log` beside it.
+`just update-ai-clis` and the read-only `just codex-doctor --check` show the
+failure. Close clients, disable remote control if enabled, and run
+`just codex-doctor --fix` to retry manually. A verified repair clears the marker.
 
 | Command         | Description                     |
 | --------------- | ------------------------------- |

@@ -100,6 +100,7 @@ in
 
       # Shell aliases from uzumaki/fish
       shellAliases = fishAliases;
+      completions.j = lib.mkIf cfg.fish.functions.just fishModule.justAliasCompletion;
 
       # Shell abbreviations from uzumaki/fish
       shellAbbrs = fishAbbrs;

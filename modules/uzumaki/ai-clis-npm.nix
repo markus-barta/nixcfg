@@ -28,21 +28,30 @@
 
 let
   npmPrefix = "${config.home.homeDirectory}/.npm-global";
-  # launchd has no interactive PATH. Use Darwin's ps/lsof and the same npm
-  # launch link as the updater. Keep only the last attempt in the log.
+  macosCommon = import ./macos-common.nix { inherit pkgs lib; };
+  # A restarted daemon inherits this PATH, including named MCP servers. Match
+  # fish's final lookup order and keep a store Node fallback for fresh logins.
+  doctorPath = lib.concatStringsSep ":" (
+    lib.optional guard.enable "${guard.shadowBin}/bin"
+    ++ macosCommon.loginPath config.home.homeDirectory
+    ++ [
+      "${npmPrefix}/bin"
+      "${pkgs.nodejs}/bin"
+      "/usr/bin"
+      "/bin"
+      "/usr/sbin"
+      "/sbin"
+    ]
+  );
   doctorRetry = pkgs.writeShellScript "codex-doctor-retry" ''
     set -eu
-    state="$HOME/.local/state/codex-doctor"
-    [ -f "$state/repair-pending" ] || exit 0
-    umask 077
-    exec >"$state/retry.log" 2>&1
-    export PATH="${pkgs.nodejs}/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.npm-global/bin"
-    date
-    # launchd doesn't inherit the updating shell's Codex profile.
-    IFS= read -r CODEX_HOME < "$state/repair-pending"
-    [[ "$CODEX_HOME" = /* ]] || exit 1
-    export CODEX_HOME
-    exec ${pkgs.runtimeShell} ${../../scripts/codex-doctor.sh} --after-update
+    export PATH=${lib.escapeShellArg doctorPath}
+    ${lib.optionalString guard.enable ''
+      ${guard.envOnlyExports}
+      # Never fall through to a vendor binary if the shadow launcher is missing.
+      [[ "$(command -v codex)" = "${guard.shadowBin}/bin/codex" ]] || exit 1
+    ''}
+    exec ${pkgs.runtimeShell} ${../../scripts/codex-doctor.sh} --retry
   '';
 
   # Both entry points use the same package pins and install-script approvals.
@@ -89,7 +98,7 @@ in
     config = {
       ProgramArguments = [ "${doctorRetry}" ];
       StartInterval = 900;
-      ProcessType = "Background";
+      # Keep launchd's normal priority for the daemon spawned by this job.
     };
   };
 
