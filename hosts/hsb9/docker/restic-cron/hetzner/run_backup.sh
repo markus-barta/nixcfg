@@ -148,9 +148,8 @@ for home in '/backup/home/*' /backup/root; do
   done
 done
 
-# Exclude Mosquitto passwords from live and legacy mounts. Home Assistant
-# needs its credentials, pairing state and bundled backups for a full restore.
-for mounts in /backup/mounts '/backup/home/*/**/mounts' '/backup/root/**/mounts'; do
+# Keep the hand-maintained live Mosquitto password file. Skip only old copies.
+for mounts in '/backup/home/*/**/mounts' '/backup/root/**/mounts'; do
   set -- "$@" --exclude "$mounts/mosquitto/config/mosquitto_passwd*"
 done
 

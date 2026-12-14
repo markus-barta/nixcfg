@@ -383,7 +383,13 @@ def check_backup(work, host, apps, backup, check):
                     "docker/docker-compose.yml*", "backups/*-compose-pre-pharos-token-*",
                     "backups/pharos*/**/docker-compose.yml*", "**/Plex Media Server/Preferences.xml*",
                 ]} <= excludes
-            for base in ("./backup/" + apps, "./backup/home/*/**/mounts", "./backup/root/**/mounts"):
+            # Preserve main's live Home Assistant, Mosquitto and /etc coverage.
+            # Only the existing cache and log filters may reach those roots.
+            shared = {"./backup/**/cache/*", "./backup/**/*.log", "./backup/**/*.log.[0-9]*",
+                      "./backup/**/*.log.gz"}
+            for pattern in excludes - shared:
+                assert pattern.lstrip("!").startswith(("./backup/home/", "./backup/root/", root + "/")), pattern
+            for base in ("./backup/home/*/**/mounts", "./backup/root/**/mounts"):
                 assert base + "/mosquitto/config/mosquitto_passwd*" in excludes
                 assert not any(pattern.startswith(base + "/homeassistant/") for pattern in excludes)
         if host == "hsb0":

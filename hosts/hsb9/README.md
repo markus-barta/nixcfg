@@ -96,9 +96,13 @@ and HomeKit state), `tesla_fleet.key` and `backups/`. Restore any corresponding
 state under `/backup/var/lib` from the same snapshot. Protect the restored
 files as credentials.
 
-The deploy key, Tailscale state, systemd credential secret, Samba private
-directory and Mosquitto password file are excluded. Reprovision them and
-reauthenticate Tailscale. Restore AdGuard’s `data/leases.json` and regenerate
+Restore `/backup/mounts/mosquitto/config/mosquitto_passwd`
+with the live Mosquitto configuration to preserve client passwords. The
+backup excludes old copies under home directories and `/root`.
+
+Reprovision the excluded deploy key, systemd credential secret and Samba
+private directory. Tailscale state is also excluded, so reauthenticate
+Tailscale. Restore AdGuard’s `data/leases.json` and regenerate
 `AdGuardHome.yaml`. Reclaim Plex if used. Home directories (including
 `/home/gb` and `/root`) retain user data and public SSH files. Restore private
 SSH keys and CLI credentials separately.

@@ -20,13 +20,14 @@ def verify(host, mounts, work):
 
     keep = {"etc/hostname", "home/gb/document", "root/.ssh/config", "home/gb/.ssh/key.pub",
             "var/lib/private/AdGuardHome/data/leases.json", "var/lib/strom/reading",
-            f"{mounts}/mosquitto/data/mosquitto.db"}
+            f"{mounts}/mosquitto/data/mosquitto.db", f"{mounts}/mosquitto/config/mosquitto_passwd"}
     omit = {"var/lib/nixcfg-secrets-access/deploy", "var/lib/tailscale/tailscaled.state",
             "var/lib/systemd/credential.secret", "var/lib/samba/private/secrets.tdb",
             "var/lib/private/AdGuardHome/AdGuardHome.yaml", "var/lib/AdGuardHome/AdGuardHome.yaml",
             "home/gb/.ssh/key", "home/user/.ssh/custom", "root/.ssh/key",
             "home/gb/.config/gh/hosts.yml", "root/.codex/auth.json",
-            f"{mounts}/mosquitto/config/mosquitto_passwd"}
+            "home/user/old/mounts/mosquitto/config/mosquitto_passwd",
+            "root/old/mounts/mosquitto/config/mosquitto_passwd"}
     for ha in (f"{mounts}/homeassistant", "var/lib/homeassistant", "var/lib/private/homeassistant",
                "var/lib/docker/volumes/homeassistant/_data", "home/user/old/mounts/homeassistant"):
         keep.update(f"{ha}/{name}" for name in (
