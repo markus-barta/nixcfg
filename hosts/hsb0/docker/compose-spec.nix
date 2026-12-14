@@ -31,9 +31,11 @@
       restart = "unless-stopped";
       volumes = [
         "/etc/localtime:/etc/localtime:ro"
-        "/var/lib/AdGuardHome:/backup/var/lib/AdGuardHome:ro"
-        "/var/lib/ncps:/backup/var/lib/ncps:ro"
         "/etc:/backup/etc:ro"
+        # Include DynamicUser state under private/ without following service symlinks.
+        "/var/lib:/backup/var/lib:ro"
+        "/home:/backup/home:ro"
+        "/root:/backup/root:ro"
         # Use SSH key from agenix (shared with csb0)
         "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"

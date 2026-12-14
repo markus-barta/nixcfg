@@ -2234,11 +2234,60 @@ sudo zfs rollback zroot/root@SNAPSHOT_NAME
 3. Commit and push: `git add . && git commit -m "restore: from Time Machine backup"`
 4. Deploy to hsb0: `ssh mba@hsb0 "cd ~/Code/nixcfg && git pull && flock -w 900 /run/hsb0-deploy.lock just switch"`
 
+### Nightly Restic backup
+
+`restic-cron-hetzner` reads `/etc`, `/var/lib`, `/home` and `/root` through
+read-only mounts under `/backup`. Restore AdGuardHome, hausnetz and uptime-kuma
+data from `/backup/var/lib/private/`. Restic saves their service symlinks as
+links, so each data directory appears once.
+
+- Keep Docker named volumes under `/var/lib/docker/volumes`. Skip the rest of
+  Docker, `containerd`, `ncps` and `ncps-db` under `/var/lib` because images,
+  layers and binary caches can be rebuilt.
+- Skip generated `/var/lib/videos`, crash dumps in `/var/lib/systemd/coredump`,
+  cache contents (`*/cache/*`) and logs (`*.log*`). Under `/home` and `/root`,
+  also skip `.cache`, `.npm`, `.cargo/registry`, `node_modules`, `.local/share/Trash`
+  and `go/pkg/mod`.
+
+#### Hausnetz export and recovery
+
+`hausnetz-export.timer` runs `hausnetz-export.service` daily at 01:50 local
+time. It requests `/api/export` on loopback port 8377 with `Host: hausnetz.lan`.
+The ZIP includes in-memory changes that may be missing from the raw files.
+The service tests the ZIP with `unzip -t`, rejects login filenames and publishes
+it atomically in `/var/lib/hausnetz-export` (root only, 0700). It keeps the
+newest seven `hausnetz-export-<UTC timestamp>.zip` files. The existing
+`/var/lib` mount includes these ZIPs. Restic skips partial downloads.
+
+A failed download or validation leaves earlier ZIPs intact. Check
+`systemctl status hausnetz-export.service` and `journalctl -u hausnetz-export.service`.
+Restic runs independently at 02:00. If no ZIP is less than 12 hours old,
+the backup report flags it and Pharos shows a warning on an otherwise
+healthy backup.
+
+- Keep raw JSON, floor plans and icons under `/var/lib/private/hausnetz`
+  (`/var/lib/hausnetz`). Exclude `fritzbox-source.json*` and `ai-assist.json*`
+  at every depth, including backup and temporary copies. Logins must stay
+  on the host. Also skip transient `*.lock` files.
+- Skip `.import-stage` and `.import-prev` unless `.import-commit` exists at
+  the data root. That marker signals an interrupted import. Keep both trees
+  for recovery, still excluding logins and locks.
+- Copy `/var/lib/hausnetz-smarthome/` and `/var/lib/hausnetz-sheets/` as-is.
+  Exclude `/var/lib/hausnetz-sheets-backup/strom-elternhaus-*` because the
+  old pages must stay on the host pending deletion.
+
+**Restore on a workstation only.** Recover the newest ZIP from
+`/backup/var/lib/hausnetz-export/` in Restic, verify it with `unzip -t` and
+import it into a throwaway Hausnetz instance. Never test a restore or import
+on hsb0. Re-enter the FRITZ!Box login after restore.
+
 ### Backup Frequency
 
 | Backup Type        | Frequency                 | Location               |
 | ------------------ | ------------------------- | ---------------------- |
 | Git repository     | On each commit/push       | GitHub (remote origin) |
+| Hausnetz export    | Daily at 01:50            | Local, included below  |
+| Restic             | Daily at 02:00            | Hetzner Storage Box    |
 | ZFS auto-snapshots | Hourly/Daily (if enabled) | Local zroot pool       |
 | Time Machine       | Automatic (on Mac)        | External drive / NAS   |
 

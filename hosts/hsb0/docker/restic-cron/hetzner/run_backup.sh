@@ -50,6 +50,9 @@ write_pharos_backup_status() {
     if [ "$last_check_state" = "failed" ]; then
       state="failed"
       summary="repository check failed"
+    elif [ -z "$recent_export" ]; then
+      state="warning"
+      summary="no recent Hausnetz export"
     fi
   fi
 
@@ -102,9 +105,49 @@ message_file="$(mktemp)" || exit 70
 trap 'rm -f "$message_file"' EXIT
 
 echo 'Starting hsb0 backup.'
-"$RESTIC_BIN" backup --host hsb0 \
+# Restic prunes excluded directories. Skip Docker's other children so the
+# volumes dataset stays reachable, even when Docker adds new storage drivers.
+set -- --exclude '/backup/var/lib/docker/.*'
+for entry in /backup/var/lib/docker/*; do
+  [ "$entry" != /backup/var/lib/docker/volumes ] || continue
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  set -- "$@" --exclude "$entry"
+done
+
+# Scope development caches to home directories, including nested projects.
+for base in /backup/home /backup/root; do
+  for cache in .cache .npm .cargo/registry node_modules .local/share/Trash go/pkg/mod; do
+    set -- "$@" --exclude "$base/**/$cache"
+  done
+done
+
+# DynamicUser stores the data in private/. Cover both spellings in case the
+# service moves to a real directory. Never relax the login filters on recovery.
+for hausnetz in /backup/var/lib/private/hausnetz /backup/var/lib/hausnetz; do
+  set -- "$@" \
+    --exclude "$hausnetz/**/fritzbox-source.json*" \
+    --exclude "$hausnetz/**/ai-assist.json*" \
+    --exclude "$hausnetz/**/*.lock"
+  if [ ! -e "$hausnetz/.import-commit" ]; then
+    set -- "$@" --exclude "$hausnetz/**/.import-stage" --exclude "$hausnetz/**/.import-prev"
+  fi
+done
+
+# The 01:50 export should be fresh at 02:00. Allow late starts and clock
+# changes, but never let yesterday's archive mask a missed run.
+recent_export=$(find /backup/var/lib/hausnetz-export -type f \
+  -name 'hausnetz-export-*.zip' -mmin -720 -print 2>/dev/null) || recent_export=""
+
+"$RESTIC_BIN" backup --host hsb0 "$@" \
   --exclude '*/cache/*' --exclude '*.log*' \
-  /backup/var/lib/AdGuardHome /backup/var/lib/ncps /backup/etc \
+  --exclude '/backup/var/lib/ncps' \
+  --exclude '/backup/var/lib/ncps-db' \
+  --exclude '/backup/var/lib/videos' \
+  --exclude '/backup/var/lib/systemd/coredump' \
+  --exclude '/backup/var/lib/containerd' \
+  --exclude '/backup/var/lib/hausnetz-export/.partial.*' \
+  --exclude '/backup/var/lib/hausnetz-sheets-backup/strom-elternhaus-*' \
+  /backup/etc /backup/var/lib /backup/home /backup/root \
   >"$message_file" 2>&1
 restic_status="$?"
 
@@ -112,6 +155,9 @@ if [ "$restic_status" -eq 0 ]; then
   result="Backup completed successfully."
 else
   result="Backup failed with exit status ${restic_status}. Review the hsb0 backup service."
+fi
+if [ -z "$recent_export" ]; then
+  result="$result No recent Hausnetz export. Check hausnetz-export.service."
 fi
 
 status_write=0

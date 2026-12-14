@@ -218,6 +218,101 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1051: keep the hsb0 backup roots and read-only mounts in sync. A separate
+# AdGuardHome bind would dereference the symlink and duplicate private/ data.
+(
+  cd "$repo"
+  export_script=$(nix eval --impure --raw --expr '
+    let
+      host = import ./hosts/hsb0/configuration.nix {
+        config = {}; inputs = {}; lib = {};
+        pkgs = { coreutils = "coreutils"; curl = "curl"; unzip = "unzip"; };
+      };
+      job = host.systemd.services.hausnetz-export;
+      timer = host.systemd.timers.hausnetz-export;
+      service = (import ./hosts/hsb0/docker/compose-spec.nix).services.restic-cron-hetzner;
+      mounts = builtins.filter (v: builtins.match ".+:/backup/.*" v != null) service.volumes;
+      roots = [ "/etc" "/var/lib" "/home" "/root" ];
+    in
+    assert builtins.length mounts == builtins.length roots;
+    assert builtins.all (p: builtins.elem (p + ":/backup" + p + ":ro") mounts) roots;
+    assert service.environment.CRON_BACKUP_EXPRESSION == "0 2 * * *";
+    assert timer.wantedBy == [ "timers.target" ];
+    assert timer.timerConfig.OnCalendar == "*-*-* 01:50:00";
+    assert timer.timerConfig.Unit == "hausnetz-export.service";
+    assert job.serviceConfig.Type == "oneshot" && job.serviceConfig.User == "root";
+    assert job.serviceConfig.UMask == "0077";
+    assert job.serviceConfig.WorkingDirectory == "/var/lib/hausnetz-export";
+    assert builtins.elem "d /var/lib/hausnetz-export 0700 root root - -" host.systemd.tmpfiles.rules;
+    assert builtins.all (p: builtins.elem p job.path) [ "curl" "unzip" ];
+    assert host.services.hausnetz.listen == "0.0.0.0:8377";
+    assert builtins.elem "127.0.0.1/32" host.services.hausnetz.allowFrom;
+    job.script
+  ')
+  python3 - "$export_script" <<'PY'
+from pathlib import Path
+import os, subprocess, sys, tempfile, zipfile
+
+script = sys.argv[1]
+assert "--fail --max-time 120" in script and "Host: hausnetz.lan" in script
+assert "http://127.0.0.1:8377/api/export" in script
+backup = Path("hosts/hsb0/docker/restic-cron/hetzner/run_backup.sh").read_text()
+with tempfile.TemporaryDirectory() as directory:
+    work = Path(directory)
+    # Exercise the evaluated script with no network or access to host data.
+    stub = 'curl() { while [ "$1" != --output ]; do shift; done; cp response "$2"; }\n'
+
+    def run_export():
+        return subprocess.run(["bash", "-c", stub + script], cwd=work, capture_output=True)
+
+    old = [work / f"hausnetz-export-2000010{i}T000000Z.zip" for i in range(1, 8)]
+    for path in old:
+        path.touch()
+    # Missing response simulates a failed download.
+    assert run_export().returncode and sorted(work.glob("*.zip")) == old
+    response = work / "response"
+    response.write_bytes(b"invalid")
+    for member in [None, "nested/ai-assist.json.bak", "fritzbox-source.json.tmp", "data.json"]:
+        if member:
+            with zipfile.ZipFile(response, "w") as archive:
+                archive.writestr(member, "{}")
+        result = run_export()
+        assert not list(work.glob(".partial.*"))
+        if member != "data.json":
+            assert result.returncode and sorted(work.glob("*.zip")) == old
+        else:
+            assert result.returncode == 0, result.stderr
+            saved = sorted(work.glob("*.zip"))
+            assert saved[:-1] == old[1:] and saved[-1].read_bytes() == response.read_bytes()
+
+    # Capture actual Restic arguments for both import states without a repository.
+    stub = 'capture() { printf "%s\\n" "$@" > args; }\n'
+    root = "./backup/var/lib"
+    data = root + "/private/hausnetz"
+    (work / data).mkdir(parents=True)
+    for interrupted in [False, True]:
+        if interrupted:
+            (work / data / ".import-commit").touch()
+            exports = work / root / "hausnetz-export"
+            exports.mkdir()
+            saved[-1].rename(exports / saved[-1].name)
+        result = subprocess.run(["sh", "-c", stub + backup.replace("/backup/", "./backup/")],
+                                cwd=work, env={"PATH": os.environ["PATH"], "RESTIC_BIN": "capture"},
+                                check=True, text=True, stdout=subprocess.PIPE)
+        assert ("No recent Hausnetz export" in result.stdout) == (not interrupted)
+        args = (work / "args").read_text().splitlines()
+        assert args[-4:] == ["./backup/etc", root, "./backup/home", "./backup/root"]
+        excludes = {args[i+1] for i, arg in enumerate(args) if arg == "--exclude"}
+        for pattern in ["fritzbox-source.json*", "ai-assist.json*", "*.lock"]:
+            assert data + "/**/" + pattern in excludes
+        for name in [".import-stage", ".import-prev"]:
+            assert (data + "/**/" + name in excludes) == (not interrupted)
+        assert root + "/hausnetz-sheets-backup/strom-elternhaus-*" in excludes
+        assert root + "/hausnetz-export/.partial.*" in excludes
+print("OPS-1051 hsb0 export and backup contract OK")
+PY
+)
+
 # OPS-1050: check the hsb8-home binds and recreate trigger even on a dirty tree.
 (
   cd "$repo"

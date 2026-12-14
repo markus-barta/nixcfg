@@ -284,6 +284,60 @@ assert joeSet.pusher != null && joeSet.executor != null;
     Nice = 10;
   };
 
+  # OPS-1051: capture in-memory state before the independent 02:00 Restic run.
+  systemd.services.hausnetz-export = {
+    description = "Save a verified Hausnetz export for Restic";
+    after = [ "hausnetz.service" ];
+    path = with pkgs; [
+      coreutils
+      curl
+      unzip
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "root";
+      UMask = "0077";
+      WorkingDirectory = "/var/lib/hausnetz-export";
+      TimeoutStartSec = "3min";
+    };
+    script = ''
+      set -euo pipefail
+      export LC_ALL=C
+      tmp=$(mktemp .partial.XXXXXXXX)
+      trap 'unlink "$tmp"' EXIT
+      curl --disable --fail --max-time 120 --silent --show-error --noproxy '*' \
+        --header 'Host: hausnetz.lan' --output "$tmp" http://127.0.0.1:8377/api/export
+      unzip -t "$tmp" >/dev/null
+      # Restic cannot filter individual members if the export format changes.
+      members=$(unzip -Z1 "$tmp")
+      if [[ "$members" == *fritzbox-source.json* || "$members" == *ai-assist.json* ]]; then
+        echo "Refusing Hausnetz export containing a login file" >&2
+        exit 1
+      fi
+
+      stamp=$(date -u +%Y%m%dT%H%M%SZ)
+      dest="hausnetz-export-$stamp.zip"
+      [[ ! -e "$dest" ]]
+      mv "$tmp" "$dest"
+      trap - EXIT
+
+      # Fixed-width UTC names sort oldest first. Prune only after publication.
+      archives=(hausnetz-export-????????T??????Z.zip)
+      for ((i = 0; i < ''${#archives[@]} - 7; i++)); do
+        unlink "''${archives[i]}"
+      done
+    '';
+  };
+  systemd.timers.hausnetz-export = {
+    description = "Daily Hausnetz export before Restic";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 01:50:00";
+      Persistent = true;
+      Unit = "hausnetz-export.service";
+    };
+  };
+
   # HNET-45: Shelly recovery credentials, read only by systemd through the
   # hausnetz unit's LoadCredential. Telegram is token then chat id, and the
   # allowlist is one MAC per line, so no MAC is ever in this public repo.
@@ -1433,6 +1487,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # otherwise auto-create /var/lib/ncps-db as root:root. tmpfiles is idempotent;
   # live hosts already have these (set once, persisted on-disk).
   systemd.tmpfiles.rules = [
+    "d /var/lib/hausnetz-export 0700 root root - -"
     "d /var/lib/ncps    0700 994 992 - -"
     "d /var/lib/ncps-db 0755 994 992 - -"
     # Official node:22-alpine runs the Dockerfile's USER node as uid/gid 1000.
