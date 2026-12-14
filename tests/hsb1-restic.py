@@ -36,7 +36,7 @@ def fixture(work, contract_only):
     mounts = "home/mba/docker/mounts"
     ha = f"{mounts}/homeassistant"
     keep = {
-        "etc/settings", "home/x.logo.svg", "root/x.login.json", "home/unrelated.tmp",
+        "etc/settings", "root/.cache/file", "home/unrelated.tmp",
         "var/lib/baustellenspiel/state", "var/lib/funkeykid-sounds/test.wav",
         "var/lib/child-keyboard-sounds/test.wav", "var/lib/private/farbspiel/state",
         "var/lib/private/another-service/data", "var/lib/docker/volumes/app/_data/db",
@@ -47,25 +47,16 @@ def fixture(work, contract_only):
         f"{mounts}/nodered/data/flows.json", f"{mounts}/nodered/data/settings.json", f"{mounts}/zigbee2mqtt/database.db",
         "home/mba/home-config/nodered/settings.js", "home/mba/project/.ssh/config",
         "var/lib/aqara-nightlight/settings.json", "var/lib/private/aqara-nightlight/settings.json",
-    }
-    skip = {
-        "var/lib/docker/overlay2/file", "var/lib/docker/.hidden/file", "var/lib/docker/new driver/data",
-        "var/lib/containerd/data", "var/lib/systemd/coredump/core", "var/lib/ncps/data", "var/lib/ncps-db/db",
-        "var/lib/app/cache/nested/file", "home/app.log", "root/app.log.1.gz", "etc/app.log.gz", "root/.cache/file",
-        f"{plex}/Cache/art", f"{plex}/Logs/debug", "var/lib/aqara-nightlight/desk-keys/fixture",
-        "var/lib/private/aqara-nightlight/desk-keys/fixture",
-        "var/lib/nixcfg-secrets-access/deploy_ed25519", "var/lib/tailscale/tailscaled.state",
-        "var/lib/systemd/credential.secret", "var/lib/systemd/random-seed",
-        "var/lib/samba/private/passdb.tdb", "var/lib/samba/private/secrets.tdb",
+        "var/lib/systemd/random-seed", "var/lib/app/x.logo.svg", "var/lib/app/x.login.json",
         "var/lib/NetworkManager/secret_key", "var/lib/bluetooth/adapter/device/info",
         "var/lib/lightdm/.Xauthority", "var/lib/archive/merlin-home-original-date/.ssh/id_rsa",
         "var/lib/archive/merlin-home-date.tar.zst", "var/lib/ops517-backup/ha-date.tgz",
-        f"{plex}/Preferences.xml", f"{plex}/Preferences.json", f"{plex}/.LocalAdminToken",
+        f"{plex}/Preferences.json", f"{plex}/.LocalAdminToken",
         f"{portainer}/portainer.key", f"{portainer}/portainer.db", f"{portainer}/certs/key.pem",
         f"{portainer}/chisel/private-key.pem", f"{portainer}/docker_config/config.json",
         "home/mba/.secrets/login", "home/kiosk/secrets/login", "home/kiosk/.Xauthority",
         "home/mba/.config/pulse/cookie", "home/mba/.config/vdirsyncer/config", "home/mba/.local/share/atuin/key",
-        "home/mba/.docker/config.json", "home/mba/.docker/.token_seed", "home/mba/local_backup/app.env",
+        "home/mba/.docker/.token_seed", "home/mba/local_backup/app.env",
         "home/mba/ha-config-backup-date.tgz", "home/mba/backups/old/core.config_entries",
         f"{ha}/secrets.yaml", f"{ha}/secrets.yaml.bak", f"{ha}/tesla_fleet.key", f"{ha}/.cloud/login",
         f"{ha}/backups/automatic.tar", f"{ha}/!archiv/core (old).config_entries",
@@ -74,29 +65,40 @@ def fixture(work, contract_only):
         f"{mounts}/scrypted/volume/scrypted.db/data", f"{mounts}/scrypted/volume/scrypted.db.bak/data",
         f"{mounts}/matter-server/chip.json", f"{mounts}/matter-server/chip_config.ini",
         f"{mounts}/matter-server/chip_factory.ini", f"{mounts}/zigbee2mqtt/configuration.yaml",
-        f"{mounts}/zigbee2mqtt/archive/coordinator_backup (old).json",
+        f"{mounts}/zigbee2mqtt/coordinator_backup.json", f"{mounts}/zigbee2mqtt/archive/coordinator_backup (old).json",
         f"{mounts}/nodered/archive/settings.js.old.000",
     }
     for base in ("var/lib", "var/lib/private"):
         keep.add(f"{base}/AdGuardHome/data/leases.json")
-        skip.add(f"{base}/AdGuardHome/AdGuardHome.yaml")
+        keep.add(f"{base}/AdGuardHome/AdGuardHome.yaml")
         for name in (".credentials", ".credentials_rsaparams", ".current-token"):
-            skip.add(f"{base}/github-runner/runner/{name}")
+            keep.add(f"{base}/github-runner/runner/{name}")
     for account in ("home/mba", "home/other", "root"):
-        for name in ("id_ed25519.pub", "id_work.pub", "deploy_rsa.pub", "known_hosts", "config", "authorized_keys"):
+        keep.add(f"{account}/.docker/config.json")
+        for name in ("id_ed25519.pub", "id_work.pub", "deploy_rsa.pub", "known_hosts", "config", "authorized_keys",
+                     "id_ed25519", "id_work", "deploy_rsa", "deploy_ed25519", "work_ecdsa", "custom.pem", "custom"):
             keep.add(f"{account}/.ssh/{name}")
-        for name in ("id_ed25519", "id_work", "deploy_rsa", "deploy_ed25519", "work_ecdsa", "custom.pem", "custom"):
-            skip.add(f"{account}/.ssh/{name}")
     for name in ("auth", "auth.session", "auth_provider.homeassistant", "http.auth", "application_credentials",
                  "core.config_entries", "core.config_entries.bak", "androidtv_remote_key.pem", "homekit.test.state",
                  "icloud", "mobile_app", "roborock", "smartthings", "sonoff"):
-        skip.add(f"{ha}/.storage/{name}")
+        keep.add(f"{ha}/.storage/{name}")
     for name in ("flows_cred.json", ".flows_cred.json.backup", ".config.users.json", ".config.runtime.json.backup",
                  "settings.js", "homekit-persist/AccessoryInfo.fixture.json"):
-        skip.add(f"{mounts}/nodered/data/{name}")
+        keep.add(f"{mounts}/nodered/data/{name}")
     caches = (".cache", ".npm", ".cargo/registry", "node_modules", ".local/share/Trash", "go/pkg/mod")
     for base in ("home", "root"):
-        skip.update(f"{base}/project/{cache}/data" for cache in caches)
+        keep.update(f"{base}/project/{cache}/data" for cache in caches)
+    skip = {
+        "home/x.logo.svg", "root/x.login.json", "home/app.log", "root/app.log.1.gz", "etc/app.log.gz",
+        "home/mba/cache/file", "root/cache/file", "etc/cache/file",
+        "var/lib/docker/overlay2/file", "var/lib/docker/.hidden/file", "var/lib/docker/new driver/data",
+        "var/lib/containerd/data", "var/lib/systemd/coredump/core", "var/lib/ncps/data", "var/lib/ncps-db/db",
+        "var/lib/app/cache/nested/file", "var/lib/app.log", "var/lib/app.log.1.gz", "var/lib/app.log.gz",
+        f"{plex}/Cache/art", f"{plex}/Logs/debug", f"{plex}/Preferences.xml",
+        "var/lib/aqara-nightlight/desk-keys/fixture", "var/lib/private/aqara-nightlight/desk-keys/fixture",
+        "var/lib/nixcfg-secrets-access/deploy_ed25519", "var/lib/tailscale/tailscaled.state",
+        "var/lib/systemd/credential.secret", "var/lib/samba/private/passdb.tdb", "var/lib/samba/private/secrets.tdb",
+    }
     for name in keep | skip:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,28 +110,18 @@ def fixture(work, contract_only):
     assert args[:3] == ["backup", "--host", "hsb1"]
     assert args[-4:] == [str(root / name) for name in ("etc", "var/lib", "home", "root")]
     excludes = {args[i+1] for i, arg in enumerate(args) if arg == "--exclude"}
-    assert "*/aqara-nightlight/desk-keys" in excludes
-    assert all(pattern.lstrip("!").startswith(f"{root}/") for pattern in excludes
-               if pattern != "*/aqara-nightlight/desk-keys")
-    for name in ("docker/.*", "docker/overlay2", "docker/new driver", "ncps", "ncps-db",
-                 "systemd/coredump", "containerd", "nixcfg-secrets-access", "tailscale", "samba/private",
-                 "systemd/credential.secret", "NetworkManager/secret_key", "github-runner", "private/github-runner",
-                 "AdGuardHome/AdGuardHome.yaml", "private/AdGuardHome/AdGuardHome.yaml"):
-        assert str(root / "var/lib" / name) in excludes
-    for account in ("home/*", "root"):
-        ssh = root / account / ".ssh"
-        assert {f"{ssh}/*", f"!{ssh}/*.pub", f"!{ssh}/config", f"!{ssh}/known_hosts"} <= excludes
-    for name in ("Preferences.xml", "Preferences.json", ".LocalAdminToken"):
-        assert f"{root}/{plex}/{name}" in excludes
-    for name in ("Media", "Metadata"):
-        assert f"{root}/{plex}/{name}" not in excludes
-    for name in ("docker", "docker/volumes", "private"):
-        assert str(root / "var/lib" / name) not in excludes
-    for base in ("home", "root"):
-        for cache in caches:
-            assert f"{root}/{base}/**/{cache}" in excludes
-    assert {f"{root}/{plex}/Cache", f"{root}/{plex}/Logs", f"{root}/**/cache/*",
-            f"{root}/**/*.log", f"{root}/**/*.log.[0-9]*", f"{root}/**/*.log.gz"} <= excludes
+    # Pin the complete filter set so a new exclusion cannot silently narrow coverage.
+    expected = {"*/aqara-nightlight/desk-keys"}
+    for base in ("home", "root", "etc"):
+        expected.update({f"{root}/{base}/**/cache/*", f"{root}/{base}/**/*.log*"})
+    expected.update(f"{root}/var/lib/{name}" for name in (
+        "docker/.*", "docker/overlay2", "docker/new driver", "ncps", "ncps-db",
+        "systemd/coredump", "containerd", "nixcfg-secrets-access", "tailscale",
+        "samba/private", "systemd/credential.secret", "**/cache/*", "**/*.log",
+        "**/*.log.[0-9]*", "**/*.log.gz",
+    ))
+    expected.update(f"{root}/{plex}/{name}" for name in ("Cache", "Logs", "Preferences.xml"))
+    assert excludes == expected, excludes ^ expected
 
     simulate = 'simulate() { printf "%s\\n" "$MSG"; return "$CODE"; }\n'
     diagnostic = "error: open /backup/var/lib/private/block/password.lock: permission denied"

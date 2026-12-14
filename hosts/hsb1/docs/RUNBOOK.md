@@ -3709,31 +3709,27 @@ root includes `baustellenspiel`, `funkeykid-sounds`, `child-keyboard-sounds`,
 DynamicUser state under `private/` and the nested `docker/volumes` dataset.
 `/srv` remains outside this backup.
 
-`run_backup.sh` skips Docker children other than `volumes`, containerd, ncps,
-ncps-db, systemd coredumps, Plex Cache and Logs, lowercase cache contents,
-`*.log`, `*.log.[0-9]*`, `*.log.gz` and Aqara desk keys. Under `/home` and
-`/root` it also skips `.cache`, `.npm`, `.cargo/registry`, `node_modules`,
-`.local/share/Trash` and `go/pkg/mod`.
+The original `/home`, `/root` and `/etc` roots retain their existing filters
+for `*/cache/*`, `*.log*` and Aqara desk keys. The broad log pattern also
+matches names such as `x.login.json`. Under `/var/lib`, `run_backup.sh` skips
+Docker children other than `volumes`, containerd, ncps, ncps-db, systemd
+coredumps, Plex Cache and Logs, lowercase cache contents, `*.log`,
+`*.log.[0-9]*`, `*.log.gz` and Aqara desk keys.
 
-**Credentials to recover separately (OPS-1055)**
+Recover Home Assistant (including `.storage` and `secrets.yaml`), Zigbee2MQTT
+(configuration and coordinator backup) and Node-RED (including `settings.js`,
+`flows_cred.json` and `homekit-persist/`) from the encrypted Restic snapshot
+under `/backup/home/mba/docker/mounts/`. Restore Node-RED settings and
+credentials from the same snapshot so the decryption key matches.
 
-- Activation recreates the nixcfg-secrets deploy key and reseeds Samba's private
-  password database from agenix. Reauthenticate Tailscale and GitHub runners.
-  Leave systemd's credential key and random seed, NetworkManager's secret key
-  and Bluetooth pairing keys on the original host.
-- Home and root SSH backups keep only `config`, `known_hosts`, `authorized_keys`
-  and `*.pub`. Reprovision private keys. Docker logins, desktop cookies, Atuin
-  keys, vdirsyncer config and local secret directories are also excluded.
-- Recreate `AdGuardHome.yaml` in the active state directory (regular or private).
-  Both layouts retain `data/` with leases. Re-claim Plex after restore because
-  `Preferences.xml` contains `PlexOnlineToken`. Restic also skips
-  `Preferences.json` and `.LocalAdminToken`. On 2026-12-14 `du -sh` showed
-  167M for `Media/` and 329M for `Metadata/`. Both stay in the backup.
-- Restore app credentials separately. Filters cover Home Assistant auth,
-  integration entries and secrets, Node-RED settings and credentials, Portainer,
-  Apprise, MQTT, Pi-hole, Scrypted, Matter and Zigbee2MQTT login or pairing
-  data. Known home and HA archives can contain the same keys and are skipped.
-  Expect to reconfigure integrations and pair devices again.
+**Host and Plex recovery (OPS-1055)**
+
+Under `/backup/var/lib`, Restic excludes `nixcfg-secrets-access`, `tailscale`,
+`systemd/credential.secret` and `samba/private`. Activation restores the
+nixcfg-secrets deploy key and reseeds Samba from agenix. Let systemd regenerate
+its credential key and reauthenticate Tailscale. Re-claim Plex after restore
+because the excluded `Preferences.xml` contains `PlexOnlineToken`. Plex databases,
+`Media/` and `Metadata/` remain in the snapshot.
 
 The Compose reconcile must recreate the backup container for the new mount.
 Check the first snapshot for both `/backup/var/lib/private` and
@@ -3971,9 +3967,8 @@ configuration and use the host's normal approved HA reload or Node-RED deploy
 procedure. This snapshot service never applies a restore. **Do not overwrite
 live `settings.js` with the filtered copy**: retain/recover the real
 `credentialSecret` separately or encrypted Node-RED credentials become
-unreadable. Neither the filtered history nor new Restic snapshots contain
-the live Node-RED settings and credential files. See **Restore from Backup
-(Restic/Hetzner)** for the exclusions.
+unreadable. Live secrets and full disaster recovery remain in the encrypted
+restic backup, not this filtered history.
 
 To add an input, change the positive rules in `home-config-snapshot.py`, add a
 source watch in `home-config.nix` when appropriate, and extend the fixtures and
