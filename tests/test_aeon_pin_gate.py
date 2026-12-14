@@ -388,9 +388,10 @@ class WorkflowFixtures(unittest.TestCase):
             "puts JSON.generate(Psych.load_file(ARGV[0]))",
             str(ROOT / ".github/workflows/check.yml"),
         ]))
+        cls.contracts = set(cls.workflow["jobs"]["pharos-rollout"]["needs"]) - {"changes"}
 
     def test_every_existing_pharos_step_runs_for_non_pin_diffs(self):
-        for shard in self.workflow["jobs"]["pharos-rollout"]["needs"]:
+        for shard in self.contracts:
             steps = self.workflow["jobs"][shard]["steps"]
             self.assertEqual(steps[0]["with"]["fetch-depth"], 0)
             self.assertEqual(steps[1]["id"], "pin")
@@ -414,9 +415,12 @@ class WorkflowFixtures(unittest.TestCase):
         shards = {name for name in self.workflow["jobs"] if name.startswith("pharos-contracts-")}
         self.assertEqual(len(shards), 4)
         required = shards | T125_JOBS
-        self.assertEqual(set(job["needs"]), required)
+        self.assertEqual(set(job["needs"]), required | {"changes", "joedesk-contracts"})
         step, = job["steps"]
         self.assertEqual(step["env"]["CONTRACT_RESULTS"], "${{ join(needs.*.result, ' ') }}")
+        # Exercise all 4^10 fleet tuples with the classifier and JoeDesk green.
+        # Also vary each of those two mandatory jobs independently below.
+        full = dict(CHANGES_RESULT="success", JOEDESK_RESULT="success", JOEDESK_ONLY="false")
         # Exercise every terminal tuple in one Bash process. Forking once per
         # tuple would turn 4^10 cases into a CI bottleneck. Wrap its one exit
         # as a function return; retain the actual comparison and branch body.
@@ -424,7 +428,8 @@ class WorkflowFixtures(unittest.TestCase):
         self.assertEqual(step["run"].count("exit 1"), 1)
         script = "assert_jobs() {\n" + step["run"].replace("exit 1", "return 1") + "\n}\n" + r'''
 checked=0
-while IFS='|' read -r expected CONTRACT_RESULTS; do
+while IFS='|' read -r expected fleet; do
+  CONTRACT_RESULTS="success success $fleet"
   if assert_jobs >/dev/null; then actual=0; else actual=1; fi
   if [ "$actual" != "$expected" ]; then
     printf 'wrong verdict %s for %s\n' "$actual" "$CONTRACT_RESULTS" >&2
@@ -442,18 +447,18 @@ printf 'validated=%s\n' "$checked"
             inputs.write("1|" + " ".join(["success"] * (len(required) - 1)) + "\n")
             inputs.write("1|" + " ".join(["success"] * (len(required) + 1)) + "\n")
             inputs.seek(0)
-            result = subprocess.run(["bash", "-e", "-c", script], stdin=inputs,
+            result = subprocess.run(["bash", "-e", "-c", script], stdin=inputs, env=full,
                                     capture_output=True, text=True, timeout=420)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), f"validated={4 ** len(required) + 2}")
         # Also execute the unmodified exit path for success and each distinct
         # one-job failure/cancellation/skip, without the function wrapper.
-        for index in range(len(required)):
+        for index in range(len(job["needs"])):
             for status in ("success", "failure", "cancelled", "skipped"):
-                results = ["success"] * len(required)
+                results = ["success"] * len(job["needs"])
                 results[index] = status
                 result = subprocess.run(["bash", "-e", "-c", step["run"]],
-                                        env={"CONTRACT_RESULTS": " ".join(results)}, capture_output=True)
+                                        env=dict(full, CONTRACT_RESULTS=" ".join(results)), capture_output=True)
                 self.assertEqual(result.returncode == 0, status == "success", results)
 
     def test_hausnetz_cd_modes_have_unique_required_budgets(self):
@@ -467,7 +472,7 @@ printf 'validated=%s\n' "$checked"
             job = jobs[name]
             self.assertEqual(job["name"], "Pharos hausnetz CD contracts — " + mode)
             self.assertEqual(job["timeout-minutes"], 25)
-            self.assertNotIn("needs", job, "T125 modes, including coverage, must run independently")
+            self.assertEqual(job["needs"], ["changes"], "T125 modes must run independently after classification")
             self.assertIn(name, jobs["pharos-rollout"]["needs"])
             expected_command = "bash tests/T125-hausnetz-cd.sh " + mode
             if mode != "coverage":
@@ -484,8 +489,7 @@ printf 'validated=%s\n' "$checked"
             self.assertNotIn("continue-on-error", str(job))
 
     def test_shards_keep_job_local_prerequisites(self):
-        shards = [self.workflow["jobs"][name]["steps"]
-                  for name in self.workflow["jobs"]["pharos-rollout"]["needs"]]
+        shards = [self.workflow["jobs"][name]["steps"] for name in self.contracts]
         private, = [steps for steps in shards if any(step.get("id") == "hausnetz-input" for step in steps)]
         evidence, = [i for i, step in enumerate(private) if "tests/T38-" in step.get("run", "")]
         self.assertEqual(private[evidence - 1]["id"], "hausnetz-input")
@@ -500,17 +504,17 @@ printf 'validated=%s\n' "$checked"
             consumer, = [i for i, step in enumerate(routing) if test in step.get("run", "")]
             self.assertGreater(consumer, checkout)
 
-    def test_gate_always_reports_and_both_jobs_use_the_aggregate_diff(self):
+    def test_gate_only_skips_joedesk_and_both_jobs_use_the_aggregate_diff(self):
         gate_job = self.workflow["jobs"]["aeon-pin-gate"]
-        self.assertEqual(gate_job["if"], "always()")
+        self.assertEqual(gate_job["needs"], ["changes"])
+        self.assertEqual(gate_job["if"], "${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}")
         self.assertEqual(gate_job["name"], "aeon-pin-gate")
         self.assertEqual(gate_job["permissions"], {"contents": "read"})
         self.assertEqual(gate_job["steps"][0]["with"]["fetch-depth"], 0)
         verify = gate_job["steps"][-1]
         self.assertEqual(verify["env"]["PAIMOS_DEPLOY_KEY"], "${{ secrets.PAIMOS_DEPLOY_KEY }}")
         self.assertNotIn("GH_TOKEN", verify["env"])
-        classifiers = [self.workflow["jobs"][shard]["steps"][1]
-                       for shard in self.workflow["jobs"]["pharos-rollout"]["needs"]]
+        classifiers = [self.workflow["jobs"][shard]["steps"][1] for shard in self.contracts]
         for step in (*classifiers, verify):
             self.assertEqual(step["env"]["HEAD_SHA"], "${{ github.sha }}")
             self.assertEqual(step["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}")
