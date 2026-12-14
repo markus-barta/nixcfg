@@ -12,7 +12,7 @@ def verify(host, mounts, work):
     wrapper = Path(__file__).resolve().parents[1] / f"hosts/{host}/docker/restic-cron/hetzner/run_backup.sh"
     source = work / "backup"
     script = wrapper.read_text().replace("/backup/", "./backup/")
-    restic = shutil.which(os.environ.get("RESTIC_BIN", "restic"))
+    restic = shutil.which("restic")
     assert restic, "restic is required"
     # Never inherit repository credentials, notification settings or status paths.
     env = {"PATH": os.environ["PATH"], "RESTIC_BIN": restic, "RESTIC_REPOSITORY": str(work / "repo"),
