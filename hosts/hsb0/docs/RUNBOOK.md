@@ -2253,13 +2253,18 @@ links, so each data directory appears once.
   pusher's `*.tmp` files and v2 staging and retirement directories. Keep
   published state and committed `pair-*` directories.
 
-Restic exit 3 means the snapshot was saved with some files missing or
-unreadable. Pharos updates `last_success_at` and warns “snapshot saved, some
-files changed during backup”. A failed repository check still takes priority.
-Check the affected files before relying on that snapshot for a restore.
-If cleanup at 03:15 encounters a lock, it exits until the next scheduled run.
-Supervisor settings are baked into the image. Rebuild and recreate the
-backup container to pick up changes to `supervisor_restic.ini`.
+On Restic exit 3, Pharos updates `last_success_at` and warns “snapshot saved;
+some files changed or were unreadable during backup”. A failed repository
+check still takes priority. The backup script writes Restic's `error:` and
+`warning:` lines to container stdout before deleting its temporary log.
+Run `docker logs --since 24h restic-cron-hetzner` to identify affected paths.
+Check for repeated read errors and verify the files you need before restoring.
+
+Only an explicit “repository is already locked” message counts as a lock
+warning. Other lock creation errors count as backup failures. Cleanup at
+03:15 and the monthly repository check both wait for their next scheduled
+run after a failure. Rebuild the image and recreate the backup container
+to apply the Supervisor settings in `supervisor_restic.ini`.
 
 #### Hausnetz export and recovery
 
@@ -2274,8 +2279,8 @@ newest seven `hausnetz-export-<UTC timestamp>.zip` files. The existing
 A failed download or validation leaves earlier ZIPs intact. Check
 `systemctl status hausnetz-export.service` and `journalctl -u hausnetz-export.service`.
 Restic runs independently at 02:00. If no ZIP is less than 12 hours old,
-the backup report flags it and Pharos shows a warning on an otherwise
-healthy backup.
+the backup report flags it. Pharos shows “no recent Hausnetz export” on a
+successful backup and appends it to the partial snapshot warning on exit 3.
 
 - Keep raw JSON, floor plans and icons under `/var/lib/private/hausnetz`
   (`/var/lib/hausnetz`). Exclude `fritzbox-source.json*`, `ai-assist.json*`

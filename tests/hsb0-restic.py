@@ -83,7 +83,9 @@ def fixture(work):
     assert saved == expected, saved ^ expected
     record = json.loads(status.read_text())
     assert record["state"] == "warning" and record["last_attempt_state"] == "succeeded", record
-    assert record["summary"] == "snapshot saved, some files changed during backup"
+    assert record["summary"] == "snapshot saved; some files changed or were unreadable during backup"
+    assert any(line.lower().startswith("error:") and str(unreadable) in line
+               for line in report.splitlines()), report
     assert record["summary"] in report and record["last_success_at"] == record["last_attempt_at"] > 1
 
 

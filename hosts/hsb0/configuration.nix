@@ -1501,7 +1501,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # OPS-556: uid 1000 owns both services; no additional group access is needed.
     "d /var/lib/joe-desk-equity-closes 0700 1000 1000 - -"
     "d /run/joe-household-v2 0700 1000 1000 - -"
-    # JOED-102: stager-only receipt-scan checkpoint (never mounted by the pusher or any other service).
+    # JOED-102: only the stager writes the checkpoint. Restic reads it via /var/lib. The pusher has no access.
     "d ${joeStageCheckpointDir} 0700 1000 1000 - -"
     # OPS-353: In-flight page content; mba pushes index.html, hsb0-home reads it (ro mount).
     "d /var/lib/inflight 0755 mba users - -"

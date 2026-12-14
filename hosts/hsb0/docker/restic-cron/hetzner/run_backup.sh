@@ -39,6 +39,9 @@ write_pharos_backup_status() {
     elif [ "$restic_status" -eq 3 ]; then
       state="warning"
       summary="$partial_summary"
+      if [ -z "$recent_export" ]; then
+        summary="$summary; no recent Hausnetz export"
+      fi
     elif [ -z "$recent_export" ]; then
       state="warning"
       summary="no recent Hausnetz export"
@@ -48,7 +51,7 @@ write_pharos_backup_status() {
     fi
   # Match repository diagnostics at line start. Source paths and read errors
   # can contain words like "lock", "password" and "permission denied".
-  elif grep -Eiq '^(Fatal: )?(unable to create lock in backend|repository is already locked)(:| |$)' "$message_file"; then
+  elif grep -Eiq '^(Fatal: )?(unable to create lock in backend: )?repository is already locked(:| |$)' "$message_file"; then
     state="warning"
     summary="restic repository locked"
   elif grep -Eiq '^(Fatal: )?(unable to open config file:|please specify repository location |repository does not exist$)' "$message_file"; then
@@ -174,10 +177,12 @@ recent_export=$(find /backup/var/lib/hausnetz-export -type f \
   >"$message_file" 2>&1
 restic_status="$?"
 
-partial_summary="snapshot saved, some files changed during backup"
+partial_summary="snapshot saved; some files changed or were unreadable during backup"
 if [ "$restic_status" -eq 0 ]; then
   result="Backup completed successfully."
 elif [ "$restic_status" -eq 3 ]; then
+  # Keep affected paths in the container log, out of Pharos and email.
+  grep -Ei '^(error|warning):' "$message_file"
   result="Warning: $partial_summary."
 else
   result="Backup failed with exit status ${restic_status}. Review the hsb0 backup service."

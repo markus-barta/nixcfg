@@ -278,7 +278,8 @@ restic_dir = Path("hosts/hsb0/docker/restic-cron/hetzner")
 backup = (restic_dir / "run_backup.sh").read_text()
 supervisor = configparser.ConfigParser()
 supervisor.read(restic_dir / "supervisor_restic.ini")
-assert supervisor["program:restic_cleanup"]["autorestart"] == "false"
+for job in ("restic_backup", "restic_cleanup", "restic_check"):
+    assert supervisor[f"program:{job}"]["autorestart"] == "false"
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     # Exercise the evaluated script with no network or access to host data.
@@ -338,16 +339,21 @@ with tempfile.TemporaryDirectory() as directory:
 
     # A saved partial snapshot takes precedence over any diagnostic text.
     status = work / "status.json"
-    warning = "snapshot saved, some files changed during backup"
+    warning = "snapshot saved; some files changed or were unreadable during backup"
+    diagnostics = "error: open /backup/home/block.lock: permission denied\nWarning: /backup/home/file changed"
     for code, message, state, summary in [
-        (3, "Fatal: unable to create lock in backend", "warning", warning),
+        (3, "repository is already locked\n" + diagnostics, "warning", warning),
         (1, "Fatal: unable to create lock in backend: repository is already locked by PID 7",
          "warning", "restic repository locked"),
         (1, "repository is already locked exclusively by PID 7", "warning", "restic repository locked"),
+        (1, "Fatal: unable to create lock in backend: no space left on device", "failed", "restic backup failed"),
         (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
         (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
         (1, "error: open /backup/home/block/password.lock: permission denied", "failed", "restic backup failed"),
+        (3, diagnostics, "warning", warning + "; no recent Hausnetz export"),
     ]:
+        if "no recent Hausnetz export" in summary:
+            os.utime(exports / saved[-1].name, (1, 1))
         status.write_text('{"last_success_at":1}')
         result = subprocess.run(["sh", "-c", 'simulate() { echo "$MSG"; return "$CODE"; }\n'
                                  + backup.replace("/backup/", "./backup/")], cwd=work,
@@ -360,6 +366,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert record["last_attempt_state"] == ("succeeded" if code == 3 else "failed")
         assert record["last_success_at"] == (record["last_attempt_at"] if code == 3 else 1)
         if code == 3:
+            assert diagnostics in result.stdout and "repository is already locked" not in result.stdout
             assert warning in result.stdout and "failed" not in result.stdout
 print("OPS-1051 hsb0 export and backup contract OK")
 PY

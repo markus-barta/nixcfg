@@ -347,9 +347,9 @@
       cap_drop = [ "ALL" ];
       security_opt = [ "no-new-privileges:true" ];
       user = "1000:1000";
-      # JOED-102: the receipt-scan checkpoint (bounded cold start) lives in stager-only storage. No other
-      # service may mount it or see the variable (eval-time assertion in ../configuration.nix). Overlays
-      # must APPEND to this list: recursiveUpdate replaces lists, which would silently drop the checkpoint.
+      # JOED-102: only the stager gets the checkpoint variable and write access. The only other reader
+      # is restic-cron-hetzner via /var/lib:/backup/var/lib:ro (asserted in ../configuration.nix).
+      # Overlays must APPEND to this list: recursiveUpdate replaces lists, silently dropping the checkpoint.
       environment = [ "JOE_V2_STAGE_CHECKPOINT_DIR=/var/lib/joe-household-v2-stage-checkpoint" ];
       volumes = [
         "/var/lib/joe-board-pusher/v2:/var/lib/joe-board-pusher/v2:rw"
