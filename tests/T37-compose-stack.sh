@@ -218,6 +218,13 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1056: exercise the generated csb1 services and the actual Restic wrapper
+# even in a dirty worktree. The merged evaluation also checks module assertions.
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" csb1.checkAssertions
+fi
+python3 -B "${repo}/tests/csb1-postgres-backup.py"
+
 # OPS-1051: keep the hsb0 backup roots and read-only mounts in sync. A separate
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
@@ -350,6 +357,7 @@ with tempfile.TemporaryDirectory() as directory:
         (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
         (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
         (1, "error: open /backup/home/block/password.lock: permission denied", "failed", "restic backup failed"),
+        (12, "ERROR: backend unavailable\nFatal: upload failed", "failed", "restic backup failed"),
         (3, diagnostics, "warning", warning + "; no recent Hausnetz export"),
     ]:
         if "no recent Hausnetz export" in summary:
@@ -368,6 +376,8 @@ with tempfile.TemporaryDirectory() as directory:
         if code == 3:
             assert diagnostics in result.stdout and "repository is already locked" not in result.stdout
             assert warning in result.stdout and "failed" not in result.stdout
+        elif not message.startswith(("Fatal:", "error:", "ERROR:")):
+            assert message not in result.stdout
 print("OPS-1051 hsb0 export and backup contract OK")
 PY
 )
