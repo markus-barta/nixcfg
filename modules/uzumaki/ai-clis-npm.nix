@@ -36,6 +36,7 @@ let
     ++ macosCommon.loginPath config.home.homeDirectory
     ++ [
       "${npmPrefix}/bin"
+      "/usr/local/bin"
       "${pkgs.nodejs}/bin"
       "/usr/bin"
       "/bin"

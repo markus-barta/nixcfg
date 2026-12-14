@@ -78,6 +78,7 @@ case "$*" in
         "${TEST_DAEMON_STATUS:-running}" "$pkg" "$ver" "$sock" "$ver"
     fi ;;
   'app-server daemon update --from-cli --yes')
+    umask > "$TEST_CALLS.umask"
     if [ -n "${TEST_GUARD:-}" ]; then
       [ "$(command -v codex)" = "$TEST_GUARD/bin/codex" ]
       [ "$INSPR_AGENT_BROWSER_GUARD" = env-only ]
@@ -200,8 +201,8 @@ exit 99
         path.write_text("#!/bin/bash\nset -eu\n" + body)
         path.chmod(0o755)
 
-    def run_command(self, *args):
-        return subprocess.run(args, cwd=REPO, env=self.env,
+    def run_command(self, *args, umask=-1):
+        return subprocess.run(args, cwd=REPO, env=self.env, umask=umask,
                               stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=30)
 
@@ -236,6 +237,16 @@ exit 99
     def at(self, seconds, mode="--retry"):
         self.stub("date", f"echo {seconds}")
         return self.run_command("bash", str(DOCTOR), mode)
+
+    def test_retry_keeps_caller_umask_and_private_log(self):
+        self.assertEqual(self.at(100, "--after-update").returncode, 0)
+        self.stub("date", "echo 1000")
+        self.env["TEST_LIVE"] = "0"
+        result = self.run_command("bash", str(DOCTOR), "--retry", umask=0o027)
+        log = self.pending.with_name("retry.log")
+        self.assertEqual(result.returncode, 0, log.read_text())
+        self.assertEqual(self.log.with_suffix(".umask").read_text().strip(), "0027")
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
 
     def test_bounded_retry_preserves_profile_log_and_failed_marker(self):
         self.assertEqual(self.at(100, "--after-update").returncode, 0)
@@ -336,7 +347,7 @@ exit 99
         self.assertTrue(cfg["loginShellInit"].strip().endswith(f"{guard}/bin"))
         program, = cfg["ProgramArguments"]
         self.assertIn(f"PATH={guard}/bin:/opt/homebrew/bin:/opt/homebrew/sbin:"
-                      f"/nix/var/nix/profiles/default/bin:{home}/.nix-profile/bin:{npm.parent}:",
+                      f"/nix/var/nix/profiles/default/bin:{home}/.nix-profile/bin:{npm.parent}:/usr/local/bin:",
                       Path(program).read_text())
         self.env.update(TEST_GUARD=guard, TEST_REFUSAL=cfg["refusalCommand"],
                         TEST_PRELOAD=cfg["preloadPath"], TEST_LIVE="0", TEST_BIN=f"{guard}/bin",
@@ -345,11 +356,12 @@ exit 99
         self.env.pop("CODEX_HOME")
         self.pending.parent.mkdir(parents=True)
         self.pending.write_text(f"{self.home}\n")  # Legacy path-only marker.
-        result = self.run_command(program)
+        result = self.run_command(program, umask=0o022)
         log = self.pending.with_name("retry.log").read_text()
         self.assertEqual(result.returncode, 0, result.stderr + log)
         self.assertIn(f"({guard}/bin/codex)", log)
         self.assertIn("daemon package updated", log)
+        self.assertEqual(self.log.with_suffix(".umask").read_text().strip(), "0022")
         self.assertFalse(self.pending.exists())
 
     def test_retry_rechecks_sessions_and_clears_only_after_verified_repair(self):

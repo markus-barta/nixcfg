@@ -171,9 +171,12 @@ finish() {
 }
 
 if [ "$MODE" = retry ]; then
-  umask 077
   same_marker || exit 0
+  # Keep the log private without changing the restarted daemon's umask.
+  caller_umask="$(umask)"
+  umask 077
   exec >"$STATE/retry.log" 2>&1
+  umask "$caller_umask"
   date
   reason="previous attempt interrupted"
   if [ "$attempts" -ge "$MAX_ATTEMPTS" ]; then
