@@ -27,6 +27,8 @@ let
   # NIX-522: the `agent` name execs the package's own bin/agent, so the vendor
   # launcher reports CURSOR_INVOKED_AS=agent instead of cursor-agent.
   cursorAgentAlias = "${pkgs.cursor-agent}/bin/agent";
+  codexCommand =
+    name: pkgs.writers.writePython3Bin name { } (builtins.readFile ./files/codex-accounts.py);
 in
 {
   # ============================================================================
@@ -166,6 +168,7 @@ in
       # hints/preload at its own entry points, without nesting Seatbelt.
       envOnlyPrograms = {
         codex = "${config.home.homeDirectory}/.npm-global/bin/codex";
+        codex-agentone = "${config.home.homeDirectory}/.local/share/inspr/codex/bin/codex-agentone";
         codex-admin = "${config.home.homeDirectory}/.local/share/inspr/codex/bin/codex-admin";
         codex-markus = "${config.home.homeDirectory}/.local/share/inspr/codex/bin/codex-markus";
       };
@@ -514,6 +517,9 @@ in
   # macOS dev toolkit. Per-host extras below — keep this list lean; if ALL
   # macOS hosts need it, add to commonPackages in macos-common.nix instead.
   home.packages = macosCommon.commonPackages ++ [
+    (codexCommand "codex-accounts")
+    (codexCommand "codex-pick")
+
     # OPS-796: agentd's Grok harness; the guard gates keep the npm grok.
     pkgs.grok-native-agentd
 

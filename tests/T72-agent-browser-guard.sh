@@ -330,7 +330,7 @@ for required in ("claude", "grok", "pi", "cursor-agent", "agent"):
 # Codex must carry its own guard, without relying on the parent controller.
 codex_env = re.search(r"envOnlyPrograms = \{(.*?)\n *\};", src, re.S)
 assert codex_env, "Codex env-only launchers missing"
-for required in ("codex", "codex-admin", "codex-markus"):
+for required in ("codex", "codex-agentone", "codex-admin", "codex-markus"):
     assert re.search(rf"^\s*{re.escape(required)}\s*=", codex_env.group(1), re.M), required
 PYSHADOW
 grep -Fq 'cursor-agent' modules/uzumaki/agent-browser-guard.nix ||
@@ -576,7 +576,7 @@ sed -i.orig "s#^export ZDOTDIR=.*#export ZDOTDIR=\"$work/zdot\"#" "$work/zdot/.z
 # A missed substitution would silently probe the LIVE ~/.config/zsh instead.
 grep -Fxq "export ZDOTDIR=\"$work/zdot\"" "$work/zdot/.zshenv" ||
   fail 'could not re-point ZDOTDIR in the built .zshenv; the zsh probe would test live files'
-if grep -Eq 'ZDOTDIR=' "$work/zdot/.zshenv" && grep -E 'ZDOTDIR=' "$work/zdot/.zshenv" | grep -vFq "$work/zdot"; then
+if grep -E 'ZDOTDIR=' "$work/zdot/.zshenv" | grep -vF "$work/zdot" >/dev/null; then
   fail 'the built .zshenv sets ZDOTDIR somewhere the probe does not control'
 fi
 stale=/nix/store/00000000000000000000000000000000-inspr-agent-guard-shadow-bin/bin

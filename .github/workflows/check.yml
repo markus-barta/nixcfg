@@ -813,6 +813,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 coreutils --run "nice -n 10 bash tests/T133-agentd-codex.sh"
 
+      - name: Verify read-only Codex account status and launcher selection (OPS-1061)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p bash python3 --run "bash tests/T139-codex-accounts.sh"
+
       - name: Verify hsb0 paper desk executor (OPS-266)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p nodejs --run "bash tests/T93-paper-desk-executor.sh"

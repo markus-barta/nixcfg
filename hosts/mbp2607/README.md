@@ -154,6 +154,18 @@ generation is deleted. Log: `~/Library/Logs/nix-gc.log`.
   `nix build -o <link>` (an indirect GC root) instead.
 - Enable it for one user per Mac only; the store is shared by every account.
 
+## Codex accounts (OPS-1061)
+
+`codex-accounts` shows the three named homes and the default `~/.codex` in
+parallel. Reset times are local. Both the table and `--json` include email
+addresses, so keep the output private. A failed read gets its own error row.
+
+`codex-pick` prints the first launcher with ordinary usage available, in order
+of preference `codex-agentone`, `codex-markus`, then `codex-admin`. Use `--home`
+for its `CODEX_HOME` path. It exits 1 if none qualifies. Credits and reset
+grants never qualify a home. Both commands only query the app server.
+The launcher scripts in `~/.local/share/inspr/codex/bin` remain operator-owned.
+
 ## night-levels (OPS-595)
 
 Home Manager runs the OPS-300 `night-levels.sh` loop every 180 s as
