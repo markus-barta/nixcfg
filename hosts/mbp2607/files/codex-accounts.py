@@ -86,12 +86,20 @@ def project(account, usage):
     return fields
 
 
-async def shutdown(proc, cancelled):
-    proc.stdin.close()
-    if not cancelled:
-        with suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(proc.wait(), 1)
-            return
+def spawn(home):
+    return asyncio.create_subprocess_exec(
+        "codex", "app-server",
+        env=dict(os.environ, CODEX_HOME=str(home)),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+
+
+async def shutdown(child):
+    try:
+        proc = await child
+    except OSError:
+        return  # Spawn failed. There is no child to reap.
     with suppress(ProcessLookupError):
         proc.terminate()
     try:
@@ -102,15 +110,27 @@ async def shutdown(proc, cancelled):
         await proc.wait()
 
 
-async def read_home(name, home, stop, group):
+async def reap_all(children):
+    # Finish every reap before propagating cancellation or a cleanup error.
+    cleanup = asyncio.gather(*(shutdown(child) for child in children),
+                             return_exceptions=True)
+    cancelled = False
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    for result in cleanup.result():
+        if isinstance(result, BaseException):
+            raise result
+
+
+async def read_home(name, child, stop):
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "codex", "app-server",
-            env=dict(os.environ, CODEX_HOME=str(home)),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        # Only the RPC is cancellable. Never interrupt a spawn or a reap.
+        # A cancelled reader must not lose a spawn still in progress.
+        proc = await asyncio.shield(child)
         rpc = asyncio.create_task(exchange(proc))
         try:
             done, _ = await asyncio.wait(
@@ -121,10 +141,9 @@ async def read_home(name, home, stop, group):
                 return {"name": name, "error": "timed out"}
             return {"name": name, **rpc.result()}
         finally:
-            cancelled = rpc.cancel()
+            rpc.cancel()
+            proc.stdin.close()
             await asyncio.gather(rpc, return_exceptions=True)
-            # Publish the result without waiting for this child's exit.
-            group.create_task(shutdown(proc, cancelled))
     except (OSError, EOFError, ValueError, TypeError, KeyError,
             AttributeError, OverflowError, RecursionError):
         return {"name": name, "error": "read failed"}
@@ -174,27 +193,38 @@ async def main():
         if not stop.done():
             stop.set_result(sig)
 
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         loop.add_signal_handler(sig, interrupt, sig)
 
     rows = []
-    async with asyncio.TaskGroup() as group:
-        reads = [group.create_task(read_home(n, h, stop, group))
-                 for n, h in homes.items()]
-        # Start together, consume in priority order, reap even on early return.
-        for read in reads:
-            row = await read
-            if stop.done():
-                break
-            if pick and row.get("ordinaryUsageAllowed") is True:
-                stop.set_result(None)
-                name = row["name"]
-                choice = homes[name] if args.home else f"codex-{name}"
-                print(choice, flush=True)
-                return 0
-            rows.append(row)
+    choice = None
+    children = {}
+    try:
+        # Own the spawns outside the group so even an abort can reap them.
+        for name, home in homes.items():
+            children[name] = asyncio.create_task(spawn(home))
+        async with asyncio.TaskGroup() as group:
+            reads = [group.create_task(read_home(n, child, stop))
+                     for n, child in children.items()]
+            # Start together, consume in priority order.
+            for read in reads:
+                row = await read
+                if stop.done():
+                    break
+                if pick and row.get("ordinaryUsageAllowed") is True:
+                    name = row["name"]
+                    choice = homes[name] if args.home else f"codex-{name}"
+                    for pending in reads:
+                        pending.cancel()
+                    break
+                rows.append(row)
+    finally:
+        await reap_all(children.values())
     if stop.done():
         return 128 + stop.result()
+    if choice is not None:
+        print(choice)
+        return 0
     if pick:
         print("codex-pick: no named home confirmed ordinary usage available",
               file=sys.stderr)
@@ -207,4 +237,12 @@ async def main():
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    try:
+        status = asyncio.run(main())
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # Prevent another flush of the broken pipe at interpreter shutdown.
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        status = 1
+    sys.exit(status)

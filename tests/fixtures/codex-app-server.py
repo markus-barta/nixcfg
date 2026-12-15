@@ -53,6 +53,11 @@ print(json.dumps({"method": "notice", "params": {"message": marker}}))
 reply(request, result={"account": account})
 request = receive("account/rateLimits/read")
 assert request["params"] == {}
+# Arm the handlers before the parent sees the readiness marker.
+if state == "stubborn-timeout":
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+if state in ("stubborn", "stubborn-timeout"):
+    signal.signal(signal.SIGTERM, lambda *_: Path("term-" + name).touch())
 # Hold replies until every parallel read is in flight, even for an early pick.
 starting = Path("starting-" + name)
 starting.write_text(str(os.getpid()))
@@ -62,13 +67,11 @@ while not all(Path("pid-" + n).exists() for n in expected):
 if state == "slow-allowed":
     time.sleep(0.2)  # Let a lower-priority home qualify first.
     state = True
-if state == "timeout":
+if state in ("timeout", "stubborn-timeout"):
     sys.stdout.write('{"partial":')
     sys.stdout.flush()
-    time.sleep(30)
+    time.sleep(30)  # Ignore stdin EOF.
 elif state == "stubborn":
-    # Record SIGTERM but stay alive to exercise the kill/reap fallback.
-    signal.signal(signal.SIGTERM, lambda *_: Path("term-" + name).touch())
     reply(request, error={"message": marker})
     time.sleep(30)
 elif state == "error":

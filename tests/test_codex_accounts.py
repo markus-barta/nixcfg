@@ -1,5 +1,6 @@
 """OPS-1061. Run both entry points with an isolated PATH and no real homes."""
 
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -28,31 +29,40 @@ class CodexAccounts(unittest.TestCase):
         for name in ("codex-accounts", "codex-pick"):
             (self.root / name).write_bytes(SOURCE.read_bytes())
 
-    def invoke(self, command, states, code=0, interrupt=None):
+    def invoke(self, command, states, code=0, interrupt=None, *,
+               process_group=False, broken_pipe=False):
         with subprocess.Popen(
             ["python3", "-I", *command], cwd=self.root,
             env={"PATH": str(self.root), "HOME": str(self.root), "TZ": "UTC-1",
                  "FIXTURE_STATES": json.dumps(states)},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True,  # Only this invocation can receive killpg.
         ) as proc:
             try:
+                if broken_pipe:
+                    proc.stdout.close()
                 if interrupt is not None:
                     deadline = time.monotonic() + 5
                     while len(list(self.root.glob("pid-*"))) < len(states):
                         self.assertIsNone(proc.poll())
                         self.assertLess(time.monotonic(), deadline)
                         time.sleep(0.01)
-                    proc.send_signal(interrupt)
+                    if process_group:
+                        os.killpg(proc.pid, interrupt)
+                    else:
+                        proc.send_signal(interrupt)
                 # Shorter than the real RPC timeout and the fixture's sleep.
                 stdout, stderr = proc.communicate(timeout=10)
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
-            result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
-        for name in states:
-            pid = int((self.root / ("pid-" + name)).read_text())
-            with self.assertRaises(ProcessLookupError, msg=f"{name} child survived"):
-                os.kill(pid, 0)
+                for name in states:
+                    pid = int((self.root / ("pid-" + name)).read_text())
+                    with self.assertRaises(ProcessLookupError, msg=f"{name} child survived"):
+                        os.kill(pid, 0)
+            except BaseException:
+                # Clean up a failing fixture only after checking for survivors.
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                raise
+            result = subprocess.CompletedProcess(command, proc.returncode, stdout or "", stderr)
         self.assertEqual(result.returncode, code, result.stderr)
         self.assertNotIn("OMIT_ME", result.stdout + result.stderr)
         self.assertNotIn("x" * 41, result.stdout)
@@ -105,6 +115,24 @@ class CodexAccounts(unittest.TestCase):
     def test_pick_second_reaps_pending_read(self):
         states = dict(agentone=False, markus=True, admin="timeout")
         self.assertEqual(self.invoke(["codex-pick"], states).stdout, "codex-markus\n")
+
+    def test_sigint_to_parent_reaps_all_children(self):
+        states = dict(agentone="timeout", markus="timeout", admin="timeout")
+        result = self.invoke(["codex-pick"], states, code=130, interrupt=signal.SIGINT)
+        self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_sigint_to_group_kills_stubborn_child(self):
+        states = dict(agentone="timeout", markus="stubborn-timeout",
+                      admin="timeout", default="timeout")
+        result = self.invoke(["codex-accounts"], states, code=130,
+                             interrupt=signal.SIGINT, process_group=True)
+        self.assertEqual(result.stdout + result.stderr, "")
+        self.assertTrue((self.root / "term-markus").exists())
+
+    def test_pick_broken_pipe_reaps_pending_reads(self):
+        states = dict(agentone=True, markus="timeout", admin="timeout")
+        result = self.invoke(["codex-pick"], states, code=1, broken_pipe=True)
+        self.assertEqual(result.stderr, "")
 
     def test_sigterm_reaps_all_children(self):
         states = dict(agentone="timeout", markus="timeout", admin="timeout", default="timeout")

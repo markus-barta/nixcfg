@@ -168,8 +168,11 @@ of preference `codex-agentone`, `codex-markus`, then `codex-admin`. Use `--home`
 for its `CODEX_HOME` path. It stops pending reads once the first eligible home
 is known and exits 1 if none qualifies. Only `ordinaryUsageAllowed: true`
 qualifies a home, regardless of window usage, credits or reset grants.
-Both commands only query the app server and reap their children on exit,
-including on SIGTERM and SIGHUP.
+
+Both commands only query the app server. Before printing results or exiting,
+they terminate and reap their own children, killing any still running after
+two seconds. SIGINT, SIGTERM and SIGHUP exit quietly with status 130, 143
+and 129 respectively. A closed output pipe exits quietly with status 1.
 The launcher scripts in `~/.local/share/inspr/codex/bin` remain operator-owned.
 
 ## night-levels (OPS-595)
