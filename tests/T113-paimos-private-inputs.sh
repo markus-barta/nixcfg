@@ -100,6 +100,7 @@ def expand(text, seen=None):
 
 expected_jobs = {
     ('check.yml', 'check'),
+    ('check.yml', 'joedesk-contracts'),
     *(('check.yml', f'pharos-contracts-{n}') for n in range(1, 5)),
     ('pharos-system-update.yml', 'propose'),
     ('pharos-host-removal.yml', 'propose'),
@@ -148,7 +149,7 @@ for path in sorted(Path('.github/workflows').glob('*')):
             'require-keys': trusted_keys if path.name == 'check.yml' else 'true',
         }, identity
         assert 'continue-on-error' not in configured
-        if name.startswith('pharos-contracts-'):
+        if name.startswith('pharos-contracts-') or name == 'joedesk-contracts':
             assert configured['if'] == "steps.pin.outputs.pin_only != 'true'", identity
         else:
             assert 'if' not in configured, identity

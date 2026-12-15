@@ -4,14 +4,10 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - "docker/**"
   workflow_dispatch:
   merge_group:
     types: [checks_requested]
   pull_request:
-    paths-ignore:
-      - "docker/**"
 
 # Cancel superseded runs on the same ref (rapid re-pushes) so obsolete runs are
 # cancelled instead of running to a failure that emails the repo owner. Never
@@ -21,36 +17,52 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # OPS-890: public-only hosted jobs also cover fork PRs. Unknown diff bases
-  # run the VM; only a successfully classified PR can deliberately skip it.
-  farbspiel-v3-vm-changes:
-    name: Classify Farbspiel v3 VM changes
+  # Only an affirmative result from a complete PR diff may reduce coverage.
+  # Missing outputs, failed classification and non-PR events select the full suite.
+  changes:
+    name: Classify JoeDesk board pin
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
-      relevant: ${{ steps.changes.outputs.relevant }}
+      joedesk_only: ${{ github.event_name == 'pull_request' && steps.changes.outcome == 'success' && steps.changes.outputs.joedesk_only == 'true' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Detect changes to the VM and its public inputs
+      - name: Check PR and merge diffs
+        if: github.event_name == 'pull_request'
         id: changes
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          HEAD_SHA: ${{ github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: python3 scripts/joedesk-pin.py >> "$GITHUB_OUTPUT"
+
+  farbspiel-v3-vm:
+    name: Farbspiel v3 real hsb1 VM
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify the Farbspiel VM input inventory (OPS-890)
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          python3 - <<'PY'
           import ast
-          import json
           import os
           from pathlib import Path
           import re
           import shlex
-          import subprocess
           import sys
 
           # Local files read/imported by the VM, production module and launcher;
@@ -200,51 +212,8 @@ jobs:
               print("VM watched-input consistency: " + str(len(seen)) + " files covered",
                     file=sys.stderr)
 
-          def relevant_changes():
-              event = os.environ.get("EVENT_NAME", "")
-              if event != "pull_request":
-                  return True, "non-PR event always runs the VM", None
-              base, head = (os.environ.get(key, "") for key in ("BASE_SHA", "HEAD_SHA"))
-              if any(not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == "0" * 40
-                     for sha in (base, head)):
-                  return True, "no usable diff base/head; default to run", None
-              try:
-                  # Disabling renames reports the old name of moved dependencies.
-                  # NUL separation handles unusual filenames exactly.
-                  changed = subprocess.check_output(
-                      ["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"],
-                      stderr=subprocess.PIPE,
-                  ).split(b"\0")
-              except (OSError, subprocess.CalledProcessError):
-                  return True, "diff unavailable; default to run", None
-              for path in changed:
-                  if relevant_path(path):
-                      return True, "changed watched path", os.fsdecode(path)
-              return False, "no changed watched paths", None
-
           check_watched_inputs()
-          relevant, reason, matched_path = relevant_changes()
-          print("Farbspiel VM classification: " + json.dumps({
-              "event": os.environ.get("EVENT_NAME", ""),
-              "base": os.environ.get("BASE_SHA", ""),
-              "head": os.environ.get("HEAD_SHA", ""),
-              "relevant": relevant, "reason": reason, "matched_path": matched_path,
-          }, ensure_ascii=True), file=sys.stderr)
-          print("relevant=" + str(relevant).lower())
           PY
-
-  farbspiel-v3-vm:
-    name: Farbspiel v3 real hsb1 VM
-    needs: [farbspiel-v3-vm-changes]
-    if: github.event_name != 'pull_request' || needs.farbspiel-v3-vm-changes.outputs.relevant == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
       - name: Install Nix without a mutable channel
         # This pinned action enables KVM by default; the launcher checks access.
         uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
@@ -254,21 +223,20 @@ jobs:
       - name: Boot the real v3 service with synthetic authority and legacy state
         run: bash tests/farbspiel-v3-vm.sh
 
-  # Stable required context: only a passed VM or a successful irrelevant PR
-  # with a deliberately skipped VM passes. All other results fail closed.
+  # Accept a skipped VM only for a successfully classified board pin.
   farbspiel-v3-vm-gate:
     name: Farbspiel v3 VM gate
-    needs: [farbspiel-v3-vm-changes, farbspiel-v3-vm]
+    needs: [changes, farbspiel-v3-vm]
     if: always()
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: Require a passed VM or a deliberate irrelevant-PR skip
+      - name: Require a passed VM or a deliberate JoeDesk pin skip
         env:
           EVENT_NAME: ${{ github.event_name }}
-          CHANGES_RESULT: ${{ needs.farbspiel-v3-vm-changes.result }}
-          RELEVANT: ${{ needs.farbspiel-v3-vm-changes.outputs.relevant }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          JOEDESK_ONLY: ${{ needs.changes.outputs.joedesk_only }}
           VM_RESULT: ${{ needs.farbspiel-v3-vm.result }}
         run: |
           test "$CHANGES_RESULT" = success
@@ -276,11 +244,13 @@ jobs:
             exit 0
           fi
           test "$EVENT_NAME" = pull_request
-          test "$RELEVANT" = false
+          test "$JOEDESK_ONLY" = true
           test "$VM_RESULT" = skipped
 
   janus-flow-mounts:
     name: Janus Flow private mount lifecycle
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -299,6 +269,81 @@ jobs:
               python3 tests/janus_flow_mount_ci.py
           done
 
+  # One owner for these contracts on both paths. T100 needs full Git history
+  # and T76 evaluates csb0 with the same locked inputs as the other shards.
+  joedesk-contracts:
+    name: JoeDesk board and Results contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      # An exact Aeon pin replacement skips expensive steps in every shard;
+      # each shard still reports success to the required aggregate check.
+      - name: Classify the Aeon pin diff
+        id: pin
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 scripts/aeon-pin-gate.py classify > "$RUNNER_TEMP/aeon-pin-classify.out"
+          cat "$RUNNER_TEMP/aeon-pin-classify.out"
+          grep -E '^pin_only=(true|false)$' "$RUNNER_TEMP/aeon-pin-classify.out" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/pharos-nix
+        if: steps.pin.outputs.pin_only != 'true'
+
+      # OPS-480: after the public-only cache snapshot, before any flake consumer.
+      - name: Prefetch locked Paimos inputs (OPS-480)
+        if: steps.pin.outputs.pin_only != 'true'
+        uses: ./.github/actions/paimos-private-inputs
+        with:
+          paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
+          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
+          require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+
+      # OPS-846: every host evaluation reads the agenix files from this private input.
+      - name: Prefetch the locked nixcfg-secrets input (OPS-846)
+        if: steps.pin.outputs.pin_only != 'true'
+        uses: ./.github/actions/nixcfg-secrets-input
+        with:
+          deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
+          trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+
+      - name: Verify JoeDesk active release and rollback selectors (OPS-354)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p python3 --run "python3 tests/T100-joedesk-release.py"
+
+      - name: Verify JoeDesk Results v2 producer and pinned contracts (JOED-20)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p nodejs python3 --run "bash tests/T100-joe-results-producer.sh"
+
+      - name: Verify JoeDesk production host gates at exact source pins (OPS-354)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p python3 nodejs --run "python3 scripts/test-joedesk-ci.py tests/T102-joedesk-host-gate.mjs"
+
+      - name: Verify JoeDesk canonical slash and OAuth routing (NIX-462)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p python3 --run "python3 tests/T76-joe-slash-routing.py"
+
+      - name: Recreate JoeDesk Results contracts from the immutable private pin (JOED-20)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: >-
+          nix-shell -p nodejs python3
+          --run 'python3 -B -m unittest discover -s tests -p test_joe_results_contracts_pin.py -v && python3 scripts/test-joe-results-contracts-pin.py'
+
+      - name: Bound JoeDesk Results CPU and served snapshot size (JOED-20)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p nodejs --run "node --test modules/joe-results-producer/cpu.test.mjs"
+
+      - name: Verify JoeDesk swap, rollback and Docker guards (OPS-354)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p python3 nodejs --run "python3 scripts/test-joedesk-ci.py tests/T101-joedesk-operations.mjs"
+
   # OPS-434: explicit duration-balanced shards (240s each from the last five
   # green runs; checkout/classification/Nix setup adds overhead). Keep tests
   # exactly once and preserve prerequisite order within each shard.
@@ -306,6 +351,8 @@ jobs:
   # Shard 3 owns the public doctrine checkout and its routing/lint consumers.
   pharos-contracts-1:
     name: Pharos contract suite — shard 1/4
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -458,14 +505,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash jq --run "bash tests/T83-nix501-paimos-provider-handoff.sh"
 
-      - name: Verify JoeDesk active release and rollback selectors (OPS-354)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p python3 --run "python3 tests/T100-joedesk-release.py"
-
-      - name: Verify JoeDesk Results v2 producer and pinned contracts (JOED-20)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p nodejs python3 --run "bash tests/T100-joe-results-producer.sh"
-
       - name: Verify LG Developer Mode renewal (OPS-309)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 --run "bash tests/T98-lg-devmode-renew.sh"
@@ -534,6 +573,8 @@ jobs:
 
   pharos-contracts-2:
     name: Pharos contract suite — shard 2/4
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -772,10 +813,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 coreutils --run "nice -n 10 bash tests/T133-agentd-codex.sh"
 
-      - name: Verify JoeDesk production host gates at exact source pins (OPS-354)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p python3 nodejs --run "python3 scripts/test-joedesk-ci.py tests/T102-joedesk-host-gate.mjs"
-
       - name: Verify hsb0 paper desk executor (OPS-266)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p nodejs --run "bash tests/T93-paper-desk-executor.sh"
@@ -802,6 +839,8 @@ jobs:
 
   pharos-contracts-3:
     name: Pharos contract suite — shard 3/4
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -944,10 +983,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash jq python3 coreutils --run "bash tests/T81-aithema-paimos-credential.sh"
 
-      - name: Verify JoeDesk canonical slash and OAuth routing (NIX-462)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p python3 --run "python3 tests/T76-joe-slash-routing.py"
-
       - name: Verify hsb0 dynamic tailnet admission (OPS-384)
         if: steps.pin.outputs.pin_only != 'true'
         run: |
@@ -961,16 +996,6 @@ jobs:
       - name: Verify the Zufahrt gateway guards (HAUSV-916)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 --run "bash tests/T111-zufahrt-gateway.sh"
-
-      - name: Recreate JoeDesk Results contracts from the immutable private pin (JOED-20)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: >-
-          nix-shell -p nodejs python3
-          --run 'python3 -B -m unittest discover -s tests -p test_joe_results_contracts_pin.py -v && python3 scripts/test-joe-results-contracts-pin.py'
-
-      - name: Bound JoeDesk Results CPU and served snapshot size (JOED-20)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p nodejs --run "node --test modules/joe-results-producer/cpu.test.mjs"
 
       # NIX-445 — agent browser-launch guard. On Linux this runs the portable
       # half: the Seatbelt profile / Codex permission TOML rendering and its
@@ -1002,6 +1027,8 @@ jobs:
 
   pharos-contracts-4:
     name: Pharos contract suite — shard 4/4
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -1127,10 +1154,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 --run "python3 tests/T79-legacy-flow-routing.py"
 
-      - name: Verify JoeDesk swap, rollback and Docker guards (OPS-354)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p python3 nodejs --run "python3 scripts/test-joedesk-ci.py tests/T101-joedesk-operations.mjs"
-
       - name: Verify bounded paper Gateway session recovery (HOSTD-58)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 --run "bash tests/T77-ib-gateway-session-supervisor.sh"
@@ -1178,6 +1201,8 @@ jobs:
   # OPS-764: separate sequential transactions from mutants for CI headroom.
   pharos-hausnetz-cd-transactions-1:
     name: Pharos hausnetz CD contracts — transactions-1
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     # Bounded jobs target <=6 min locally, <=15 min with a conservative 2.5x CI allowance.
     timeout-minutes: 25
@@ -1209,6 +1234,8 @@ jobs:
 
   pharos-hausnetz-cd-transactions-2:
     name: Pharos hausnetz CD contracts — transactions-2
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     # Bounded jobs target <=6 min locally, <=15 min with a conservative 2.5x CI allowance.
     timeout-minutes: 25
@@ -1240,6 +1267,8 @@ jobs:
 
   pharos-hausnetz-cd-transactions-3:
     name: Pharos hausnetz CD contracts — transactions-3
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     # Bounded jobs target <=6 min locally, <=15 min with a conservative 2.5x CI allowance.
     timeout-minutes: 25
@@ -1271,6 +1300,8 @@ jobs:
 
   pharos-hausnetz-cd-transactions-4:
     name: Pharos hausnetz CD contracts — transactions-4
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     # Bounded jobs target <=6 min locally, <=15 min with a conservative 2.5x CI allowance.
     timeout-minutes: 25
@@ -1302,6 +1333,8 @@ jobs:
 
   pharos-hausnetz-cd-mutants:
     name: Pharos hausnetz CD contracts — mutants
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     # Bounded jobs target <=6 min locally, <=15 min with a conservative 2.5x CI allowance.
     timeout-minutes: 25
@@ -1333,6 +1366,8 @@ jobs:
 
   pharos-hausnetz-cd-coverage:
     name: Pharos hausnetz CD contracts — coverage
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     # Bounded jobs target <=6 min locally, <=15 min with a conservative 2.5x CI allowance.
     timeout-minutes: 25
@@ -1359,12 +1394,14 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T125-hausnetz-cd.sh coverage
 
-  # Keep the branch-protection context stable, including failed, skipped or
-  # cancelled contract jobs. A skipped required job would otherwise permit merging.
+  # Keep the branch-protection context stable. The classifier and the JoeDesk
+  # job must always succeed, even when the ten fleet jobs deliberately skip.
   pharos-rollout:
     name: Pharos fleet release compatibility
     needs:
       [
+        changes,
+        joedesk-contracts,
         pharos-contracts-1,
         pharos-contracts-2,
         pharos-contracts-3,
@@ -1381,12 +1418,21 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Assert every contract job succeeded
+      - name: Require JoeDesk and every selected contract job
         env:
+          JOEDESK_ONLY: ${{ needs.changes.outputs.joedesk_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          JOEDESK_RESULT: ${{ needs.joedesk-contracts.result }}
           CONTRACT_RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "contract job results: $CONTRACT_RESULTS"
-          if [ "$CONTRACT_RESULTS" != 'success success success success success success success success success success' ]; then
+          test "$CHANGES_RESULT" = success
+          test "$JOEDESK_RESULT" = success
+          if [ "$JOEDESK_ONLY" = true ]; then
+            # The order of needs.* is unspecified. Only the ten fleet jobs may skip.
+            results=$(tr ' ' '\n' <<< "$CONTRACT_RESULTS" | LC_ALL=C sort | paste -sd ' ')
+            test "$results" = 'skipped skipped skipped skipped skipped skipped skipped skipped skipped skipped success success'
+          elif [ "$CONTRACT_RESULTS" != 'success success success success success success success success success success success success' ]; then
             echo '::error::every contract job must succeed'
             exit 1
           fi
@@ -1395,7 +1441,8 @@ jobs:
   # Repository protection must require aeon-pin-gate when this change lands.
   aeon-pin-gate:
     name: aeon-pin-gate
-    if: always()
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1410,6 +1457,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p 'test_aeon_pin_gate.py' -v
           python3 -m unittest discover -s tests -p 'test_pharos_ci.py' -v
+          python3 -m unittest discover -s tests -p 'test_joedesk_pin.py' -v
       - name: Verify the Aeon image digest and release commit
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
@@ -1419,20 +1467,16 @@ jobs:
 
   check:
     name: 🔎️ Eval flake
+    needs: [changes]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       matrix:
-        host:
-          # Active hosts only (must match flake.nix nixosConfigurations)
-          - hsb0
-          - hsb1
-          - hsb8
-          - hsb9
-          - csb0
-          - csb1
+        # Keep the full default in sync with flake.nix nixosConfigurations.
+        host: ${{ fromJSON(needs.changes.outputs.joedesk_only == 'true' && '["csb0"]' || '["hsb0","hsb1","hsb8","hsb9","csb0","csb1"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -1567,8 +1611,8 @@ jobs:
   # cancels the matrix. Asserting `= success` handles success/failure/skipped/
   # cancelled in one comparison.
   #
-  # The six per-host checks still report individually, so per-host failure
-  # detail is unchanged; only the *required* name is consolidated.
+  # Each selected host still reports individually. A board pin selects csb0
+  # alone and keeps this same required name.
   eval-gate:
     name: 🔎️ Eval flake — all hosts
     needs: [check]
@@ -1577,12 +1621,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Assert every host evaluated
+      - name: Assert every selected host evaluated
         run: |
           result='${{ needs.check.result }}'
           echo "eval matrix result: ${result}"
           if [ "${result}" != "success" ]; then
-            echo "::error::flake eval did not succeed for all hosts (result: ${result})"
+            echo "::error::flake eval did not succeed for all selected hosts (result: ${result})"
             exit 1
           fi
-          echo "all hosts evaluated successfully"
+          echo "all selected hosts evaluated successfully"

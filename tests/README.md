@@ -156,11 +156,11 @@ bash tests/T125-hausnetz-cd.sh mutants         # adapter mutants, pooled mutants
 bash tests/T125-hausnetz-cd.sh coverage        # no Nix setup, independent of shard runs
 ```
 
-The always-run `Pharos fleet release compatibility` check requires
+On full CI the always-run `Pharos fleet release compatibility` check requires
 `pharos-hausnetz-cd-transactions-1` through `-4`,
 `pharos-hausnetz-cd-mutants` and `pharos-hausnetz-cd-coverage` plus all four
-contract shards to succeed. A failed, cancelled or skipped job fails the check.
-The aggregate contract tests every terminal-result combination.
+contract shards to succeed. The aggregate tests every terminal-result combination
+for those ten jobs. The classifier and JoeDesk contracts must also succeed.
 
 Transaction assignment is SHA256 of the fully qualified class/method name
 modulo four (one-based); discovery includes every local unittest class. Each
@@ -303,16 +303,34 @@ immediately. Exhausted retries still fail the gate. The offline tests inject
 failures and replace sleep, so they need neither network access nor delays.
 This gate never changes the reviewed ranges or their hashes.
 
+## JoeDesk board pin PRs
+
+`scripts/joedesk-pin.py` requires exactly the seven regular-file modifications
+listed in `PIN_FILES`, both from the merge base to the PR head and from the base
+to the tested merge commit. The shared flake files may only move the JoeDesk
+input. Missing history, mixed changes and non-PR events select full CI.
+
+On a match, the eval matrix selects only the csb0 system toplevel. The
+`joedesk-contracts` job runs the same seven checks on both paths, including
+both T100 suites. The Pharos gate accepts only ten deliberate fleet skips
+alongside successful classification and JoeDesk contracts. The Farbspiel gate
+also checks the skip. Janus and Aeon jobs skip at job level. Formatting and
+CodeQL remain independent.
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_joedesk_pin.py' -v
+```
+
 ## Aeon pin CI fast lane (NIX-591)
 
 `.github/workflows/check.yml` keeps the Pharos job reporting on every run. It
-omits the Pharos suite only when the complete merge-base-to-head diff replaces
+also omits expensive shard steps when the complete merge-base-to-head diff replaces
 exactly the Aeon `image` line in `hosts/csb1/docker/compose-spec.nix`. Both lines
 must contain an Aeon calendar version and immutable SHA256 digest. Any additional
 line, file, service change, or mode change runs the full suite. Pin automation
 must leave the separate release header comment unchanged to qualify.
 
-The independent `aeon-pin-gate` job always reports. Exact pin replacements must
+The independent `aeon-pin-gate` job reports on every run. Exact pin replacements must
 resolve on public GHCR by both tag and digest, with matching manifest bytes and
 digest headers, and their release tag's commit must be reachable from paimos
 `main`. Other changes report `not_applicable`. Attestation verification remains
