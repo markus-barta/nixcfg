@@ -3736,6 +3736,9 @@ Check the first snapshot for both `/backup/var/lib/private` and
 `/backup/var/lib/docker/volumes`. Exit 3 means Restic saved a partial snapshot.
 Pharos records a warning and advances the success time. A failed repository
 check still takes precedence. Review affected paths privately in the container log.
+The backup script writes Restic's `error:` and `warning:` lines to container
+stdout on exit 3 and `Fatal:` and `error:` lines on other failures. Email
+and Pharos show summaries only.
 
 **1. List available snapshots:**
 
