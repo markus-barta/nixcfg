@@ -890,6 +890,17 @@ in
         port = ":8123";
       }
       {
+        # Static page served by hsb8-home's own nginx (OPS-1050, /strom/). HOSTD-98.
+        wing = "home";
+        name = "Strom";
+        container = "hsb8-home";
+        purpose = "Stromrechnung, Monat für Monat und Tag für Tag";
+        icon = "file-text";
+        url = "http://hsb8.lan/strom/";
+        sameHost = true;
+        path = "/strom/";
+      }
+      {
         wing = "home";
         name = "Mosquitto";
         container = "mosquitto";
