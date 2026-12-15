@@ -25,7 +25,7 @@
 
 {
   services = {
-    restic-cron-hetzner = {
+    restic-cron-hetzner = rec {
       build = "./restic-cron";
       container_name = "restic-cron-hetzner";
       restart = "unless-stopped";
@@ -61,6 +61,7 @@
         "/run/agenix/restic-hetzner-env"
       ];
       labels = [
+        (import ../../../lib/restic-bind-label.nix ./. volumes)
         "com.centurylinklabs.watchtower.enable=false"
         "traefik.enable=false"
       ];

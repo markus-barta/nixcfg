@@ -363,7 +363,7 @@ in
     # reporting moved to the Pharos status-file dead-man's-switch (see
     # restic-cron-hetzner PHAROS_BACKUP_STATUS_FILE + pharos-beacon). Do not
     # re-add mail infrastructure on cloud hosts (OPS-137 architecture decision).
-    restic-cron-hetzner = {
+    restic-cron-hetzner = rec {
       build = "./restic-cron";
       restart = "unless-stopped";
       volumes = [
@@ -399,6 +399,7 @@ in
         "/run/agenix/restic-hetzner-env"
       ];
       labels = [
+        (import ../../../lib/restic-bind-label.nix ./. volumes)
         "com.centurylinklabs.watchtower.enable=false"
         "traefik.enable=false"
       ];

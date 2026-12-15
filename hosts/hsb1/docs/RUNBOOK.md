@@ -3731,7 +3731,7 @@ its credential key and reauthenticate Tailscale. Re-claim Plex after restore
 because the excluded `Preferences.xml` contains `PlexOnlineToken`. Plex databases,
 `Media/` and `Metadata/` remain in the snapshot.
 
-The Compose reconcile must recreate the backup container for the new mount.
+Compose recreates the backup container at switch for the new mount.
 Check the first snapshot for both `/backup/var/lib/private` and
 `/backup/var/lib/docker/volumes`. Exit 3 means Restic saved a partial snapshot.
 Pharos records a warning and advances the success time. A failed repository
@@ -3739,6 +3739,14 @@ check still takes precedence. Review affected paths privately in the container l
 The backup script writes Restic's `error:` and `warning:` lines to container
 stdout on exit 3 and `Fatal:` and `error:` lines on other failures. Email
 and Pharos show summaries only.
+
+After pulling or reverting a change to `run_backup.sh`, `run_check.sh`,
+`run_cleanup.sh`, `start_cron.sh` or `ssh_known_hosts`, run `just switch`
+outside active Restic jobs. Git can replace a file while the container
+still sees the old inode. The changed `ops.restic-binds-sha256` label
+makes Compose recreate `restic-cron-hetzner` automatically. Supervisor
+settings are baked into the image. For `supervisor_restic.ini` changes,
+rebuild the image and recreate the container.
 
 **1. List available snapshots:**
 

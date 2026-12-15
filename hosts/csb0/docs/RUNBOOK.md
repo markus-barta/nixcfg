@@ -483,6 +483,22 @@ TOKEN=$(curl -s 'https://servercontrolpanel.de/realms/scp/protocol/openid-connec
 | Cleanup | 03:15 AM daily         | csb0-restic-cron-hetzner-1 |
 | Check   | 05:30 AM monthly (1st) | csb0-restic-cron-hetzner-1 |
 
+### Updating Restic files
+
+After pulling or reverting a change to `run_backup.sh`, `run_check.sh`,
+`run_cleanup.sh`, `start_cron.sh` or `ssh_known_hosts`, run `just switch`
+outside active Restic jobs. A pull alone can leave the old inode mounted.
+The changed `ops.restic-binds-sha256` label makes Compose recreate
+`restic-cron-hetzner`. Changes to `supervisor_restic.ini` still require an
+image rebuild and container recreation.
+
+**Expect a brief interruption to HostDash and Traefik even if only the
+Restic label changes.** The whole rendered Compose file is a restart
+trigger for `compose-csb0.service`. After a successful `up -d --remove-orphans`,
+the unit runs `up -d --force-recreate --no-deps` for every `postRecreate`
+entry in order, first `hostdash-auth`, then `hostdash`, then `traefik`.
+It does this even when those three service definitions are unchanged.
+
 ### What Gets Backed Up
 
 ```
