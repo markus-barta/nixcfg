@@ -4,21 +4,26 @@
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 
 
+NAMES = ("agentone", "markus", "admin", "default")
+
+
+def expected_home(name):
+    if name == "default":
+        return Path.home() / ".codex"
+    return Path.home() / ".local/share/inspr/codex" / name
+
+
 assert sys.argv[1:] == ["app-server"]
 states = json.loads(os.environ["FIXTURE_STATES"])
-home = Path(os.environ["CODEX_HOME"])
-name = "default" if home == Path.home() / ".codex" else home.name
-if name != "default":
-    assert home == Path.home() / ".local/share/inspr/codex" / name
+# Environment values can select a fixture, never supply a filename.
+name = next(n for n in NAMES if str(expected_home(n)) == os.environ["CODEX_HOME"])
+expected = [n for n in NAMES if n in states]
 log = Path("calls-" + name)
-log.touch()
-# A sequential reader would time out before all expected homes start.
-while not all(Path("calls-" + key).exists() for key in states):
-    time.sleep(0.01)
 state = states[name]
 marker = "OMIT_ME"
 print(marker, file=sys.stderr)
@@ -48,9 +53,23 @@ print(json.dumps({"method": "notice", "params": {"message": marker}}))
 reply(request, result={"account": account})
 request = receive("account/rateLimits/read")
 assert request["params"] == {}
+# Hold replies until every parallel read is in flight, even for an early pick.
+starting = Path("starting-" + name)
+starting.write_text(str(os.getpid()))
+starting.rename("pid-" + name)
+while not all(Path("pid-" + n).exists() for n in expected):
+    time.sleep(0.01)
+if state == "slow-allowed":
+    time.sleep(0.2)  # Let a lower-priority home qualify first.
+    state = True
 if state == "timeout":
     sys.stdout.write('{"partial":')
     sys.stdout.flush()
+    time.sleep(30)
+elif state == "stubborn":
+    # Record SIGTERM but stay alive to exercise the kill/reap fallback.
+    signal.signal(signal.SIGTERM, lambda *_: Path("term-" + name).touch())
+    reply(request, error={"message": marker})
     time.sleep(30)
 elif state == "error":
     reply(request, error={"message": marker})
@@ -64,6 +83,10 @@ else:
             "credits": {"hasCredits": state is not True, "balance": marker},
         },
     }
+    if name == "markus":
+        usage["rateLimits"]["secondary"] = {
+            "usedPercent": 100, "resetsAt": 1700086400, "private": marker,
+        }
     reply(request, result=usage)
 for line in sys.stdin:
     with log.open("a") as output:

@@ -156,14 +156,20 @@ generation is deleted. Log: `~/Library/Logs/nix-gc.log`.
 
 ## Codex accounts (OPS-1061)
 
-`codex-accounts` shows the three named homes and the default `~/.codex` in
-parallel. Reset times are local. Both the table and `--json` include email
-addresses, so keep the output private. A failed read gets its own error row.
+`codex-accounts` reads the three named homes and the default `~/.codex` in
+parallel. It shows the percentage used and local reset time for the primary
+window and, when available, the secondary window. In `--json`, the primary
+`usedPercent` and `resetsAt` stay at the top level of each row. The optional
+`secondary` object has the same two fields. Both formats include email addresses,
+so keep the output private. A failed read gets its own error row.
 
 `codex-pick` prints the first launcher with ordinary usage available, in order
 of preference `codex-agentone`, `codex-markus`, then `codex-admin`. Use `--home`
-for its `CODEX_HOME` path. It exits 1 if none qualifies. Credits and reset
-grants never qualify a home. Both commands only query the app server.
+for its `CODEX_HOME` path. It stops pending reads once the first eligible home
+is known and exits 1 if none qualifies. Only `ordinaryUsageAllowed: true`
+qualifies a home, regardless of window usage, credits or reset grants.
+Both commands only query the app server and reap their children on exit,
+including on SIGTERM and SIGHUP.
 The launcher scripts in `~/.local/share/inspr/codex/bin` remain operator-owned.
 
 ## night-levels (OPS-595)

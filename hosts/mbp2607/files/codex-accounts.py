@@ -2,11 +2,13 @@
 
 import argparse
 import asyncio
+from contextlib import suppress
 from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 
 
@@ -47,32 +49,60 @@ def short_text(value, pattern):
         return value
 
 
+def window_fields(window):
+    used = window.get("usedPercent")
+    reset = window.get("resetsAt")
+    local = None
+    if type(reset) is int:
+        with suppress(OSError, OverflowError, ValueError):
+            local = datetime.fromtimestamp(reset).strftime("%Y-%m-%d %H:%M")
+    return {
+        "usedPercent": used if type(used) in (int, float)
+        and 0 <= used <= 100 else None,
+        "resetsAt": local,
+    }
+
+
 def project(account, usage):
     # Allowlist scalars only. Never pass through RPC objects or diagnostics.
     if not isinstance(account, dict):
         raise ValueError
     limits = usage["rateLimits"]
-    primary = limits.get("primary") or {}
+    secondary = limits.get("secondary")
     credits = (limits.get("credits") or {}).get("hasCredits")
     allowed = usage["ordinaryUsageAllowed"]
     if type(allowed) is not bool:
         raise ValueError
-    used = primary.get("usedPercent")
-    reset = primary.get("resetsAt")
     plan = limits.get("planType") or account.get("planType")
-    return {
+    fields = {
         "email": short_text(account.get("email"), r"[\w.+%-]+@[\w.-]+"),
         "plan": short_text(plan, r"[a-zA-Z][a-zA-Z0-9_-]*"),
-        "usedPercent": used if type(used) in (int, float)
-        and 0 <= used <= 100 else None,
-        "resetsAt": datetime.fromtimestamp(reset).strftime("%Y-%m-%d %H:%M")
-        if type(reset) is int else None,
+        **window_fields(limits.get("primary") or {}),
         "ordinaryUsageAllowed": allowed,
         "hasCredits": credits if type(credits) is bool else None,
     }
+    if isinstance(secondary, dict):
+        fields["secondary"] = window_fields(secondary)
+    return fields
 
 
-async def read_home(name, home):
+async def shutdown(proc, cancelled):
+    proc.stdin.close()
+    if not cancelled:
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(proc.wait(), 1)
+            return
+    with suppress(ProcessLookupError):
+        proc.terminate()
+    try:
+        await asyncio.wait_for(proc.wait(), 2)
+    except asyncio.TimeoutError:
+        with suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+
+
+async def read_home(name, home, stop, group):
     try:
         proc = await asyncio.create_subprocess_exec(
             "codex", "app-server",
@@ -80,33 +110,41 @@ async def read_home(name, home):
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
+        # Only the RPC is cancellable. Never interrupt a spawn or a reap.
+        rpc = asyncio.create_task(exchange(proc))
         try:
-            fields = await asyncio.wait_for(exchange(proc), TIMEOUT)
-            return {"name": name, **fields}
+            done, _ = await asyncio.wait(
+                (rpc, stop), timeout=TIMEOUT,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if rpc not in done:
+                return {"name": name, "error": "timed out"}
+            return {"name": name, **rpc.result()}
         finally:
-            proc.stdin.close()
-            try:
-                await asyncio.wait_for(proc.wait(), 1)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
-    except asyncio.TimeoutError:
-        return {"name": name, "error": "timed out"}
+            cancelled = rpc.cancel()
+            await asyncio.gather(rpc, return_exceptions=True)
+            # Publish the result without waiting for this child's exit.
+            group.create_task(shutdown(proc, cancelled))
     except (OSError, EOFError, ValueError, TypeError, KeyError,
             AttributeError, OverflowError, RecursionError):
         return {"name": name, "error": "read failed"}
 
 
+def window_columns(window):
+    used = window.get("usedPercent")
+    return ("-" if used is None else f"{used}%", window.get("resetsAt") or "-")
+
+
 def table(rows):
-    lines = [("name", "email", "plan", "used", "reset (local)",
+    lines = [("name", "email", "plan", "primary", "reset (local)",
+              "secondary", "reset (local)",
               "ordinaryUsageAllowed", "hasCredits")]
     for row in rows:
-        used = row.get("usedPercent")
         email = ("error: " + row["error"] if "error" in row
                  else row["email"] or "-")
         lines.append((
             row["name"], email, row.get("plan") or "-",
-            "-" if used is None else f"{used}%", row.get("resetsAt") or "-",
+            *window_columns(row), *window_columns(row.get("secondary", {})),
             *("-" if row.get(key) is None else str(row[key]).lower()
               for key in ("ordinaryUsageAllowed", "hasCredits")),
         ))
@@ -129,13 +167,35 @@ async def main():
     homes = {name: base / name for name in NAMES}
     if not pick:
         homes["default"] = Path.home() / ".codex"
-    rows = await asyncio.gather(*(read_home(n, h) for n, h in homes.items()))
-    if pick:
-        for row in rows:
-            if row.get("ordinaryUsageAllowed") is True:
+    loop = asyncio.get_running_loop()
+    stop = loop.create_future()
+
+    def interrupt(sig):
+        if not stop.done():
+            stop.set_result(sig)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        loop.add_signal_handler(sig, interrupt, sig)
+
+    rows = []
+    async with asyncio.TaskGroup() as group:
+        reads = [group.create_task(read_home(n, h, stop, group))
+                 for n, h in homes.items()]
+        # Start together, consume in priority order, reap even on early return.
+        for read in reads:
+            row = await read
+            if stop.done():
+                break
+            if pick and row.get("ordinaryUsageAllowed") is True:
+                stop.set_result(None)
                 name = row["name"]
-                print(homes[name] if args.home else f"codex-{name}")
+                choice = homes[name] if args.home else f"codex-{name}"
+                print(choice, flush=True)
                 return 0
+            rows.append(row)
+    if stop.done():
+        return 128 + stop.result()
+    if pick:
         print("codex-pick: no named home confirmed ordinary usage available",
               file=sys.stderr)
         return 1

@@ -1,10 +1,13 @@
 """OPS-1061. Run both entry points with an isolated PATH and no real homes."""
 
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -22,18 +25,34 @@ class CodexAccounts(unittest.TestCase):
         fake = self.root / "codex"
         fake.write_bytes((TESTS / "fixtures/codex-app-server.py").read_bytes())
         fake.chmod(0o700)
-        source = SOURCE.read_text()
-        self.assertIn("TIMEOUT = 45", source)
         for name in ("codex-accounts", "codex-pick"):
-            (self.root / name).write_text(source.replace("TIMEOUT = 45", "TIMEOUT = 2"))
+            (self.root / name).write_bytes(SOURCE.read_bytes())
 
-    def invoke(self, command, states, code=0):
-        result = subprocess.run(
-            ["python3", "-I", *command], cwd=self.root, timeout=10,
+    def invoke(self, command, states, code=0, interrupt=None):
+        with subprocess.Popen(
+            ["python3", "-I", *command], cwd=self.root,
             env={"PATH": str(self.root), "HOME": str(self.root), "TZ": "UTC-1",
                  "FIXTURE_STATES": json.dumps(states)},
-            capture_output=True, text=True,
-        )
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as proc:
+            try:
+                if interrupt is not None:
+                    deadline = time.monotonic() + 5
+                    while len(list(self.root.glob("pid-*"))) < len(states):
+                        self.assertIsNone(proc.poll())
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    proc.send_signal(interrupt)
+                # Shorter than the real RPC timeout and the fixture's sleep.
+                stdout, stderr = proc.communicate(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+            result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+        for name in states:
+            pid = int((self.root / ("pid-" + name)).read_text())
+            with self.assertRaises(ProcessLookupError, msg=f"{name} child survived"):
+                os.kill(pid, 0)
         self.assertEqual(result.returncode, code, result.stderr)
         self.assertNotIn("OMIT_ME", result.stdout + result.stderr)
         self.assertNotIn("x" * 41, result.stdout)
@@ -46,21 +65,27 @@ class CodexAccounts(unittest.TestCase):
             self.assertEqual((self.root / ("calls-" + name)).read_text().splitlines(), READS)
         return result
 
-    def test_status(self):
-        states = dict(agentone=False, markus=True, admin="timeout", default="error")
+    def test_status_reaps_timeout_and_stubborn_error(self):
+        source = SOURCE.read_text()
+        self.assertIn("TIMEOUT = 45", source)
+        (self.root / "codex-accounts").write_text(source.replace("TIMEOUT = 45", "TIMEOUT = 2"))
+        states = dict(agentone=False, markus=True, admin="timeout", default="stubborn")
         rows = json.loads(self.invoke(["codex-accounts", "--json"], states).stdout)
         self.assertEqual([row["name"] for row in rows], list(states))
         self.assertIsNone(rows[0]["email"])
         self.assertIsNone(rows[0]["plan"])
         self.assertIs(rows[0]["ordinaryUsageAllowed"], False)
         self.assertIs(rows[0]["hasCredits"], True)
+        self.assertNotIn("secondary", rows[0])
         self.assertEqual(rows[1], {
             "name": "markus", "email": "fixture" + chr(64) + "example.invalid",
             "plan": "plus", "usedPercent": 25, "resetsAt": "2023-11-14 23:13",
+            "secondary": {"usedPercent": 100, "resetsAt": "2023-11-15 23:13"},
             "ordinaryUsageAllowed": True, "hasCredits": False,
         })
         self.assertEqual(rows[2]["error"], "timed out")
         self.assertEqual(rows[3]["error"], "read failed")
+        self.assertTrue((self.root / "term-default").exists())
 
     def test_table(self):
         states = dict(agentone=False, markus=True, admin="error", default=True)
@@ -68,14 +93,31 @@ class CodexAccounts(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in lines[1:]], list(states))
         self.assertIn("100%", lines[1])
         self.assertIn("2023-11-14 23:13", lines[2])
+        self.assertIn("secondary", lines[0])
+        self.assertIn("100%", lines[2])
+        self.assertIn("2023-11-15 23:13", lines[2])
         self.assertIn("error", lines[3])
 
-    def test_pick(self):
+    def test_pick_first_reaps_two_pending_reads(self):
+        states = dict(agentone=True, markus="timeout", admin="timeout")
+        self.assertEqual(self.invoke(["codex-pick"], states).stdout, "codex-agentone\n")
+
+    def test_pick_second_reaps_pending_read(self):
         states = dict(agentone=False, markus=True, admin="timeout")
         self.assertEqual(self.invoke(["codex-pick"], states).stdout, "codex-markus\n")
 
+    def test_sigterm_reaps_all_children(self):
+        states = dict(agentone="timeout", markus="timeout", admin="timeout", default="timeout")
+        result = self.invoke(["codex-accounts"], states, code=143, interrupt=signal.SIGTERM)
+        self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_sighup_reaps_all_children(self):
+        states = dict(agentone="timeout", markus="timeout", admin="timeout")
+        result = self.invoke(["codex-pick"], states, code=129, interrupt=signal.SIGHUP)
+        self.assertEqual(result.stdout + result.stderr, "")
+
     def test_home_in_priority_order(self):
-        states = dict(agentone=True, markus=True, admin=True)
+        states = dict(agentone="slow-allowed", markus=True, admin=True)
         result = self.invoke(["codex-pick", "--home"], states)
         self.assertEqual(result.stdout, f"{self.root}/.local/share/inspr/codex/agentone\n")
 
