@@ -77,21 +77,20 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=926e9b895c96bbaf9b465e307127937de8df3911";
       flake = false;
     };
-    # HNET pin 122: v261215084606.0.0 (sequence 193; hausnetz main 46e882c3 = merge of release PR #669). Since 121,
-    # visible: a simpler Inbox decided by the server (HNET-741) and clearer Settings/Theme sidebar icons (HNET-843);
-    # hidden: probe tests off wall time (HNET-830), CI race and QA wait guards (HNET-833, HNET-836) and an invoice
-    # reader/store for energy (HNET-838). NOT capability-free: new Inbox routes (GET /api/inbox, POST
-    # /api/inbox/{accept,dismiss,same,new,undo,settings,seen}) on the existing listener and guards, and a new data
-    # file <data>/inbox.json (automatic mode opt-in, off by default). Energy (units, socket, group, Poppler) is all
-    # under services.hausnetz.energy.enable, default false and NOT set here. go.mod/go.sum unchanged; flake.nix only
-    # passes nixpkgs into the module. Capability review by MAC-LEAD on HNET-741. No hsb0 config change
-    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD after Markus's go (HNET-741). Rollback: previous generation (pin 121); the floor is pin 111 while no saved
-    # site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes one).
+    # HNET pin 123: v261215172156.0.0 (sequence 194; hausnetz main 8f9e7142 = merge of release PR #673). Since 122,
+    # visible: the Inbox OK reacts instantly (HNET-848) and truer response charts from the minute median (HNET-856);
+    # hidden: an Energy page, only under services.hausnetz.energy.enable (default false, NOT set here).
+    # Capability-free for hsb0 as configured: go.mod/go.sum, flake.nix, nix/module* and justfile unchanged (only the
+    # test-only nix/vm-test.nix); main.go passes the existing --energy flag through; two capabilities.json notes are
+    # reworded for the Energy guard (off here) and reader scratch mount order. Capability review by MAC-LEAD (OPS-1070).
+    # No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce
+    # since HNET-735 step 2).
+    # Manual switch by MAC-LEAD under Markus's standing go (Desk 45df1430; OPS-1070). Rollback: previous generation
+    # (pin 122); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=46e882c366a3bddfc200af0551f00517297afd3b";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=8f9e71420c2c83af815f0909d986b0c145f8fda3";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
