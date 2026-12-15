@@ -172,7 +172,9 @@ qualifies a home, regardless of window usage, credits or reset grants.
 Both commands only query the app server. Before printing results or exiting,
 they terminate and reap their own children, killing any still running after
 two seconds. SIGINT, SIGTERM and SIGHUP exit quietly with status 130, 143
-and 129 respectively. A closed output pipe exits quietly with status 1.
+and 129 respectively. A closed or broken stdout pipe exits quietly with
+status 1, including for `--help`. Invalid arguments exit 2. If stderr is
+unavailable, both commands drop diagnostics and keep their exit status.
 The launcher scripts in `~/.local/share/inspr/codex/bin` remain operator-owned.
 
 ## night-levels (OPS-595)
