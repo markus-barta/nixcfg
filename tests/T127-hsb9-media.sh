@@ -7,17 +7,17 @@ grep -Fq '    ../../modules/hostdash-status.nix' "$repo/hosts/hsb9/configuration
 grep -Fq '    host = "hsb9";' "$repo/hosts/hsb9/configuration.nix"
 python3 -B -m unittest discover -s "$repo/hosts/hsb9/docker/media" -p 'test_*.py' -v
 node --test "$repo/tests/hsb9-media-ui.cjs"
-python3 -B - "$repo" <<'PY'
+cd "$repo"
+python3 -B - <<'PY'
 import json
 from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 
-repo = Path(sys.argv[1])
+repo = Path.cwd()
 
 def eval_spec(path):
     return json.loads(subprocess.check_output([
@@ -75,8 +75,12 @@ assert "mqttEnvFile" not in status.group(1) and "mqttExtras" not in status.group
 assert any(re.fullmatch(r"nixcfg\.media-source=[0-9a-z]{32}-media", label)
            for label in media["labels"])
 with tempfile.TemporaryDirectory(prefix="t127-compose-") as temporary:
-    fixture = Path(temporary)
+    # Keep the real Restic label inputs fixed while mutating only media.
+    root = Path(temporary).resolve()
+    fixture = root / "hosts/hsb9/docker"
+    fixture.mkdir(parents=True)
     shutil.copy(repo / "hosts/hsb9/docker/compose-spec.nix", fixture)
+    subprocess.run(["bash", repo / "tests/copy-restic-bind-fixture.sh"], cwd=root, check=True)
     shutil.copy(repo / "hosts/hsb9/docker/home.conf", fixture)
     shutil.copytree(repo / "hosts/hsb9/docker/media", fixture / "media")
     baseline = eval_spec(fixture / "compose-spec.nix")

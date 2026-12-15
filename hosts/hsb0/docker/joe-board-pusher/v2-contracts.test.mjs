@@ -65,12 +65,11 @@ function hostEval(t, source, enabled, filtered = false, active = "current", firs
   // OPS-354: host and executor module both read the release set; pin `active` for the
   // fixture (the stage-flag semantics below are the v1-set ones; v2 is tested separately).
   const base = temp(t);
-  const directory = path.join(base, "hsb0");
-  fs.mkdirSync(directory);
-  fs.mkdirSync(path.join(directory, "../csb0"));
+  const directory = path.join(base, "hosts/hsb0");
+  fs.mkdirSync(directory, { recursive: true });
   const release = JSON.parse(fs.readFileSync(path.join(repo, "hosts/csb0/joedesk-release.json"), "utf8"));
   release.active = active;
-  fs.writeFileSync(path.join(directory, "../csb0/joedesk-release.json"), JSON.stringify(release));
+  // The host's ../csb0 and the executor's ../../hosts/csb0 share one release.
   fs.mkdirSync(path.join(base, "hosts/csb0"), { recursive: true });
   fs.writeFileSync(path.join(base, "hosts/csb0/joedesk-release.json"), JSON.stringify(release));
   fs.mkdirSync(path.join(base, "modules/paper-desk-executor"), { recursive: true });
@@ -79,6 +78,7 @@ function hostEval(t, source, enabled, filtered = false, active = "current", firs
   fs.writeFileSync(host, source.replace("joeHouseholdV2StageEnabled = true;", `joeHouseholdV2StageEnabled = ${enabled};`));
   fs.mkdirSync(path.join(directory, "docker/joe-board-pusher"), { recursive: true });
   fs.copyFileSync(path.join(repo, "hosts/hsb0/docker/compose-spec.nix"), path.join(directory, "docker/compose-spec.nix"));
+  run("bash", [path.join(repo, "tests/copy-restic-bind-fixture.sh")], { cwd: base });
   if (filtered) {
     fs.cpSync(root, path.join(directory, "docker/joe-board-pusher"), { recursive: true });
     fs.mkdirSync(path.join(directory, "docker/joe-board-pusher/fixtures"), { recursive: true });

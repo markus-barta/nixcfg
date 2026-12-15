@@ -25,6 +25,10 @@ builtins.mapAttrs (
   in
   {
     inherit (host.config.nixcfg.composeStack) spec renderedSpec;
+    checkResticBinds = import ./restic-bind-label.nix {
+      inherit name host lib;
+      inherit (flake) inputs;
+    };
     checkAssertions =
       if failures == [ ] then
         "${name}: ${toString (builtins.length assertions)} merged assertions passed\n"

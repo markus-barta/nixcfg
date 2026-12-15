@@ -39,6 +39,7 @@ copy_active_release_files() {
     mkdir -p "$target/$(dirname "$path")"
     cp "$repo_root/$path" "$target/$path"
   done
+  (cd "$target" && bash "$repo_root/tests/copy-restic-bind-fixture.sh")
   printf 'fixture\n' >"$target/unrelated.txt"
 }
 
@@ -222,14 +223,15 @@ grep -Fxq "nix_branch=${branch}" "$prepare_output"
 grep -Fxq "nix_sha=${prepare_sha}" "$prepare_output"
 [[ "$(git -C "$prepare_root" branch --show-current)" == "$branch" ]]
 [[ -z "$(git -C "$prepare_root" status --porcelain --untracked-files=no)" ]]
+prepared_paths=$(git -C "$prepare_root" diff --name-only origin/main...HEAD)
 while IFS= read -r path; do
   [[ " ${active_paths[*]} " == *" $path "* ]] || {
     printf 'pharos_release_proposals_test=failed reason=inactive_path_prepared path=%s\n' "$path" >&2
     exit 1
   }
-done < <(git -C "$prepare_root" diff --name-only origin/main...HEAD)
-git -C "$prepare_root" diff --name-only origin/main...HEAD | grep -Fxq pharos-release.json
-if git -C "$prepare_root" diff --name-only origin/main...HEAD | grep -Eiq 'dsccfg|dsc0'; then
+done <<<"$prepared_paths"
+grep -Fxq pharos-release.json <<<"$prepared_paths"
+if grep -Eiq 'dsccfg|dsc0' <<<"$prepared_paths"; then
   printf 'pharos_release_proposals_test=failed reason=retired_dsc0_prepared\n' >&2
   exit 1
 fi

@@ -234,8 +234,8 @@ Operator order (not an authorization to deploy):
 1. Merge the reviewed PR and record the prior checkout revision, system path
    and active container IDs/images. Evaluate/build remotely, review the closure
    and Compose dry run, then switch csb1 **outside the 01:30 backup run**.
-   `ops.run-backup-sha256` hashes the single-file-mounted `run_backup.sh`;
-   switch reconciliation recreates `restic-cron-hetzner` when that hash changes.
+   The `ops.restic-binds-sha256` label covers `run_backup.sh` and the other
+   file binds. A changed hash recreates `restic-cron-hetzner` at switch.
    A checkout fast-forward alone leaves the running container on its old inode.
    Confirm the dry run predicts that recreation and the running container ID
    changes at switch; do not interrupt an active backup. Complete the app stop
@@ -322,7 +322,7 @@ contract. The marker authorizes monitor standby only; it does not reset the
 persisted handoff flag or repair backup coverage. Before another backup while
 the app writes, make a reviewed **source revert** restoring the Restic exclusion
 and required snapshot workflow, refresh the checkout and **switch** outside an
-active backup. The changed script hash recreates Restic again to bind the reverted
+active backup. The changed bind hash recreates Restic again to bind the reverted
 bytes. A Nix-generation rollback alone leaves the relative checkout mount
 unchanged, and a source revert without switch leaves the running bind unchanged.
 Do not restore/delete data or broadly rewind unrelated releases for routing
@@ -1948,6 +1948,16 @@ docker-compose up -d docmost
 | Cleanup               | N/A (done on csb0)     | -                                      |
 | Check                 | 05:30 AM monthly (1st) | csb1-restic-cron-hetzner-1             |
 
+### Updating Restic files
+
+`ops.restic-binds-sha256` replaces `ops.run-backup-sha256` (OPS-1064).
+It covers `run_backup.sh`, `run_check.sh`, `run_cleanup.sh`, `start_cron.sh`
+and `ssh_known_hosts`. After pulling or reverting a change, run `just switch`
+outside active Restic jobs. Compose recreates `restic-cron-hetzner` to pick
+up the new inodes. A generation rollback alone leaves the checkout unchanged.
+Changes to `supervisor_restic.ini` still require an image rebuild and container
+recreation.
+
 ### What Gets Backed Up
 
 ```
@@ -1994,8 +2004,8 @@ keeping the same archived release, run `ssh csb1 sudo hausv-next reset`.
 HAUSV-918 retired the old host snapshot script, service and 01:20 timer.
 The existing snapshot directory and its tmpfiles rule remain. Restic includes
 both it and the frozen application directory **after the reviewed checkout is
-activated by switch**: the script-hash label recreates the container to refresh
-its single-file bind. A fast-forward alone does not activate this inclusion.
+activated by switch**. The bind hash label recreates the container to refresh
+its file mounts. A fast-forward alone does not activate this inclusion.
 The operator takes the
 final PostgreSQL dump and data snapshot during retirement; there is no nightly
 stop/start after that. The SQLite checks and restore drill below are retained

@@ -218,6 +218,12 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1064: every checkout file bind must independently change only Restic's label.
+nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" --apply '
+  hosts: builtins.concatStringsSep "" (map (name: (builtins.getAttr name hosts).checkResticBinds)
+    [ "hsb0" "hsb1" "hsb8" "hsb9" "csb0" "csb1" ])
+'
+
 # OPS-1056: exercise the generated csb1 services and the actual Restic wrapper
 # even in a dirty worktree. The merged evaluation also checks module assertions.
 if [[ ${GITHUB_ACTIONS:-} != true ]]; then

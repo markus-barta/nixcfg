@@ -483,6 +483,29 @@ TOKEN=$(curl -s 'https://servercontrolpanel.de/realms/scp/protocol/openid-connec
 | Cleanup | 03:15 AM daily         | csb0-restic-cron-hetzner-1 |
 | Check   | 05:30 AM monthly (1st) | csb0-restic-cron-hetzner-1 |
 
+### Updating Restic files
+
+Schedule every csb0 switch that changes the Compose spec, including a Restic
+script change, outside active Restic jobs and outside the JoeDesk quiet windows (see the OPS runbook for csb0 in PPM).
+
+**Every service routed through Traefik on csb0 drops for a few seconds
+while Traefik is recreated.** Traefik publishes ports 80, 443 and 8883.
+This affects the JoeDesk board, push relay, HostDash, MQTT on 8883 and all
+other routes.
+
+After pulling or reverting a change to `run_backup.sh`, `run_check.sh`,
+`run_cleanup.sh`, `start_cron.sh` or `ssh_known_hosts`, run `just switch`.
+A pull alone can leave the old inode mounted.
+The changed `ops.restic-binds-sha256` label makes Compose recreate
+`restic-cron-hetzner`. Changes to `supervisor_restic.ini` still require an
+image rebuild and container recreation.
+
+The whole rendered Compose file triggers a restart of `compose-csb0.service`
+even when only the Restic label changes. After a successful `up -d --remove-orphans`,
+the unit runs `up -d --force-recreate --no-deps` for every `postRecreate`
+entry in order, first `hostdash-auth`, then `hostdash`, then `traefik`.
+It does this even when those three service definitions are unchanged.
+
 ### What Gets Backed Up
 
 ```
