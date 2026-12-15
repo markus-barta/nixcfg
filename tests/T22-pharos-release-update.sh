@@ -34,6 +34,7 @@ for relative in "${compose_files[@]}"; do
   mkdir -p "$fixture/$(dirname "$relative")"
   cp "$repo_root/$relative" "$fixture/$relative"
 done
+(cd "$fixture" && bash "$repo_root/tests/copy-restic-bind-fixture.sh")
 mkdir -p "$fixture/$(dirname "$readiness")"
 cp "$repo_root/$readiness" "$fixture/$readiness"
 mkdir -p "$fixture/$(dirname "$provisioning_module")"

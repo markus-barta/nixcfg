@@ -147,9 +147,10 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-mkdir -p "$workdir/off/docker" "$workdir/on/docker" "$workdir/missing/docker" "$workdir/rotated/docker" "$workdir/shared_off/docker" "$workdir/real_on/docker"
 # Synthetic revision metadata is not a credential or an encrypted artifact.
 for fixture in off on missing rotated shared_off real_on; do
+  host="$workdir/$fixture/hosts/csb1"
+  mkdir -p "$host/docker"
   active=true
   revision='"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
   [[ "$fixture" != off && "$fixture" != shared_off ]] || active=false
@@ -159,42 +160,38 @@ for fixture in off on missing rotated shared_off real_on; do
     # OPS-846: activate the real stage as is. It carries no ciphertext fingerprint any
     # more (null, the ciphertext lives in the private nixcfg-secrets input), so this must
     # be rejected exactly like the missing-revision case (fail closed).
-    printf '(import %s) // { active = true; }\n' "$stage" >"$workdir/$fixture/janus-flow-host.nix"
+    printf '(import %s) // { active = true; }\n' "$stage" >"$host/janus-flow-host.nix"
   else
-    printf '(import %s) // { active = %s; credentialRevision = %s; }\n' "$stage" "$active" "$revision" >"$workdir/$fixture/janus-flow-host.nix"
+    printf '(import %s) // { active = %s; credentialRevision = %s; }\n' "$stage" "$active" "$revision" >"$host/janus-flow-host.nix"
   fi
-  cp "$compose" "$workdir/$fixture/docker/compose-spec.nix"
+  cp "$compose" "$host/docker/compose-spec.nix"
+  (cd "$workdir/$fixture" && bash "$repo_root/tests/copy-restic-bind-fixture.sh")
   if [[ "$fixture" == shared_off ]]; then
-    cp "$shared_flow" "$workdir/$fixture/shared-flow.nix"
+    cp "$shared_flow" "$host/shared-flow.nix"
   else
-    sed 's/^  active = true;/  active = false;/' "$shared_flow" >"$workdir/$fixture/shared-flow.nix"
+    sed 's/^  active = true;/  active = false;/' "$shared_flow" >"$host/shared-flow.nix"
   fi
 done
-expect_rejected "(import $workdir/missing/docker/compose-spec.nix).services.janus" \
-  'Janus Flow accepted activation without ciphertext revision'
-rotated_service=$(nix eval --impure --json --expr "(import $workdir/rotated/docker/compose-spec.nix).services.janus")
+if nix eval --impure --json --file "$workdir/missing/hosts/csb1/docker/compose-spec.nix" services.janus >/dev/null 2>&1; then
+  printf '%s\n' 'Janus Flow accepted activation without ciphertext revision' >&2
+  exit 1
+fi
+rotated_service=$(nix eval --impure --json --file "$workdir/rotated/hosts/csb1/docker/compose-spec.nix" services.janus)
 for fixture in off on; do
-  grep -Fq '  active = false;' "$workdir/$fixture/shared-flow.nix" || {
+  grep -Fq '  active = false;' "$workdir/$fixture/hosts/csb1/shared-flow.nix" || {
     printf 'Janus fixture must leave shared Flow inactive: %s\n' "$fixture" >&2
     exit 1
   }
 done
 
-as_nix_string() {
-  python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
-}
-off_path=$(as_nix_string "$workdir/off/docker/compose-spec.nix")
-on_path=$(as_nix_string "$workdir/on/docker/compose-spec.nix")
-live_path=$(as_nix_string "$compose")
-shared_off_path=$(as_nix_string "$workdir/shared_off/docker/compose-spec.nix")
-real_on_path=$(as_nix_string "$workdir/real_on/docker/compose-spec.nix")
-
-off_service=$(nix eval --impure --json --expr "(import ${off_path}).services.janus")
-on_service=$(nix eval --impure --json --expr "(import ${on_path}).services.janus")
-live_service=$(nix eval --impure --json --expr "(import ${live_path}).services.janus")
-shared_off_service=$(nix eval --impure --json --expr "(import ${shared_off_path}).services.janus")
-expect_rejected "(import ${real_on_path}).services.janus" \
-  'Janus Flow accepted activation of the real stage without a ciphertext revision (OPS-846)'
+off_service=$(nix eval --impure --json --file "$workdir/off/hosts/csb1/docker/compose-spec.nix" services.janus)
+on_service=$(nix eval --impure --json --file "$workdir/on/hosts/csb1/docker/compose-spec.nix" services.janus)
+live_service=$(nix eval --impure --json --file "$compose" services.janus)
+shared_off_service=$(nix eval --impure --json --file "$workdir/shared_off/hosts/csb1/docker/compose-spec.nix" services.janus)
+if nix eval --impure --json --file "$workdir/real_on/hosts/csb1/docker/compose-spec.nix" services.janus >/dev/null 2>&1; then
+  printf '%s\n' 'Janus Flow accepted activation of the real stage without a ciphertext revision (OPS-846)' >&2
+  exit 1
+fi
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "$off_service" "$on_service" "$live_service" "$rotated_service" "$shared_off_service" <<'PY'
 import json

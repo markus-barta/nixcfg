@@ -456,6 +456,8 @@ def hsb0_evaluation_proof():
                 shutil.copytree(source_path, target, ignore=shutil.ignore_patterns('node_modules', '__pycache__'))
             else:
                 shutil.copy2(source_path, target)
+        # The archived baseline predates the Restic helper. Only the candidate imports it.
+        subprocess.run(['bash', str(ROOT / 'tests/copy-restic-bind-fixture.sh')], cwd=candidate, check=True)
         selected = check()
         selected['active'] = 'v2'
         for participant in ('pusher', 'executor'):

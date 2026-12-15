@@ -42,6 +42,39 @@ let
   restic = baseline.services.restic-cron-hetzner;
   label = service: lib.findSingle (lib.hasPrefix "ops.restic-binds-sha256=") null null service.labels;
   before = label restic;
+  bindLabel = import ../lib/restic-bind-label.nix (dir + "/docker");
+  # Exercise both Compose syntaxes outside restic-cron, including a sibling
+  # file. The digest must include their bytes and no runtime or volume data.
+  extraBinds = [
+    "./compose-spec.nix:/spec:ro"
+    {
+      type = "bind";
+      source = "../configuration.nix";
+      target = "/config";
+    }
+    "./restic-cron:/directory:ro"
+    "/run/agenix/fixture:/credential:ro"
+    "/var/lib:/data:ro"
+    "backup:/volume"
+    "/anonymous"
+    {
+      type = "volume";
+      source = "backup";
+      target = "/named";
+    }
+  ];
+  expectedInputs = [
+    {
+      source = "../configuration.nix";
+      target = "/config";
+      sha256 = builtins.hashFile "sha256" (dir + "/configuration.nix");
+    }
+    {
+      source = "./compose-spec.nix";
+      target = "/spec";
+      sha256 = builtins.hashFile "sha256" (dir + "/docker/compose-spec.nix");
+    }
+  ];
   # Include any relative file bind, even outside restic-cron. The hsb9
   # ./mounts sources are runtime directories and may be absent here.
   sources = map (
@@ -49,7 +82,7 @@ let
   ) restic.volumes;
   files = builtins.filter (
     src:
-    lib.hasPrefix "./" src
+    (lib.hasPrefix "./" src || lib.hasPrefix "../" src)
     && builtins.pathExists (dir + "/docker/${src}")
     && builtins.readFileType (dir + "/docker/${src}") != "directory"
   ) sources;
@@ -82,8 +115,11 @@ let
 in
 assert publicOnly || baseline == host.config.nixcfg.composeStack.renderedSpec;
 assert before != null && builtins.match "ops[.]restic-binds-sha256=[0-9a-f]{64}" before != null;
+assert before == bindLabel (lib.reverseList restic.volumes);
 assert
-  before == import ../lib/restic-bind-label.nix (dir + "/docker") (lib.reverseList restic.volumes);
+  bindLabel extraBinds
+  == "ops.restic-binds-sha256=${builtins.hashString "sha256" (builtins.toJSON expectedInputs)}";
+assert !(builtins.tryEval (bindLabel [ "../../../../outside:/escape" ])).success;
 assert builtins.length files >= 5;
 assert builtins.all check files;
 "${name}: ${toString (builtins.length files)} Restic file mutations changed only the bind label\n"

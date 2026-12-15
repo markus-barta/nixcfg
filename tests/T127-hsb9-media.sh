@@ -79,14 +79,8 @@ with tempfile.TemporaryDirectory(prefix="t127-compose-") as temporary:
     root = Path(temporary).resolve()
     fixture = root / "hosts/hsb9/docker"
     fixture.mkdir(parents=True)
-    (root / "lib").mkdir()
-    shutil.copy(repo / "lib/restic-bind-label.nix", root / "lib")
-    for volume in services["restic-cron-hetzner"]["volumes"]:
-        source = volume.split(":", 1)[0]
-        if source.startswith("./restic-cron/"):
-            (fixture / source).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(repo / "hosts/hsb9/docker" / source, fixture / source)
     shutil.copy(repo / "hosts/hsb9/docker/compose-spec.nix", fixture)
+    subprocess.run(["bash", repo / "tests/copy-restic-bind-fixture.sh"], cwd=root, check=True)
     shutil.copy(repo / "hosts/hsb9/docker/home.conf", fixture)
     shutil.copytree(repo / "hosts/hsb9/docker/media", fixture / "media")
     baseline = eval_spec(fixture / "compose-spec.nix")
