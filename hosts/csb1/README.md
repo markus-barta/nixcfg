@@ -167,6 +167,43 @@ See `docs/MIGRATION-PLAN-HOKAGE.md` for incident report (2025-12-05).
 
 See `secrets/runbook-secrets.md` for credentials and restore procedures.
 
+### Docmost, Paperless and ZITADEL (OPS-1056)
+
+Each persistent `<app>-postgres-backup-snapshot.timer` runs a separate
+PostgreSQL 16 dump before the 01:30 Restic job. Times are local to csb1.
+The paths below are relative to `/var/lib/csb1-docker/`.
+
+| Time  | Container           | Recovery point                                      |
+| ----- | ------------------- | --------------------------------------------------- |
+| 00:05 | csb1-docmost-db-1   | `docmost-postgres-backup-snapshot/docmost.dump`     |
+| 00:20 | csb1-paperless-db-1 | `paperless-postgres-backup-snapshot/paperless.dump` |
+| 00:35 | zitadel-postgres    | `zitadel-postgres-backup-snapshot/zitadel.dump`     |
+
+The jobs use the container's local PostgreSQL role and database. Each has
+12 minutes to run before the next slot. A nonempty `pg_dump -Fc` archive
+must pass `pg_restore --list` before publication alongside `SNAPSHOT-CREATED-UTC`.
+A failed dump or validation leaves the previous pair in place. Check the
+service result and UTC marker for freshness even when Restic reports success.
+Restic skips the five dump staging directories and still captures the raw
+volumes. Exit 3 means a partial snapshot was saved. Check its contents.
+If the backup fails, check the `restic-cron-hetzner` container log for
+Restic's `Fatal:` and `error:` lines. Email and Pharos show summaries only.
+
+**Restore order**
+
+1. Keep application writers stopped. Restore the selected dump and marker
+   from `/backup/var/lib/csb1-docker/` into a private work directory. Check
+   the marker and list the archive with PostgreSQL 16 `pg_restore --list`.
+2. Provision the original roles and empty databases on clean PostgreSQL
+   volumes. Restore each archive with `pg_restore --exit-on-error` as its
+   database owner. Do not overlay live PostgreSQL data files. Recover ZITADEL
+   with its original master key and verify sign-in before starting SSO clients.
+3. Before starting Docmost and Paperless, restore their files from the same
+   Restic snapshot under `/backup/var/lib/docker/volumes/` (`csb1_docmost_data`,
+   `csb1_paperless_data`, `csb1_paperless_media`, `csb1_paperless_consume`).
+   Verify attachments and documents after startup. Files and databases are
+   captured at different times, so reconcile any changes between them.
+
 ### PAIMOS AEON (AEON-73)
 
 | Path                                                 | Content                                                                            | Schedule                                           |

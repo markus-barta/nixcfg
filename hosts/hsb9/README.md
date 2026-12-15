@@ -79,6 +79,40 @@ existing private cache and `nosniff` headers. Only `hsb9-home` is force-recreate
 after reconciliation; media app changes instead update a compose content-hash
 label. Introducing that label also recreates media once on the first reconcile.
 
+## Nightly Restic backup (OPS-1057)
+
+At 03:00, `restic-cron-hetzner` reads `/etc`, `/var/lib`, `/home` and `/root`
+through read-only mounts under `/backup`. Restore Home Assistant and Mosquitto
+from `/backup/mounts`. The wrapper skips duplicate directories under
+`/backup/home` when they resolve to the same device and inode. DynamicUser
+state lives under `/backup/var/lib/private`. Docker volumes are included.
+`docker/restic-cron/hetzner/run_backup.sh` filters other Docker storage,
+containerd, core dumps, caches, logs and Hausnetz login files.
+
+Stop Home Assistant before restoring `/backup/mounts/homeassistant`
+to `./mounts/homeassistant`. Restore the whole directory, including
+`secrets.yaml`, `.storage` (auth, integration entries, application credentials
+and HomeKit state), `tesla_fleet.key` and `backups/`. Restore any corresponding
+state under `/backup/var/lib` from the same snapshot. Protect the restored
+files as credentials.
+
+Restore `/backup/mounts/mosquitto/config/mosquitto_passwd`
+with the live Mosquitto configuration to preserve client passwords. The
+backup excludes old copies under home directories and `/root`.
+
+Reprovision the excluded deploy key, systemd credential secret and Samba
+private directory. Tailscale state is also excluded, so reauthenticate
+Tailscale. Restore AdGuard’s `data/leases.json` and regenerate
+`AdGuardHome.yaml`. Reclaim Plex if used. Home directories (including
+`/home/gb` and `/root`) retain user data and public SSH files. Restore private
+SSH keys and CLI credentials separately.
+
+Pharos is the only reporting channel. Exit 3 advances the snapshot timestamp
+with a warning. A failed repository check takes priority. Check the container
+log for skipped files before restoring. Rebuild the image and recreate the
+backup container after Supervisor changes. Cleanup and check failures wait
+for their next scheduled run.
+
 ## Fernsehaufnahmen (OPS-729, OPS-739)
 
 Open `http://hsb9.lan/fernsehen/` on the home network (or use the host's

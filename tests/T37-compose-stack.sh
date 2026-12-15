@@ -218,6 +218,13 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1056: exercise the generated csb1 services and the actual Restic wrapper
+# even in a dirty worktree. The merged evaluation also checks module assertions.
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" csb1.checkAssertions
+fi
+python3 -B "${repo}/tests/csb1-postgres-backup.py"
+
 # OPS-1051: keep the hsb0 backup roots and read-only mounts in sync. A separate
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
@@ -274,12 +281,6 @@ import configparser, json, os, subprocess, sys, tempfile, zipfile
 script = sys.argv[1]
 assert "--fail --max-time 120" in script and "Host: hausnetz.lan" in script
 assert "http://127.0.0.1:8377/api/export" in script
-restic_dir = Path("hosts/hsb0/docker/restic-cron/hetzner")
-backup = (restic_dir / "run_backup.sh").read_text()
-supervisor = configparser.ConfigParser()
-supervisor.read(restic_dir / "supervisor_restic.ini")
-for job in ("restic_backup", "restic_cleanup", "restic_check"):
-    assert supervisor[f"program:{job}"]["autorestart"] == "false"
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     # Exercise the evaluated script with no network or access to host data.
@@ -309,6 +310,33 @@ with tempfile.TemporaryDirectory() as directory:
             saved = sorted(work.glob("*.zip"))
             assert saved[:-1] == old[1:] and saved[-1].read_bytes() == response.read_bytes()
 
+# OPS-1051/1057: exercise the same wrapper contract for each host.
+def verify_backup(host, apps):
+    restic_dir = Path(f"hosts/{host}/docker/restic-cron/hetzner")
+    backup = (restic_dir / "run_backup.sh").read_text()
+    supervisor = configparser.ConfigParser()
+    supervisor.read(restic_dir / "supervisor_restic.ini")
+    for job in ("restic_backup", "restic_cleanup", "restic_check"):
+        assert supervisor[f"program:{job}"]["autorestart"] == "false"
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        check_backup(work, host, apps, backup, (restic_dir / "run_check.sh").read_text())
+
+
+def check_backup(work, host, apps, backup, check):
+    backup = backup.replace("/backup/", "./backup/")
+    roots = [f"./backup/{apps}/{app}" for app in ("homeassistant", "mosquitto")] if apps else []
+    roots += ["./backup/etc", "./backup/var/lib", "./backup/home", "./backup/root"]
+    docker = work / "backup/var/lib/docker"
+    for entry in ("volumes", "overlay2", "future-driver"):
+        (docker / entry).mkdir(parents=True)
+    if host == "hsb9":
+        mounts = work / "backup/home/user/Code/nixcfg/hosts/hsb9/docker/mounts"
+        mounts.mkdir(parents=True)
+        for app in ["homeassistant", "mosquitto"]:
+            original = work / "backup/mounts" / app
+            original.mkdir(parents=True)
+            (mounts / app).symlink_to(original, target_is_directory=True)
     # Capture actual Restic arguments for both import states without a repository.
     # python3 tests/hsb0-restic.py also checks saved snapshots and a real exit 3.
     stub = 'capture() { printf "%s\\n" "$@" > args; }\n'
@@ -320,28 +348,70 @@ with tempfile.TemporaryDirectory() as directory:
             (work / data / ".import-commit").touch()
             exports = work / root / "hausnetz-export"
             exports.mkdir()
-            saved[-1].rename(exports / saved[-1].name)
-        result = subprocess.run(["sh", "-c", stub + backup.replace("/backup/", "./backup/")],
+            (exports / "hausnetz-export-test.zip").touch()
+        result = subprocess.run(["sh", "-c", stub + backup],
                                 cwd=work, env={"PATH": os.environ["PATH"], "RESTIC_BIN": "capture"},
                                 check=True, text=True, stdout=subprocess.PIPE)
-        assert ("No recent Hausnetz export" in result.stdout) == (not interrupted)
+        assert ("No recent Hausnetz export" in result.stdout) == (host == "hsb0" and not interrupted)
         args = (work / "args").read_text().splitlines()
-        assert args[-4:] == ["./backup/etc", root, "./backup/home", "./backup/root"]
-        excludes = {args[i+1] for i, arg in enumerate(args) if arg == "--exclude"}
+        assert args[:3] == ["backup", "--host", host]
+        assert args[-len(roots):] == roots
+        options = args[3:-len(roots)]
+        assert len(options) % 2 == 0 and all(flag == "--exclude" for flag in options[::2])
+        excludes = set(options[1::2])
         for base in [data, root + "/hausnetz"]:
             for pattern in ["fritzbox-source.json*", "ai-assist.json*", ".fritzbox-source-*",
                             ".ai-assist-*", "*.lock", "*.tmp", ".mesh-follow-*", ".leases-*"]:
                 assert base + "/**/" + pattern in excludes
         for name in [".import-stage", ".import-prev"]:
             assert (data + "/**/" + name in excludes) == (not interrupted)
-        assert root + "/hausnetz-sheets-backup/strom-elternhaus-*" in excludes
-        assert root + "/hausnetz-export/.partial.*" in excludes
+        assert {root + "/" + p for p in ["docker/.*", "docker/overlay2", "docker/future-driver",
+                                         "systemd/coredump", "containerd"]} <= excludes
+        assert root + "/docker/volumes" not in excludes
+        if apps:
+            # See tests/hsb8-hsb9-restic.py for the saved snapshot contents.
+            assert {root + "/" + p for p in [
+                "nixcfg-secrets-access", "tailscale", "systemd/credential.secret", "systemd/random-seed",
+                "samba/private", "NetworkManager/secret_key", "janus/secrets",
+                "plex/**/Preferences.xml*", "**/Plex Media Server/Preferences.xml*",
+            ]} <= excludes
+            for adguard in (root + "/private/AdGuardHome", root + "/AdGuardHome"):
+                assert {adguard + "/AdGuardHome.yaml*", adguard + "/data/sessions.db*"} <= excludes
+                assert not {adguard, adguard + "/data"} & excludes
+            for home in ("./backup/home/*", "./backup/root"):
+                ssh = home + "/.ssh/"
+                for public in ("*.pub", "known_hosts", "config", "authorized_keys"):
+                    assert options.index(ssh + "*") < options.index("!" + ssh + public)
+                assert {home + "/" + p for p in [
+                    ".secrets", "secrets", ".gnupg/private-keys-v1.d", ".config/age/keys.txt",
+                    ".codex/auth.json", ".config/codexbar/config.json", ".config/gh/hosts.yml",
+                    ".git-credentials", ".netrc", ".docker/config.json", ".docker/.token_seed",
+                    ".local/share/atuin/key", ".local/share/atuin/session", "docker/smtp/variables.env",
+                    "docker/docker-compose.yml*", "backups/*-compose-pre-pharos-token-*",
+                    "backups/pharos*/**/docker-compose.yml*", "**/Plex Media Server/Preferences.xml*",
+                ]} <= excludes
+            # Preserve main's live Home Assistant, Mosquitto and /etc coverage.
+            # Only the existing cache and log filters may reach those roots.
+            shared = {"./backup/**/cache/*", "./backup/**/*.log", "./backup/**/*.log.[0-9]*",
+                      "./backup/**/*.log.gz"}
+            for pattern in excludes - shared:
+                assert pattern.lstrip("!").startswith(("./backup/home/", "./backup/root/", root + "/")), pattern
+            for base in ("./backup/home/*/**/mounts", "./backup/root/**/mounts"):
+                assert base + "/mosquitto/config/mosquitto_passwd*" in excludes
+                assert not any(pattern.startswith(base + "/homeassistant/") for pattern in excludes)
+        if host == "hsb0":
+            assert root + "/hausnetz-sheets-backup/strom-elternhaus-*" in excludes
+            assert root + "/hausnetz-export/.partial.*" in excludes
+        if host == "hsb9":
+            for app in ["homeassistant", "mosquitto"]:
+                assert "./" + str((mounts / app).relative_to(work)) in excludes
 
     # A saved partial snapshot takes precedence over any diagnostic text.
     status = work / "status.json"
     warning = "snapshot saved; some files changed or were unreadable during backup"
     diagnostics = "error: open /backup/home/block.lock: permission denied\nWarning: /backup/home/file changed"
     for code, message, state, summary in [
+        (0, "", "healthy", "last backup succeeded"),
         (3, "repository is already locked\n" + diagnostics, "warning", warning),
         (1, "Fatal: unable to create lock in backend: repository is already locked by PID 7",
          "warning", "restic repository locked"),
@@ -350,26 +420,92 @@ with tempfile.TemporaryDirectory() as directory:
         (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
         (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
         (1, "error: open /backup/home/block/password.lock: permission denied", "failed", "restic backup failed"),
+        (12, "ERROR: backend unavailable\nFatal: upload failed", "failed", "restic backup failed"),
         (3, diagnostics, "warning", warning + "; no recent Hausnetz export"),
     ]:
         if "no recent Hausnetz export" in summary:
-            os.utime(exports / saved[-1].name, (1, 1))
+            if host != "hsb0":
+                continue
+            os.utime(exports / "hausnetz-export-test.zip", (1, 1))
         status.write_text('{"last_success_at":1}')
         result = subprocess.run(["sh", "-c", 'simulate() { echo "$MSG"; return "$CODE"; }\n'
-                                 + backup.replace("/backup/", "./backup/")], cwd=work,
+                                 + backup], cwd=work,
                                 env={"PATH": os.environ["PATH"], "RESTIC_BIN": "simulate",
                                      "MSG": message, "CODE": str(code), "PHAROS_BACKUP_STATUS_FILE": str(status)},
                                 text=True, capture_output=True)
         assert result.returncode == code, result.stderr
         record = json.loads(status.read_text())
         assert (record["state"], record["summary"]) == (state, summary), record
-        assert record["last_attempt_state"] == ("succeeded" if code == 3 else "failed")
-        assert record["last_success_at"] == (record["last_attempt_at"] if code == 3 else 1)
+        assert record["last_attempt_state"] == ("succeeded" if code in (0, 3) else "failed")
+        assert record["last_success_at"] == (record["last_attempt_at"] if code in (0, 3) else 1)
         if code == 3:
             assert diagnostics in result.stdout and "repository is already locked" not in result.stdout
             assert warning in result.stdout and "failed" not in result.stdout
-print("OPS-1051 hsb0 export and backup contract OK")
+            subprocess.run(["sh", "-c", check], cwd=work, capture_output=True, check=True,
+                           env={"PATH": os.environ["PATH"], "RESTIC_BIN": "true",
+                                "PHAROS_BACKUP_STATUS_FILE": str(status)})
+            checked = json.loads(status.read_text())
+            assert checked["last_check_state"] == "passed" and checked["state"] == "warning"
+            assert checked["summary"] == summary
+        elif code == 0:
+            assert "Backup completed successfully." in result.stdout
+        elif not message.startswith(("Fatal:", "error:", "ERROR:")):
+            assert message not in result.stdout
+
+
+verify_backup("hsb0", None)
+verify_backup("hsb8", "srv/hsb8/mounts")
+verify_backup("hsb9", "mounts")
+print("OPS-1051 hsb0 export and hsb0/hsb8/hsb9 backup contracts OK")
 PY
+)
+
+# OPS-1055: check the rendered hsb1 mounts and all merged host assertions.
+(
+  cd "$repo"
+  nix eval --impure --raw --file tests/compose-stack-eval.nix hsb1 --apply '
+    host:
+    let
+      service = host.renderedSpec.services.restic-cron-hetzner;
+      mounts = builtins.filter (v: builtins.match ".+:/backup/.*" v != null) service.volumes;
+      roots = [ "/etc" "/var/lib" "/home" "/root" ];
+    in
+    assert builtins.length mounts == builtins.length roots;
+    assert builtins.all (p: builtins.elem (p + ":/backup" + p + ":ro") mounts) roots;
+    assert service.environment.CRON_BACKUP_EXPRESSION == "30 1 * * *";
+    assert service.environment.RESTIC_EXCLUDE_NIGHTLIGHT_KEYS == "*/aqara-nightlight/desk-keys";
+    assert service.environment.PHAROS_BACKUP_STATUS_FILE == "/pharos-backup-status/restic-cron-hetzner.json";
+    host.checkAssertions
+  '
+  python3 tests/hsb1-restic.py --contract-only
+)
+
+# OPS-1057: force merged assertions and pin the rendered backup mounts, schedule
+# and Pharos-only reporting. Neither family host needs the hsb0 export timer.
+(
+  cd "$repo"
+  # shellcheck disable=SC2016 # Nix interpolation.
+  nix eval --impure --raw --expr '
+    let
+      hosts = import ./tests/compose-stack-eval.nix;
+      check = name: schedule: source: target:
+        let
+          host = hosts.${name};
+          service = host.renderedSpec.services.restic-cron-hetzner;
+          mounts = builtins.filter (v: builtins.match ".+:/backup/.*" v != null) service.volumes;
+          expected = map (p: "${p}:/backup${p}:ro") [ "/etc" "/var/lib" "/home" "/root" ]
+            ++ map (app: "${source}/${app}:/backup/${target}/${app}:ro") [ "homeassistant" "mosquitto" ];
+        in
+        assert builtins.sort builtins.lessThan mounts == builtins.sort builtins.lessThan expected;
+        assert builtins.elem "/var/lib/${name}-docker/pharos-backup-status:/pharos-backup-status" service.volumes;
+        assert service.environment.PHAROS_BACKUP_STATUS_FILE == "/pharos-backup-status/restic-cron-hetzner.json";
+        assert service.environment.MAIL_TO == "";
+        assert service.environment.CRON_BACKUP_EXPRESSION == schedule;
+        host.checkAssertions;
+    in
+    check "hsb8" "30 2 * * *" "/srv/hsb8/mounts" "srv/hsb8/mounts"
+    + check "hsb9" "0 3 * * *" "./mounts" "mounts"
+  '
 )
 
 # OPS-1050: check the hsb8-home binds and recreate trigger even on a dirty tree.
