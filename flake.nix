@@ -59,8 +59,8 @@
       url = "github:markus-barta/joedesk/1a03bd43b1dfa66742605f69ad83fc3a392cd85e";
       flake = false;
     };
-    # HOSTD-95: push relay and Joe stager cards, row for containers without a card (#40).
-    # Before: HOSTD-96 hsb1 Farbspiel card (#39), HOSTD-93 sign-in expired and cs1 probes (#38), HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
+    # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
+    # Before: HOSTD-95 push relay and Joe stager cards (#40), HOSTD-96 hsb1 Farbspiel card (#39), HOSTD-93 sign-in expired and cs1 probes (#38), HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
     # HOSTD-89 (#34), HOSTD-85/86/87 (#31-#33), HOSTD-83 glass-LED board (#30).
     hostdash = {
       url = "github:markus-barta/hostdash/57f58aa0ad2274984f11e39078a0fe10df2ed780";
