@@ -17,7 +17,7 @@
 let
   hostdashPharos = import ../../lib/hostdash-pharos.nix {
     host = "hsb0";
-    spec = import ./docker/compose-spec.nix;
+    baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
   };
   joeRelease = builtins.fromJSON (builtins.readFile ../csb0/joedesk-release.json);

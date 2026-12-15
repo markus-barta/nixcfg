@@ -15,7 +15,7 @@
 let
   hostdashPharos = import ../../lib/hostdash-pharos.nix {
     host = "hsb9";
-    spec = import ./docker/compose-spec.nix;
+    baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
   };
   hostdashHsb9 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.hsb9;

@@ -17,7 +17,7 @@
 let
   hostdashPharos = import ../../lib/hostdash-pharos.nix {
     host = "hsb1";
-    spec = import ./docker/compose-spec.nix;
+    baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
   };
   # Serve HostDash without the unpublished /joe static board (Mac projection retired).

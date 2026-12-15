@@ -2,7 +2,7 @@
 # observations go to the beacon. Local links are owned by the operator here.
 {
   host,
-  spec,
+  baseSpec,
   exporter ? null,
   # Deliberately opt in separately from a HostDash or Pharos pin update.
   selected ? [ ],
@@ -17,20 +17,20 @@ let
     hsb9 = "http://hsb9.lan/";
   };
   enabled = builtins.elem host selected && exporter != null;
-  beacon = spec.services.pharos-beacon;
-  server = spec.services.pharosd;
+  beacon = baseSpec.services.pharos-beacon;
+  server = baseSpec.services.pharosd;
 in
 assert builtins.all (name: builtins.hasAttr name links) selected;
 {
   exporter = if enabled then exporter else null;
   spec =
     if !enabled then
-      spec
+      baseSpec
     else
-      spec
+      baseSpec
       // {
         services =
-          spec.services
+          baseSpec.services
           // {
             pharos-beacon = beacon // {
               environment = beacon.environment ++ [ "PHAROS_HOSTDASH_FILE=/hostdash/services.json" ];

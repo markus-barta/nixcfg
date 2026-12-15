@@ -27,7 +27,8 @@ let
         // (if host == "csb1" then { pharosd = server; } else { });
       };
       args = {
-        inherit host spec;
+        inherit host;
+        baseSpec = spec;
         exporter = "test-package";
       };
       disabled = overlay (args // { selected = [ ]; });
@@ -75,7 +76,7 @@ assert
   !(builtins.tryEval (overlay {
     host = "other";
     selected = [ "other" ];
-    spec = { };
+    baseSpec = { };
   })).success;
 assert builtins.all check hosts;
 true
