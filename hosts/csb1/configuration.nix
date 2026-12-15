@@ -16,6 +16,11 @@
 }:
 
 let
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "csb1";
+    spec = import ./docker/compose-spec.nix;
+    exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+  };
   hostdashCsb1 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.csb1;
   # NIX-442 — the one reviewed source of truth for the Pharos Flow host.
   # hosts/csb1/docker/compose-spec.nix imports the same file, so pharosd's
@@ -395,7 +400,7 @@ in
     ];
     spec =
       let
-        spec = import ./docker/compose-spec.nix;
+        spec = hostdashPharos.spec;
       in
       spec
       // {
@@ -1217,6 +1222,7 @@ in
 
   services.hostdash.status = {
     enable = true;
+    pharosExporter = hostdashPharos.exporter;
     host = "csb1";
     units = [
       "aeon-watch.timer"

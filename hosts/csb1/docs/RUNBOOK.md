@@ -556,6 +556,37 @@ fleet-drift.service fleet-backup-watch.timer fleet-backup-watch.service`. The
   refuses its reports. Beacons need not move back. Reports since the backup are
   lost until each beacon's next report.
 
+### Optional HostDash service snapshots (NIX-612)
+
+The default `selected ? [ ]` in `lib/hostdash-pharos.nix` keeps all six
+hosts off. Missing exporter packages also leave the local feed and Compose
+unchanged. Stage only with reviewed, pinned HostDash and compatible Pharos
+server and beacon releases. Record the last good system generations, image
+digests and fleet store backup before switching. Verify the upgraded server
+accepts legacy reports before enabling any sender.
+
+For the canary, change the default in a reviewed PR to `selected ? [ "csb1" ]`.
+Run the normal checks, including `tests/T20-pharos-beacon-healthcheck.sh`,
+and coordinate the approved csb1 switch. After the next two heartbeats check
+`systemctl status hostdash-export.service`, the beacon heartbeat and Fleet.
+The file `/var/lib/hostdash-pharos/services.json` must have mode 0644, the
+local board's host and source timestamp, and the same grouped service states
+as its host reports. Browser-only reachability stays local. Check that the
+direct link opens the board and that stale observations become unknown using
+a fixture off the production host.
+
+After the canary passes, set `selected ? [ "csb1" "csb0" "hsb0" "hsb1" "hsb8" "hsb9" ]`
+in a follow-up PR. Switch the other hosts one at a time through the normal
+coordinated process, repeating the canary checks. The home links require
+the corresponding LAN. A personal beacon must never be enabled elsewhere.
+
+For rollback, remove affected names from `selected` (or restore `[ ]`) and
+activate the reviewed rollback generation. This detaches the read-only mount
+and stops new exports without stopping local status generation. Verify legacy
+heartbeats and unknown or absent service observations. Roll back sending
+beacons before downgrading the receiver. Restore the recorded server image
+and compatible store backup if a server rollback is necessary.
+
 ### Janus shutdown and local Pharos beacon auth (OPS-514)
 
 OPS-514 supersedes the OPS-280 runtime state below. Pharos uses

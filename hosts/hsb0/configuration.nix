@@ -15,6 +15,11 @@
   ...
 }:
 let
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "hsb0";
+    spec = import ./docker/compose-spec.nix;
+    exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+  };
   joeRelease = builtins.fromJSON (builtins.readFile ../csb0/joedesk-release.json);
   joeSet = joeRelease.sets.${joeRelease.active};
   joePushV2 = joeSet.board.data_schema == "v2";
@@ -71,7 +76,7 @@ let
         ]
         || (lib.hasSuffix ".mjs" name && !lib.hasSuffix ".test.mjs" name);
   };
-  joeComposeBase = import ./docker/compose-spec.nix;
+  joeComposeBase = hostdashPharos.spec;
   joeComposeSpec = joeComposeBase // {
     services = builtins.removeAttrs joeComposeBase.services (
       lib.optional (!joeHouseholdV2StageEnabled) "joe-household-v2-stage"
@@ -1666,6 +1671,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # can neither read a status code nor see a service that has no HTTP endpoint at all.
   services.hostdash.status = {
     enable = true;
+    pharosExporter = hostdashPharos.exporter;
     host = "hsb0";
     # In flight is a static alias served by hsb0-home, not a systemd service.
     httpProbes = {

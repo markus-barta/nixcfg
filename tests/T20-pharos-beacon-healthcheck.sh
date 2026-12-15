@@ -138,6 +138,9 @@ print(f"pharos_beacon_healthcheck_contract=passed beacons={len(paths)}")
 PY
 
 if [[ -z "$mutation_shape" ]]; then
+  # The projection is optional. Verify both pin generations without building a host.
+  overlay_result="$(nix-instantiate --eval --strict "$repo_root/tests/hostdash-pharos-eval.nix")"
+  [[ "$overlay_result" == true ]]
   for mutation in \
     --inject-disabled-healthcheck=csb0 \
     --inject-dotted-disabled-healthcheck=csb0 \

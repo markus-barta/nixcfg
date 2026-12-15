@@ -17,6 +17,11 @@
 }:
 
 let
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "csb0";
+    spec = import ./docker/compose-spec.nix;
+    exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+  };
   joeRelease = builtins.fromJSON (builtins.readFile ./joedesk-release.json);
   joeSet = joeRelease.sets.${joeRelease.active};
   hostdashCsb0 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.csb0;
@@ -85,7 +90,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     # tag (attempt 2: new ID, pins-running failed). No registry fallback; if the
     # tag were ever missing, the plan's pinned-ID check refuses whatever runs.
     # OAuth routers, inbox token, persistent data and Compose identity stay in the spec.
-    spec = lib.recursiveUpdate (import ./docker/compose-spec.nix) {
+    spec = lib.recursiveUpdate hostdashPharos.spec {
       services.joe-board = {
         build = "${inputs.joedesk}";
         image = joeSet.board.image;
@@ -374,6 +379,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
 
   services.hostdash.status = {
     enable = true;
+    pharosExporter = hostdashPharos.exporter;
     host = "csb0";
     units = [
       "ops-alerts.timer"
