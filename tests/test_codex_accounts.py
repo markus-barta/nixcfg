@@ -30,12 +30,13 @@ class CodexAccounts(unittest.TestCase):
             (self.root / name).write_bytes(SOURCE.read_bytes())
 
     def invoke(self, command, states, code=0, interrupt=None, *,
-               process_group=False, broken_pipe=False):
+               process_group=False, broken_pipe=False, close_fd=None):
         with subprocess.Popen(
             ["python3", "-I", *command], cwd=self.root,
             env={"PATH": str(self.root), "HOME": str(self.root), "TZ": "UTC-1",
                  "FIXTURE_STATES": json.dumps(states)},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            preexec_fn=(lambda: os.close(close_fd)) if close_fd is not None else None,
             start_new_session=True,  # Only this invocation can receive killpg.
         ) as proc:
             try:
@@ -48,6 +49,7 @@ class CodexAccounts(unittest.TestCase):
                         self.assertLess(time.monotonic(), deadline)
                         time.sleep(0.01)
                     if process_group:
+                        self.assertIsNone(proc.poll())
                         os.killpg(proc.pid, interrupt)
                     else:
                         proc.send_signal(interrupt)
@@ -58,9 +60,10 @@ class CodexAccounts(unittest.TestCase):
                     with self.assertRaises(ProcessLookupError, msg=f"{name} child survived"):
                         os.kill(pid, 0)
             except BaseException:
-                # Clean up a failing fixture only after checking for survivors.
-                with suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+                # Never signal a group by a PID already reaped by communicate.
+                if proc.poll() is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
                 raise
             result = subprocess.CompletedProcess(command, proc.returncode, stdout or "", stderr)
         self.assertEqual(result.returncode, code, result.stderr)
@@ -133,6 +136,27 @@ class CodexAccounts(unittest.TestCase):
         states = dict(agentone=True, markus="timeout", admin="timeout")
         result = self.invoke(["codex-pick"], states, code=1, broken_pipe=True)
         self.assertEqual(result.stderr, "")
+
+    def test_closed_stdout_exits_quietly(self):
+        result = self.invoke(["codex-pick"], {}, code=1, close_fd=1)
+        self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_closed_stderr_drops_diagnostic(self):
+        states = dict(agentone=False, markus=False, admin=False)
+        result = self.invoke(["codex-pick"], states, code=1, close_fd=2)
+        self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_sigint_during_import(self):
+        # Deliver a real signal at import time without racing a sleep.
+        (self.root / "codex-pick").write_text(
+            "import signal, sys\n"
+            "def interrupt(event, args):\n"
+            "    if event == 'import' and args[0] == 'asyncio':\n"
+            "        signal.raise_signal(signal.SIGINT)\n"
+            "sys.addaudithook(interrupt)\n" + SOURCE.read_text()
+        )
+        result = self.invoke(["codex-pick"], {}, code=130)
+        self.assertEqual(result.stdout + result.stderr, "")
 
     def test_sigterm_reaps_all_children(self):
         states = dict(agentone="timeout", markus="timeout", admin="timeout", default="timeout")

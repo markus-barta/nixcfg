@@ -1,5 +1,15 @@
 """Read Codex usage or pick a launcher with ordinary usage available."""
 
+import sys
+
+# Cover startup until the event loop takes over and can reap children.
+try:
+    import signal
+    if __name__ == "__main__":
+        signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+except KeyboardInterrupt:
+    sys.exit(130)
+
 import argparse
 import asyncio
 from contextlib import suppress
@@ -8,8 +18,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
-import sys
 
 
 TIMEOUT = 45
@@ -226,8 +234,11 @@ async def main():
         print(choice)
         return 0
     if pick:
-        print("codex-pick: no named home confirmed ordinary usage available",
-              file=sys.stderr)
+        if sys.stderr is not None:
+            print(
+                "codex-pick: no named home confirmed ordinary usage available",
+                file=sys.stderr,
+            )
         return 1
     if args.json:
         print(json.dumps(rows))
@@ -237,6 +248,8 @@ async def main():
 
 
 if __name__ == "__main__":
+    if sys.stdout is None:
+        sys.exit(1)
     try:
         status = asyncio.run(main())
         sys.stdout.flush()

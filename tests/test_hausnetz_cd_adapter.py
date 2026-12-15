@@ -138,6 +138,7 @@ else:
 # These existing tests hold the actual Popen handle, never a file-derived PID.
 # Scope every exception to its file, function and handle expression.
 OWNED_POPEN_SIGNALS = {
+    ("test_codex_accounts.py", "invoke", "proc"),
     ("test_hausnetz_cd.py", "test_release_detached_from_controller_timeout", "controller"),
     ("test_home_config.py", "test_sigkill_during_scan_or_ref_publication_does_not_block_next_run", "child"),
     ("test_update_ai_clis.py", "start_slow_update", "process"),
