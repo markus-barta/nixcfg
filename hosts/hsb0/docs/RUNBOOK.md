@@ -2275,16 +2275,25 @@ links, so each data directory appears once.
 
 On Restic exit 3, Pharos updates `last_success_at` and warns “snapshot saved;
 some files changed or were unreadable during backup”. A failed repository
-check still takes priority. The backup script writes Restic's `error:` and
-`warning:` lines to container stdout before deleting its temporary log.
+check still takes priority. Before deleting its temporary log, the backup
+script writes Restic's `error:` and `warning:` lines to container stdout on
+exit 3 and `Fatal:` and `error:` lines on other failures. Email and Pharos
+show summaries only.
 Run `docker logs --since 24h restic-cron-hetzner` to identify affected paths.
 Check for repeated read errors and verify the files you need before restoring.
 
 Only an explicit “repository is already locked” message counts as a lock
 warning. Other lock creation errors count as backup failures. Cleanup at
 03:15 and the monthly repository check both wait for their next scheduled
-run after a failure. Rebuild the image and recreate the backup container
-to apply the Supervisor settings in `supervisor_restic.ini`.
+run after a failure.
+
+After pulling or reverting a change to `run_backup.sh`, `run_check.sh`,
+`run_cleanup.sh`, `start_cron.sh` or `ssh_known_hosts`, run `just switch`
+outside active Restic jobs. Git can replace a file while the container
+still sees the old inode. The changed `ops.restic-binds-sha256` label
+makes Compose recreate `restic-cron-hetzner` automatically. Supervisor
+settings are baked into the image. For `supervisor_restic.ini` changes,
+rebuild the image and recreate the container.
 
 #### Hausnetz export and recovery
 

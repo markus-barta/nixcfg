@@ -289,7 +289,7 @@ in
     # Pharos status-file dead-man's-switch, snapshots now labeled hsb1.
     # Same sub2 repository = history continuity; the legacy miniserver24
     # snapshot group gets an explicit forget after the retention window.
-    restic-cron-hetzner = {
+    restic-cron-hetzner = rec {
       build = "./restic-cron";
       container_name = "restic-cron-hetzner";
       restart = "unless-stopped";
@@ -327,6 +327,7 @@ in
         "/run/agenix/hsb1-restic-env"
       ];
       labels = [
+        (import ../../../lib/restic-bind-label.nix ./. volumes)
         "com.centurylinklabs.watchtower.enable=false"
       ];
     };

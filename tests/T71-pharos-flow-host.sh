@@ -223,47 +223,40 @@ remove_owned_tempdir() {
   rmdir "$dir"
 }
 trap 'remove_owned_tempdir "$workdir" "$workdir"; remove_owned_tempdir "$sibling" "$sibling"' EXIT
-mkdir -p "$workdir/off/docker" "$workdir/on/docker"
-sed 's/^  active = true;/  active = false;/' "$stage" >"$workdir/off/pharos-flow-host.nix"
-sed 's/^  active = false;/  active = true;/' "$stage" >"$workdir/on/pharos-flow-host.nix"
-cp "$compose" "$workdir/off/docker/compose-spec.nix"
-cp "$compose" "$workdir/on/docker/compose-spec.nix"
+off_host="$workdir/off/hosts/csb1"
+on_host="$workdir/on/hosts/csb1"
 # Isolate this adapter's selector from the production shared-origin state.
 for fixture in off on; do
-  sed 's/^  active = true;/  active = false;/' "$shared_flow" >"$workdir/$fixture/shared-flow.nix"
-done
-
-for fixture in off on; do
-  grep -Fq '  active = false;' "$workdir/$fixture/shared-flow.nix" || {
+  host="$workdir/$fixture/hosts/csb1"
+  mkdir -p "$host/docker"
+  cp "$compose" "$host/docker/compose-spec.nix"
+  (cd "$workdir/$fixture" && bash "$repo_root/tests/copy-restic-bind-fixture.sh")
+  sed 's/^  active = true;/  active = false;/' "$shared_flow" >"$host/shared-flow.nix"
+  grep -Fq '  active = false;' "$host/shared-flow.nix" || {
     printf 'Pharos fixture must leave shared Flow inactive: %s\n' "$fixture" >&2
     exit 1
   }
 done
 
-grep -Fq '  active = false;' "$workdir/off/pharos-flow-host.nix" ||
+sed 's/^  active = true;/  active = false;/' "$stage" >"$off_host/pharos-flow-host.nix"
+sed 's/^  active = false;/  active = true;/' "$stage" >"$on_host/pharos-flow-host.nix"
+grep -Fq '  active = false;' "$off_host/pharos-flow-host.nix" ||
   {
     printf 'forced-off fixture did not render active = false\n' >&2
     exit 1
   }
-grep -Fq '  active = true;' "$workdir/on/pharos-flow-host.nix" ||
+grep -Fq '  active = true;' "$on_host/pharos-flow-host.nix" ||
   {
     printf 'forced-on fixture did not render active = true\n' >&2
     exit 1
   }
 
-nix_import_path() {
-  python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
-}
-
-off_compose=$(nix_import_path "$workdir/off/docker/compose-spec.nix")
-on_compose=$(nix_import_path "$workdir/on/docker/compose-spec.nix")
-live_compose=$(nix_import_path "$compose")
-off_env="$(nix eval --impure --json --expr "(import ${off_compose}).services.pharosd.environment")"
-off_volumes="$(nix eval --impure --json --expr "(import ${off_compose}).services.pharosd.volumes")"
-on_env="$(nix eval --impure --json --expr "(import ${on_compose}).services.pharosd.environment")"
-on_volumes="$(nix eval --impure --json --expr "(import ${on_compose}).services.pharosd.volumes")"
-live_env="$(nix eval --impure --json --expr "(import ${live_compose}).services.pharosd.environment")"
-live_volumes="$(nix eval --impure --json --expr "(import ${live_compose}).services.pharosd.volumes")"
+off_env=$(nix eval --impure --json --file "$off_host/docker/compose-spec.nix" services.pharosd.environment)
+off_volumes=$(nix eval --impure --json --file "$off_host/docker/compose-spec.nix" services.pharosd.volumes)
+on_env=$(nix eval --impure --json --file "$on_host/docker/compose-spec.nix" services.pharosd.environment)
+on_volumes=$(nix eval --impure --json --file "$on_host/docker/compose-spec.nix" services.pharosd.volumes)
+live_env=$(nix eval --impure --json --file "$compose" services.pharosd.environment)
+live_volumes=$(nix eval --impure --json --file "$compose" services.pharosd.volumes)
 
 PYTHONDONTWRITEBYTECODE=1 python3 - \
   "$off_env" "$off_volumes" "$on_env" "$on_volumes" "$live_env" "$live_volumes" \

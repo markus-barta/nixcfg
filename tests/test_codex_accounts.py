@@ -1,4 +1,4 @@
-"""OPS-1061. Run both entry points with an isolated PATH and no real homes."""
+"""OPS-1061/1062. Run both entry points with an isolated PATH and no real homes."""
 
 from contextlib import suppress
 import json
@@ -30,7 +30,7 @@ class CodexAccounts(unittest.TestCase):
             (self.root / name).write_bytes(SOURCE.read_bytes())
 
     def invoke(self, command, states, code=0, interrupt=None, *,
-               process_group=False, broken_pipe=False, close_fd=None):
+               process_group=False, broken_fd=None, close_fd=None):
         with subprocess.Popen(
             ["python3", "-I", *command], cwd=self.root,
             env={"PATH": str(self.root), "HOME": str(self.root), "TZ": "UTC-1",
@@ -40,8 +40,10 @@ class CodexAccounts(unittest.TestCase):
             start_new_session=True,  # Only this invocation can receive killpg.
         ) as proc:
             try:
-                if broken_pipe:
+                if broken_fd == 1:
                     proc.stdout.close()
+                if broken_fd == 2:
+                    proc.stderr.close()
                 if interrupt is not None:
                     deadline = time.monotonic() + 5
                     while len(list(self.root.glob("pid-*"))) < len(states):
@@ -65,7 +67,7 @@ class CodexAccounts(unittest.TestCase):
                     with suppress(ProcessLookupError):
                         os.killpg(proc.pid, signal.SIGKILL)
                 raise
-            result = subprocess.CompletedProcess(command, proc.returncode, stdout or "", stderr)
+            result = subprocess.CompletedProcess(command, proc.returncode, stdout or "", stderr or "")
         self.assertEqual(result.returncode, code, result.stderr)
         self.assertNotIn("OMIT_ME", result.stdout + result.stderr)
         self.assertNotIn("x" * 41, result.stdout)
@@ -134,7 +136,7 @@ class CodexAccounts(unittest.TestCase):
 
     def test_pick_broken_pipe_reaps_pending_reads(self):
         states = dict(agentone=True, markus="timeout", admin="timeout")
-        result = self.invoke(["codex-pick"], states, code=1, broken_pipe=True)
+        result = self.invoke(["codex-pick"], states, code=1, broken_fd=1)
         self.assertEqual(result.stderr, "")
 
     def test_closed_stdout_exits_quietly(self):
@@ -146,6 +148,35 @@ class CodexAccounts(unittest.TestCase):
         result = self.invoke(["codex-pick"], states, code=1, close_fd=2)
         self.assertEqual(result.stdout + result.stderr, "")
 
+    def test_broken_stderr_drops_diagnostic_after_reaping(self):
+        states = dict(agentone=False, markus=False, admin=False)
+        result = self.invoke(["codex-pick"], states, code=1, broken_fd=2)
+        self.assertEqual(result.stdout, "")
+
+    def test_bad_argument_never_writes_to_stdout(self):
+        command = ["codex-accounts", "--bad"]
+        result = self.invoke(command, {}, code=2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("usage:", result.stderr)
+        self.assertIn("--bad", result.stderr)
+        for failure in ({"close_fd": 2}, {"broken_fd": 2}):
+            with self.subTest(failure=failure):
+                result = self.invoke(command, {}, code=2, **failure)
+                self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_help_requires_writable_stdout(self):
+        command = ["codex-pick", "--help"]
+        self.assertIn("--home", self.invoke(command, {}).stdout)
+        for failure in ({"close_fd": 1}, {"broken_fd": 1}):
+            with self.subTest(failure=failure):
+                result = self.invoke(command, {}, code=1, **failure)
+                self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_status_broken_pipe_reaps_all_children(self):
+        states = dict(agentone=False, markus=True, admin=False, default=True)
+        result = self.invoke(["codex-accounts", "--json"], states, code=1, broken_fd=1)
+        self.assertEqual(result.stderr, "")
+
     def test_sigint_during_import(self):
         # Deliver a real signal at import time without racing a sleep.
         (self.root / "codex-pick").write_text(
@@ -156,6 +187,34 @@ class CodexAccounts(unittest.TestCase):
             "sys.addaudithook(interrupt)\n" + SOURCE.read_text()
         )
         result = self.invoke(["codex-pick"], {}, code=130)
+        self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_sigint_in_import_finalizer(self):
+        # CPython reports exceptions escaping __del__ as unraisable, even SystemExit.
+        (self.root / "codex-pick").write_text(
+            "import signal, sys\n"
+            "class Interrupt:\n"
+            "    def __del__(self):\n"
+            "        signal.raise_signal(signal.SIGINT)\n"
+            "def on_import(event, args):\n"
+            "    if event == 'import' and args[0] == 'asyncio':\n"
+            "        Interrupt()\n"
+            "sys.addaudithook(on_import)\n" + SOURCE.read_text()
+        )
+        result = self.invoke(["codex-pick", "--help"], {}, code=130)
+        self.assertEqual(result.stdout + result.stderr, "")
+
+    def test_sigint_immediately_after_loop_close(self):
+        (self.root / "codex-pick").write_text(
+            "import asyncio, signal\n"
+            "original_close = asyncio.SelectorEventLoop.close\n"
+            "def close(loop):\n"
+            "    original_close(loop)\n"
+            "    signal.raise_signal(signal.SIGINT)\n"
+            "asyncio.SelectorEventLoop.close = close\n" + SOURCE.read_text()
+        )
+        states = dict(agentone=True, markus="timeout", admin="timeout")
+        result = self.invoke(["codex-pick"], states, code=130)
         self.assertEqual(result.stdout + result.stderr, "")
 
     def test_sigterm_reaps_all_children(self):

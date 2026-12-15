@@ -113,6 +113,11 @@ restic_status="$?"
 if [ "$restic_status" -eq 0 ]; then
   result="Backup completed successfully."
 else
+  if [ "$restic_status" -eq 3 ]; then
+    grep -Ei '^(error|warning):' "$message_file"
+  else
+    grep -Ei '^(Fatal|error):' "$message_file"
+  fi
   result="Backup failed with exit status ${restic_status}. Review the csb0 backup service."
 fi
 

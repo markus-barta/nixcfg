@@ -1,27 +1,55 @@
 """Read Codex usage or pick a launcher with ordinary usage available."""
 
+import os
 import sys
 
-# Cover startup until the event loop takes over and can reap children.
+# Import callbacks can swallow SystemExit. No children exist until the
+# event loop takes over SIGINT and can finish reaping before exiting.
 try:
     import signal
     if __name__ == "__main__":
-        signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+        def quiet_interrupt(*_):
+            os._exit(130)
+
+        signal.signal(signal.SIGINT, quiet_interrupt)
 except KeyboardInterrupt:
-    sys.exit(130)
+    os._exit(130)
 
 import argparse
 import asyncio
 from contextlib import suppress
 from datetime import datetime
 import json
-import os
 from pathlib import Path
 import re
 
 
 TIMEOUT = 45
 NAMES = ("agentone", "markus", "admin")
+
+
+def write(stream, text, failure=1):
+    # Only called before spawning or after reaping. A failed flush must
+    # never be retried at interpreter shutdown (which changes status to 120).
+    if stream is None:
+        sys.exit(failure)
+    try:
+        stream.write(text)
+        stream.flush()
+    except (OSError, ValueError):
+        os._exit(failure)
+
+
+class Parser(argparse.ArgumentParser):
+    # argparse falls back to stdout for print_usage(None) and suppresses
+    # write errors, including those from an unbuffered --help.
+    def error(self, message):
+        write(sys.stderr, f"{self.format_usage()}{self.prog}: error: "
+              f"{message}\n", failure=2)
+        self.exit(2)
+
+    def print_help(self, file=None):
+        write(sys.stdout if file is None else file, self.format_help())
 
 
 async def exchange(proc):
@@ -176,13 +204,15 @@ def table(rows):
               for key in ("ordinaryUsageAllowed", "hasCredits")),
         ))
     widths = [max(map(len, column)) for column in zip(*lines)]
-    for line in lines:
-        print("  ".join(s.ljust(w) for s, w in zip(line, widths)).rstrip())
+    return "\n".join(
+        "  ".join(s.ljust(w) for s, w in zip(line, widths)).rstrip()
+        for line in lines
+    )
 
 
 async def main():
     pick = Path(sys.argv[0]).name == "codex-pick"
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     if pick:
         parser.add_argument("--home", action="store_true",
                             help="print CODEX_HOME instead of the launcher")
@@ -190,6 +220,8 @@ async def main():
         parser.add_argument("--json", action="store_true",
                             help="print status rows as JSON")
     args = parser.parse_args()
+    if sys.stdout is None:
+        return 1, None
     base = Path.home() / ".local/share/inspr/codex"
     homes = {name: base / name for name in NAMES}
     if not pick:
@@ -229,33 +261,23 @@ async def main():
     finally:
         await reap_all(children.values())
     if stop.done():
-        return 128 + stop.result()
+        return 128 + stop.result(), None
     if choice is not None:
-        print(choice)
-        return 0
+        return 0, str(choice)
     if pick:
-        if sys.stderr is not None:
-            print(
-                "codex-pick: no named home confirmed ordinary usage available",
-                file=sys.stderr,
-            )
-        return 1
-    if args.json:
-        print(json.dumps(rows))
-    else:
-        table(rows)
-    return 0
+        return 1, ("codex-pick: no named home confirmed "
+                   "ordinary usage available")
+    return 0, json.dumps(rows) if args.json else table(rows)
 
 
 if __name__ == "__main__":
-    if sys.stdout is None:
-        sys.exit(1)
     try:
-        status = asyncio.run(main())
-        sys.stdout.flush()
-    except BrokenPipeError:
-        # Prevent another flush of the broken pipe at interpreter shutdown.
-        with open(os.devnull, "w") as sink:
-            os.dup2(sink.fileno(), sys.stdout.fileno())
-        status = 1
-    sys.exit(status)
+        status, message = asyncio.run(main())
+        # Closing the loop restores Python's default SIGINT handler. Wait
+        # until teardown succeeds before publishing a result to the caller.
+        signal.signal(signal.SIGINT, quiet_interrupt)
+        if message is not None:
+            write(sys.stdout if status == 0 else sys.stderr, message + "\n")
+        sys.exit(status)
+    except KeyboardInterrupt:
+        os._exit(130)

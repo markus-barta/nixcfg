@@ -525,10 +525,19 @@ Tailscale. Restore AdGuard’s `data/leases.json` and regenerate
 SSH keys and CLI credentials separately.
 
 Pharos is the only reporting channel. Exit 3 advances the snapshot timestamp
-with a warning. A failed repository check takes priority. Check the container
-log for skipped files before restoring. Rebuild the image and recreate the
-backup container after Supervisor changes. Cleanup and check failures wait
-for their next scheduled run.
+with a warning. A failed repository check takes priority. The backup script
+writes Restic's `error:` and `warning:` lines to container stdout on exit 3
+and `Fatal:` and `error:` lines on other failures. Check the container log
+for skipped files before restoring. Cleanup and check failures wait for
+their next scheduled run.
+
+After pulling or reverting a change to `run_backup.sh`, `run_check.sh`,
+`run_cleanup.sh`, `start_cron.sh` or `ssh_known_hosts`, run `just switch`
+outside active Restic jobs. Git can replace a file while the container
+still sees the old inode. The changed `ops.restic-binds-sha256` label
+makes Compose recreate `restic-cron-hetzner` automatically. Supervisor
+settings are baked into the image. For `supervisor_restic.ini` changes,
+rebuild the image and recreate the container.
 
 ## Maintenance
 
