@@ -44,6 +44,7 @@
 #      without ever running the built-in unguarded bypass. Ordinary defaults stay
 #      workspace-scoped; no account is broadened.
 #   b. KNOWN ABSOLUTE CALLERS TO MIGRATE (named, not hand-waved):
+#        ~/.local/share/inspr/codex/bin/codex-agentone
 #        ~/.local/share/inspr/codex/bin/codex-admin
 #        ~/.local/share/inspr/codex/bin/codex-markus
 #      are operator-owned Python shims that `execve` the absolute
