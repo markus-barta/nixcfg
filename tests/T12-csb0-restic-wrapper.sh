@@ -47,12 +47,13 @@ status_file="$tmp_dir/status.json"
 cat >"$fake_restic" <<'FAKE_RESTIC'
 #!/bin/sh
 printf '%s\n' "$@" >"$ARGS_FILE"
-printf 'simulated restic result\n'
+printf 'progress: error: unrelated output\n'
+printf 'ERROR: backend unavailable\nFatal: upload failed\nWarning: file changed\n' >&2
 exit "${RESTIC_TEST_EXIT:-0}"
 FAKE_RESTIC
 cat >"$fake_ssmtp" <<'FAKE_SSMTP'
 #!/bin/sh
-while IFS= read -r _line; do :; done
+cat >"$MAIL_FILE"
 exit "${MAIL_TEST_EXIT:-0}"
 FAKE_SSMTP
 chmod +x "$fake_restic" "$fake_ssmtp"
@@ -62,6 +63,7 @@ run_wrapper() {
     SSMTP_BIN="$fake_ssmtp" \
     JQ_BIN="$(command -v jq)" \
     ARGS_FILE="$args_file" \
+    MAIL_FILE="$tmp_dir/mail" \
     RESTIC_TEST_EXIT="$1" \
     MAIL_TEST_EXIT="$2" \
     RESTIC_REPOSITORY="test-repository" \
@@ -78,6 +80,22 @@ failed_status=$?
 set -e
 [[ "$failed_status" == 23 ]]
 jq -e '.state == "failed" and .last_attempt_state == "failed"' "$status_file" >/dev/null
+
+# OPS-1063: only the selected Restic lines reach stdout. Both exits still
+# report failure on csb0, with only the original summary in the email body.
+for code in 3 12; do
+  failed_status=0
+  output=$(run_wrapper "$code" 0) || failed_status=$?
+  [[ "$failed_status" == "$code" ]]
+  summary="Backup failed with exit status $code. Review the csb0 backup service."
+  diagnostics=$'ERROR: backend unavailable\nFatal: upload failed'
+  if [[ "$code" == 3 ]]; then
+    diagnostics=$'ERROR: backend unavailable\nWarning: file changed'
+  fi
+  [[ "$output" == "Starting csb0 backup."$'\n'"$diagnostics"$'\n'"$summary" ]]
+  [[ "$(sed '1,/^$/d' "$tmp_dir/mail")" == "$summary" ]]
+  jq -e '.state == "failed" and .last_attempt_state == "failed" and .summary == "restic backup failed"' "$status_file" >/dev/null
+done
 
 run_wrapper 0 71 >/dev/null 2>&1
 jq -e '
@@ -104,6 +122,7 @@ run_check_wrapper() {
     SSMTP_BIN="$fake_ssmtp" \
     JQ_BIN="$(command -v jq)" \
     ARGS_FILE="$args_file" \
+    MAIL_FILE="$tmp_dir/mail" \
     RESTIC_TEST_EXIT="$1" \
     MAIL_TEST_EXIT="$2" \
     RESTIC_REPOSITORY="test-repository" \

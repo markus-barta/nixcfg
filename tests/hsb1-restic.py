@@ -123,8 +123,9 @@ def fixture(work, contract_only):
     expected.update(f"{root}/{plex}/{name}" for name in ("Cache", "Logs", "Preferences.xml"))
     assert excludes == expected, excludes ^ expected
 
-    simulate = 'simulate() { printf "%s\\n" "$MSG"; return "$CODE"; }\n'
+    simulate = 'simulate() { echo "progress: error: unrelated output"; echo "$MSG" >&2; return "$CODE"; }\n'
     diagnostic = "error: open /backup/var/lib/private/block/password.lock: permission denied"
+    diagnostics = diagnostic + "\nWarning: /backup/home/file changed"
     for code, message, state, summary in [
         (0, "", "healthy", "last backup succeeded"),
         (1, "Fatal: unable to create lock in backend: repository is already locked by PID 7",
@@ -134,17 +135,20 @@ def fixture(work, contract_only):
         (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
         (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
         (1, diagnostic, "failed", "restic backup failed"),
-        (3, "repository is already locked\n" + diagnostic, "warning", PARTIAL),
+        (1, "Warning: retrying", "failed", "restic backup failed"),
+        (12, "ERROR: backend unavailable\nFatal: upload failed", "failed", "restic backup failed"),
+        (3, "Fatal: repository is already locked\n" + diagnostics, "warning", PARTIAL),
     ]:
         status.write_text('{"last_success_at":1}')
         report = run("sh", "-c", simulate + backup, RESTIC_BIN="simulate", MSG=message, CODE=str(code), code=code)
+        assert "unrelated output" not in report
         record = json.loads(status.read_text())
         assert (record["state"], record["summary"]) == (state, summary), record
         saved = code in (0, 3)
         assert record["last_attempt_state"] == ("succeeded" if saved else "failed")
         assert record["last_success_at"] == (record["last_attempt_at"] if saved else 1)
         if code == 3:
-            assert diagnostic in report and PARTIAL in report and "repository is already locked" not in report
+            assert diagnostics in report and PARTIAL in report and "repository is already locked" not in report
             run("sh", "-c", check, RESTIC_BIN="true")
             checked = json.loads(status.read_text())
             assert checked["last_check_state"] == "passed"
@@ -152,6 +156,12 @@ def fixture(work, contract_only):
             run("sh", "-c", check, RESTIC_BIN="false", code=1)
             run("sh", "-c", capture + backup, RESTIC_BIN="capture")
             assert json.loads(status.read_text())["summary"] == "repository check failed"
+        elif code == 0:
+            assert "Backup completed successfully." in report
+        elif message.startswith(("Fatal:", "error:", "ERROR:")):
+            assert message in report, code
+        else:
+            assert message not in report
 
     if contract_only:
         return

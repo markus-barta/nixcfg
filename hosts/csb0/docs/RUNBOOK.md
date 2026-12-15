@@ -497,6 +497,10 @@ TOKEN=$(curl -s 'https://servercontrolpanel.de/realms/scp/protocol/openid-connec
 
 ### Check Backup Status
 
+The backup script writes Restic's `error:` and `warning:` lines to container
+stdout on exit 3 and `Fatal:` and `error:` lines on other failures. Email
+and Pharos show summaries only.
+
 ```bash
 # View logs
 docker logs csb0-restic-cron-hetzner-1 | tail -50

@@ -274,11 +274,13 @@ python3 -B "${repo}/tests/csb1-postgres-backup.py"
     assert builtins.elem "127.0.0.1/32" host.services.hausnetz.allowFrom;
     job.script
   ')
-  python3 - "$export_script" <<'PY'
+  # Keep the evaluated shell script out of Python's command-line arguments.
+  python3 - 3<<<"$export_script" <<'PY'
 from pathlib import Path
-import configparser, json, os, subprocess, sys, tempfile, zipfile
+import configparser, json, os, subprocess, tempfile, zipfile
 
-script = sys.argv[1]
+with os.fdopen(3) as export_script:
+    script = export_script.read()
 assert "--fail --max-time 120" in script and "Host: hausnetz.lan" in script
 assert "http://127.0.0.1:8377/api/export" in script
 with tempfile.TemporaryDirectory() as directory:
@@ -287,7 +289,7 @@ with tempfile.TemporaryDirectory() as directory:
     stub = 'curl() { while [ "$1" != --output ]; do shift; done; cp response "$2"; }\n'
 
     def run_export():
-        return subprocess.run(["bash", "-c", stub + script], cwd=work, capture_output=True)
+        return subprocess.run(["bash", "-s"], input=stub + script, cwd=work, text=True, capture_output=True)
 
     old = [work / f"hausnetz-export-2000010{i}T000000Z.zip" for i in range(1, 8)]
     for path in old:
@@ -410,9 +412,10 @@ def check_backup(work, host, apps, backup, check):
     status = work / "status.json"
     warning = "snapshot saved; some files changed or were unreadable during backup"
     diagnostics = "error: open /backup/home/block.lock: permission denied\nWarning: /backup/home/file changed"
+    simulate = 'simulate() { echo "progress: error: unrelated output"; echo "$MSG" >&2; return "$CODE"; }\n'
     for code, message, state, summary in [
         (0, "", "healthy", "last backup succeeded"),
-        (3, "repository is already locked\n" + diagnostics, "warning", warning),
+        (3, "Fatal: repository is already locked\n" + diagnostics, "warning", warning),
         (1, "Fatal: unable to create lock in backend: repository is already locked by PID 7",
          "warning", "restic repository locked"),
         (1, "repository is already locked exclusively by PID 7", "warning", "restic repository locked"),
@@ -420,6 +423,7 @@ def check_backup(work, host, apps, backup, check):
         (1, "Fatal: wrong password or no key found", "failed", "restic authentication failed"),
         (1, "Fatal: unable to open config file: missing", "missing", "restic repository missing"),
         (1, "error: open /backup/home/block/password.lock: permission denied", "failed", "restic backup failed"),
+        (1, "Warning: retrying", "failed", "restic backup failed"),
         (12, "ERROR: backend unavailable\nFatal: upload failed", "failed", "restic backup failed"),
         (3, diagnostics, "warning", warning + "; no recent Hausnetz export"),
     ]:
@@ -428,12 +432,12 @@ def check_backup(work, host, apps, backup, check):
                 continue
             os.utime(exports / "hausnetz-export-test.zip", (1, 1))
         status.write_text('{"last_success_at":1}')
-        result = subprocess.run(["sh", "-c", 'simulate() { echo "$MSG"; return "$CODE"; }\n'
-                                 + backup], cwd=work,
+        result = subprocess.run(["sh", "-c", simulate + backup], cwd=work,
                                 env={"PATH": os.environ["PATH"], "RESTIC_BIN": "simulate",
                                      "MSG": message, "CODE": str(code), "PHAROS_BACKUP_STATUS_FILE": str(status)},
                                 text=True, capture_output=True)
         assert result.returncode == code, result.stderr
+        assert "unrelated output" not in result.stdout
         record = json.loads(status.read_text())
         assert (record["state"], record["summary"]) == (state, summary), record
         assert record["last_attempt_state"] == ("succeeded" if code in (0, 3) else "failed")
@@ -449,7 +453,9 @@ def check_backup(work, host, apps, backup, check):
             assert checked["summary"] == summary
         elif code == 0:
             assert "Backup completed successfully." in result.stdout
-        elif not message.startswith(("Fatal:", "error:", "ERROR:")):
+        elif message.startswith(("Fatal:", "error:", "ERROR:")):
+            assert message in result.stdout, (host, code)
+        else:
             assert message not in result.stdout
 
 

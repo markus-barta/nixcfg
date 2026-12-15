@@ -223,6 +223,7 @@ elif [ "$restic_status" -eq 3 ]; then
   grep -Ei '^(error|warning):' "$message_file"
   result="Warning: $partial_summary."
 else
+  grep -Ei '^(Fatal|error):' "$message_file"
   result="Backup failed with exit status ${restic_status}. Review the hsb0 backup service."
 fi
 if [ -z "$recent_export" ]; then

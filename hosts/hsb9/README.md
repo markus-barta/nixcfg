@@ -108,8 +108,10 @@ Tailscale. Restore AdGuard’s `data/leases.json` and regenerate
 SSH keys and CLI credentials separately.
 
 Pharos is the only reporting channel. Exit 3 advances the snapshot timestamp
-with a warning. A failed repository check takes priority. Check the container
-log for skipped files before restoring. Rebuild the image and recreate the
+with a warning. A failed repository check takes priority. The backup script
+writes Restic's `error:` and `warning:` lines to container stdout on exit 3
+and `Fatal:` and `error:` lines on other failures. Check the container log
+for skipped files before restoring. Rebuild the image and recreate the
 backup container after Supervisor changes. Cleanup and check failures wait
 for their next scheduled run.
 

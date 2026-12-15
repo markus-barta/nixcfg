@@ -2275,8 +2275,10 @@ links, so each data directory appears once.
 
 On Restic exit 3, Pharos updates `last_success_at` and warns “snapshot saved;
 some files changed or were unreadable during backup”. A failed repository
-check still takes priority. The backup script writes Restic's `error:` and
-`warning:` lines to container stdout before deleting its temporary log.
+check still takes priority. Before deleting its temporary log, the backup
+script writes Restic's `error:` and `warning:` lines to container stdout on
+exit 3 and `Fatal:` and `error:` lines on other failures. Email and Pharos
+show summaries only.
 Run `docker logs --since 24h restic-cron-hetzner` to identify affected paths.
 Check for repeated read errors and verify the files you need before restoring.
 
