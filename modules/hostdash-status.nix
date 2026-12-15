@@ -47,6 +47,24 @@ let
   cfg = config.services.hostdash.status;
   statusDir = "/var/lib/hostdash-status";
 
+  exportEnabled = cfg.pharosExporter != null;
+  exportDir = "/var/lib/hostdash-pharos";
+  exportSnapshot = pkgs.writeShellApplication {
+    name = "hostdash-export-snapshot";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      pending=$(mktemp "${exportDir}/.services.XXXXXXXX")
+      trap 'unlink "$pending"' EXIT
+      ${cfg.pharosExporter}/bin/hostdash-export-services \
+        ${lib.escapeShellArg "/etc/hostdash/${cfg.host}/share/hostdash-${cfg.host}"} \
+        ${statusDir}/status.json ${lib.escapeShellArg cfg.host} > "$pending"
+      test -s "$pending"
+      chmod 0644 "$pending"
+      mv -fT "$pending" "${exportDir}/services.json"
+      trap - EXIT
+    '';
+  };
+
   httpProbe = pkgs.writeShellApplication {
     name = "hostdash-http-probe";
     runtimeInputs = with pkgs; [
@@ -187,6 +205,12 @@ in
   options.services.hostdash.status = {
     enable = lib.mkEnableOption "the HostDash runtime status artifact (NIX-280)";
 
+    pharosExporter = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = "Optional host-only exporter. The beacon must mount its isolated output directory.";
+    };
+
     host = lib.mkOption {
       type = lib.types.str;
       description = "Host name stamped into the artifact.";
@@ -252,7 +276,44 @@ in
       ]) cfg.httpProbes
     );
 
+    # NIX-612: pre-create the directory before Compose can create a root-owned
+    # bind source. The login-less writer has no Docker or telemetry credentials.
+    users.groups.hostdash-export = lib.mkIf exportEnabled { };
+    users.users.hostdash-export = lib.mkIf exportEnabled {
+      isSystemUser = true;
+      group = "hostdash-export";
+    };
+    systemd.tmpfiles.rules = lib.optionals exportEnabled [
+      "d ${exportDir} 0755 hostdash-export hostdash-export -"
+    ];
+    systemd.services.hostdash-export = lib.mkIf exportEnabled {
+      description = "Project host-reported board services for the Pharos beacon";
+      after = [ "hostdash-status.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe exportSnapshot;
+        User = "hostdash-export";
+        Group = "hostdash-export";
+        UMask = "0077";
+        TimeoutStartSec = "10s";
+        NoNewPrivileges = true;
+        PrivateNetwork = true;
+        PrivateDevices = true;
+        PrivateTmp = true;
+        ProtectHome = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ exportDir ];
+        InaccessiblePaths = [
+          "-/run/agenix"
+          "-/run/secrets"
+          "-/run/docker.sock"
+        ];
+      };
+    };
+
     systemd.services.hostdash-status = {
+      # A separate unit keeps export failures out of the local board's refresh.
+      onSuccess = lib.optional exportEnabled "hostdash-export.service";
       description = "Generate the HostDash runtime status artifact (NIX-280)";
       after = [ "docker.service" ];
       serviceConfig = {

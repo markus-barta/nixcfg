@@ -15,6 +15,11 @@
 }:
 
 let
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "hsb1";
+    baseSpec = import ./docker/compose-spec.nix;
+    exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+  };
   # Serve HostDash without the unpublished /joe static board (Mac projection retired).
   hostdashHsb1 =
     inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.hsb1.overrideAttrs
@@ -323,7 +328,7 @@ in
     # (nodered and funkeykid are our own images: OPS-430 step 12).
     spec =
       let
-        s = import ./docker/compose-spec.nix;
+        s = hostdashPharos.spec;
         caBundle = config.environment.etc."ssl/certs/ca-certificates.crt".source;
         # homeassistant is deliberately NOT here (OPS-430 incident 2026-10-22): HA installs custom-integration
         # requirements at startup; the installer upgrades certifi and failed on the read-only file, leaving certifi
@@ -711,6 +716,7 @@ in
 
   services.hostdash.status = {
     enable = true;
+    pharosExporter = hostdashPharos.exporter;
     host = "hsb1";
     # OPS-766 / HOSTD-91 — nightlight UI
     httpProbes = {

@@ -5,6 +5,10 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 mkdir -p lib
 cp "$repo/lib/restic-bind-label.nix" lib/
+# Host evaluation fixtures also import the optional beacon overlay.
+if [[ -f hosts/hsb0/configuration.nix ]]; then
+  cp "$repo/lib/hostdash-pharos.nix" lib/
+fi
 for docker in hosts/{csb0,csb1,hsb0,hsb1,hsb8,hsb9}/docker; do
   [ -f "$docker/compose-spec.nix" ] || continue
   restic="$docker/restic-cron"

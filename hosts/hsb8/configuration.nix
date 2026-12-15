@@ -14,6 +14,11 @@
   ...
 }:
 let
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "hsb8";
+    baseSpec = import ./docker/compose-spec.nix;
+    exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+  };
   hostdashBaseHsb8 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.hsb8;
   hostdashHsb8 = pkgs.runCommand "hostdash-hsb8-with-manifest" { } ''
     mkdir -p "$out/share/hostdash-hsb8"
@@ -140,7 +145,7 @@ in
     # The target follows the image's Python (3.14 on 2026-10-22). Drop once HA ships certifi >= 2026.10.19.
     spec =
       let
-        s = import ./docker/compose-spec.nix;
+        s = hostdashPharos.spec;
         caBundle = config.environment.etc."ssl/certs/ca-certificates.crt".source;
       in
       s
@@ -794,6 +799,7 @@ in
 
   services.hostdash.status = {
     enable = true;
+    pharosExporter = hostdashPharos.exporter;
     host = "hsb8";
     units = lib.optional enableAdGuard "adguardhome.service" ++ [
       "compose-hsb8-update.timer"

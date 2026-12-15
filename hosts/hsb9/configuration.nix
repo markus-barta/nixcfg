@@ -13,6 +13,11 @@
   ...
 }:
 let
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "hsb9";
+    baseSpec = import ./docker/compose-spec.nix;
+    exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+  };
   hostdashHsb9 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.hsb9;
 
   # ============================================================================
@@ -108,7 +113,7 @@ in
     # The target follows the image's Python (3.14 on 2026-10-22). Drop once HA ships certifi >= 2026.10.19.
     spec =
       let
-        s = import ./docker/compose-spec.nix;
+        s = hostdashPharos.spec;
         caBundle = config.environment.etc."ssl/certs/ca-certificates.crt".source;
       in
       s
@@ -127,6 +132,7 @@ in
   # services need explicit units. HTTP probe keys match the board's containers.
   services.hostdash.status = {
     enable = true;
+    pharosExporter = hostdashPharos.exporter;
     host = "hsb9";
     units = [
       "compose-hsb9-update.timer"

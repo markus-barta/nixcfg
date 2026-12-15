@@ -525,6 +525,7 @@ def selector_regressions():
             config = (ROOT / 'hosts/csb0/configuration.nix').read_text()
             config = config.replace('./joedesk-release.json', str(release_path))
             config = config.replace('import ./docker/compose-spec.nix', 'import ' + str(ROOT / 'hosts/csb0/docker/compose-spec.nix'))
+            config = config.replace('import ../../lib/hostdash-pharos.nix', 'import ' + str(ROOT / 'lib/hostdash-pharos.nix'))
             module = folder / 'configuration.nix'
             module.write_text(config)
             args = '''{ lib.recursiveUpdate = update; pkgs = {}; config = {}; inputs.joedesk = { outPath = "/nix/store/joedesk-selector-fixture"; rev = "''' + active['board']['rev'] + '''"; }; }'''
