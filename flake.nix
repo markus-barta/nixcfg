@@ -82,8 +82,9 @@
     # hidden: an Energy page, only under services.hausnetz.energy.enable (default false, NOT set here).
     # Capability-free for hsb0 as configured: go.mod/go.sum, flake.nix, nix/module* and justfile unchanged (only the
     # test-only nix/vm-test.nix); main.go passes the existing --energy flag through; two capabilities.json notes are
-    # reworded for the energy guard, which stays off here. Capability review by MAC-LEAD (OPS-1070). No hsb0 config change
-    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # reworded for the Energy guard (off here) and reader scratch mount order. Capability review by MAC-LEAD (OPS-1070).
+    # No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce
+    # since HNET-735 step 2).
     # Manual switch by MAC-LEAD under Markus's standing go (Desk 45df1430; OPS-1070). Rollback: previous generation
     # (pin 122); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
