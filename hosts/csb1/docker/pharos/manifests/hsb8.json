@@ -162,6 +162,24 @@
     },
     {
       "certIssue": false,
+      "container": "hsb8-home",
+      "icon": "file-text",
+      "name": "Strom",
+      "passive": false,
+      "path": "/strom/",
+      "privilegedAction": false,
+      "purpose": "Stromrechnung, Monat für Monat und Tag für Tag",
+      "sameHost": true,
+      "statusPolicy": {
+        "source": "hostdash-probe",
+        "staticState": null
+      },
+      "url": "http://hsb8.lan/strom/",
+      "urls": {},
+      "wing": "home"
+    },
+    {
+      "certIssue": false,
       "container": "mosquitto",
       "foot": ":1883 · broker",
       "icon": "logo-mqtt",
