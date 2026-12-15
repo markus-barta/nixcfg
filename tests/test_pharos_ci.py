@@ -73,9 +73,12 @@ class CacheBoundaryFixtures(unittest.TestCase):
         writers = []
         nix_free = []
         for shard in workflow["jobs"]["pharos-rollout"]["needs"]:
+            if shard == "changes":
+                continue
             job = workflow["jobs"][shard]
             self.assertEqual(job["permissions"], {"contents": "read"})
-            self.assertNotIn("needs", job)  # No new serial prepare-job barrier.
+            # Only the PR diff may precede a fleet job. No serial Nix preparation.
+            self.assertEqual(job.get("needs", []), [] if shard == "joedesk-contracts" else ["changes"])
             steps = job["steps"]
             preparations = [(i, step) for i, step in enumerate(steps)
                             if step.get("uses") == "./.github/actions/pharos-nix"]
