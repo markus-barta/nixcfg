@@ -77,18 +77,21 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=926e9b895c96bbaf9b465e307127937de8df3911";
       flake = false;
     };
-    # HNET pin 121: v261211111037.0.0 (sequence 192; hausnetz main 54416ba2 = merge of release PR #661). Since 120,
-    # hidden only: the Lights detail kinds move into web/src/lights-detail.ts with the same relative read paths under
-    # the existing farbspiel route (HNET-832), and a QA script's partial-house miss says what the area row showed
-    # (HNET-831). Web UI, README, release data and QA scripts only: no nix, flake, Go, Go module, justfile or
-    # capability-manifest change (capability-free). No hsb0 config change (lights.farbspiel, lights.farbspielLabel
-    # and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD (OPS-1035). Rollback: previous generation (pin 120); the floor is pin 111 while no saved
+    # HNET pin 122: v261215084606.0.0 (sequence 193; hausnetz main 46e882c3 = merge of release PR #669). Since 121,
+    # visible: a simpler Inbox decided by the server (HNET-741) and clearer Settings/Theme sidebar icons (HNET-843);
+    # hidden: probe tests off wall time (HNET-830), CI race and QA wait guards (HNET-833, HNET-836) and an invoice
+    # reader/store for energy (HNET-838). NOT capability-free: new Inbox routes (GET /api/inbox, POST
+    # /api/inbox/{accept,dismiss,same,new,undo,settings,seen}) on the existing listener and guards, and a new data
+    # file <data>/inbox.json (automatic mode opt-in, off by default). Energy (units, socket, group, Poppler) is all
+    # under services.hausnetz.energy.enable, default false and NOT set here. go.mod/go.sum unchanged; flake.nix only
+    # passes nixpkgs into the module. Capability review by MAC-LEAD on HNET-741. No hsb0 config change
+    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD after Markus's go (HNET-741). Rollback: previous generation (pin 121); the floor is pin 111 while no saved
     # site carries a zigbee_ieee value, pin 114 once one does (placing the pendant writes one).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=54416ba20b1d2054e4aaed0f238455157f1eb0d2";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=46e882c366a3bddfc200af0551f00517297afd3b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
