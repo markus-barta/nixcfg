@@ -665,6 +665,60 @@ def journal_rows(*selection):
     return [json.loads(line) for line in output.splitlines() if line]
 
 
+def status_shape(status, pendant):
+    """OPS-1069: fixed, allowlisted labels for the fields the verdict reads.
+
+    Never raises and never copies a raw value into the log: anything outside
+    the allowlist becomes "absent" or "other". Diagnostics cannot change the
+    verdict, which is computed separately from the raw status."""
+    def label(value, allowed):
+        # Same == semantics as the verdict (3.0 == 3 labels as 3); the label is
+        # always the allowlist constant, never the observed value itself.
+        if value is None:
+            return "absent"
+        try:
+            for item in allowed:
+                if value == item:
+                    return item
+        except Exception:
+            pass
+        return "other"
+
+    def truth(container, key):
+        # Same truthiness as the verdict's bare `pendant["paired"]`.
+        if not isinstance(container, dict) or key not in container:
+            return "absent"
+        try:
+            return "truthy" if container[key] else "falsy"
+        except Exception:
+            return "other"
+    try:
+        playback = pendant.get("playback") if isinstance(pendant, dict) else None
+        connection = pendant.get("connection") if isinstance(pendant, dict) else None
+        return dict(
+            # Container presence, so a missing playback object is distinct
+            # from a missing playback.mqtt field.
+            playback=("absent" if not isinstance(pendant, dict) or "playback" not in pendant
+                      else "object" if isinstance(playback, dict) else "other"),
+            contract=label(status.get("contract_version") if isinstance(status, dict) else None, (3,)),
+            mqtt=label(status.get("mqtt") if isinstance(status, dict) else None, ("connected", "disconnected")),
+            playback_mqtt=label(playback.get("mqtt") if isinstance(playback, dict) else None,
+                                ("connected", "disconnected")),
+            # lightycon connection_truth vocabulary (service/adapters/base.py).
+            state=label(pendant.get("state") if isinstance(pendant, dict) else None,
+                        ("ready", "offline", "syncing", "unpaired", "needs-secret", "unsupported",
+                         "listed-only")),
+            blocked=label(connection.get("blocked") if isinstance(connection, dict) else None,
+                          ("device-unreachable", "sync-unknown", "ambiguous-command", "syncing",
+                           "not-paired", "needs-secret", "unsupported", "ha-unbound", "listed-only")),
+            paired=truth(pendant, "paired"),
+            mode=label(pendant.get("mode") if isinstance(pendant, dict) else None,
+                       ("direct", "home-assistant")),
+        )
+    except Exception:
+        return dict(shape="unreadable")
+
+
 def observe_mqtt():
     """Observe the real service for 60 guest seconds after its process starts."""
     properties = unit_properties()
@@ -678,27 +732,61 @@ def observe_mqtt():
     ever_connected = False
     disconnected_after_connect = False
     devices_match = False
+    # OPS-1069: value-free diagnostics only. Record each change of the fields
+    # the verdict reads (status words and booleans, no topics or credentials),
+    # with its offset from the unit start, so a failure names the field that
+    # was missing or dropped. The verdict below is unchanged.
+    transitions = []
+    last_shape = None
+
+    def emit_trace():
+        # Exits that skip the JSON result put the bounded, value-free trace on
+        # stderr (the VM console log) first. Never raises; asserts stay as is.
+        try:
+            print("OPS1069-MQTT-TRACE " + json.dumps(transitions), file=sys.stderr)
+        except Exception:
+            pass
     # Requests sent in-window count even if their response arrives after the
     # deadline. A fixed timeout avoids false failures from a shrinking budget.
     # Require the final sample AND no sampled loss after the first connection.
     while (sent := time.monotonic()) < deadline:
+        stage, shape = "http", None
         try:
             with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
                 if response.status != 200:
                     raise ValueError("MQTT status HTTP response was not 200")
-                status = json.loads(response.read(1_048_577))
-            pendant = next(light for light in status["lights"] if light["id"] == "pendant")
+                stage = "read"
+                body = response.read(1_048_577)
+                stage = "json"
+                status = json.loads(body)
+            stage = "lights"
+            candidates = (light for light in status["lights"] if light["id"] == "pendant")
+            stage = "pendant"
+            pendant = next(candidates)
+            stage = "devices"
             devices_match = pendant["devices"] == [
                 {"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
+            if not devices_match:
+                if len(transitions) < 240:
+                    transitions.append(dict(t=round(sent - started_us / 1_000_000, 1), devices="mismatch"))
+                emit_trace()
             assert devices_match, "pendant IEEE devices mismatch"
             observed = True
+            stage = "fields"
+            shape = status_shape(status, pendant)
             connected = (status["contract_version"] == 3
                          and status["mqtt"] == "connected"
                          and pendant["playback"]["mqtt"] == "connected"
                          and pendant["state"] == "ready" and pendant["paired"]
                          and pendant["mode"] == "direct")
-        except (OSError, ValueError, TypeError, KeyError, StopIteration):
+        except (OSError, ValueError, TypeError, KeyError, StopIteration) as error:
             connected = False
+            # Keep the field labels when a verdict field raised, plus the
+            # exception class and stage, so a missing key never looks like a value.
+            shape = dict(shape or {}, error=type(error).__name__, stage=stage)
+        if shape != last_shape and len(transitions) < 240:
+            transitions.append(dict(t=round(sent - started_us / 1_000_000, 1), **shape))
+            last_shape = shape
         disconnected_after_connect |= ever_connected and not connected
         ever_connected |= bool(connected)
         time.sleep(max(0, min(sent + .5, deadline) - time.monotonic()))
@@ -717,6 +805,8 @@ def observe_mqtt():
     after = unit_properties()
     # Fixed scheduler codes carry no light ID at this pin. Reject every refusal,
     # a stronger check that includes the pendant without guessing attribution.
+    if not devices_match:
+        emit_trace()
     assert devices_match, "pendant IEEE devices mismatch"
     print(json.dumps(dict(
         status_observed=observed, api_connected=bool(connected),
@@ -725,6 +815,7 @@ def observe_mqtt():
         broker_authenticated=bool(authenticated),
         scheduler_refused=any("v3-scheduler-refused" in message for message in messages),
         startup_failed=any("startup failed" in message for message in messages),
+        transitions=transitions,
         same_invocation=after["InvocationID"] == properties["InvocationID"],
         no_restarts=after["NRestarts"] == "0",
     )))
