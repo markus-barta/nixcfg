@@ -1543,192 +1543,51 @@ git grep -n -E 'ENTER_EDGE_TOKEN|csb1-inspr-auth-env|inspr-edge-config|X-Inspr-E
   -- '*.nix' '*.sh' '*.py' '*.json' '*.yml' '*.yaml'
 ```
 
-1. With Markus's rotation approval recorded on OPS-365, use a clean,
-   root-owned checkout of the private repo `markus-barta/nixcfg-secrets` on csb1
-   (OPS-846: the agenix files and `secrets.nix` live at its root; clone it over
-   the host's read-only deploy key, at the revision nixcfg pins). Run the
-   following **on csb1**, as root from that checkout, in Bash with tracing disabled. Record the printed previous Git
-   revision on the ticket as the rollback/old-token reference. The script
-   decrypts only inside the process, generates 64 lowercase hex characters on
-   the host without printing them, replaces exactly one unquoted token value,
-   encrypts for exactly `secrets.nix`'s recipients, checks the round trip,
-   and atomically replaces only this ciphertext. Unexpected line shape or
-   concurrent changes fail closed; other ciphertexts remain untouched.
+The value sits in the hybrid-only file `csb1-inspr-auth-env.age` (nixcfg-secrets,
+`secrets-pq.nix`; recipient csb1). The ops tool `scripts/app-cred-rotate.sh`
+(app `edge-token`) generates it on csb1, replaces exactly that one value,
+encrypts to the declared recipients and proves a real decrypt. It prints only
+digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
+
+1. With Markus's rotation approval recorded on the ticket, create a clean
+   nixcfg-secrets worktree at the revision nixcfg pins, then run:
 
    ```bash
-   set +x
-   nix shell nixpkgs#python3 nixpkgs#age -c python3 - <<'PY'
-   import json, os, pathlib, re, secrets, stat, subprocess, tempfile
-
-   def run(argv, data=None):
-       result = subprocess.run(argv, input=data, capture_output=True, check=False)
-       if result.returncode:
-           raise RuntimeError("rotation subprocess failed; output suppressed")
-       return result.stdout
-
-   def replace_token(plain):
-       matches = list(re.finditer(rb"(?m)^ENTER_EDGE_TOKEN=([0-9a-f]{64})\r?$", plain))
-       assignments = re.findall(rb"(?m)^[ \t]*(?:export[ \t]+)?ENTER_EDGE_TOKEN[ \t]*=", plain)
-       if len(matches) != 1 or len(assignments) != 1:
-           raise RuntimeError("expected exactly one unquoted 64-hex token line")
-       match = matches[0]
-       token = secrets.token_hex(32).encode("ascii")
-       while token == match[1]:
-           token = secrets.token_hex(32).encode("ascii")
-       updated = plain[:match.start(1)] + token + plain[match.end(1):]
-       assert re.fullmatch(rb"[0-9a-f]{64}", token)
-       assert updated[:match.start(1)] == plain[:match.start(1)]
-       assert updated[match.end(1):] == plain[match.end(1):]
-       return updated
-
-   os.umask(0o077)
-   target = pathlib.Path("csb1-inspr-auth-env.age")
-   assert os.geteuid() == 0 and target.is_file() and not target.is_symlink()
-   assert not run(["git", "status", "--porcelain", "--", str(target)]).strip()
-   previous = run(["git", "rev-parse", "HEAD"]).decode().strip()
-   recipients = json.loads(run([
-       "nix", "eval", "--offline", "--json", "--file", "secrets.nix",
-       "--apply", 'secrets: secrets."csb1-inspr-auth-env.age".publicKeys',
-   ]))
-   assert recipients and len(recipients) == len(set(recipients))
-   original = target.read_bytes()
-   identity = ["age", "--decrypt", "--identity", "/etc/ssh/ssh_host_ed25519_key"]
-   plain = run(identity, original)
-   updated = replace_token(plain)
-   encrypt = ["age", "--encrypt"]
-   for recipient in recipients:
-       encrypt.extend(["--recipient", recipient])
-   ciphertext = run(encrypt, updated)
-   assert run(identity, ciphertext) == updated
-   assert target.read_bytes() == original
-   mode = stat.S_IMODE(target.stat().st_mode)
-   with tempfile.TemporaryDirectory(dir=target.parent, prefix=".ops365-") as staging:
-       replacement = pathlib.Path(staging) / "ciphertext"
-       with replacement.open("xb") as output:
-           output.write(ciphertext)
-           output.flush()
-           os.fsync(output.fileno())
-       os.chmod(replacement, mode)
-       os.replace(replacement, target)
-   print("previous_revision=" + previous)
-   print("rotation=encrypted only_ENTER_EDGE_TOKEN_changed=true values_returned=false")
-   PY
+   scripts/app-cred-rotate.sh --app edge-token preflight --secrets-repo <worktree>
+   scripts/app-cred-rotate.sh --app edge-token prepare --secrets-repo <worktree>
    ```
 
-2. On csb1, run the recipient check with the required tools available:
+   `prepare` changes nothing live. It records whole-file digests and the base
+   revision (the rollback reference) in `/root/app-cred-rotate/` on csb1. To
+   drop a prepared rotation before the switch, run `abandon`.
 
-   ```bash
-   nix shell nixpkgs#python3 nixpkgs#age -c \
-     bash tests/T47-agenix-recipient-integrity.sh
-   ```
+2. Commit only `csb1-inspr-auth-env.age` and open the nixcfg-secrets PR. Pin
+   it in a nixcfg PR, run T47 and T58 (offline and `--online`, environment in
+   `tests/README.md`), and dry-activate csb1 at the exact head. A pin ships
+   everything in that nixcfg-secrets revision, so check its diff against the
+   current pin first. Merge requires CI and the adversarial approval gate.
 
-   This proves the actual age recipient stanzas equal the declared set
-   (currently `markus ++ csb1`). Run T58 offline plus its `--online`
-   Cloudflare-pin gate using the Python/PyYAML environment documented in
-   `tests/README.md`. T47 reads ciphertext headers, not secret values; it is
-   part of this separately approved OPS procedure. Stop on failure or a
-   suspicious header-only ciphertext. Never globally rekey.
-
-   Transfer **only ciphertext** from the root-owned csb1 checkout to a clean,
-   mba-owned nixcfg-secrets worktree (the root checkout's key is read-only). Let
-   `rotation_worktree` name that existing worktree; first confirm its owner,
-   branch and clean status. As root, copy only the encrypted artifact:
-
-   ```bash
-   install -o mba -g users -m 0600 -- csb1-inspr-auth-env.age \
-     "$rotation_worktree/csb1-inspr-auth-env.age"
-   ```
-
-   Verify the source/destination ciphertext SHA256 digests match. As mba in
-   that worktree, inspect `git diff --stat`, `git diff` and `git status`, commit
-   **only** `csb1-inspr-auth-env.age` and push it to nixcfg-secrets main (hosts
-   consume nothing until nixcfg pins it). Then, in a nixcfg PR branch, run
-   `just secrets-pin`, rerun T47 through the same Nix shell (it reads the newly
-   pinned input), and open the PR; merge requires CI and the adversarial
-   approval gate. No plaintext, decrypted
-   file or root SSH identity is copied; the previous ciphertext remains in
-   Git history. These are operator instructions, not builder authorization.
-
-3. After merge, use the managed csb1 refresh/switch procedure. Agenix decrypts
-   on **switch**, not container rebuild. The ciphertext is a restart trigger
-   for both `inspr-edge-config.service` and `compose-csb1.service`; their
-   Requires/After ordering renders the private fragment before reconciliation.
-   The renderer publishes with `mv -f`, replacing the file with a new inode.
-   An existing single-file bind mount can retain the previous inode even
-   after file-provider watch events. The `ops.inspr-edge-inputs-sha256` label
-   hashes that ciphertext and the edge renderer script, so Compose recreates
-   Traefik when either changes, binding the new fragment before it loads
-   configuration. Shared-flow renderer inputs have their own recreate label;
-   csb1 no longer lists Traefik in `postRecreate` (OPS-338).
-   Compose must recreate `inspr-auth` with the new env_file; a Docker restart
-   alone retains its old environment. Confirm the renderer and reconcile
-   units are active/successful and confirm the new `inspr-auth` start:
-
-   ```bash
-   systemctl show inspr-edge-config.service compose-csb1.service \
-     -p ActiveState -p Result -p ActiveEnterTimestamp
-   docker ps --filter 'name=^/inspr-auth$' --format '{{.Names}} {{.Status}}'
-   ```
-
+3. After merge, use the managed csb1 refresh/switch procedure. The ciphertext
+   is a restart trigger for both `inspr-edge-config.service` and
+   `compose-csb1.service`; their Requires/After ordering renders the private
+   fragment before reconciliation. The renderer publishes with `mv -f`, and an
+   existing single-file bind mount can retain the previous inode. The
+   `ops.inspr-edge-inputs-sha256` label hashes that ciphertext and the renderer
+   script, so Compose recreates Traefik when either changes (OPS-338): every
+   csb1 site drops for a few seconds. Compose also recreates `inspr-auth`
+   with the new env_file; a Docker restart alone retains its old environment.
    Do not dump unit environments or logs containing runtime configuration.
 
-4. Confirm file-provider reload and the running app generation with the
-   value-free check below, as root on csb1 from step 1's nixcfg-secrets checkout
-   (fetched to the pinned revision). Replace `<previous-revision>` with the
-   nixcfg-secrets revision recorded in step 1. No SSO cookie or
-   interactive prompt is used. The script compares SHA256 digests and lengths
-   for the old ciphertext's token, the new agenix value, the runtime fragment,
-   Traefik's loaded middleware from the **container-loopback API via docker
-   exec**, and the running application's process environment inside one
-   process. Only verdicts are emitted; API bodies and values remain in memory.
+4. Right after the switch, prove the running generation:
 
    ```bash
-   nix shell nixpkgs#python3 nixpkgs#age -c python3 - <previous-revision> <<'PY'
-   import hashlib, hmac, json, pathlib, re, subprocess, sys
-
-   def run(argv, data=None):
-       result = subprocess.run(argv, input=data, capture_output=True, check=False)
-       if result.returncode:
-           raise RuntimeError("verification subprocess failed; output suppressed")
-       return result.stdout
-
-   def token(plain):
-       found = re.findall(rb"(?m)^ENTER_EDGE_TOKEN=([0-9a-f]{64})\r?$", plain)
-       assert len(found) == 1
-       return found[0]
-
-   def same(left, right):
-       return len(left) == len(right) and hmac.compare_digest(
-           hashlib.sha256(left).digest(), hashlib.sha256(right).digest())
-
-   try:
-       old_ciphertext = run(["git", "show", sys.argv[1] + ":csb1-inspr-auth-env.age"])  # nixcfg-secrets revision
-       old = token(run(["age", "--decrypt", "--identity",
-                        "/etc/ssh/ssh_host_ed25519_key"], old_ciphertext))
-       current = token(pathlib.Path("/run/agenix/csb1-inspr-auth-env").read_bytes())
-       rendered = pathlib.Path("/run/inspr-edge/dynamic.yml").read_bytes()
-       found = re.findall(rb'X-Inspr-Edge-Token: "([0-9a-f]{64})"', rendered)
-       assert len(found) == 1 and same(found[0], current) and not same(old, current)
-       pids = run(["docker", "top", "inspr-auth", "-eo", "pid"]).splitlines()[1:]
-       assert len(pids) == 1
-       pid = int(pids[0].strip())
-       process = pathlib.Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-       app = [item.split(b"=", 1)[1] for item in process
-              if item.startswith(b"ENTER_EDGE_TOKEN=")]
-       assert len(app) == 1 and same(app[0], current) and not same(app[0], old)
-       active = json.loads(run([
-           "docker", "exec", "csb1-traefik-1", "busybox", "wget", "-qO-",
-           "http://127.0.0.1:8099/api/http/middlewares/inspr-auth-edge-token@file",
-       ]))
-       assert active["status"] == "enabled" and active["provider"] == "file"
-       loaded = active["headers"]["customRequestHeaders"]["X-Inspr-Edge-Token"].encode()
-       assert same(loaded, current)
-       print("renderer=ok file_provider_reload=ok app_generation=ok old_attestation=mismatched values_returned=false")
-   except Exception:
-       print("rotation_generation_check=failed values_returned=false", file=sys.stderr)
-       raise SystemExit(1)
-   PY
+   scripts/app-cred-rotate.sh --app edge-token apply --secrets-repo <worktree>
    ```
+
+   For this app `apply` is verify-only. It compares, inside one root process on
+   csb1, the live agenix value with the rendered fragment, the running
+   `inspr-auth` process and the middleware Traefik has loaded (container-loopback
+   API). It fails unless all three hold the new value and none holds the old one.
 
    **Old-token refusal means refusal of forwarded identity.** The pinned
    inspr-auth implementation (`signupClientIPWithResolver`, covered by
@@ -1747,13 +1606,15 @@ git grep -n -E 'ENTER_EDGE_TOKEN|csb1-inspr-auth-env|inspr-edge-config|X-Inspr-E
    environment and the T103 live Nix-shell command above. T58 proves
    wiring, renderer fixtures and Cloudflare-pin freshness; it does not probe
    the running app's old-token behavior. Confirm normal SSO login/`/enter`
-   behavior without publishing response bodies or credentials. Record only
+   behavior without publishing response bodies or credentials. Then run the tool's
+   `finish`, which repeats the step 4 proof and removes the state. Record only
    revisions, image digest, recipient/generation verdicts and status codes.
 
 **Rollback:** restore the previous `.age` from the recorded Git revision in a
 reviewed PR, pass T47 + CI, merge, then perform the managed csb1 switch again.
-The same restart triggers restore both consumer generations. Rerun the reload,
-app-generation and T58/T103 checks against the rollback generation. The
+The same restart triggers restore both consumer generations. Run the tool's
+`rollback` (verify-only; `abandon` if `apply` never ran) and T58/T103 against the
+rollback generation. The
 previous token generation returns with this rollback, so keep API containment
 active, require Markus's decision and arrange a fresh rotation promptly.
 
