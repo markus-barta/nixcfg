@@ -9,7 +9,9 @@
 }:
 let
   kpkgs = import inputs.nixpkgs-kernel {
-    localSystem = pkgs.stdenv.hostPlatform;
+    # OPS-1077: pass only the system string; the elaborated hostPlatform of the
+    # main pin makes newer nixpkgs recurse while evaluating boot.kernelPackages.
+    system = pkgs.stdenv.hostPlatform.system;
     config = config.nixpkgs.config;
   };
 in
