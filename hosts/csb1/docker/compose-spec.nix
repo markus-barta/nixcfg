@@ -690,15 +690,16 @@ in
         "traefik.enable=false"
       ];
     };
-    # NIX-448: official Traefik v3.7.13 index digest. linux/amd64 leaf
-    # sha256:96780238b1bbda5a9bb997f4307ce69e798ad1cf6eb7f2dcc0a440823467d199
+    # NIX-448 / OPS-1077: official Traefik v3.7.20 index digest (fixes CVE-2026-137478
+    # auth bypass and CVE-2026-147639 credential redaction). linux/amd64 leaf
+    # sha256:cb035e329ea90292290e0199a062aa9bbc78e427356a63a0f8d31e40b058b3bb
     # was independently verified from the registry. Static config is only
     # --configFile; do not add CLI provider flags beside traefik.yml.
     # ACME state lives below ./traefik/ (gitignored, mutable LE cert state).
     # The dedicated HTTP-challenge store serves public DNS zones that are not
     # managed through the Cloudflare credentials used by the default resolver.
     traefik = {
-      image = "traefik:v3.7.13@sha256:f86a2cab1b5c649070c49f883c743dd32d8485a56e3368c5f93b9e91f1e91259";
+      image = "traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28";
       command = "--configFile=/etc/traefik/traefik.yml";
       restart = "always";
       depends_on = [

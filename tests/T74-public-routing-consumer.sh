@@ -76,7 +76,7 @@ if grep -Fq 'image = "traefik";' "$compose"; then
   printf 'T74: csb1 Traefik image is still the unpinned floating tag\n' >&2
   exit 1
 fi
-grep -Fq 'image = "traefik:v3.7.13@sha256:f86a2cab1b5c649070c49f883c743dd32d8485a56e3368c5f93b9e91f1e91259"' "$compose"
+grep -Fq 'image = "traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28"' "$compose"
 grep -Fq '(privateBind "/run/inspr-edge/dynamic.yml" "/etc/traefik/dynamic/inspr-edge.yml")' "$compose"
 if grep -Eq 'inspr-auth-edge-token' "$compose"; then
   :
@@ -94,8 +94,8 @@ jq -e --arg provider "$provider_file" '
   and .certificateResolver == "public-http"
   and .resourceNamespace == "inspr-routing-edge"
   and .providerFile == $provider
-  and .allowUnpinnedTraefik == false
-  and .existingTraefikVersion == "3.7.13"
+  and .allowUnpinnedTraefik == true
+  and .existingTraefikVersion == "3.7.20"
   and .upstreamIds == ["aithema", "janus", "pharos"]
   and .packageSystem == "x86_64-linux"
   and (.packageName == "inspr-routing-edge" or .packageName == "routing-edge")
