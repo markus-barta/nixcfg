@@ -79,10 +79,10 @@
     };
     # HNET pin 124: v261216000032.0.0 (sequence 195; hausnetz main 5b2e16a6 = merge of release PR #677, same tree as
     # the tested 50eab745). Since 123, visible: the device panel (HNET-854) and instant reactions (HNET-850 step 1).
-    # Web, docs, release data and QA scripts only: no Go code, nix, go.mod/go.sum or capabilities change; capability-free
-    # per MAC-LEAD's review (OPS-1074). No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts
-    # as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD under Markus's standing go (Desk 45df1430; OPS-1074). Rollback: previous generation
+    # Web, docs, release data, QA scripts and visual baselines only: no Go code, nix, go.mod/go.sum or capabilities
+    # change; capability-free per MAC-LEAD's review (OPS-1074). No hsb0 config change (lights.farbspiel,
+    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1074). Rollback: previous generation
     # (pin 123); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
