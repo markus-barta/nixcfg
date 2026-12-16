@@ -678,10 +678,17 @@ def observe_mqtt():
     ever_connected = False
     disconnected_after_connect = False
     devices_match = False
+    # OPS-1069: value-free diagnostics only. Record each change of the fields
+    # the verdict reads (status words and booleans, no topics or credentials),
+    # with its offset from the unit start, so a failure names the field that
+    # was missing or dropped. The verdict below is unchanged.
+    transitions = []
+    last_shape = None
     # Requests sent in-window count even if their response arrives after the
     # deadline. A fixed timeout avoids false failures from a shrinking budget.
     # Require the final sample AND no sampled loss after the first connection.
     while (sent := time.monotonic()) < deadline:
+        shape = None
         try:
             with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
                 if response.status != 200:
@@ -692,13 +699,21 @@ def observe_mqtt():
                 {"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
             assert devices_match, "pendant IEEE devices mismatch"
             observed = True
+            shape = dict(contract=status.get("contract_version"), mqtt=status.get("mqtt"),
+                         playback_mqtt=(pendant.get("playback") or {}).get("mqtt"),
+                         state=pendant.get("state"), paired=bool(pendant.get("paired")),
+                         mode=pendant.get("mode"))
             connected = (status["contract_version"] == 3
                          and status["mqtt"] == "connected"
                          and pendant["playback"]["mqtt"] == "connected"
                          and pendant["state"] == "ready" and pendant["paired"]
                          and pendant["mode"] == "direct")
-        except (OSError, ValueError, TypeError, KeyError, StopIteration):
+        except (OSError, ValueError, TypeError, KeyError, StopIteration) as error:
             connected = False
+            shape = shape or dict(error=type(error).__name__)
+        if shape != last_shape and len(transitions) < 240:
+            transitions.append(dict(t=round(sent - started_us / 1_000_000, 1), **shape))
+            last_shape = shape
         disconnected_after_connect |= ever_connected and not connected
         ever_connected |= bool(connected)
         time.sleep(max(0, min(sent + .5, deadline) - time.monotonic()))
@@ -725,6 +740,7 @@ def observe_mqtt():
         broker_authenticated=bool(authenticated),
         scheduler_refused=any("v3-scheduler-refused" in message for message in messages),
         startup_failed=any("startup failed" in message for message in messages),
+        transitions=transitions,
         same_invocation=after["InvocationID"] == properties["InvocationID"],
         no_restarts=after["NRestarts"] == "0",
     )))
