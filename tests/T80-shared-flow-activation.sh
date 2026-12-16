@@ -102,6 +102,7 @@ jq -e '
   and .privateSourceRanges.janus == ["10.253.253.1/32"]
   and .privateSourceRanges.pharos == ["10.253.253.3/32"]
   and .aithema.configFile == "/run/aithema-workspace-config.json"
+  and .aithema.paimosHarness == {enable:false}
   and .activeRoutingEdge == {
     allowUnpinnedTraefik:false,
     deploymentMode:"external-file-provider",
