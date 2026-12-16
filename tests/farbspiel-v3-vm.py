@@ -390,6 +390,11 @@ for version, sky_present in (("v1", False), ("v1", True), ("v2", False), ("v2", 
 
     def observe_mqtt():
         mqtt.update(json.loads(hsb1like.succeed("python3 /etc/ops890/support.py observe-mqtt")))
+        # OPS-1069: value-free status transitions for diagnosis; verdicts unchanged.
+        try:
+            print("OPS1069-MQTT " + case + " " + json.dumps(mqtt.get("transitions")))
+        except Exception:
+            pass  # diagnostics must never fail the observation
         require(mqtt.get("status_observed") is True,
                 "MQTT guard received no valid pendant status observation")
 
