@@ -665,6 +665,42 @@ def journal_rows(*selection):
     return [json.loads(line) for line in output.splitlines() if line]
 
 
+def status_shape(status, pendant):
+    """OPS-1069: fixed, allowlisted labels for the fields the verdict reads.
+
+    Never raises and never copies a raw value into the log: anything outside
+    the allowlist becomes "absent" or "other". Diagnostics cannot change the
+    verdict, which is computed separately from the raw status."""
+    def label(value, allowed):
+        if value is None:
+            return "absent"
+        try:
+            return value if isinstance(value, (str, int)) and not isinstance(value, bool) and value in allowed else "other"
+        except Exception:
+            return "other"
+    try:
+        playback = pendant.get("playback") if isinstance(pendant, dict) else None
+        connection = pendant.get("connection") if isinstance(pendant, dict) else None
+        return dict(
+            contract=label(status.get("contract_version") if isinstance(status, dict) else None, (3,)),
+            mqtt=label(status.get("mqtt") if isinstance(status, dict) else None, ("connected", "disconnected")),
+            playback_mqtt=label(playback.get("mqtt") if isinstance(playback, dict) else None,
+                                ("connected", "disconnected")),
+            # lightycon connection_truth vocabulary (service/adapters/base.py).
+            state=label(pendant.get("state") if isinstance(pendant, dict) else None,
+                        ("ready", "offline", "syncing", "unpaired", "needs-secret", "unsupported",
+                         "listed-only")),
+            blocked=label(connection.get("blocked") if isinstance(connection, dict) else None,
+                          ("device-unreachable", "sync-unknown", "ambiguous-command", "syncing",
+                           "not-paired", "needs-secret", "unsupported", "ha-unbound", "listed-only")),
+            paired=(pendant.get("paired") is True) if isinstance(pendant, dict) else "absent",
+            mode=label(pendant.get("mode") if isinstance(pendant, dict) else None,
+                       ("direct", "home-assistant")),
+        )
+    except Exception:
+        return dict(shape="unreadable")
+
+
 def observe_mqtt():
     """Observe the real service for 60 guest seconds after its process starts."""
     properties = unit_properties()
@@ -688,21 +724,22 @@ def observe_mqtt():
     # deadline. A fixed timeout avoids false failures from a shrinking budget.
     # Require the final sample AND no sampled loss after the first connection.
     while (sent := time.monotonic()) < deadline:
-        shape = None
+        stage, shape = "http", None
         try:
             with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
                 if response.status != 200:
                     raise ValueError("MQTT status HTTP response was not 200")
+                stage = "json"
                 status = json.loads(response.read(1_048_577))
+            stage = "pendant"
             pendant = next(light for light in status["lights"] if light["id"] == "pendant")
+            stage = "devices"
             devices_match = pendant["devices"] == [
                 {"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
             assert devices_match, "pendant IEEE devices mismatch"
             observed = True
-            shape = dict(contract=status.get("contract_version"), mqtt=status.get("mqtt"),
-                         playback_mqtt=(pendant.get("playback") or {}).get("mqtt"),
-                         state=pendant.get("state"), paired=bool(pendant.get("paired")),
-                         mode=pendant.get("mode"))
+            stage = "fields"
+            shape = status_shape(status, pendant)
             connected = (status["contract_version"] == 3
                          and status["mqtt"] == "connected"
                          and pendant["playback"]["mqtt"] == "connected"
@@ -710,7 +747,7 @@ def observe_mqtt():
                          and pendant["mode"] == "direct")
         except (OSError, ValueError, TypeError, KeyError, StopIteration) as error:
             connected = False
-            shape = shape or dict(error=type(error).__name__)
+            shape = shape or dict(error=type(error).__name__, stage=stage)
         if shape != last_shape and len(transitions) < 240:
             transitions.append(dict(t=round(sent - started_us / 1_000_000, 1), **shape))
             last_shape = shape
