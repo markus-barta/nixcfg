@@ -127,13 +127,17 @@ PYROTATE
 ```
 
 The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
-Before any switch, the operator imports it into 1Password directly, without the
-clipboard, with the 1Password CLI into an explicit vault, keeping the new item's ID
-(both commands in bash, not fish: start `bash` first):
-`ITEM=$(ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | jq -Rs '{title: "AdGuard admin hsb0 hsb8", category: "LOGIN", fields: [{id: "username", type: "STRING", purpose: "USERNAME", value: "admin"}, {id: "password", type: "CONCEALED", purpose: "PASSWORD", value: .}]}' | op item create --vault "<vault>" --format json | jq -r .id)`,
-then confirms the saved copy without displaying it (digests only; the file has no
-trailing newline): `op read --no-newline "op://<vault>/$ITEM/password" | shasum -a 256`
-must equal `ssh mba@hsb0.lan sudo sha256sum /run/ops927-adguard/admin`.
+Before any switch, the operator (never an agent) saves it in 1Password through the
+clipboard, on their own Mac:
+
+1. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
+2. Paste it as the password of the 1Password item (username `admin`) and save.
+3. Copy the saved password back out of 1Password, then `pbpaste | shasum -a 256`.
+   The digest must equal `ssh mba@hsb0.lan sudo sha256sum /run/ops927-adguard/admin`
+   (compare digests only; the file has no trailing newline).
+4. Clear the clipboard with `pbcopy < /dev/null`, and remove the entries from any
+   clipboard history. The password is briefly readable by local apps until then.
+
 Agents never print the password. Never copy it to hsb8 or anywhere else.
 If the tmpfs file is lost or removed before that confirmation, the candidate
 ciphertexts are void: never pin or switch them; generate a new set. On abort,
