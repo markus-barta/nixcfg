@@ -19,6 +19,7 @@ let
     host = "hsb1";
     baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+    selected = [ "hsb1" ];
   };
   # Serve HostDash without the unpublished /joe static board (Mac projection retired).
   hostdashHsb1 =
