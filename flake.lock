@@ -454,16 +454,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797413203,
-        "narHash": "sha256-G6lzG8PsBWysXYoLdA77npi2E23pfVK3PKUAXYxDdJI=",
+        "lastModified": 1797449045,
+        "narHash": "sha256-pej/i2FeeyKRDMOAfIPpGceNSveSoIBNnnTjChuhXn4=",
         "ref": "refs/heads/main",
-        "rev": "0864162a5e8abefc89dffe79bf089e31cf321957",
-        "revCount": 3042,
+        "rev": "7e5338a07bf381b9410aa9c61a0bd1d37a8f377a",
+        "revCount": 3063,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "0864162a5e8abefc89dffe79bf089e31cf321957",
+        "rev": "7e5338a07bf381b9410aa9c61a0bd1d37a8f377a",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
@@ -663,17 +663,17 @@
     "joedesk": {
       "flake": false,
       "locked": {
-        "lastModified": 1797419719,
-        "narHash": "sha256-+Qd8M+zHgkDV8jophaL+AOdWLPlUlSmikiDF1zGpjL8=",
+        "lastModified": 1797444615,
+        "narHash": "sha256-zicv0HekUMWTUXUXOI9IlhA3uE9h6DXUJAcpPk/5VeY=",
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "5b0f5ca9e4a3c982890a8e7b84ae39563b594b8b",
+        "rev": "3d5448ce41b933767939da410408754896c93ec3",
         "type": "github"
       },
       "original": {
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "5b0f5ca9e4a3c982890a8e7b84ae39563b594b8b",
+        "rev": "3d5448ce41b933767939da410408754896c93ec3",
         "type": "github"
       }
     },
