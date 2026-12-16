@@ -824,16 +824,16 @@
     "nixcfg-secrets": {
       "flake": false,
       "locked": {
-        "lastModified": 1797422035,
-        "narHash": "sha256-lgEzW9Iea1SG3+gQE7fi0eNc8C2OI3i7Y5VUN7dwYIU=",
+        "lastModified": 1797426718,
+        "narHash": "sha256-VHJsDc9XRvxJ5vKjaozTbzA3dJUIB/MXDzg425eVkwY=",
         "ref": "refs/heads/main",
-        "rev": "57298faf6d7be41c274eee9227bb89085c5a64e9",
-        "revCount": 135,
+        "rev": "9d5db81e5ca0f4b5916cccf46bac6230dd23de9d",
+        "revCount": 137,
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       },
       "original": {
-        "rev": "57298faf6d7be41c274eee9227bb89085c5a64e9",
+        "rev": "9d5db81e5ca0f4b5916cccf46bac6230dd23de9d",
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       }
