@@ -1515,7 +1515,7 @@ in
       # PHAROS-345: Pharos 2, read-only: CVEs, updates and reachability. Pin the
       # verified release index containing the linux/amd64 image and provenance.
       # Rollback needs the pharos_data backup too: runbook, Pharos 2 cutover.
-      image = "ghcr.io/inspr-at/pharos/pharosd:261215190914.0.0@sha256:9d08292d56fcc128fa41ed35121e75727244877a9d999a10e585ab8aad4a3668";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91";
       container_name = "pharosd";
       restart = "unless-stopped";
       init = true;
@@ -1560,6 +1560,10 @@ in
         # Registration must stay closed: it can overwrite an existing hash.
         "PHAROS_BEACON_TOKEN_MODE=local"
         "PHAROS_ALLOW_LOCAL_REGISTER=false"
+        # PHAROS-358 / OPS-921: rotate a beacon token without a gap. Root stages
+        # the next token's SHA-256 here; the first report with it promotes it.
+        # A directory mount, so a staged file shows without a restart.
+        "PHAROS_BEACON_TOKEN_ROTATION_FILE=/run/pharos-beacon-rotation/pending.json"
         # OIDC (PKCE) — public dashboard auth via Zitadel (PHAROS-4). Beacons hit
         # /report (auth-exempt) over the tailnet; humans use https://pharos.barta.cm.
         "PHAROS_OIDC_ISSUER=https://auth.inspr.at"
@@ -1587,6 +1591,7 @@ in
       volumes = [
         "pharos_data:/data"
         "/var/lib/pharos-fleet:/fleet-data:ro"
+        "/var/lib/pharos-beacon-rotation:/run/pharos-beacon-rotation:ro"
         "/etc/pharos/host-probes.json:/config/host-probes.json:ro"
         "/run/agenix/csb1-pharos-operator-token-hash:/run/secrets/pharos-operator-token-hash:ro"
       ]
@@ -1609,7 +1614,7 @@ in
     # (uid 1000) to read the nixcfg checkout natively; git computes commits-behind.
     # (Interim container deploy; native musl Nix-module onboarding is PHAROS-6/7.)
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261215190914.0.0@sha256:9d08292d56fcc128fa41ed35121e75727244877a9d999a10e585ab8aad4a3668";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;

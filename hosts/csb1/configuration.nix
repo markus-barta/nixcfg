@@ -1153,6 +1153,9 @@ in
       "d ${dockerRoot}/traefik 0755 mba users -"
       # PHAROS-346: the fleet data file, written by mba, read-only in pharosd.
       "d /var/lib/pharos-fleet 0755 mba users -"
+      # PHAROS-358 / OPS-921: staged beacon token hashes (hashes only, never a
+      # token), written by root, read-only in pharosd. Empty between rotations.
+      "d /var/lib/pharos-beacon-rotation 0755 root root -"
       # Aeon uses gcr.io/distroless/static:nonroot (UID/GID 65532).
       "d ${dockerRoot}/aeon-files 0750 65532 65532 -"
       "d ${dockerRoot}/aeon-postgres-backup-snapshot 0700 root root -"
