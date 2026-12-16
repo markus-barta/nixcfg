@@ -860,8 +860,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main c1656e34516fec74e56bb6a935d97bfc3d2542ea
-(JoeDesk release-coordinate PR #243, published by its merge to main, release 62 / integration #241: JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240).; contracts unchanged from release 61); supersedes
+active v2 source is main 5b0f5ca9e4a3c982890a8e7b84ae39563b594b8b
+(JoeDesk release-coordinate PR #246, published by its merge to main, release 63 / integration #245: JoeDesk UX r63-a: Results absorbs History (Curve), Desk · Results nav (#242). JoeDesk UX r63-b: Desk home order and scope lines (#244).; contracts unchanged from release 62); supersedes
+c1656e3 / 261216032215.0.0 / sequence 62, live 2026-12-16 07:21 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #243, release 62 / integration #241: JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240).; contracts unchanged from release 61),
 1a03bd4 / 261215163345.0.0 / sequence 61, live 2026-12-15 19:15 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #237, release 61 / integration #236: JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231).; contracts unchanged from release 60),
 e1d909f / 261215112047.0.0 / sequence 60, live 2026-12-15 15:52 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #235, release 60 / integration #230: Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229).; contracts unchanged from release 59),
 c239d26 / 261214071025.0.0 / sequence 59, live 2026-12-15 09:59 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #220, release 59 / integration #219: Settings section links and Desk's "set in Settings" link move keyboard focus to the destination heading, so the next Tab continues in that section (#216); the shared `readBody` request reader answers 413 as soon as a declared Content-Length is over the limit, so Inbox, board-settings and Fleet propagate writes do not wait for the rest of the upload while chunked writes remain bounded as bytes arrive (#217); History dates snapped observed values at their observation instant so the tooltip timestamp, crosshair and values agree, while all-estimated gaps keep their interpolated pointer time (#218); contracts unchanged from release 58),
@@ -894,23 +895,23 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 7743a0e86927538308842b3edea69d06965033da,
-`inspr-calver-3` / 261216032215.0.0 / sequence 62. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-The release set comes from JoeDesk main CI run `49726372159` attempt 1 (package, browser and docker validation; reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 92addf0c7b9cdedd8d9fc9f2bdbe8a40b6262fb6,
+`inspr-calver-3` / 261216102805.0.0 / sequence 63. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `49783677569` attempt 1 (package, browser and docker validation; reproducible identical);
 `release-set.json` SHA256 is
-`d8f7eb6dfebb0c3dff9f27f1d0f49a72fd0215d45fc77bdc663c84177acce861`.
-Its source closure SHA256 is `28d811e7505e674c5796209aff5c225c215883027898aae109d4a7f73e3a8680`.
-Image `csb0-joe-board:source-c1656e34516fec74e56bb6a935d97bfc3d2542ea`
-has digest `sha256:854377f6ccc9326abddd2829d501119870584db423bf91abad5db6419e2b4d98`.
+`bfa23750c19f9c4672e26cf12793e6e0ebb94d9f683668fbe8ab83ead1847ae4`.
+Its source closure SHA256 is `3a2c64e6d57f2221e97a190d34a98028f4260f163ac39a0c67321637ccee402a`.
+Image `csb0-joe-board:source-5b0f5ca9e4a3c982890a8e7b84ae39563b594b8b`
+has digest `sha256:7be26f0713ca770d87910f7d7fbcbb76feb2ae68baa8ff57470e23bfc15d4cbf`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-rollback target is `csb0-joe-board:source-1a03bd43b1dfa66742605f69ad83fc3a392cd85e` (sequence 61, image digest
-`sha256:ef4b0c9ebe153629a4bba1e78536c066d683dc9117f8ccfc8b8713cf2069e1f0`). Release 61 went live on csb0 at 2026-12-15 19:15 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
+rollback target is `csb0-joe-board:source-c1656e34516fec74e56bb6a935d97bfc3d2542ea` (sequence 62, image digest
+`sha256:854377f6ccc9326abddd2829d501119870584db423bf91abad5db6419e2b4d98`). Release 62 went live on csb0 at 2026-12-16 07:21 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
 db621bf stays the v1 rollback.
-The published release-62 contracts manifest revision 12 has set SHA256
+The published release-63 contracts manifest revision 12 has set SHA256
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`;
 published `release/contracts.json` SHA256 is
 `d3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f`.
-Both hashes are unchanged from releases 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
+Both hashes are unchanged from releases 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored
