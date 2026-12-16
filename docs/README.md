@@ -80,7 +80,7 @@ nix.settings = {
     "https://cache.nixos.org"
   ];
   trusted-public-keys = [
-    "hsb0.lan-1:jKVnVnEwJPaevI5NyBKBtk7mJGPQ3EMlIoPb7VmPcD0="
+    "hsb0-2:kLpRraDSDjm7+1YkVI12NfVbkmBsJIVAFUB+QeqkBBk="
   ];
 };
 ```

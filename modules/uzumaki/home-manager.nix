@@ -195,7 +195,9 @@ in
           "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
           "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
         ]
-        ++ lib.optionals cfg.ncps.enable [ "hsb0.lan-1:jKVnVnEwJPaevI5NyBKBtk7mJGPQ3EMlIoPb7VmPcD0=" ]
+        # OPS-927 (PQC R19): ncps on hsb0 signs with hsb0-2 (private key only in the hybrid
+        # ncps-key.age on hsb0). The earlier entry hsb0.lan-1 matched no live signer.
+        ++ lib.optionals cfg.ncps.enable [ "hsb0-2:kLpRraDSDjm7+1YkVI12NfVbkmBsJIVAFUB+QeqkBBk=" ]
       );
     };
   };

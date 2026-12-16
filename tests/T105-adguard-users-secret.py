@@ -74,8 +74,10 @@ class Contract(unittest.TestCase):
             self.assertTrue(HELPER.is_file())
             self.assertTrue((ROOT / "tests/adguard-users-secret-eval.nix").is_file())
             return
+        # OPS-927 (PQC R19): the classic Markus-only adguard-admin-password.age is
+        # retired; the password lives in Markus's 1Password, the hosts get hybrid users files.
         missing = [f"secrets/{name}" for name in (
-            "adguard-admin-password.age", "hsb0-adguard-users.age", "hsb8-adguard-users.age"
+            "hsb0-adguard-users.age", "hsb8-adguard-users.age"
         ) if not (SECRETS_DIR / name).is_file()]
         self.assertFalse(missing, "Expected RED until provisioned: " + ", ".join(missing))
 
@@ -126,7 +128,10 @@ class Contract(unittest.TestCase):
             require_hybrid_declaration(SECRETS_DIR, f"{host}-adguard-users.age", f"pq.{host}", "pq.csb1")
             self.assertNotIn(f'pathExists ./{host}-adguard-users.age', declarations)
             self.assertNotIn(f'pathExists ./{host}-adguard-users.age', hybrid_declarations)
-        self.assertRegex(declarations, r'"adguard-admin-password.age"\.publicKeys = markus;')
+        # Retired in OPS-927: no rule and no ciphertext may bring the classic copy back.
+        self.assertNotRegex(declarations, r'"adguard-admin-password\.age"\.publicKeys')
+        self.assertNotIn('"adguard-admin-password.age"', hybrid_declarations)
+        self.assertFalse((SECRETS_DIR / "adguard-admin-password.age").exists())
         for directory in ("hosts", "modules"):
             for path in (ROOT / directory).rglob("*.nix"):
                 self.assertNotIn("adguard-admin-password.age", path.read_text(), str(path))
