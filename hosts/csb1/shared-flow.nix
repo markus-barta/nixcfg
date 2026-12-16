@@ -1,8 +1,8 @@
 # NIX-501: one value-free activation boundary for csb1's shared Flow origin.
 #
 # `active` remains the sole deployment boundary for network, route, application
-# public-path, credential-load, and private name-resolution effects. The nested
-# value-free Paimos selector may be prepared only with its protected inputs.
+# public-path, credential-load, and private name-resolution effects. The Paimos
+# harness selector is retired (OPS-922) and stays disabled.
 #
 # NIX-584: classic Paimos is not a shared-Flow backend. Keep /paimos as a
 # public path (browserUrls) so Janus/Pharos Flow hosts still name the origin
