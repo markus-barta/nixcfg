@@ -755,12 +755,16 @@ def observe_mqtt():
                 body = response.read(1_048_577)
                 stage = "json"
                 status = json.loads(body)
+            stage = "lights"
+            lights = status["lights"]
             stage = "pendant"
-            pendant = next(light for light in status["lights"] if light["id"] == "pendant")
+            pendant = next(light for light in lights if light["id"] == "pendant")
             stage = "devices"
             devices_match = pendant["devices"] == [
                 {"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
             if not devices_match:
+                if len(transitions) < 240:
+                    transitions.append(dict(t=round(sent - started_us / 1_000_000, 1), devices="mismatch"))
                 emit_trace()
             assert devices_match, "pendant IEEE devices mismatch"
             observed = True
