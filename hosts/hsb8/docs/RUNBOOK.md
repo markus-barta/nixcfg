@@ -128,7 +128,8 @@ PYROTATE
 
 The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
 Before any switch, the operator imports it into 1Password directly, without the
-clipboard, with the 1Password CLI into an explicit vault, keeping the new item's ID:
+clipboard, with the 1Password CLI into an explicit vault, keeping the new item's ID
+(both commands in bash, not fish: start `bash` first):
 `ITEM=$(ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | jq -Rs '{title: "AdGuard admin hsb0 hsb8", category: "LOGIN", fields: [{id: "username", type: "STRING", purpose: "USERNAME", value: "admin"}, {id: "password", type: "CONCEALED", purpose: "PASSWORD", value: .}]}' | op item create --vault "<vault>" --format json | jq -r .id)`,
 then confirms the saved copy without displaying it (digests only; the file has no
 trailing newline): `op read --no-newline "op://<vault>/$ITEM/password" | shasum -a 256`
