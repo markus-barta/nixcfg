@@ -18,6 +18,7 @@ let
     host = "hsb8";
     baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+    selected = [ "hsb8" ];
   };
   hostdashBaseHsb8 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.hsb8;
   hostdashHsb8 = pkgs.runCommand "hostdash-hsb8-with-manifest" { } ''
