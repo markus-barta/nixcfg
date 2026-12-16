@@ -103,7 +103,7 @@ jq -e '
   and .privateSourceRanges.pharos == ["10.253.253.3/32"]
   and .aithema.configFile == "/run/aithema-workspace-config.json"
   and .activeRoutingEdge == {
-    allowUnpinnedTraefik:true,
+    allowUnpinnedTraefik:false,
     deploymentMode:"external-file-provider",
     enable:true,
     entrypoint:{name:"web-secure"},
