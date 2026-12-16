@@ -652,16 +652,13 @@ in
   };
 
   # Validate only the topology and protection contract, never render or log
-  # the operator-owned JSON or conversation key. A missing or mismatched file
+  # the operator-owned JSON. A missing or mismatched file
   # blocks the switch before any route, network, or app environment can be
   # reconciled.
   system.activationScripts.sharedFlowRuntimeConfig = lib.mkIf sharedFlow.active {
     deps = [ "agenix" ];
     text = ''
       runtime_config=${lib.escapeShellArg sharedFlow.aithema.configFile}
-      paimos_harness_enabled=${lib.boolToString sharedFlow.aithema.paimosHarness.enable}
-      paimos_credential_source=${lib.escapeShellArg sharedFlow.aithema.paimosHarness.credentialSource}
-      paimos_credential_file=${lib.escapeShellArg sharedFlow.aithema.paimosHarness.credentialFile}
       expected_listen_host=${lib.escapeShellArg sharedFlow.network.addresses.host}
       expected_listen_port=${toString sharedFlow.ports.aithema}
       expected_data_dir=${lib.escapeShellArg sharedFlow.aithema.dataDirectory}
@@ -670,7 +667,7 @@ in
       stat_bin=${pkgs.coreutils}/bin/stat
       jq_bin=${pkgs.jq}/bin/jq
 
-      # NIX-501-PROTECTED-CONVERSATION-PREFLIGHT-BEGIN
+      # AITHEMA-RUNTIME-CONFIG-PREFLIGHT-BEGIN
       shared_flow_check_protected_file() (
         protected_path="$1"
         protected_label="$2"
@@ -692,8 +689,6 @@ in
         --arg data_dir "$expected_data_dir" \
         --arg public_origin "$expected_public_origin" \
         --arg public_base_path "$expected_public_base_path" \
-        --argjson paimos_harness_enabled "$paimos_harness_enabled" \
-        --arg paimos_credential_file "$paimos_credential_file" \
         'type == "object"
          and .mode == "production"
          and .listenHost == $listen_host
@@ -705,25 +700,13 @@ in
          and (.identity.browser_login | type == "object" and (.client_id | type == "string" and length > 0))
          and (.identity.memberships | type == "array" and length > 0)
          and (.providers | type == "object")
-         and (if $paimos_harness_enabled then
-                ([.providers[] | select(type == "object" and .kind == "paimos-harness")] | length) > 0
-                and ([.providers[]
-                      | select(type == "object" and .kind == "paimos-harness")
-                      | .credentialFile]
-                     | all(. == $paimos_credential_file))
-              else
-                ([.providers[] | select(type == "object" and .kind == "paimos-harness")] | length) == 0
-              end)' \
+         and all(.providers[]; type != "object" or .kind != "paimos-harness")' \
         "$runtime_config" >/dev/null
       )
-      # NIX-501-PROTECTED-CONVERSATION-PREFLIGHT-END
+      # AITHEMA-RUNTIME-CONFIG-PREFLIGHT-END
 
       shared_flow_check_protected_file \
         "$runtime_config" "protected Aithema runtime config" "0:0:400" || exit 1
-      if [ "$paimos_harness_enabled" = true ]; then
-        shared_flow_check_protected_file \
-          "$paimos_credential_source" "protected Paimos conversation credential" "0:0:400" || exit 1
-      fi
       if ! shared_flow_check_runtime_config; then
         echo "shared Flow activation blocked: protected Aithema runtime config does not match the reviewed topology, identity, and provider prerequisites" >&2
         exit 1
@@ -769,26 +752,11 @@ in
     '';
   };
 
-  systemd.services.aithema-workspace = lib.mkIf sharedFlow.active (
-    lib.mkMerge [
-      {
-        requires = [ "inspr-shared-flow-network.service" ];
-        after = [ "inspr-shared-flow-network.service" ];
-        restartTriggers = [ config.age.secrets.csb1-aithema-workspace-config.file ];
-      }
-      (lib.mkIf sharedFlow.aithema.paimosHarness.enable {
-        restartTriggers = [ config.age.secrets.csb1-aithema-paimos-conversation-key.file ];
-        # Override the module's single credential declaration with systemd's
-        # supported repeated LoadCredential form so runtime-config.json is
-        # preserved alongside the separate conversation credential; neither
-        # source enters the store or service argv.
-        serviceConfig.LoadCredential = lib.mkForce [
-          "runtime-config.json:${config.services.inspr.aithemaWorkspace.configFile}"
-          "${sharedFlow.aithema.paimosHarness.credentialName}:${sharedFlow.aithema.paimosHarness.credentialSource}"
-        ];
-      })
-    ]
-  );
+  systemd.services.aithema-workspace = lib.mkIf sharedFlow.active {
+    requires = [ "inspr-shared-flow-network.service" ];
+    after = [ "inspr-shared-flow-network.service" ];
+    restartTriggers = [ config.age.secrets.csb1-aithema-workspace-config.file ];
+  };
 
   # Traefik consumes one collision-checked fragment containing both the shared
   # compiler output and the existing legacy compatibility routes.
@@ -832,7 +800,8 @@ in
   };
 
   # OPS-514: Janus retirement and provider provisioning are retired. Keep their
-  # configuration and encrypted credentials intact for an attended rollback.
+  # configuration and encrypted credentials intact for an attended rollback,
+  # except the provisioning executor identity, which OPS-921 retired.
   inspr.pharosRetirementExecutor.enable = false;
   # PHAROS-199: take the engine image from the same attribute that pins the
   # container, not from a parsed docker-compose.yml — OPS-122 deleted that file
@@ -841,14 +810,11 @@ in
   inspr.pharosRetirementExecutor.janusEngineImage =
     config.nixcfg.composeStack.spec.services.janus-engine-staged.image;
 
-  # Managed provisioning uses the dedicated csb1 executor identity. Its public
-  # key is registered and selected in the attended Hetzner project; the private
-  # key remains root-only in agenix. Paid creation still requires a separate
-  # attended review and confirmation in Pharos.
+  # OPS-921: managed provisioning is retired with its executor SSH identity
+  # (the classic ciphertext was publicly exposed). Re-enabling needs a new
+  # identity, a new Hetzner key registration and a reviewed change here.
   inspr.pharosProvisioningExecutor = {
     enable = false;
-    sshKeyRef = "pharos-csb1-executor";
-    identityFile = config.age.secrets.csb1-pharos-provisioning-executor-ssh-key.path;
   };
 
   # NIX-584: the classic Paimos v1 external-stage adapters (PHAROS-206 /
@@ -1529,12 +1495,8 @@ in
     '';
   };
 
-  # /etc/paimos-deploy.sh lived here — REMOVED (NIX-359, 2026-08-12). PPM
-  # deploys are a version pin bump in ./docker/compose-spec.nix + PR +
-  # nixos-rebuild since OPS-116 (PAI-732); the script's CI key was already
-  # gone, and csb1-ppm-env is 0400 root:root since NIX-353, so an mba run
-  # would fail at the env_file read anyway. Emergency-converge equivalent is
-  # documented in docs/PPM-RUNBOOK.md.
+  # /etc/paimos-deploy.sh was removed in NIX-359. Classic PPM is retired
+  # (NIX-584 / AEON-261). See docs/PPM-RUNBOOK.md for its history.
 
   # ============================================================================
   # HOKAGE MODULE CONFIGURATION
@@ -1723,19 +1685,6 @@ in
     mode = "0400";
   };
 
-  # PPM (Personal Project Management) Docker env
-  # Format: KEY=VALUE (ADMIN_PASSWORD for first-run seed)
-  # NIX-353: 0400 — PPM deploys are pin-bump + nixos-rebuild since OPS-116
-  # (PAI-732); the root-run compose units are the only readers. The legacy
-  # /etc/paimos-deploy.sh was removed entirely (NIX-359).
-  age.secrets.csb1-ppm-env = {
-    file = secretPath "csb1-ppm-env.age";
-    path = "/run/agenix/csb1-ppm-env";
-    owner = "root";
-    group = "root";
-    mode = "0400";
-  };
-
   # OPS-269: aeon-secrets copies these out of the rotating agenix symlink tree.
   age.secrets.csb1-aeon-review-app-key = {
     file = secretPath "csb1-aeon-review-app-key.age";
@@ -1764,24 +1713,6 @@ in
     mode = "0400";
     symlink = false;
   };
-
-  # NIX-501: the operator supplies the separately enrolled Paimos
-  # conversation credential through the existing encrypted-secret workflow.
-  # Keep it outside agenix's rotating directory as a regular root-only file
-  # so systemd can project it with
-  # LoadCredential without putting its value in the Nix store or argv. The
-  # ciphertext's reviewed three-recipient set is preserved by the operator;
-  # this declaration does not rekey or create that artifact.
-  age.secrets.csb1-aithema-paimos-conversation-key =
-    lib.mkIf (sharedFlow.active && sharedFlow.aithema.paimosHarness.enable)
-      {
-        file = secretPath "csb1-aithema-paimos-conversation-key.age";
-        path = sharedFlow.aithema.paimosHarness.credentialSource;
-        owner = "root";
-        group = "root";
-        mode = "0400";
-        symlink = false;
-      };
 
   # NIX-574: agenix owns only its normal root-only generation file. The
   # activation script projects it to the stable, private single-file mount.
@@ -1871,15 +1802,6 @@ in
     owner = "root";
     group = "pharos-container";
     mode = "0440";
-  };
-
-  # Dedicated private key for the root-only managed provisioning executor.
-  age.secrets.csb1-pharos-provisioning-executor-ssh-key = {
-    file = secretPath "csb1-pharos-provisioning-executor-ssh-key.age";
-    path = "/run/agenix/csb1-pharos-provisioning-executor-ssh-key";
-    owner = "root";
-    group = "root";
-    mode = "0400";
   };
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
