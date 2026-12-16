@@ -17,6 +17,7 @@ let
     host = "hsb9";
     baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+    selected = [ "hsb9" ];
   };
   hostdashHsb9 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.hsb9;
 

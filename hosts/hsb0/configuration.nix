@@ -19,6 +19,7 @@ let
     host = "hsb0";
     baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+    selected = [ "hsb0" ];
   };
   joeRelease = builtins.fromJSON (builtins.readFile ../csb0/joedesk-release.json);
   joeSet = joeRelease.sets.${joeRelease.active};
