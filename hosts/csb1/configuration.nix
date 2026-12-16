@@ -20,6 +20,8 @@ let
     host = "csb1";
     baseSpec = import ./docker/compose-spec.nix;
     exporter = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.exporter or null;
+    # NIX-612: csb1 is the single opt-in canary sender. Roll back by emptying the list.
+    selected = [ "csb1" ];
   };
   hostdashCsb1 = inputs.hostdash.packages.${pkgs.stdenv.hostPlatform.system}.csb1;
   # NIX-442 — the one reviewed source of truth for the Pharos Flow host.
