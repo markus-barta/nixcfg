@@ -696,6 +696,10 @@ def status_shape(status, pendant):
         playback = pendant.get("playback") if isinstance(pendant, dict) else None
         connection = pendant.get("connection") if isinstance(pendant, dict) else None
         return dict(
+            # Container presence, so a missing playback object is distinct
+            # from a missing playback.mqtt field.
+            playback=("absent" if not isinstance(pendant, dict) or "playback" not in pendant
+                      else "object" if isinstance(playback, dict) else "other"),
             contract=label(status.get("contract_version") if isinstance(status, dict) else None, (3,)),
             mqtt=label(status.get("mqtt") if isinstance(status, dict) else None, ("connected", "disconnected")),
             playback_mqtt=label(playback.get("mqtt") if isinstance(playback, dict) else None,
@@ -756,9 +760,9 @@ def observe_mqtt():
                 stage = "json"
                 status = json.loads(body)
             stage = "lights"
-            lights = status["lights"]
+            candidates = (light for light in status["lights"] if light["id"] == "pendant")
             stage = "pendant"
-            pendant = next(light for light in lights if light["id"] == "pendant")
+            pendant = next(candidates)
             stage = "devices"
             devices_match = pendant["devices"] == [
                 {"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
