@@ -522,6 +522,10 @@ it isn't `null`, set only that field to `null`.
   and Pharos reloads it without a restart. A bad file keeps the last good copy on
   the page with the problem shown; with no good copy it reads "Can't check: no
   data file".
+- **Beacon token rotation (PHAROS-358, OPS-921):** `/var/lib/pharos-beacon-rotation/`,
+  root 0755, mounted read-only into pharosd. Use ops `scripts/pharos-beacon-token-rotate.sh`
+  (stage writes `pending.json` with token hashes only; finish empties it). Between
+  rotations the file is absent or has an empty `pending` map.
 - **Reachability:** `hosts/csb1/docker/pharos/host-probes.json`, read once at
   start, so a change needs a `pharosd` restart. One ICMP check, then a bare TCP
   connect with no auth attempt: an auth attempt from csb1 could get it banned by
