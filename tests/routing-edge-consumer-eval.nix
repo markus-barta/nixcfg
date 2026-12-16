@@ -90,6 +90,8 @@ in
   generatedDeployment = cfg.generatedDeployment;
   routingFailedAssertionCount = builtins.length routingFailedAssertions;
   routingWarningCount = builtins.length routingWarnings;
+  # OPS-1077: the messages themselves, so T74 can pin the one expected notice.
+  inherit routingWarnings;
   enableTrueMissingContractFailed = !enableTrueMissingContract.success;
   # This disables the library, not the separately owned host activation.
   # T48/T71/T76 retain whole-selector inactive Compose fixtures.

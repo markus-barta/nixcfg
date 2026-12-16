@@ -106,7 +106,8 @@ jq -e --arg provider "$provider_file" '
   and .generatedDeployment.mode == "external-file-provider"
   and .generatedDeployment.certificate_resolver == "public-http"
   and .routingFailedAssertionCount == 0
-  and .routingWarningCount == 1 # OPS-1077: the allowUnpinnedTraefik notice only; back to 0 with the module pin
+  and .routingWarningCount == 1 # OPS-1077: only the allowUnpinnedTraefik notice; back to 0 with the module pin
+  and (.routingWarnings[0] | startswith("services.inspr.routingEdge: using Traefik 3.7.20 while the generated configuration targets 3.7.13 "))
   and .enableTrueMissingContractFailed == true
   and .disabledLibrary == {
     enable:false, generatedFragmentFile:null, generatedDeployment:{},
