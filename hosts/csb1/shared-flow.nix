@@ -148,15 +148,8 @@ in
         maxTranscriptChars = 8000;
       };
     };
-    paimosHarness = {
-      # NIX-501: the public selector is prepared for the reviewed Paimos
-      # binding. Activation remains fail-closed until the operator-owned
-      # runtime registry and this credential are both present and matching.
-      enable = true;
-      credentialSource = "/run/aithema-paimos-conversation-key";
-      credentialName = "paimos-conversation-api-key";
-      credentialFile = "/run/credentials/aithema-workspace.service/paimos-conversation-api-key";
-    };
+    # OPS-922: retired with the classic PPM origin pm.barta.cm.
+    paimosHarness.enable = false;
   };
 
   # Server-to-server callers retain origin-only HTTPS URLs. Resolution is

@@ -29,7 +29,7 @@ publishes the image to GHCR; csb1 runs the version pinned in the closure.
 | Data volume                                         | `csb1_ppm_data` (mounted at `/app/data` — contains SQLite DB `ppm.db`)     |
 | Attachment bucket                                   | MinIO bucket `ppm-attachments` (separate `minio` service, same compose)    |
 | TLS + routing                                       | Traefik label `Host(\`pm.barta.cm\`)`, cert via `default` resolver         |
-| Secrets                                             | `/run/agenix/csb1-ppm-env` (managed via nix/agenix — see `nixfleet/`)      |
+| Secrets                                             | `/run/agenix/csb1-ppm-env` (retired, OPS-922)                              |
 | Source repo                                         | https://github.com/inspr-at/paimos (moved from markus-barta, OPS-90)       |
 
 ---
@@ -137,21 +137,8 @@ ssh mba@csb1 "docker exec ppm sqlite3 /app/data/ppm.db '.backup /app/data/ppm.pr
 
 ## 6. Environment + secrets
 
-The compose file declares env vars directly (brand identity, DB filename,
-bucket name, health service label) plus loads secrets from
-`/run/agenix/csb1-ppm-env` (admin password, cookie key, SMTP creds, etc.).
-
-To change a secret:
-
-1. Edit the nix/agenix source in `~/docker/nixfleet/` (the agenix secret
-   entry for `csb1-ppm-env`).
-2. Rebuild the host config, which refreshes `/run/agenix/csb1-ppm-env`.
-3. Recreate the container: `sudo docker compose -p csb1 -f /etc/compose/csb1/docker-compose.yml up -d --force-recreate --no-deps ppm`
-   (OPS-116: the stack is closure-owned; the /etc file is what compose runs).
-
-To change a public env var (brand, port, etc.): edit the `ppm` service in
-`hosts/csb1/docker/compose-spec.nix` (the source of truth since OPS-116),
-merge, then `just switch` on csb1 — the reconcile applies it.
+Classic PPM declared public environment variables in its Compose spec and
+loaded secrets from `/run/agenix/csb1-ppm-env` (retired, OPS-922).
 
 ---
 
