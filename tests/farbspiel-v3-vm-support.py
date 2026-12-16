@@ -672,10 +672,24 @@ def status_shape(status, pendant):
     the allowlist becomes "absent" or "other". Diagnostics cannot change the
     verdict, which is computed separately from the raw status."""
     def label(value, allowed):
+        # Same == semantics as the verdict (3.0 == 3 labels as 3); the label is
+        # always the allowlist constant, never the observed value itself.
         if value is None:
             return "absent"
         try:
-            return value if isinstance(value, (str, int)) and not isinstance(value, bool) and value in allowed else "other"
+            for item in allowed:
+                if value == item:
+                    return item
+        except Exception:
+            pass
+        return "other"
+
+    def truth(container, key):
+        # Same truthiness as the verdict's bare `pendant["paired"]`.
+        if not isinstance(container, dict) or key not in container:
+            return "absent"
+        try:
+            return "truthy" if container[key] else "falsy"
         except Exception:
             return "other"
     try:
@@ -693,7 +707,7 @@ def status_shape(status, pendant):
             blocked=label(connection.get("blocked") if isinstance(connection, dict) else None,
                           ("device-unreachable", "sync-unknown", "ambiguous-command", "syncing",
                            "not-paired", "needs-secret", "unsupported", "ha-unbound", "listed-only")),
-            paired=(pendant.get("paired") is True) if isinstance(pendant, dict) else "absent",
+            paired=truth(pendant, "paired"),
             mode=label(pendant.get("mode") if isinstance(pendant, dict) else None,
                        ("direct", "home-assistant")),
         )
@@ -720,6 +734,14 @@ def observe_mqtt():
     # was missing or dropped. The verdict below is unchanged.
     transitions = []
     last_shape = None
+
+    def emit_trace():
+        # Exits that skip the JSON result put the bounded, value-free trace on
+        # stderr (the VM console log) first. Never raises; asserts stay as is.
+        try:
+            print("OPS1069-MQTT-TRACE " + json.dumps(transitions), file=sys.stderr)
+        except Exception:
+            pass
     # Requests sent in-window count even if their response arrives after the
     # deadline. A fixed timeout avoids false failures from a shrinking budget.
     # Require the final sample AND no sampled loss after the first connection.
@@ -729,13 +751,17 @@ def observe_mqtt():
             with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
                 if response.status != 200:
                     raise ValueError("MQTT status HTTP response was not 200")
+                stage = "read"
+                body = response.read(1_048_577)
                 stage = "json"
-                status = json.loads(response.read(1_048_577))
+                status = json.loads(body)
             stage = "pendant"
             pendant = next(light for light in status["lights"] if light["id"] == "pendant")
             stage = "devices"
             devices_match = pendant["devices"] == [
                 {"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}]
+            if not devices_match:
+                emit_trace()
             assert devices_match, "pendant IEEE devices mismatch"
             observed = True
             stage = "fields"
@@ -747,7 +773,9 @@ def observe_mqtt():
                          and pendant["mode"] == "direct")
         except (OSError, ValueError, TypeError, KeyError, StopIteration) as error:
             connected = False
-            shape = shape or dict(error=type(error).__name__, stage=stage)
+            # Keep the field labels when a verdict field raised, plus the
+            # exception class and stage, so a missing key never looks like a value.
+            shape = dict(shape or {}, error=type(error).__name__, stage=stage)
         if shape != last_shape and len(transitions) < 240:
             transitions.append(dict(t=round(sent - started_us / 1_000_000, 1), **shape))
             last_shape = shape
@@ -769,6 +797,8 @@ def observe_mqtt():
     after = unit_properties()
     # Fixed scheduler codes carry no light ID at this pin. Reject every refusal,
     # a stronger check that includes the pendant without guessing attribution.
+    if not devices_match:
+        emit_trace()
     assert devices_match, "pendant IEEE devices mismatch"
     print(json.dumps(dict(
         status_observed=observed, api_connected=bool(connected),
