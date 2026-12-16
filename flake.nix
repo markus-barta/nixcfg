@@ -80,19 +80,20 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=80f738230c04b5f1990041a0c4e6cc53357a73a6";
       flake = false;
     };
-    # HNET pin 125: v261216081153.0.0 (sequence 196; hausnetz main 0864162a = merge of release PR #681). Since 124,
-    # visible: calmer detailed Inbox (HNET-849), add a missing room or type in place (HNET-853), an honest change
-    # count (HNET-860) and questions that can wait (HNET-861). Go changes in internal/{discovery,fritzmesh,
-    # homeassistant,server}: display-only enrichment from the existing FRITZ!Box/HA caches, no new route, outbound
-    # call, exec or write, and no stored-format change; one capabilities.json listener note reworded. go.mod/go.sum and
-    # *.nix unchanged. Capability-free per MAC-LEAD's review (OPS-1076). No hsb0 config change (lights.farbspiel,
+    # HNET pin 126: v261216180001.0.0 (sequence 197; hausnetz main 7e5338a0 = merge of release PR #684). Since 125,
+    # visible: add a room on an existing floor from the Inbox's Simple view (HNET-862) and immediate feedback for
+    # device pictures and response-time resets (HNET-863). Production Go changes in internal/{history,identityfile,
+    # live,probe,server,site}: write-timing instrumentation on the existing atomic store paths, an optional new_room on
+    # the existing POST /api/inbox/accept (validated, same guards), /api/icons Cache-Control; no new route, outbound
+    # call, exec, flag or file, and no stored-format change; one capabilities.json listener sentence. go.mod/go.sum
+    # and *.nix unchanged. Capability-free per MAC-LEAD's review (OPS-1080). No hsb0 config change (lights.farbspiel,
     # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1076). Rollback: previous generation
-    # (pin 124); the floor is pin 114.
+    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1080). Rollback: previous generation
+    # (pin 125); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0864162a5e8abefc89dffe79bf089e31cf321957";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=7e5338a07bf381b9410aa9c61a0bd1d37a8f377a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
