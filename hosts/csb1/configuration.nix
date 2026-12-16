@@ -832,7 +832,8 @@ in
   };
 
   # OPS-514: Janus retirement and provider provisioning are retired. Keep their
-  # configuration and encrypted credentials intact for an attended rollback.
+  # configuration and encrypted credentials intact for an attended rollback,
+  # except the provisioning executor identity, which OPS-921 retired.
   inspr.pharosRetirementExecutor.enable = false;
   # PHAROS-199: take the engine image from the same attribute that pins the
   # container, not from a parsed docker-compose.yml — OPS-122 deleted that file
