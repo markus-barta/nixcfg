@@ -1811,7 +1811,7 @@ The enabled candidate must not merge or switch until both encrypted inputs
 are present and required checks pass. Keep the Mac agentd generation unchanged
 for this first conversation proof; the binding is generation-bound.
 
-Traefik remains pinned at v3.7.13. The shared compiler uses `web-secure`,
+Traefik is pinned at v3.7.20 (OPS-1077: CVE-2026-137478, CVE-2026-147639). The shared compiler uses `web-secure`,
 `public-http` ACME (HTTP challenge on `web`, port 80), and the existing file
 provider. The renderer combines the compiler output and legacy compatibility
 routes in `/run/inspr-shared-flow/dynamic.yml`. Keep the separate existing

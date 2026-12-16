@@ -1150,7 +1150,7 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T74-public-routing-consumer.sh
 
-      - name: Verify csb1 Traefik 3.7.13 pin and isolated provider proof (NIX-448)
+      - name: Verify csb1 Traefik 3.7.20 pin and isolated provider proof (NIX-448, OPS-1077)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T75-csb1-traefik-3713-isolated.sh
 

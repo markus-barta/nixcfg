@@ -447,8 +447,8 @@ Examples:
 - `T56-paimos-agentd-home-manager.sh` — NIX-584: classic paimos-cli/agentd retired; aeon-agentd remains
 - `test_aeon_agentd.py` — Opt-in Aeon HM service, pinned upstream argv, no classic agentd, private-file metadata and isolated state
 - `T71-pharos-flow-host.sh` — csb1 Pharos Flow host config contract (NIX-442)
-- `T74-public-routing-consumer.sh` — published routing-edge pin + inactive csb1 consumer (NIX-447)
-- `T75-csb1-traefik-3713-isolated.sh` — csb1 Traefik 3.7.13 digest pin + isolated provider/plugin/redirect proof (NIX-448)
+- `T74-public-routing-consumer.sh` — published routing-edge pin + active csb1 consumer, Traefik 3.7.20 under allowUnpinnedTraefik (NIX-447, OPS-1077)
+- `T75-csb1-traefik-3713-isolated.sh` — csb1 Traefik 3.7.20 digest pin (OPS-1077; file name kept) + isolated provider/plugin/redirect proof (NIX-448)
 - `T76-janus-flow-host.sh` — csb1 Janus Flow host config contract (NIX-481)
 - `test_janus_flow_private_files.py` — synthetic private-file validation, unchanged-byte inode retention and atomic credential rotation (NIX-574)
 - `janus_flow_mount_ci.py` — hosted-Linux-only nested read-only Docker mounts using a locally built scratch probe; never run this on a production host (NIX-574)

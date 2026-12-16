@@ -302,10 +302,11 @@ in
     #   - VID admin upload key (rrsync, no delete, restricted to admin/)
     inputs.inspr-modules.nixosModules.ssh-authorized
     ../../modules/shared/ssh-authorized-nixos.nix
-    # NIX-447: published routing-edge module. enable stays false until the
-    # operator chooses the actual origin/apps. NIX-448 pins the host Traefik
-    # image to 3.7.13; do not set existingTraefikVersion until the public
-    # consumer library is upgraded. This is not the existing inspr-auth edge.
+    # NIX-447: published routing-edge module, active when shared Flow is active
+    # (services.inspr.routingEdge below; existingTraefikVersion comes from
+    # shared-flow.nix). NIX-448 pins the host Traefik image, 3.7.20 since OPS-1077,
+    # run under allowUnpinnedTraefik until inspr-modules pins it (INSPR-593).
+    # This is not the existing inspr-auth edge.
     inputs.inspr-modules.nixosModules.routing-edge
     # NIX-498: consume the published Aithema 0.7 workspace module, but keep
     # production activation with INSPR-386 until real runtime custody, IAM and
@@ -585,7 +586,11 @@ in
     enable = sharedFlow.active;
     package = inputs.inspr-modules.packages.x86_64-linux.routing-edge;
     deploymentMode = "external-file-provider";
-    allowUnpinnedTraefik = false;
+    # OPS-1077: csb1 runs Traefik 3.7.20 (CVE-2026-137478, CVE-2026-147639) while the
+    # routing-edge compiler still pins 3.7.13. Same 3.7 file-provider syntax; T75 proves
+    # providers, plugin and redirects on the real 3.7.20 image. Operator claim until
+    # inspr-modules pins 3.7.20; then set this back to false.
+    allowUnpinnedTraefik = true;
     entrypoint.name = "web-secure";
     external = {
       certificateResolver = "public-http";

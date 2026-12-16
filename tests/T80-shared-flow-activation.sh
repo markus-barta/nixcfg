@@ -109,7 +109,7 @@ jq -e '
     entrypoint:{name:"web-secure"},
     external:{
       certificateResolver:"public-http",
-      existingTraefikVersion:"3.7.13",
+      existingTraefikVersion:"3.7.20",
       providerFile:"traefik/dynamic/inspr-routing-edge.yml",
       resourceNamespace:"inspr-routing-edge"
     },
