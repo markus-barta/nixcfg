@@ -106,7 +106,7 @@ jq -e --arg provider "$provider_file" '
   and .generatedDeployment.mode == "external-file-provider"
   and .generatedDeployment.certificate_resolver == "public-http"
   and .routingFailedAssertionCount == 0
-  and .routingWarningCount == 0
+  and .routingWarningCount == 1 # OPS-1077: the allowUnpinnedTraefik notice only; back to 0 with the module pin
   and .enableTrueMissingContractFailed == true
   and .disabledLibrary == {
     enable:false, generatedFragmentFile:null, generatedDeployment:{},
