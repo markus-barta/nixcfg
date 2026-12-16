@@ -79,9 +79,8 @@ nix.settings = {
     "http://hsb0.lan:8501"
     "https://cache.nixos.org"
   ];
-  trusted-public-keys = [
-    "hsb0-2:kLpRraDSDjm7+1YkVI12NfVbkmBsJIVAFUB+QeqkBBk="
-  ];
+  # No key for hsb0: ncps keeps upstream signatures, and it accepts PUT
+  # uploads, so its own key is deliberately not trusted (OPS-927).
 };
 ```
 

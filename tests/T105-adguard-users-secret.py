@@ -74,8 +74,8 @@ class Contract(unittest.TestCase):
             self.assertTrue(HELPER.is_file())
             self.assertTrue((ROOT / "tests/adguard-users-secret-eval.nix").is_file())
             return
-        # OPS-927 (PQC R19): the classic Markus-only adguard-admin-password.age is
-        # retired; the password lives in Markus's 1Password, the hosts get hybrid users files.
+        # OPS-927 (PQC R19): the classic operator-only adguard-admin-password.age is
+        # retired; the password lives in the operator's 1Password, the hosts get hybrid users files.
         missing = [f"secrets/{name}" for name in (
             "hsb0-adguard-users.age", "hsb8-adguard-users.age"
         ) if not (SECRETS_DIR / name).is_file()]
@@ -129,9 +129,13 @@ class Contract(unittest.TestCase):
             self.assertNotIn(f'pathExists ./{host}-adguard-users.age', declarations)
             self.assertNotIn(f'pathExists ./{host}-adguard-users.age', hybrid_declarations)
         # Retired in OPS-927: no rule and no ciphertext may bring the classic copy back.
-        self.assertNotRegex(declarations, r'"adguard-admin-password\.age"\.publicKeys')
-        self.assertNotIn('"adguard-admin-password.age"', hybrid_declarations)
-        self.assertFalse((SECRETS_DIR / "adguard-admin-password.age").exists())
+        # Fixed messages only: a failure must never print the private rules files.
+        self.assertFalse('"adguard-admin-password.age"' in declarations,
+                         "retired adguard-admin-password.age is declared in secrets.nix")
+        self.assertFalse('"adguard-admin-password.age"' in hybrid_declarations,
+                         "retired adguard-admin-password.age is declared in secrets-pq.nix")
+        self.assertFalse((SECRETS_DIR / "adguard-admin-password.age").exists(),
+                         "retired adguard-admin-password.age ciphertext exists")
         for directory in ("hosts", "modules"):
             for path in (ROOT / directory).rglob("*.nix"):
                 self.assertNotIn("adguard-admin-password.age", path.read_text(), str(path))

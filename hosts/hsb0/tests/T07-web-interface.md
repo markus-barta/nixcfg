@@ -33,7 +33,7 @@ open http://192.168.1.99:3000
 
 ### Step 3: Login to Interface
 
-Use username `admin`; Markus holds the password in 1Password (OPS-927). OPS uses
+Use username `admin`; the operator holds the password in 1Password (OPS-927). OPS uses
 the temporary status-only probe in the RUNBOOK during cutover.
 
 **Expected**: Successfully logs in to dashboard
@@ -98,7 +98,7 @@ journalctl -u adguardhome -f
 
 - The admin users list comes from `/run/agenix/hsb0-adguard-users`, encrypted
   in `nixcfg-secrets/hsb0-adguard-users.age`; the password itself is only in
-  Markus's 1Password.
+  the operator's 1Password.
 - Never display the runtime secret, verifier, login request body, or YAML.
 - Follow the rotation procedure in [RUNBOOK](../docs/RUNBOOK.md#adguard-admin-rotation-ops-372).
 

@@ -151,15 +151,14 @@ in
         ]
         ++ lib.optionals cfg.ncps.enable [ "http://hsb0.lan:8501" ]
       );
-      trusted-public-keys = lib.mkOverride 0 (
-        [
-          "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
-          "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
-        ]
-        # OPS-927 (PQC R19): ncps on hsb0 signs with hsb0-2 (private key only in the hybrid
-        # ncps-key.age on hsb0). The earlier entry hsb0.lan-1 matched no live signer.
-        ++ lib.optionals cfg.ncps.enable [ "hsb0-2:kLpRraDSDjm7+1YkVI12NfVbkmBsJIVAFUB+QeqkBBk=" ]
-      );
+      # OPS-927 (PQC R19): no key for the hsb0 cache. ncps accepts PUT uploads, so trusting
+      # its signing key would let any LAN client publish trusted paths. ncps keeps the
+      # upstream signatures (cache.nixos.org-1) on every narinfo it serves, so these keys
+      # are enough. The former entry hsb0.lan-1 matched no live signer anyway.
+      trusted-public-keys = lib.mkOverride 0 [
+        "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+        "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
+      ];
     };
   };
 }

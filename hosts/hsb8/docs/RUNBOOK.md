@@ -54,15 +54,15 @@ PYBACKUP
 ```
 
 Do not display backup contents: they include runtime verifiers and lease data.
-Keep the previous three encrypted files and their reviewed Git revision for
+Keep the previous encrypted users files and their reviewed Git revision for
 later rotations. Record backup paths and generation references on OPS-372.
 `/var/backups/ops372` holds lease data and the old verifier (root 0700); trash it after the cutover is verified and one clean day has passed, and record that on OPS-372.
 
 ### Generate once on hsb0, two hybrid verifier files
 
 Since OPS-927 (PQC R19) both users files are hybrid-only (`pq.<host>` + `pq.csb1`
-in `secrets-pq.nix`), and the admin password's only durable copy is Markus's
-1Password. The classic Markus-only `adguard-admin-password.age` is retired: a new
+in `secrets-pq.nix`), and the admin password's only durable copy is the operator's
+1Password. The classic operator-only `adguard-admin-password.age` is retired: a new
 value must never be wrapped to the classic (X25519-only) keys again.
 
 Run the following **only on hsb0** as root. It refuses a non-tmpfs `/run`, refuses
@@ -127,12 +127,18 @@ PYROTATE
 ```
 
 The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
-Before any switch, Markus copies it into 1Password himself
-(`ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`); agents never
-print it. Never copy it to hsb8 or anywhere else. On abort, remove it with root
-Python `Path('/run/ops927-adguard/admin').unlink(missing_ok=True)`. Never put
-plaintext in persistent Trash. Clean failed candidate directories only through
-the operator's trash procedure. Do not reuse a partial set.
+Before any switch, the operator imports it into 1Password directly, without the
+clipboard, e.g. with the 1Password CLI:
+`ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | jq -Rs '{title: "AdGuard admin (hsb0/hsb8)", category: "LOGIN", fields: [{id: "username", type: "STRING", purpose: "USERNAME", value: "admin"}, {id: "password", type: "CONCEALED", purpose: "PASSWORD", value: .}]}' | op item create -`,
+then confirms the saved copy without displaying it: the SHA-256 of
+`op read "op://<vault>/AdGuard admin (hsb0/hsb8)/password"` must equal
+`sudo sha256sum /run/ops927-adguard/admin` on hsb0 (compare digests only).
+Agents never print the password. Never copy it to hsb8 or anywhere else.
+If the tmpfs file is lost or removed before that confirmation, the candidate
+ciphertexts are void: never pin or switch them; generate a new set. On abort,
+remove it with root Python `Path('/run/ops927-adguard/admin').unlink(missing_ok=True)`.
+Never put plaintext in persistent Trash. Clean failed candidate directories only
+through the operator's trash procedure. Do not reuse a partial set.
 Copy the ciphertexts off hsb0 with `install`/`scp`, never `cat`. Before commit,
 decrypt each new file on its host and on csb1 and compare its SHA-256 with the
 printed digest (hsb0's file on hsb0 and csb1, hsb8's on hsb8 and csb1).
@@ -141,9 +147,12 @@ OPS installs the two ciphertexts at the root of a nixcfg-secrets checkout,
 commits and pushes them there, then pins that commit in its nixcfg review branch
 with `just secrets-pin`. Each host receives only `/run/agenix/<host>-adguard-users`
 (root:root, 0400). Run T105 with the flake-pinned `NIXPKGS_LIB`, T47 and full-host
-evaluations, then obtain review and merge the one PR. Retain the root tmpfs file
-only until Markus has saved it and both post-switch probes finish; remove it on
-any abort or delay and arrange Markus's own status-only probe instead.
+evaluations, then obtain review for both PRs (nixcfg-secrets and nixcfg). Merge
+the nixcfg-secrets PR only when the switch slot is booked, re-pin the nixcfg PR
+to that merge commit (same tree, same narHash), then merge it. Retain the root
+tmpfs file only until the operator's 1Password copy is confirmed and both
+post-switch probes finish; remove it on any abort or delay and arrange the
+operator's own status-only probe instead.
 
 ### Switch, verify, remove temporary plaintext
 
@@ -209,14 +218,16 @@ PYLOGIN
 ```
 
 Record only status codes, health/unit results, and DNS/DHCP pass/fail on OPS-372.
-Markus keeps the admin password in 1Password (saved before the switch); no
+The operator keeps the admin password in 1Password (saved before the switch); no
 repository file holds it.
 
 ### Immediate first-cutover rollback
 
-If the `adguardhome` unit, DNS, or DHCP fails, immediately run
-`nixos-rebuild switch --rollback` in the live root session on the affected host,
-using its IP connection. This restores the previous generation, including its
+If the `adguardhome` unit, DNS, or DHCP fails, immediately roll the affected host
+back to its recorded pre-switch generation in the live root session, using its IP
+connection (`nixos-rebuild switch --rollback` is correct only while the previous
+generation is the recorded one). Coordinate the rollback of the other hosts
+switched in the same rotation. This restores the previous generation, including its
 old compromised verifier, to recover availability. Record that exposure and the
 rollback generation on OPS-372, verify DNS/DHCP recovery, and fix forward with a
 reviewed candidate. Keep the dated YAML/leases backup for controlled recovery;
