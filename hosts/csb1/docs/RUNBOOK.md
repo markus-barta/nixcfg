@@ -907,6 +907,9 @@ Expected value-free evidence includes `value_returned=false`,
 `pharosd` recreation installs the isolated nested volume mount; later
 credential re-renders are read per operation and need no restart.
 
+OPS-921 (2026-12-16) retired the executor identity and its agenix secret; the
+steps below need a new identity and Hetzner key registration first.
+
 Managed creation is activated only after the dedicated executor identity is
 deployed root-only, its derived public key exactly matches the
 `pharos-csb1-executor` key selected in the attended Hetzner project, and the

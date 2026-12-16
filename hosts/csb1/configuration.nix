@@ -841,14 +841,11 @@ in
   inspr.pharosRetirementExecutor.janusEngineImage =
     config.nixcfg.composeStack.spec.services.janus-engine-staged.image;
 
-  # Managed provisioning uses the dedicated csb1 executor identity. Its public
-  # key is registered and selected in the attended Hetzner project; the private
-  # key remains root-only in agenix. Paid creation still requires a separate
-  # attended review and confirmation in Pharos.
+  # OPS-921: managed provisioning is retired with its executor SSH identity
+  # (the classic ciphertext was publicly exposed). Re-enabling needs a new
+  # identity, a new Hetzner key registration and a reviewed change here.
   inspr.pharosProvisioningExecutor = {
     enable = false;
-    sshKeyRef = "pharos-csb1-executor";
-    identityFile = config.age.secrets.csb1-pharos-provisioning-executor-ssh-key.path;
   };
 
   # NIX-584: the classic Paimos v1 external-stage adapters (PHAROS-206 /
@@ -1868,15 +1865,6 @@ in
     owner = "root";
     group = "pharos-container";
     mode = "0440";
-  };
-
-  # Dedicated private key for the root-only managed provisioning executor.
-  age.secrets.csb1-pharos-provisioning-executor-ssh-key = {
-    file = secretPath "csb1-pharos-provisioning-executor-ssh-key.age";
-    path = "/run/agenix/csb1-pharos-provisioning-executor-ssh-key";
-    owner = "root";
-    group = "root";
-    mode = "0400";
   };
 
   # Pharos beacon per-host token. Docker Compose reads it as an env_file.
