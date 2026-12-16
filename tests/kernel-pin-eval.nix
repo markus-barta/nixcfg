@@ -7,9 +7,9 @@
 }:
 let
   fixed = {
-    "6.12" = "6.12.117";
-    "6.18" = "6.18.63";
-    "7.3" = "7.3.4";
+    "6.12" = "6.12.121";
+    "6.18" = "6.18.66";
+    "7.3" = "7.3.7";
   };
   v = config.boot.kernelPackages.kernel.version;
   mm = lib.versions.majorMinor v;
