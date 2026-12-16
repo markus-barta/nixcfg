@@ -1823,7 +1823,7 @@ image's root-path probe. During OPS-280 retirement, the placeholder returns
 503 on readiness paths; its container healthcheck uses the empty 204 endpoint.
 T74 checks the actual activated consumer and disabled-library behavior;
 T48/T71/T76 retain inactive shared-origin adapter fixtures; T80/T81 cover
-routing and the protected direct-provider/CLI boundary.
+routing and the Aithema runtime-config preflight.
 
 Rollback is a reviewed `active = false` change with matching production-state
 test expectations, followed by the same normal switch. It restores legacy
