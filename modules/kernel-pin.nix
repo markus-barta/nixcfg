@@ -9,9 +9,9 @@
 }:
 let
   kpkgs = import inputs.nixpkgs-kernel {
-    # OPS-1077: pass only the system string; the elaborated hostPlatform of the
-    # main pin makes newer nixpkgs recurse while evaluating boot.kernelPackages.
-    system = pkgs.stdenv.hostPlatform.system;
+    # OPS-1077: the system string from the option, not pkgs: the overlay below
+    # makes pkgs depend on kpkgs, so kpkgs must not depend on pkgs.
+    system = config.nixpkgs.hostPlatform.system;
     config = config.nixpkgs.config;
   };
 in
@@ -25,11 +25,13 @@ in
   config = lib.mkIf config.fleet.kernelPin.enable {
     # This security pin deliberately overrides host kernel settings.
     boot.kernelPackages = lib.mkForce kpkgs.linuxPackages_6_18;
-    # kpkgs.zfs is ZFS 2.4.4, matching the main pin's userland version.
-    # Its kernelModuleAttribute selects linuxPackages_6_18.zfs_2_4 from
-    # the same kpkgs; 2.4 supports this kernel without a ZFS downgrade.
+    # OPS-1077: kpkgs.zfs is ZFS 2.4.5; its kernelModuleAttribute selects
+    # linuxPackages_6_18.zfs_2_4 from the same kpkgs. The overlay moves the
+    # system's ZFS userland (sanoid/syncoid and anything else using pkgs.zfs)
+    # to the same build, so userland, initrd and module all report 2.4.5.
     # mkForce overrides hokage's normal-priority ZFS package setting.
     boot.zfs.package = lib.mkForce kpkgs.zfs;
+    nixpkgs.overlays = [ (_final: _prev: { inherit (kpkgs) zfs; }) ];
 
     assertions = [
       {

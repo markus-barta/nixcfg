@@ -9,11 +9,13 @@
     # `pkgs.stable` overlay attribute were removed; no module used them.
     # OPS-617 / OPS-1077: kernel-only package source. Used ONLY for
     # boot.kernelPackages / boot.zfs.package on hosts that enable modules/kernel-pin.nix,
-    # so the fixed LTS kernel lands without moving the rest of the OS. nixos-26.05 (2026-12-15) at this
-    # rev carries linuxPackages_6_18 = 6.18.68 and zfs 2.4.4 (same as the main pin), fixing
-    # CVE-2026-99288 (NoisyTCP), CVE-2026-139281 (IPv6 conntrack), CVE-2026-143150 and CVE-2026-143152 (TCP);
+    # so the fixed LTS kernel lands without moving the rest of the OS. nixos-unstable (2026-12-15) at this
+    # rev carries linuxPackages_6_18 = 6.18.68 and zfs 2.4.5, fixing CVE-2026-99288 (NoisyTCP),
+    # CVE-2026-139281 (IPv6 conntrack), CVE-2026-143150 and CVE-2026-143152 (TCP). OPS-1077: no unstable rev
+    # has both a fixed kernel and the main pin's zfs 2.4.4, so modules/kernel-pin.nix also moves ZFS userland
+    # to this rev's 2.4.5 (module, initrd and sanoid/syncoid match);
     # drop the pin once the host passes fleet.kernelCveGuard without it.
-    nixpkgs-kernel.url = "github:nixos/nixpkgs/30b364446a7aa3aeffd1995c318a599063e6d541";
+    nixpkgs-kernel.url = "github:nixos/nixpkgs/0e38b80e89954d74990f056730ca713b6d95cdd6";
     home-manager.url = "github:nix-community/home-manager";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
     agenix.url = "github:ryantm/agenix";
