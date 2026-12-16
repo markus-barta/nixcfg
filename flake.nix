@@ -56,7 +56,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/1a03bd43b1dfa66742605f69ad83fc3a392cd85e";
+      url = "github:markus-barta/joedesk/c1656e34516fec74e56bb6a935d97bfc3d2542ea";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,20 +77,17 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=926e9b895c96bbaf9b465e307127937de8df3911";
       flake = false;
     };
-    # HNET pin 123: v261215172156.0.0 (sequence 194; hausnetz main 8f9e7142 = merge of release PR #673). Since 122,
-    # visible: the Inbox OK reacts instantly (HNET-848) and truer response charts from the minute median (HNET-856);
-    # hidden: an Energy page, only under services.hausnetz.energy.enable (default false, NOT set here).
-    # Capability-free for hsb0 as configured: go.mod/go.sum, flake.nix, nix/module* and justfile unchanged (only the
-    # test-only nix/vm-test.nix); main.go passes the existing --energy flag through; two capabilities.json notes are
-    # reworded for the Energy guard (off here) and reader scratch mount order. Capability review by MAC-LEAD (OPS-1070).
-    # No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce
-    # since HNET-735 step 2).
-    # Manual switch by MAC-LEAD under Markus's standing go (Desk 45df1430; OPS-1070). Rollback: previous generation
-    # (pin 122); the floor is pin 114.
+    # HNET pin 124: v261216000032.0.0 (sequence 195; hausnetz main 5b2e16a6 = merge of release PR #677, same tree as
+    # the tested 50eab745). Since 123, visible: the device panel (HNET-854) and instant reactions (HNET-850 step 1).
+    # Web, docs, release data, QA scripts and visual baselines only: no Go code, nix, go.mod/go.sum or capabilities
+    # change; capability-free per MAC-LEAD's review (OPS-1074). No hsb0 config change (lights.farbspiel,
+    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1074). Rollback: previous generation
+    # (pin 123); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=8f9e71420c2c83af815f0909d986b0c145f8fda3";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=5b2e16a6245ede5b12b8a7b9c5e4c1747847666a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
