@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T75 — pin csb1 Traefik 3.7.13 and prove providers/plugin/redirect in
+# T75 — pin csb1 Traefik (3.7.20 since OPS-1077; file name kept) and prove providers/plugin/redirect in
 # isolated Linux containers (NIX-448).
 #
 # Source checks describe the host compose/static/dynamic boundary.
@@ -21,8 +21,8 @@ static="$repo_root/hosts/csb1/docker/traefik/static.yml"
 dynamic="$repo_root/hosts/csb1/docker/traefik/dynamic.yml"
 host_config="$repo_root/hosts/csb1/configuration.nix"
 
-TRAEFIK_IMAGE='traefik:v3.7.13@sha256:f86a2cab1b5c649070c49f883c743dd32d8485a56e3368c5f93b9e91f1e91259'
-TRAEFIK_INDEX_DIGEST='sha256:f86a2cab1b5c649070c49f883c743dd32d8485a56e3368c5f93b9e91f1e91259'
+TRAEFIK_IMAGE='traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28'
+TRAEFIK_INDEX_DIGEST='sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28'
 ALPINE_IMAGE='alpine:3.22.5@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce'
 PROXY_IMAGE='tecnativa/docker-socket-proxy@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459'
 
@@ -239,7 +239,7 @@ EOF
 docker build --network none -t "$BACKEND_IMAGE" "$work/backend" >/dev/null
 
 version_out=$(docker run --rm --network none --entrypoint traefik "$TRAEFIK_IMAGE" version)
-printf '%s\n' "$version_out" | grep -Fq 'Version:      3.7.13'
+printf '%s\n' "$version_out" | grep -Fq 'Version:      3.7.20'
 
 docker network create --driver bridge --internal=false "$NET" >/dev/null
 
@@ -356,4 +356,4 @@ if [ -s "$work/acme/acme.json" ] && grep -Eq '"Certificates"|certificate' "$work
   exit 1
 fi
 
-printf 'csb1_traefik_3713_isolated=passed version=3.7.13 index_digest=%s\n' "$TRAEFIK_INDEX_DIGEST"
+printf 'csb1_traefik_3713_isolated=passed version=3.7.20 index_digest=%s\n' "$TRAEFIK_INDEX_DIGEST"

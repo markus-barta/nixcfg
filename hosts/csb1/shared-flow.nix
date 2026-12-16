@@ -182,6 +182,6 @@ in
       pharos.url = "http://${network.addresses.pharos}:${toString ports.pharos}";
       janus.url = "http://${network.addresses.janusPlaceholder}:${toString ports.janus}";
     };
-    external.existingTraefikVersion = "3.7.13";
+    external.existingTraefikVersion = "3.7.20";
   };
 }
