@@ -38,6 +38,10 @@ done
 [[ "$(grep -Fc 'PHAROS_FLEET_DATA_FILE=/fleet-data/fleet.json' "$compose")" == 1 ]]
 [[ "$(grep -Fc '/var/lib/pharos-fleet:/fleet-data:ro' "$compose")" == 1 ]]
 grep -Fq '"d /var/lib/pharos-fleet 0755 mba users -"' "$host_config"
+# PHAROS-358 / OPS-921: staged beacon token hashes, root-written, read-only in pharosd.
+[[ "$(grep -Fc 'PHAROS_BEACON_TOKEN_ROTATION_FILE=/run/pharos-beacon-rotation/pending.json' "$compose")" == 1 ]]
+[[ "$(grep -Fc '/var/lib/pharos-beacon-rotation:/run/pharos-beacon-rotation:ro' "$compose")" == 1 ]]
+grep -Fq '"d /var/lib/pharos-beacon-rotation 0755 root root -"' "$host_config"
 [[ "$(grep -Fc 'PHAROS_HOST_PROBES_PATH=/config/host-probes.json' "$compose")" == 1 ]]
 [[ "$(grep -Fc 'PHAROS_OPERATOR_TOKEN_HASH_FILE=/run/secrets/pharos-operator-token-hash' "$compose")" == 1 ]]
 [[ "$(grep -Fc '/run/agenix/csb1-pharos-operator-token-hash:/run/secrets/pharos-operator-token-hash:ro' "$compose")" == 1 ]]

@@ -522,6 +522,10 @@ it isn't `null`, set only that field to `null`.
   and Pharos reloads it without a restart. A bad file keeps the last good copy on
   the page with the problem shown; with no good copy it reads "Can't check: no
   data file".
+- **Beacon token rotation (PHAROS-358, OPS-921):** `/var/lib/pharos-beacon-rotation/`,
+  root 0755, mounted read-only into pharosd. Use ops `scripts/pharos-beacon-token-rotate.sh`
+  (stage writes `pending.json` with token hashes only; finish empties it). Between
+  rotations the file is absent or has an empty `pending` map.
 - **Reachability:** `hosts/csb1/docker/pharos/host-probes.json`, read once at
   start, so a change needs a `pharosd` restart. One ICMP check, then a bare TCP
   connect with no auth attempt: an auth attempt from csb1 could get it banned by
@@ -906,6 +910,9 @@ Expected value-free evidence includes `value_returned=false`,
 `hash_format=none`, `mode=600`, and `permits_consumed=true`. The one-time
 `pharosd` recreation installs the isolated nested volume mount; later
 credential re-renders are read per operation and need no restart.
+
+OPS-921 (2026-12-16) retired the executor identity and its agenix secret; the
+steps below need a new identity and Hetzner key registration first.
 
 Managed creation is activated only after the dedicated executor identity is
 deployed root-only, its derived public key exactly matches the
@@ -1758,10 +1765,7 @@ Pharos at `/pharos`, and the Janus placeholder at `/janus` (OPS-280).
 `/` opens Aithema. Each running app verifies
 its own Zitadel client/session; shared routing grants no execution authority.
 
-Aithema initially uses the approved direct OpenRouter provider. Deploy its
-separate `paimosHarness.enable` selector only after real CLI enrollment and
-its protected conversation credential are verified. Existing email delivery
-and application image pins are unchanged by this activation.
+Aithema uses the direct OpenRouter provider.
 
 Speech settings are declared in `shared-flow.nix` and passed through the
 module's public speech sidecar; provider credentials remain in the existing
@@ -1780,36 +1784,8 @@ compatible with the protected-file preflight. Never print the file or copy
 its identity/provider values into source. Ciphertext changes restart Aithema
 so systemd refreshes the copied credential.
 
-For the approved NIX-501 activation-test binding, the operator applies the
-prepared structural update through agenix in an interactive terminal only
-(never through a pipe, redirected stdin, or an agent shell). Agenix replaces
-EDITOR with stdin copying outside a terminal, so the TTY guard is required:
-
-```sh
-test -t 0 && EDITOR="$PWD/scripts/nix501-paimos-provider-editor.sh" just edit-secret csb1-aithema-workspace-config.age
-git -C "${NIXCFG_SECRETS:-$HOME/Code/nixcfg-secrets}" diff --stat -- csb1-aithema-workspace-config.age
-```
-
-Run from the reviewed candidate worktree. Before committing, verify the
-ciphertext remains nonempty and its size change is plausible; an unexpectedly
-small/header-only result must not be committed. This attended editor preserves the
-OpenRouter entry/default, existing policy fields, and inherited project
-providers. It adds only `paimos-codex-worker-1` and refuses a conflicting binding
-or changed cost-policy prerequisite without printing the configuration.
-Install the already-downloaded encrypted enrollment file separately as
-`nixcfg-secrets/csb1-aithema-paimos-conversation-key.age`; its approved SHA256 is
-`cdeb17fd2d006fba14387d9e24666ba5d1a0db403dcb461b950c38742eaee0b1`.
-Its recipients are csb1 and the two current personal ed25519 keys, as declared
-in `secrets.nix`. Do not rekey other files or add the legacy RSA key.
-The projected credential is a regular file at
-`/run/aithema-paimos-conversation-key`, outside agenix's rotating directory;
-changing its encrypted source restarts Aithema to refresh LoadCredential.
-Aithema's policy exposes this provider in its organization-wide selector;
-Paimos enforces the grant's single-project boundary and rejects other project
-references. Selectability is not authorization.
-The enabled candidate must not merge or switch until both encrypted inputs
-are present and required checks pass. Keep the Mac agentd generation unchanged
-for this first conversation proof; the binding is generation-bound.
+The Paimos conversation credential was retired (OPS-922). The activation
+preflight requires zero `paimos-harness` providers in the runtime config.
 
 Traefik is pinned at v3.7.20 (OPS-1077: CVE-2026-137478, CVE-2026-147639). The shared compiler uses `web-secure`,
 `public-http` ACME (HTTP challenge on `web`, port 80), and the existing file
@@ -1847,7 +1823,7 @@ image's root-path probe. During OPS-280 retirement, the placeholder returns
 503 on readiness paths; its container healthcheck uses the empty 204 endpoint.
 T74 checks the actual activated consumer and disabled-library behavior;
 T48/T71/T76 retain inactive shared-origin adapter fixtures; T80/T81 cover
-routing and the protected direct-provider/CLI boundary.
+routing and the Aithema runtime-config preflight.
 
 Rollback is a reviewed `active = false` change with matching production-state
 test expectations, followed by the same normal switch. It restores legacy
