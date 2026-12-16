@@ -7,12 +7,13 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     # OPS-652: the nixos-25.05 `nixpkgs-stable` input (out of support) and its unused
     # `pkgs.stable` overlay attribute were removed; no module used them.
-    # OPS-617 (CVE-2026-99288 NoisyTCP): kernel-only package source. Used ONLY for
+    # OPS-617 / OPS-1077: kernel-only package source. Used ONLY for
     # boot.kernelPackages / boot.zfs.package on hosts that enable modules/kernel-pin.nix,
-    # so the fixed LTS kernel lands without moving the rest of the OS. nixos-unstable (2026-11-17) at this
-    # rev carries linuxPackages_6_18 = 6.18.63;
+    # so the fixed LTS kernel lands without moving the rest of the OS. nixos-26.05 (2026-12-15) at this
+    # rev carries linuxPackages_6_18 = 6.18.68 and zfs 2.4.4 (same as the main pin), fixing
+    # CVE-2026-99288 (NoisyTCP), CVE-2026-139281 (IPv6 conntrack), CVE-2026-143150 and CVE-2026-143152 (TCP);
     # drop the pin once the host passes fleet.kernelCveGuard without it.
-    nixpkgs-kernel.url = "github:nixos/nixpkgs/04906337b6d53e8bb0eaf0470ae9f070a4d4eb55";
+    nixpkgs-kernel.url = "github:nixos/nixpkgs/30b364446a7aa3aeffd1995c318a599063e6d541";
     home-manager.url = "github:nix-community/home-manager";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
     agenix.url = "github:ryantm/agenix";
