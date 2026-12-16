@@ -136,33 +136,6 @@ for relative, services in targets:
         lines[index] = f'      image = "{replacement}";\n'
     pending.append((path, lines))
 
-readiness_relative = "hosts/csb1/docker/janus/managed-service-production/readiness.sh"
-readiness_path = os.path.join(root, readiness_relative)
-if not os.path.isfile(readiness_path):
-    raise SystemExit(
-        f"pharos_release_update=failed reason=readiness_missing path={readiness_relative}"
-    )
-with open(readiness_path, encoding="utf-8") as handle:
-    readiness = handle.read()
-escaped_current_version = re.escape(current_version)
-readiness_pattern = re.compile(
-    re.escape(
-        rf"^ghcr\.io/inspr-at/pharos/pharosd:{escaped_current_version}"
-        r"@sha256:[0-9a-f]{64}$"
-    )
-)
-escaped_version = re.escape(version)
-expected_readiness = (
-    rf"^ghcr\.io/inspr-at/pharos/pharosd:{escaped_version}"
-    r"@sha256:[0-9a-f]{64}$"
-)
-readiness, count = readiness_pattern.subn(lambda _: expected_readiness, readiness)
-if count != 1:
-    raise SystemExit(
-        f"pharos_release_update=failed reason=unexpected_readiness_pin_count path={readiness_relative}"
-    )
-pending.append((readiness_path, readiness.splitlines(keepends=True)))
-
 with open(normalized, encoding="utf-8") as handle:
     pending.append((release_file, handle.readlines()))
 

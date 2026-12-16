@@ -29,19 +29,15 @@ let
   # environment and this host's module wiring cannot disagree about whether
   # Flow is live. tests/T71 asserts that agreement.
   pharosFlowHost = import ./pharos-flow-host.nix;
-  # NIX-481 — the one reviewed source of truth for the Janus Flow host.
-  # Compose imports the same value-free file; tests/T76 asserts the inactive
-  # no-op and the active config/env/mount agreement.
-  janusFlowHost = import ./janus-flow-host.nix;
   # NIX-501 — one deployment boundary and one value-free topology shared with
   # Compose. The controller flips sharedFlow.active only after the protected
   # Aithema inputs pass the activation preflight below.
   sharedFlow = import ./shared-flow.nix;
   # NIX-584: classic Paimos is retired. Keep pm.barta.cm and
   # flow.inspr.at/paimos redirecting to Aeon /from-classic (browser 302, API 410).
-  legacyFlowFragment = lib.recursiveUpdate (import ./legacy-flow-routing.nix {
-    inherit (sharedFlow) privateSourceRanges;
-  }) (import ./ppm-aeon-redirect-routing.nix { });
+  legacyFlowFragment = lib.recursiveUpdate (import ./legacy-flow-routing.nix { }) (
+    import ./ppm-aeon-redirect-routing.nix { }
+  );
   legacyFlowFragmentFile = pkgs.writeText "csb1-legacy-flow-routing.json" (
     builtins.toJSON legacyFlowFragment
   );
@@ -53,70 +49,6 @@ let
     ];
     text = builtins.readFile ./scripts/render-shared-flow-config.sh;
   };
-  # OPS-127: the runtime compose file is the closure's rendered spec (the yml is
-  # retired). /etc/compose/csb1/... is the environment.etc symlink to it.
-  # Every -p csb1 compose invocation serializes on the composeStack lock
-  # (OPS-116 QA: compose takes NO project-level lock of its own; concurrent
-  # runs race on transitional container names — that is how hsb1's first
-  # cutover attempt failed). flock -w 300, not blocking forever: a stuck
-  # holder must surface as a failure, not a hang.
-  composeLock = "${pkgs.util-linux}/bin/flock -w 300 /run/lock/compose-csb1.lock";
-  janusManagedComposeFile = "/etc/janus/managed/docker-compose.yml";
-  # NOTE: transactiond's ExecStart is a LONG-RUNNING attached `up`, so it must
-  # NOT hold the lock (it would starve every other writer forever). It gets
-  # start-ordering (after compose-csb1) instead; only the short-lived canary
-  # oneshot takes the lock.
-  janusManagedCompose = "${pkgs.docker-compose}/bin/docker-compose -p csb1 -f ${janusManagedComposeFile}";
-  janusManagedComposeLocked = "${composeLock} ${pkgs.docker-compose}/bin/docker-compose -p csb1 -f ${janusManagedComposeFile}";
-  janusManagedCentralSeed = pkgs.writeShellScript "janus-managed-central-seed" ''
-    set -eu
-    ${pkgs.coreutils}/bin/install -d -m 0700 -o 100 -g 993 \
-      /var/lib/janus-managed-central \
-      /var/lib/janus-managed-central/age-store \
-      /var/lib/janus-managed-central/audit \
-      /var/lib/janus-managed-central/outbox \
-      /var/lib/janus-managed-central/state \
-      /var/lib/janus-managed-central/tombstones
-    if [ ! -e /var/lib/janus-managed-central/metadata.toml ]; then
-      ${pkgs.coreutils}/bin/install -m 0600 -o 100 -g 993 \
-        /etc/janus/managed/metadata-baseline.toml \
-        /var/lib/janus-managed-central/metadata.toml
-    fi
-    [ ! -L /var/lib/janus-managed-central/metadata.toml ]
-    [ -f /var/lib/janus-managed-central/metadata.toml ]
-    [ "$(${pkgs.coreutils}/bin/stat -c %u:%g /var/lib/janus-managed-central/metadata.toml)" = "100:993" ]
-    [ "$(${pkgs.coreutils}/bin/stat -c %a /var/lib/janus-managed-central/metadata.toml)" = "600" ]
-
-    # Production role authorization is shared by the short-lived Janus
-    # subprocesses. It contains only opaque bindings and value-free audit
-    # evidence, but remains private to the engine image's fixed uid/gid.
-    ${pkgs.coreutils}/bin/install -d -m 0700 -o 65532 -g 65532 \
-      /var/lib/janus-role-authorization-csb1 \
-      /var/lib/janus-role-authorization-csb1/production \
-      /var/lib/janus-role-authorization-csb1/production/bindings \
-      /var/lib/janus-role-authorization-csb1/staged \
-      /var/lib/janus-role-authorization-csb1/staged/bindings
-    for posture in production staged; do
-      for audit_name in audit.jsonl warden-audit.jsonl; do
-        if [ ! -e "/var/lib/janus-role-authorization-csb1/$posture/$audit_name" ]; then
-          ${pkgs.coreutils}/bin/install -m 0600 -o 65532 -g 65532 \
-            /dev/null "/var/lib/janus-role-authorization-csb1/$posture/$audit_name"
-        fi
-        [ ! -L "/var/lib/janus-role-authorization-csb1/$posture/$audit_name" ]
-        [ "$(${pkgs.coreutils}/bin/stat -c %u:%g "/var/lib/janus-role-authorization-csb1/$posture/$audit_name")" = "65532:65532" ]
-        [ "$(${pkgs.coreutils}/bin/stat -c %a "/var/lib/janus-role-authorization-csb1/$posture/$audit_name")" = "600" ]
-      done
-      [ ! -L "/var/lib/janus-role-authorization-csb1/$posture" ]
-      [ ! -L "/var/lib/janus-role-authorization-csb1/$posture/bindings" ]
-      [ "$(${pkgs.coreutils}/bin/stat -c %u:%g "/var/lib/janus-role-authorization-csb1/$posture")" = "65532:65532" ]
-      [ "$(${pkgs.coreutils}/bin/stat -c %a "/var/lib/janus-role-authorization-csb1/$posture")" = "700" ]
-      [ "$(${pkgs.coreutils}/bin/stat -c %u:%g "/var/lib/janus-role-authorization-csb1/$posture/bindings")" = "65532:65532" ]
-      [ "$(${pkgs.coreutils}/bin/stat -c %a "/var/lib/janus-role-authorization-csb1/$posture/bindings")" = "700" ]
-    done
-    [ ! -L /var/lib/janus-role-authorization-csb1 ]
-    [ "$(${pkgs.coreutils}/bin/stat -c %u:%g /var/lib/janus-role-authorization-csb1)" = "65532:65532" ]
-    [ "$(${pkgs.coreutils}/bin/stat -c %a /var/lib/janus-role-authorization-csb1)" = "700" ]
-  '';
   # NIX-367 / HAUSV-495 / HAUSV-559: transactionally consistent logical dump.
   # Runs as hausv_backup (BYPASSRLS, not superuser) because FORCE ROW LEVEL
   # SECURITY makes pg_dump fail as hausv_app. Restic already walks
@@ -286,11 +218,7 @@ in
     ./hausv-alerts.nix
     ./hausv-next.nix # NIX-368 / HAUSV-513: isolated tailnet fixture preview
     ../../modules/uzumaki # Consolidated module: fish, zellij, stasysmo
-    ../../modules/pharos-provisioning-executor
-    ../../modules/pharos-retirement-executor
-    ../../modules/janus-host-secrets
     ../../modules/pharos-flow-host # NIX-442 / PHAROS-257 — opt-in Flow host config
-    ../../modules/janus-flow-host # NIX-481 / JANUS-458 — opt-in Flow host config
     # nixfleet-agent is now loaded via flake input (inputs.nixfleet.nixosModules.nixfleet-agent)
 
     # INSPR-73 (2026-05-04): system-side ssh-authorized — see the
@@ -342,9 +270,9 @@ in
       "hostdash"
     ];
     # 🔴 removeOrphans stays FALSE on csb1, permanently-until-audited: project
-    # csb1 contains Janus-managed containers driven from a second compose file
-    # plus smoke-test leftovers. Profile-gated services are exempt from orphan
-    # handling (QA-2 verified), but false is the only safe default here.
+    # csb1 also holds containers the closure does not declare (leftovers).
+    # Profile-gated services are exempt from orphan handling (QA-2 verified),
+    # but false is the only safe default here.
     #
     # OPS-125 completed 2026-08-01: every csb1 service carries the watchtower
     # enable=false label, so the composeStack autoUpdate timer below owns their
@@ -397,9 +325,6 @@ in
     ++ lib.optionals sharedFlow.active [
       config.services.inspr.routingEdge.generatedFragmentFile
       legacyFlowFragmentFile
-    ]
-    ++ lib.optionals janusFlowHost.active [
-      config.age.secrets.csb1-janus-flow-api-key.file
     ];
     spec =
       let
@@ -621,35 +546,13 @@ in
 
   # NIX-574: the package must enforce restricted project membership before the
   # separately managed operator map can admit a scoped human reviewer.
-  assertions =
-    lib.optionals (sharedFlow.active && config.services.inspr.aithemaWorkspace.enable) [
-      {
-        assertion =
-          config.services.inspr.aithemaWorkspace.package.passthru.supportsRestrictedProjects or false;
-        message = "services.inspr.aithemaWorkspace requires a package with restricted-project enforcement.";
-      }
-    ]
-    ++ lib.optionals janusFlowHost.active [
-      {
-        assertion =
-          builtins.isString janusFlowHost.credentialRevision
-          && builtins.match "[0-9a-f]{64}" janusFlowHost.credentialRevision != null;
-        message = "Janus Flow activation requires its reviewed encrypted projection credential.";
-      }
-    ];
-
-  # agenix replaces its output inode on every switch. A live single-file bind
-  # must retain its inode on identical bytes; actual rotations recreate Janus
-  # via the ciphertext revision already included in its Compose label.
-  system.activationScripts.janusFlowCredential = lib.mkIf janusFlowHost.active {
-    deps = [ "agenix" ];
-    text = ''
-      ${pkgs.python3}/bin/python3 ${../../modules/janus-flow-host/private_files.py} credential \
-        ${lib.escapeShellArg janusFlowHost.hostApiKeyFile} \
-        --source ${lib.escapeShellArg config.age.secrets.csb1-janus-flow-api-key.path} \
-        --uid 100 --gid 101
-    '';
-  };
+  assertions = lib.optionals (sharedFlow.active && config.services.inspr.aithemaWorkspace.enable) [
+    {
+      assertion =
+        config.services.inspr.aithemaWorkspace.package.passthru.supportsRestrictedProjects or false;
+      message = "services.inspr.aithemaWorkspace requires a package with restricted-project enforcement.";
+    }
+  ];
 
   # Validate only the topology and protection contract, never render or log
   # the operator-owned JSON. A missing or mismatched file
@@ -799,27 +702,9 @@ in
     ncps.enable = false; # Cloud server: Never sees hsb0
   };
 
-  # OPS-514: Janus retirement and provider provisioning are retired. Keep their
-  # configuration and encrypted credentials intact for an attended rollback,
-  # except the provisioning executor identity, which OPS-921 retired.
-  inspr.pharosRetirementExecutor.enable = false;
-  # PHAROS-199: take the engine image from the same attribute that pins the
-  # container, not from a parsed docker-compose.yml — OPS-122 deleted that file
-  # on 2026-08-01, and every retirement since failed `missing_engine_image`,
-  # reported to the operator as the misleading "Janus unavailable".
-  inspr.pharosRetirementExecutor.janusEngineImage =
-    config.nixcfg.composeStack.spec.services.janus-engine-staged.image;
-
-  # OPS-921: managed provisioning is retired with its executor SSH identity
-  # (the classic ciphertext was publicly exposed). Re-enabling needs a new
-  # identity, a new Hetzner key registration and a reviewed change here.
-  inspr.pharosProvisioningExecutor = {
-    enable = false;
-  };
-
-  # NIX-584: the classic Paimos v1 external-stage adapters (PHAROS-206 /
-  # JANUS-441) are unwired. They only spoke classic Paimos and were never
-  # activated. Generic modules remain in-tree for a future Aeon adapter.
+  # NIX-584: the classic Paimos v1 external-stage adapter (PHAROS-206) is
+  # unwired. It only spoke classic Paimos and was never activated. The generic
+  # module remains in-tree for a future Aeon adapter.
 
   # ==========================================================================
   # NIX-442 — Pharos Flow host (PHAROS-257)
@@ -849,107 +734,6 @@ in
     # 🔴 No live binding. A first Paimos project is bound only after the
     # operator records real project_id / host allowlist / operator_refs.
     bindings = [ ];
-  };
-
-  # ==========================================================================
-  # NIX-481 — Janus Flow host (JANUS-458)
-  # ==========================================================================
-  # Lands inert. Janus validates a configured document during startup even
-  # when its `enabled` field is false, so Compose must omit the env and mounts
-  # entirely until a real binding and dedicated API key pass the runbook gate.
-  inspr.janusFlowHost = {
-    enable = true;
-    activate = janusFlowHost.active;
-    inherit (janusFlowHost)
-      paimosOrigin
-      hostId
-      instanceLabel
-      configFile
-      apiKeyFile
-      bindings
-      ;
-    paimosBrowserUrl = if sharedFlow.active then sharedFlow.browserUrls.paimos else null;
-    # The deployed Go image runs as the named janus account, numeric 100:101.
-    containerUid = 100;
-    containerGid = 101;
-  };
-
-  # Value-free declaration consumed read-only by Pharos. The profile refs are
-  # reviewed capabilities, not runtime paths or commands; Janus owns delivery.
-  services.janus.managedServiceManifest = {
-    enable = false; # OPS-514: Pharos no longer consumes managed declarations.
-    hostRef = "host_58f36c72a91e";
-    services = [
-      {
-        serviceRef = "svc_0bca8d31f7e2";
-        safeLabel = "Managed service canary";
-        runtimeKind = "compose";
-        slots = [
-          {
-            slotRef = "slot_49c0e8a17d63";
-            safeLabel = "Canary API token";
-            deliveryProfileRef = "delivery_2d7a0f63c951";
-            reloadProfileRef = "reload_65bc19f3a087";
-            healthProfileRef = "health_918d0ce7b4a2";
-            detachProfileRef = "detach_8a0f4e271c93";
-            allowedSources = [
-              "generated"
-              "import"
-            ];
-          }
-        ];
-      }
-    ];
-  };
-
-  # JANUS-365 activation follows the signed v0.1.17 release, closed runtime
-  # authorities, immutable release pins, and production readiness review.
-  inspr.janusHostSecrets = {
-    enable = false; # OPS-514: disables restore, host agent and canary units.
-    hostRef = "host_58f36c72a91e";
-    scopeRef = "scp_e3b09b6f7b8b2377d8c0e8b904043ef025b68d6b";
-    ownerUid = 65534;
-    minimumRevocationEpoch = 1;
-    retired = false;
-    producerKeys = [
-      {
-        keyId = "key_managedhost0001";
-        publicKey = "ocgXZ4hZ+nKoELlv6dDXJDDggCUSFtdYAqo5CBVxCsw";
-      }
-    ];
-    revokedEnvelopeRefs = [ ];
-    slots = [
-      {
-        serviceRef = "svc_0bca8d31f7e2";
-        slotRef = "slot_49c0e8a17d63";
-        secretRef = "sec_4e32300270e0dda2d11a";
-        declarationFingerprint = "decl_d962b7d42f75d59e53bf94ee39ee3ec467bf507e99178c17f05b3c8205c82a2a";
-        minimumGeneration = 1;
-        rollbackWindowSeconds = 900;
-      }
-    ];
-    beforeUnits = [ "janus-managed-canary.service" ];
-    agent = {
-      enable = true;
-      pharosOrigin = sharedFlow.machineOrigins.pharos;
-      janusOrigin = sharedFlow.machineOrigins.janus;
-      tokenFile = config.age.secrets.csb1-janus-managed-host-agent-token.path;
-      composeProject = "csb1";
-      pollIntervalSeconds = 5;
-      profiles = [
-        {
-          serviceRef = "svc_0bca8d31f7e2";
-          slotRef = "slot_49c0e8a17d63";
-          deliveryProfileRef = "delivery_2d7a0f63c951";
-          reloadProfileRef = "reload_65bc19f3a087";
-          healthProfileRef = "health_918d0ce7b4a2";
-          detachProfileRef = "detach_8a0f4e271c93";
-          composeFile = janusManagedComposeFile;
-          composeService = "janus-managed-canary";
-          containerName = "janus-managed-canary";
-        }
-      ];
-    };
   };
 
   # ============================================================================
@@ -1028,7 +812,6 @@ in
     hosts = lib.mkIf sharedFlow.active {
       ${sharedFlow.network.addresses.traefik} = [
         "pharos.barta.cm"
-        "vault.barta.cm"
       ];
     };
 
@@ -1038,8 +821,8 @@ in
     # NIX-354: NM force-enables wpa_supplicant for its default wifi backend —
     # on this wifi-less VPS the daemon does nothing, and its dynamically
     # allocated group had squatted gid 993, colliding with the statically
-    # declared janus-managed-central (the static-id gate caught it on its
-    # first run, 2026-08-12). Dropping wireless removes service and group
+    # declared Janus custody group (retired in OPS-907; the static-id gate caught
+    # it on its first run, 2026-08-12). Dropping wireless removes service and group
     # declaratively; NM keeps managing nothing, as before.
     wireless.enable = lib.mkForce false;
 
@@ -1144,40 +927,9 @@ in
       "f ${composeRoot}/traefik/acme-http.json 0600 root root -"
       # Retained for private product deploys, the final snapshot and image GC.
       "f /run/lock/compose-hausv.lock 0660 root users -"
-      # One shared lock serializes every writer to the production Janus store,
-      # metadata, beacon outputs, and atomic token-hash generation.
-      "f /run/lock/janus-pharos-production.lock 0660 root users -"
       # Coordination lock for the AEON switch kit and other sessions changing
       # this host's nixcfg-managed release state. /run/lock is empty after boot.
       "f /run/lock/aeon-nixcfg.lock 0660 root users -"
-      # Central managed-secret custody is private to the exact uid used by the
-      # two isolated Janus containers. Plaintext is never stored here.
-      "d /var/lib/janus-managed-central 0700 janus-managed-central janus-managed-central -"
-      "d /var/lib/janus-managed-central/age-store 0700 janus-managed-central janus-managed-central -"
-      "d /var/lib/janus-managed-central/audit 0700 janus-managed-central janus-managed-central -"
-      "d /var/lib/janus-managed-central/outbox 0700 janus-managed-central janus-managed-central -"
-      "d /var/lib/janus-managed-central/state 0700 janus-managed-central janus-managed-central -"
-      "d /var/lib/janus-managed-central/tombstones 0700 janus-managed-central janus-managed-central -"
-      "d /run/janus-managed-central 0700 janus-managed-central janus-managed-central -"
-      "d /var/lib/janus-role-authorization-csb1 0700 65532 65532 -"
-      "d /var/lib/janus-role-authorization-csb1/production 0700 65532 65532 -"
-      "d /var/lib/janus-role-authorization-csb1/production/bindings 0700 65532 65532 -"
-      "f /var/lib/janus-role-authorization-csb1/production/audit.jsonl 0600 65532 65532 -"
-      "f /var/lib/janus-role-authorization-csb1/production/warden-audit.jsonl 0600 65532 65532 -"
-      "d /var/lib/janus-role-authorization-csb1/staged 0700 65532 65532 -"
-      "d /var/lib/janus-role-authorization-csb1/staged/bindings 0700 65532 65532 -"
-      "f /var/lib/janus-role-authorization-csb1/staged/audit.jsonl 0600 65532 65532 -"
-      "f /var/lib/janus-role-authorization-csb1/staged/warden-audit.jsonl 0600 65532 65532 -"
-      # NIX-377: production runtime accountability broker state (janusd-identityd).
-      # The registry starts empty; production subject enrollment is gated on a
-      # reviewed control plane. Pharos render and role-status require the socket.
-      "d /var/lib/janus-identity-csb1 0700 65532 65532 -"
-      "d /var/lib/janus-identity-csb1/production 0700 65532 65532 -"
-      "d /var/lib/janus-identity-csb1/production/registry 0700 65532 65532 -"
-      "d /var/lib/janus-identity-csb1/production/run 0700 65532 65532 -"
-      "d /var/lib/janus-identity-csb1/production/state 0700 65532 65532 -"
-      "d /var/lib/janus-identity-csb1/production/audit 0700 65532 65532 -"
-
       # /home/mba/docker is still live — NIX-116 archive reverted (see above).
       # INSPR-572: OPS writes as mba via rsync; film files are write-once per
       # films/<ep>/v<n>/ version. Only films/manifest.json is replaced in place;
@@ -1290,177 +1042,22 @@ in
 
   environment.etc = {
     "hostdash/csb1".source = hostdashCsb1;
-    "janus/managed/secretspec.toml".source = ./docker/janus/managed-service-production/secretspec.toml;
-    "janus/managed/metadata-baseline.toml".source =
-      ./docker/janus/managed-service-production/metadata-baseline.toml;
-    "janus/managed/managed-env-files.toml".source =
-      ./docker/janus/managed-service-production/managed-env-files.toml;
-    "janus/managed/hooks.toml".source = ./docker/janus/managed-service-production/hooks.toml;
-    "janus/managed/pharos-verification-keys.json".source =
-      ./docker/janus/managed-service-production/pharos-verification-keys.json;
     # PHAROS-343: pharosd refuses a symlink, so mode makes this a real root-owned
     # file. It reads the registry once at start.
     "pharos/host-probes.json" = {
       source = ./docker/pharos/host-probes.json;
       mode = "0444";
     };
-    "janus/managed/web-transaction-catalog.json" = {
-      source = ./docker/janus/managed-service-production/web-transaction-catalog.json;
-      user = "janus-managed-central";
-      group = "janus-managed-central";
-      mode = "0400";
-    };
-    # NIX-377: production runtime accountability manifests for Pharos render
-    # and role-status. Vendored tag-exact from rust-engine-v0.1.29.
-    "janus/pharos-production-authority/duty-surface-manifest-v1.json".source =
-      ./docker/janus/pharos-production/authority/duty-surface-manifest-v1.json;
-    "janus/pharos-production-authority/transport-manifest-v1.json".source =
-      ./docker/janus/pharos-production/authority/transport-manifest-v1.json;
-    "janus/managed/release-channels-v1.json".source =
-      ./docker/janus/managed-service-production/release-channels-v1.json;
-    "janus/managed/release-admission.json" = {
-      source = ./docker/janus/managed-service-production/release-admission.json;
-      user = "janus-managed-central";
-      group = "janus-managed-central";
-      mode = "0400";
-    };
-    "janus/managed/go-envelope-admission.json" = {
-      source = ./docker/janus/managed-service-production/go-envelope-admission.json;
-      user = "root";
-      group = "root";
-      mode = "0400";
-    };
-    "janus/managed/docker-compose.yml".source = config.nixcfg.composeStack.renderedFile; # OPS-127: was ./docker/docker-compose.yml
   };
 
   users.groups = {
-    janus-managed-runtime.gid = 991;
     pharos-container.gid = 992;
-    janus-managed-central.gid = 993;
   };
   users.users = {
     pharos-container = {
       uid = 10001;
       group = "pharos-container";
       isSystemUser = true;
-    };
-    janus-managed-central = {
-      uid = 100;
-      group = "janus-managed-central";
-      isSystemUser = true;
-    };
-  };
-
-  systemd.services.janus-managed-central-seed = {
-    enable = false; # OPS-514: preserve custody data without running Janus.
-    description = "Seed and validate the Janus managed-secret custody store";
-    wantedBy = [ "multi-user.target" ];
-    before = [
-      "janus-managed-canary.service"
-      "janus-managed-host-agent.service"
-    ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      User = "root";
-      Group = "root";
-      UMask = "0077";
-      ExecStart = janusManagedCentralSeed;
-      ReadOnlyPaths = [ "/etc/janus/managed/metadata-baseline.toml" ];
-      ReadWritePaths = [
-        "/var/lib/janus-managed-central"
-        "/var/lib/janus-role-authorization-csb1"
-      ];
-      NoNewPrivileges = true;
-      PrivateTmp = true;
-      ProtectClock = true;
-      ProtectControlGroups = true;
-      ProtectHome = true;
-      ProtectKernelLogs = true;
-      ProtectKernelModules = true;
-      ProtectKernelTunables = true;
-      ProtectSystem = "strict";
-      RestrictAddressFamilies = [ "AF_UNIX" ];
-      RestrictNamespaces = true;
-      LockPersonality = true;
-      MemoryDenyWriteExecute = true;
-      CapabilityBoundingSet = [
-        "CAP_CHOWN"
-        "CAP_DAC_OVERRIDE"
-        "CAP_FOWNER"
-      ];
-      SystemCallArchitectures = "native";
-    };
-  };
-
-  systemd.services.janus-managed-transactiond = {
-    enable = false; # OPS-514: no managed-service transactions after retirement.
-    description = "Run the private Janus managed-service transaction boundary";
-    wantedBy = [ "multi-user.target" ];
-    # The daemon loads these contracts only at startup. Content triggers ensure
-    # a reviewed image, catalog, policy, or profile change recreates the exact
-    # networkless container even though the stable /etc paths do not change.
-    restartTriggers = [
-      config.nixcfg.composeStack.renderedFile # OPS-127: was readFile of the yml
-      (builtins.readFile ./docker/janus/managed-service-production/secretspec.toml)
-      (builtins.readFile ./docker/janus/managed-service-production/managed-env-files.toml)
-      (builtins.readFile ./docker/janus/managed-service-production/hooks.toml)
-      (builtins.readFile ./docker/janus/managed-service-production/web-transaction-catalog.json)
-      (builtins.readFile ./docker/janus/managed-service-production/release-channels-v1.json)
-      (builtins.readFile ./docker/janus/managed-service-production/release-admission.json)
-    ];
-    requires = [
-      "docker.service"
-      "janus-managed-central-seed.service"
-    ];
-    after = [
-      "docker.service"
-      "janus-managed-central-seed.service"
-      # OPS-122: start-ordering behind the stack reconcile so the cutover
-      # switch cannot run this force-recreate concurrently with compose-csb1.
-      # Deliberately NOT requires: the Janus plane must not die with a failed
-      # reconcile.
-      "compose-csb1.service"
-    ];
-    serviceConfig = {
-      Type = "simple";
-      ExecStart = "${janusManagedCompose} up --no-deps --force-recreate --no-color janus-managed-transactiond";
-      ExecStop = "${janusManagedCompose} stop -t 10 janus-managed-transactiond";
-      Restart = "always";
-      RestartSec = "5s";
-      SuccessExitStatus = [ 130 ];
-      TimeoutStartSec = "180";
-      TimeoutStopSec = "30";
-    };
-  };
-
-  systemd.services.janus-managed-host-agent = lib.mkIf config.inspr.janusHostSecrets.enable {
-    requires = lib.mkAfter [ "janus-managed-central-seed.service" ];
-    after = lib.mkAfter [ "janus-managed-central-seed.service" ];
-  };
-
-  systemd.services.janus-managed-canary = lib.mkIf config.inspr.janusHostSecrets.enable {
-    description = "Start the networkless Janus managed-secret canary";
-    wantedBy = [ "multi-user.target" ];
-    requires = [
-      "docker.service"
-      "janus-host-secret-restore.service"
-      "janus-managed-central-seed.service"
-    ];
-    after = [
-      "docker.service"
-      "janus-host-secret-restore.service"
-      "janus-managed-central-seed.service"
-      "compose-csb1.service" # OPS-122: same ordering rationale as transactiond
-    ];
-    unitConfig.ConditionPathExists = "/run/janus-managed/svc_0bca8d31f7e2/slot_49c0e8a17d63.env";
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-      ExecStart = "${janusManagedComposeLocked} up -d --no-deps --force-recreate janus-managed-canary";
-      ExecStop = "${janusManagedComposeLocked} stop -t 10 janus-managed-canary";
-      TimeoutStartSec = "120";
-      TimeoutStopSec = "30";
     };
   };
 
@@ -1714,79 +1311,9 @@ in
     symlink = false;
   };
 
-  # NIX-574: agenix owns only its normal root-only generation file. The
-  # activation script projects it to the stable, private single-file mount.
-  age.secrets.csb1-janus-flow-api-key = lib.mkIf janusFlowHost.active {
-    file = secretPath "csb1-janus-flow-api-key.age";
-    owner = "root";
-    group = "root";
-    mode = "0400";
-  };
-
-  # Janus Docker env (Zitadel OIDC client + cookie signing key)
-  # Format: KEY=VALUE lines (OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, COOKIE_KEY)
-  age.secrets.csb1-janus-env = {
-    file = secretPath "csb1-janus-env.age";
-    path = "/run/agenix/csb1-janus-env";
-    owner = "root";
-    group = "users";
-    mode = "0440";
-  };
-
-  # Exact shared server-to-server value projected twice because both runtimes
-  # enforce an owner-only private-file contract. The encrypted source remains
-  # singular; neither container can read the other's runtime projection.
-  age.secrets.csb1-janus-managed-internal-token = {
-    file = secretPath "csb1-janus-managed-internal-token.age";
-    path = "/run/agenix/csb1-janus-managed-internal-token";
-    owner = "janus-managed-central";
-    group = "janus-managed-central";
-    mode = "0400";
-  };
-
-  age.secrets.csb1-janus-managed-internal-token-pharos = {
-    file = secretPath "csb1-janus-managed-internal-token.age";
-    path = "/run/agenix/csb1-janus-managed-internal-token-pharos";
-    owner = "pharos-container";
-    group = "pharos-container";
-    mode = "0400";
-  };
-
-  age.secrets.csb1-janus-managed-pharos-signing-key = {
-    file = secretPath "csb1-janus-managed-pharos-signing-key.age";
-    path = "/run/agenix/csb1-janus-managed-pharos-signing-key";
-    owner = "10001";
-    group = "pharos-container";
-    mode = "0400";
-  };
-
-  age.secrets.csb1-janus-managed-host-signing-key = {
-    file = secretPath "csb1-janus-managed-host-signing-key.age";
-    path = "/run/agenix/csb1-janus-managed-host-signing-key";
-    owner = "100";
-    group = "janus-managed-central";
-    mode = "0400";
-  };
-
-  age.secrets.csb1-janus-managed-age-identity = {
-    file = secretPath "csb1-janus-managed-age-identity.age";
-    path = "/run/agenix/csb1-janus-managed-age-identity";
-    owner = "100";
-    group = "janus-managed-central";
-    mode = "0400";
-  };
-
-  age.secrets.csb1-janus-managed-host-agent-token = {
-    file = secretPath "csb1-janus-managed-host-agent-token.age";
-    path = "/run/agenix/csb1-janus-managed-host-agent-token";
-    owner = "root";
-    group = "root";
-    mode = "0400";
-  };
-
   # Human-enrolled Hetzner project token. This root-only agenix source is never
-  # mounted into pharosd; the reviewed Janus importer re-encrypts only the
-  # PHAROS_HCLOUD_API_TOKEN value into the production Janus store.
+  # mounted into pharosd. OPS-907: its only reader, the Janus importer, is gone;
+  # the provider key and this file retire together in the OPS-902 provider sitting.
   age.secrets.csb1-hetzner-cloud-provider-env = {
     file = secretPath "csb1-hetzner-cloud-provider-env.age";
     path = "/run/agenix/csb1-hetzner-cloud-provider-env";
@@ -1829,7 +1356,7 @@ in
   # env_file client-side, and next to the root-run reconcile/update units the
   # manual release path (hausv-org/scripts/deploy.sh) runs `docker compose up`
   # as mba. Group `users` on csb1 holds only the two human logins (mba,
-  # markus); the janus/pharos system users are excluded.
+  # markus); the pharos system user is excluded.
   age.secrets.csb1-hausv-org-env =
     lib.mkIf (builtins.pathExists "${secretsDir}/csb1-hausv-org-env.age")
       {

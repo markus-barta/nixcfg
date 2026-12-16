@@ -92,12 +92,9 @@ if grep -Fq 'sort -V' "$rollout_workflow"; then
   printf 'pharos_rollout=failed reason=generic_version_sort_present\n' >&2
   exit 1
 fi
-grep -Fq 'tests/T32-managed-secret-production-preflight.sh' "$rollout_workflow"
+grep -Fq 'tests/T29-pharos-consumer-boundary.sh' "$rollout_workflow"
 grep -Fq 'scripts/prepare-pharos-release-candidates.sh' "$rollout_workflow"
 grep -Fq 'scripts/publish-pharos-release-candidates.sh' "$rollout_workflow"
-grep -Fq \
-  'hosts/csb1/docker/janus/managed-service-production/readiness.sh' \
-  "$rollout_workflow" "$candidate_prepare"
 for compose_spec in \
   hosts/csb0/docker/compose-spec.nix \
   hosts/csb1/docker/compose-spec.nix \
@@ -173,25 +170,6 @@ jq -e '
 ' "$release_file" >/dev/null
 
 manifest_image=$(jq -r '.reference' "$release_file")
-bootstrap_image=$(
-  nix eval --raw --impure --expr '
-    let
-      flake = builtins.getFlake (toString ./.);
-      pkgs = import flake.inputs.nixpkgs { system = builtins.currentSystem; };
-      module = import ./modules/pharos-provisioning-executor/default.nix {
-        config = {
-          networking.hostName = "fixture";
-          inspr.pharosProvisioningExecutor = { };
-        };
-        inputs = flake.inputs;
-        lib = flake.inputs.nixpkgs.lib;
-        inherit pkgs;
-      };
-    in
-    module.options.inspr.pharosProvisioningExecutor.beaconImage.default
-  '
-)
-
 if [[ ! "$expected_image" =~ $immutable_pattern ]]; then
   printf 'pharos_rollout=failed reason=control_plane_pin_not_immutable\n' >&2
   exit 1
@@ -201,11 +179,6 @@ if [[ "$expected_image" != "$manifest_image" ]]; then
   printf 'pharos_rollout=failed reason=control_plane_manifest_mismatch\n' >&2
   exit 1
 fi
-if [[ "$bootstrap_image" != "$manifest_image" ]]; then
-  printf 'pharos_rollout=failed reason=bootstrap_manifest_mismatch\n' >&2
-  exit 1
-fi
-
 compose_files=(
   "$repo_root/hosts/csb0/docker/compose-spec.nix"
   "$repo_root/hosts/csb1/docker/compose-spec.nix"

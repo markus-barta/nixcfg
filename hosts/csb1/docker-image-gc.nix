@@ -3,13 +3,13 @@
 # csb1 had no image GC: 300 images / 123.5 GB, 111.6 GB of it reclaimable
 # (2026-10-28), mostly superseded AEON and HausV release images. The rules
 # live in docker-image-gc.py. The image references of the Nix-declared compose
-# spec (csb1 + Janus-managed stack) are baked in, so a declared service whose
+# spec are baked in, so a declared service whose
 # container does not exist yet keeps its image; at run time it also keeps every
 # image a NixOS system on disk declares and every image keep.d names. The
 # previous AEON release is the release kit's to state, in keep.d (contract v2,
 # OPS-327): until aeon-live.refs and aeon-previous.refs hold, nothing is
 # deleted. 🔴 Never replace this with `docker image prune -a` /
-# `system prune -a` (csb1 never-prune rule: Janus engine images and volumes).
+# `system prune -a` (csb1 never-prune rule: release images and unmounted data volumes).
 #
 # Dry run on the host: sudo docker-image-gc (any run outside systemd is a dry run)
 {

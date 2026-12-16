@@ -54,7 +54,6 @@ yq eval-all '. as $item ireduce ({}; . * $item)' "${compiled}" "${legacy}" >"${t
 for router in \
   "${namespace}-app-aithema" \
   "${namespace}-app-pharos" \
-  "${namespace}-app-janus" \
   "${namespace}-landing"; do
   if ! yq eval -e ".http.routers.\"${router}\"" "${temporary}" >/dev/null; then
     printf '%s\n' 'shared Flow routing blocked: compiler output omitted a required public router' >&2
@@ -65,7 +64,6 @@ done
 
 for router in \
   inspr-legacy-pharos-proxy \
-  inspr-legacy-janus-proxy \
   ops231-aeon-classic-api \
   ops231-aeon-classic-browser; do
   if ! yq eval -e ".http.routers.\"${router}\"" "${temporary}" >/dev/null; then

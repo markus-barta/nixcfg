@@ -268,9 +268,7 @@ def rendered_fragments(cached_source: pathlib.Path | None) -> dict[str, Any]:
                     'certificateResolver = "public-http";',
                     'resourceNamespace = "inspr-routing-edge";'):
         require(setting in configuration, "shared Flow compiler selector changed")
-    legacy = evaluate(host / "legacy-flow-routing.nix", """f: f {
-      privateSourceRanges = (import ./hosts/csb1/shared-flow.nix).privateSourceRanges;
-    }""")
+    legacy = evaluate(host / "legacy-flow-routing.nix", "f: f {}")
     redirect = evaluate(host / "ppm-aeon-redirect-routing.nix", "f: f {}")
     # Same recursive update as configuration.nix, over these disjoint resources.
     for section, resources in redirect["http"].items():
