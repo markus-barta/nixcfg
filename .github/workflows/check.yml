@@ -501,10 +501,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash jq --run "bash tests/T82-aithema-speech-settings.sh"
 
-      - name: Verify NIX-501 Paimos provider handoff (NIX-501)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p bash jq --run "bash tests/T83-nix501-paimos-provider-handoff.sh"
-
       - name: Verify LG Developer Mode renewal (OPS-309)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 --run "bash tests/T98-lg-devmode-renew.sh"
@@ -762,7 +758,7 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T50-codexbar-grokbot-plugin.sh
 
-      - name: Verify published Aithema workspace pin and inactive csb1 consumer (NIX-498)
+      - name: Verify published Aithema workspace pin and csb1 runtime credential (NIX-498 / OPS-922)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T78-aithema-workspace-consumer.sh
 
@@ -983,7 +979,7 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash jq yq-go python3 --run "bash tests/T80-shared-flow-activation.sh"
 
-      - name: Verify protected Aithema conversation credential (NIX-501)
+      - name: Verify protected Aithema runtime config preflight (NIX-501 / OPS-922)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash jq python3 coreutils --run "bash tests/T81-aithema-paimos-credential.sh"
 
