@@ -126,8 +126,11 @@ class Contract(unittest.TestCase):
         hybrid_declarations = (SECRETS_DIR / "secrets-pq.nix").read_text()
         for host in ("hsb0", "hsb8"):
             require_hybrid_declaration(SECRETS_DIR, f"{host}-adguard-users.age", f"pq.{host}", "pq.csb1")
-            self.assertNotIn(f'pathExists ./{host}-adguard-users.age', declarations)
-            self.assertNotIn(f'pathExists ./{host}-adguard-users.age', hybrid_declarations)
+            # Fixed messages only: a failure must never print the private rules files.
+            self.assertFalse(f'pathExists ./{host}-adguard-users.age' in declarations,
+                             f"{host}-adguard-users.age is guarded by pathExists in secrets.nix")
+            self.assertFalse(f'pathExists ./{host}-adguard-users.age' in hybrid_declarations,
+                             f"{host}-adguard-users.age is guarded by pathExists in secrets-pq.nix")
         # Retired in OPS-927: no rule and no ciphertext may bring the classic copy back.
         # Fixed messages only: a failure must never print the private rules files.
         self.assertFalse('"adguard-admin-password.age"' in declarations,

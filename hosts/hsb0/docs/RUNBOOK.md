@@ -128,11 +128,11 @@ PYROTATE
 
 The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
 Before any switch, the operator imports it into 1Password directly, without the
-clipboard, e.g. with the 1Password CLI:
-`ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | jq -Rs '{title: "AdGuard admin (hsb0/hsb8)", category: "LOGIN", fields: [{id: "username", type: "STRING", purpose: "USERNAME", value: "admin"}, {id: "password", type: "CONCEALED", purpose: "PASSWORD", value: .}]}' | op item create -`,
-then confirms the saved copy without displaying it: the SHA-256 of
-`op read "op://<vault>/AdGuard admin (hsb0/hsb8)/password"` must equal
-`sudo sha256sum /run/ops927-adguard/admin` on hsb0 (compare digests only).
+clipboard, with the 1Password CLI into an explicit vault, keeping the new item's ID:
+`ITEM=$(ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | jq -Rs '{title: "AdGuard admin hsb0 hsb8", category: "LOGIN", fields: [{id: "username", type: "STRING", purpose: "USERNAME", value: "admin"}, {id: "password", type: "CONCEALED", purpose: "PASSWORD", value: .}]}' | op item create --vault "<vault>" --format json | jq -r .id)`,
+then confirms the saved copy without displaying it (digests only; the file has no
+trailing newline): `op read --no-newline "op://<vault>/$ITEM/password" | shasum -a 256`
+must equal `ssh mba@hsb0.lan sudo sha256sum /run/ops927-adguard/admin`.
 Agents never print the password. Never copy it to hsb8 or anywhere else.
 If the tmpfs file is lost or removed before that confirmation, the candidate
 ciphertexts are void: never pin or switch them; generate a new set. On abort,
