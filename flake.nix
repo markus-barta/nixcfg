@@ -77,17 +77,19 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=926e9b895c96bbaf9b465e307127937de8df3911";
       flake = false;
     };
-    # HNET pin 124: v261216000032.0.0 (sequence 195; hausnetz main 5b2e16a6 = merge of release PR #677, same tree as
-    # the tested 50eab745). Since 123, visible: the device panel (HNET-854) and instant reactions (HNET-850 step 1).
-    # Web, docs, release data, QA scripts and visual baselines only: no Go code, nix, go.mod/go.sum or capabilities
-    # change; capability-free per MAC-LEAD's review (OPS-1074). No hsb0 config change (lights.farbspiel,
+    # HNET pin 125: v261216081153.0.0 (sequence 196; hausnetz main 0864162a = merge of release PR #681). Since 124,
+    # visible: calmer detailed Inbox (HNET-849), add a missing room or type in place (HNET-853), an honest change
+    # count (HNET-860) and questions that can wait (HNET-861). Go changes in internal/{discovery,fritzmesh,
+    # homeassistant,server}: display-only enrichment from the existing FRITZ!Box/HA caches, no new route, outbound
+    # call, exec or write, and no stored-format change; one capabilities.json listener note reworded. go.mod/go.sum and
+    # *.nix unchanged. Capability-free per MAC-LEAD's review (OPS-1076). No hsb0 config change (lights.farbspiel,
     # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1074). Rollback: previous generation
-    # (pin 123); the floor is pin 114.
+    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1076). Rollback: previous generation
+    # (pin 124); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=5b2e16a6245ede5b12b8a7b9c5e4c1747847666a";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0864162a5e8abefc89dffe79bf089e31cf321957";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     janus = {
