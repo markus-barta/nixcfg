@@ -356,17 +356,52 @@ poweroff              # Shut down to safely detach DVD
 
 ## Emergency Recovery
 
-### Access Priority
+### Emergency login `sos` (OPS-1090)
 
-1. **Primary**: SSH with key (`~/.ssh/id_rsa`)
-2. **Backup**: SSH with mba password (see 1Password: "csb0 csb1 recovery")
-3. **Emergency**: Netcup VNC console + mba password
-4. **Recovery**: Netcup control panel access (with 2FA)
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos csb0`**, and on this host only. SSH accepts it from the
+tailnet, never from the internet.
 
-### Recovery Password
+No such item, or `sos` refused: `mba` with its old password, 1Password **`csb0 - system login`**, by SSH from the same networks and on the console.
 
-The `mba` user has a `hashedPassword` set in `configuration.nix` for emergency
-VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
+**Getting in, in this order**
+
+1. Key login as usual: `ssh -p 2222 mba@89.58.63.96`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -p 2222 -o PreferredAuthentications=password sos@100.64.0.8
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@152.53.64.166:2222`. The password stays on your device.
+
+3. Netcup console. `scripts/netcup-console.mjs` in the private `ops` repo types for you, also for an
+   agent on its own; `--help` there is the full procedure. Server id `607878`. By hand:
+   <https://www.servercontrolpanel.de/> → server → Screen, type `sos`, then the password. Never use the
+   page's paste button, it drops characters. Then `sudo sh`.
+4. `sos` refused: the same with `mba` and its old password (1Password `csb0 - system login`), by SSH (step 2) or here.
+5. No `login:` prompt, both refused or `sudo` broken: reset in the panel and choose an older
+   generation in the boot menu (5 seconds). Generations from before `sos` know only `mba`, and they accept
+   its password from the whole internet. Go back to a current one soon.
+6. Does not boot, or the older generation refuses too: NixOS ISO as virtual DVD
+   (§ Disaster Recovery above), or `init=/bin/sh` below.
+
+**Upkeep**
+
+| What                        | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                    | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Scheduled test              | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.8 9108`, the first number is the last success (`date -d @NUMBER`)                                                                                                                                                                                                                                                                                        |
+| Save the copy in 1Password  | `scripts/emergency-login-1password.sh csb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| New password                | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Console test, every quarter | `scripts/netcup-console.mjs`, see its `--help`. It uses the account `sostest` with a throwaway password; `sos` is not touched                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A console test was cut off  | nothing to do: `sostest` is locked after 20 minutes or a reboot. At once: `sudo emergency-login drill-end`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Alerts about all six hosts  | come from `ops-alerts` here and start with the switch that turns the login on here, the last one of the rollout. Until then somebody reads the stamps of the finished hosts once a day: `nc ADDRESS 9108` (last scheduled test, last console test, last confirmed copy; 0 = never). On its first day csb0 reports itself until its first 09:00 test. At 11:00 after the first 09:00 (the same day, if the switch was before 09:00) check that this test passed (`nc 100.64.0.8 9108`) and the message was cleared: while it is open, a missed first run would stay silent |
+| Test of the alert           | only after hsb1's first scheduled success and a quiet poll. On hsb1 note the time of `/var/lib/emergency-login/last-ok`, set it back by two days with `sudo touch -d`, wait for the message (two polls), set the noted time again, wait for "cleared"                                                                                                                                                                                                                                                                                                                     |
+| Rollback                    | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Configuration
 
@@ -398,15 +433,10 @@ VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
 **VNC Recovery Note:** The Netcup VNC console has severe keyboard mapping issues. Colons `:`, hyphens `-`, and pipes `|` often cannot be typed.
 **Fix:** Always verify gateway via DHCP (`journalctl` or `ip route`) before applying static IP config.
 
-### If SSH Fails
-
-1. Login to Netcup SCP (<https://www.servercontrolpanel.de/SCP>)
-2. Navigate to server, open VNC console
-3. Login as `mba` with recovery password (see 1Password)
-
 ### VNC Console Recovery (Netcup)
 
-⚠️ **Netcup VNC has German keyboard layout issues!**
+⚠️ **Netcup VNC has German keyboard layout issues!** (With `scripts/netcup-console.mjs` in `ops` all
+characters work, because it sends physical keys.)
 
 **Keys that WORK:**
 
@@ -420,7 +450,7 @@ VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
 - Hyphen `-` (critical for commands!)
 - Backslash `\`, Colon `:`, Pipe `|`
 
-**If login prompt works** → Use mba password from 1Password
+**If login prompt works** → § Emergency login `sos` above
 
 **If login broken** → Use `init=/bin/sh` recovery:
 

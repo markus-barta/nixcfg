@@ -113,6 +113,45 @@ let
     }
   ];
 
+  # OPS-1090. Every server proves once a day at 09:00 that its emergency user can log in by
+  # password and become root, and answers on the tailnet with its time stamps. The list comes
+  # with csb0's own switch, which is the last one of the rollout. `console`: Netcup servers,
+  # where the login through the provider's console is tested as well.
+  emergencyLogins = lib.optionals config.nixcfg.emergencyLogin.enable (
+    map (host: host // { port = 9108; }) [
+      {
+        name = "hsb0";
+        address = "100.64.0.6";
+        console = false;
+      }
+      {
+        name = "hsb1";
+        address = "100.64.0.7";
+        console = false;
+      }
+      {
+        name = "hsb8";
+        address = "100.64.0.3";
+        console = false;
+      }
+      {
+        name = "hsb9";
+        address = "100.64.0.12";
+        console = false;
+      }
+      {
+        name = "csb0";
+        address = "100.64.0.8";
+        console = true;
+      }
+      {
+        name = "csb1";
+        address = "100.64.0.4";
+        console = true;
+      }
+    ]
+  );
+
   # paho-mqtt only for the OPS-115 probe. Everything else here is stdlib on
   # purpose; a protocol implementation is the one place where hand-rolling the
   # bytes would be worse than the dependency.
@@ -125,6 +164,7 @@ let
       TARGETS_JSON = builtins.toJSON targets;
       PEERS_JSON = builtins.toJSON peers;
       SMARTHOME_LINKS_JSON = builtins.toJSON smarthomeLinks;
+      EMERGENCY_LOGINS_JSON = builtins.toJSON emergencyLogins;
     };
   };
 in
