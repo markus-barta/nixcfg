@@ -822,8 +822,10 @@ def observe_mqtt():
         return started_us <= int(row["__MONOTONIC_TIMESTAMP"]) <= started_us + 60_000_000
 
     def text(row):
-        # journalctl gives null or a byte list for a message it cannot show as text.
+        # journalctl gives a byte list, or null, for a message it cannot show as text.
         message = row.get("MESSAGE")
+        if isinstance(message, list):
+            return bytes(message).decode("utf-8", "replace")
         return message if isinstance(message, str) else ""
 
     # Each seed gets its own invocation and monotonic broker-log interval. Old
@@ -834,7 +836,7 @@ def observe_mqtt():
         text(row))) for row in broker)
     # Same zero point as the samples: guest monotonic time minus the unit start.
     renewals = [int(row["__MONOTONIC_TIMESTAMP"]) - started_us for row in broker
-                if re.search(r"\bReceived SUBSCRIBE from \S+", text(row))]
+                if in_window(row) and re.search(r"\bReceived SUBSCRIBE from \S+", text(row))]
     first_ready = next((i for i, sample in enumerate(samples) if sample[1]), len(samples))
     ever_connected = first_ready < len(samples)
     stayed = mqtt_stayed_connected(samples, renewals, sign_ins)

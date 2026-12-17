@@ -823,7 +823,7 @@ class ObserveMqtt(unittest.TestCase):
             (status if key in ("contract_version", "mqtt") else pendant)[key] = value
         return status
 
-    def observe(self, at, renewal=31.44, extra=()):
+    def observe(self, at, renewal=31.44, extra=(), service=()):
         """at: index of the 0.5 s sample -> status, HTTP code or exception. Samples start at 0.4 s."""
         clock = [self.STARTED + .4]
 
@@ -843,7 +843,8 @@ class ObserveMqtt(unittest.TestCase):
 
         def rows(*selection):
             if selection[0] != "-u":
-                return []
+                return [{"__MONOTONIC_TIMESTAMP": str(round((self.STARTED + 5) * 1_000_000)), "MESSAGE": message}
+                        for message in service]
             def row(seconds, message):
                 return {"__MONOTONIC_TIMESTAMP": str(round((self.STARTED + seconds) * 1_000_000)), "MESSAGE": message}
             return [row(1, "1: New client connected from 127.0.0.1:5 as auto-A (p5, c1, k60, u'synthetic')."),
@@ -860,7 +861,7 @@ class ObserveMqtt(unittest.TestCase):
                 patch.object(support.urllib.request, "build_opener", return_value=Mock(open=answer)), \
                 redirect_stdout(output):
             support.observe_mqtt()
-        result = json.loads(output.getvalue())
+        self.result = result = json.loads(output.getvalue())
         passed = result["api_connected"] is True and result["disconnected_after_connect"] is False
         return passed, result["accepted_flicker"]
 
@@ -898,6 +899,16 @@ class ObserveMqtt(unittest.TestCase):
     def test_unreadable_broker_rows_are_ignored(self):
         rows = [(50, None), (51, [1, 2, 3])]
         self.assertEqual(self.observe({RECORDED: self.offline()}, extra=rows), (True, 31.4))
+
+    def test_a_refusal_logged_as_bytes_is_still_seen(self):
+        self.observe({}, service=["all fine", None])
+        self.assertFalse(self.result["scheduler_refused"])
+        self.observe({}, service=[list(b"v3-scheduler-refused \xff")])
+        self.assertTrue(self.result["scheduler_refused"])
+
+    def test_a_renewal_of_an_earlier_run_does_not_count(self):
+        self.assertEqual(self.observe({1: self.offline()}, renewal=-.05), (False, None))
+        self.assertEqual(self.observe({1: self.offline()}, renewal=.05), (True, .9))
 
     def test_place_and_number_of_flickers_decide(self):
         self.assertEqual(self.observe({RECORDED: self.offline(), RECORDED + 1: self.offline()}), (False, None))
