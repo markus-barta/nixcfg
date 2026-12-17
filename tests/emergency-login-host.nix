@@ -22,6 +22,7 @@ let
     else
       [ (toString v) ];
   ours = name: builtins.substring 0 15 name == "emergency-login";
+  alerts = c: c.systemd.units."ops-alerts.service".unit.drvPath or null;
   login = c: {
     enabled = c.nixcfg.emergencyLogin.enable;
     ports = c.services.openssh.ports;
@@ -41,6 +42,8 @@ in
 {
   real = login host.config;
   on = login on;
+  alerts = alerts host.config;
+  alertsOn = alerts on;
   address = on.nixcfg.emergencyLogin.tailnetAddress;
   fail2ban = if on.services.fail2ban.enable then on.services.fail2ban.ignoreIP else null;
   accounts = builtins.mapAttrs (_: u: {

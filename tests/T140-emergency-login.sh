@@ -7,7 +7,8 @@
 # 2. PAM checks passwords for sshd; `sos` and its twin for console tests, `sostest`, have no SSH key,
 #    no writable home and the plain shell. `sostest` gets in nowhere over SSH.
 # 3. No container, unit, file share, ZFS snapshot or replication covers /var/emergency-login.
-# 4. German console layout; csb0 asks exactly these servers at exactly their addresses.
+# 4. German console layout; csb0's built alert script asks nobody before its own turn, then exactly
+#    these servers at exactly their addresses.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 flake="${T140_FLAKE:-$repo}"
@@ -118,7 +119,8 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
         need(account["home"] == "/var/empty" and not account["createHome"], f"{name} must not have a writable home")
         need(account["keys"] == [] and account["keyFiles"] == [], f"{name} must have no SSH key")
         need(account["extraGroups"] == ["wheel"], f"groups of {name}: {account['extraGroups']}")
-        need(account["shell"].endswith("-emergency-shell/bin/emergency-shell"), f"shell of {name}: {account['shell']}")
+        shell = {"sos": "emergency-shell", "sostest": "emergency-test-shell"}[name]
+        need(account["shell"].endswith(f"-{shell}/bin/{shell}"), f"shell of {name}: {account['shell']}")
         need(account["hashedPassword"] == "!", "no password may be in the configuration")
     need(9108 in d["firewall"] and 9108 not in d["firewallEverywhere"], "the status port belongs on tailscale0 only")
     need(d["socket"]["ListenStream"] == f"{d['address']}:9108" and d["socket"]["IPAddressAllow"] == TAILNET
@@ -155,12 +157,18 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
     need(on["keyMap"] == "de-latin1-nodeadkeys", f"console layout is {on['keyMap']}")
     print(f"ok {host} ({'on' if real['enabled'] else 'its turn is still to come'}): password from {', '.join(networks)}; {len(readers)} possible readers checked; {DIR} on {dataset}")
 
-text = (repo / "hosts/csb0/ops-alerts.nix").read_text()
-block = text[text.index("emergencyLogins ="):text.index("# paho-mqtt only")]
-listed = dict(re.findall(r'name = "(\w+)";\s+address = "([\d.]+)";', block))
-consoles = set(re.findall(r'name = "(\w+)";\s+address = "[\d.]+";\s+console = true;', block))
-if listed != addresses or consoles != PUBLIC:
-    sys.exit(f"T140: csb0 asks {listed}, consoles {consoles}; the hosts say {addresses}")
+# What the built alert script of csb0 asks: nobody before csb0's own turn, then all six.
+csb0 = json.loads((work / "csb0.json").read_text())
+expected = [{"name": h, "address": a, "port": 9108, "console": h in PUBLIC} for h, a in addresses.items()]
+for label, unit, hosts in (("on", csb0["alertsOn"], expected),
+                           ("now", csb0["alerts"], expected if csb0["real"]["enabled"] else [])):
+    parts = subprocess.check_output(["nix-store", "-qR", unit], text=True).split()
+    script = next(p for p in parts if p.endswith("-ops-alerts-checks.py.drv"))
+    shown = json.loads(subprocess.check_output(["nix", "derivation", "show", f"{script}^*"], text=True))
+    source = next(iter(shown.get("derivations", shown).values()))["env"]["text"]
+    asked = json.loads(re.search(r'^EMERGENCY_LOGINS = json\.loads\(r"""(.*)"""\)$', source, re.M)[1])
+    if sorted(asked, key=str) != sorted(hosts, key=str):
+        sys.exit(f"T140 csb0 {label}: ops-alerts asks {asked}, it should be {hosts}")
 
 # The directory is named only where it is meant to be.
 named = subprocess.check_output(["git", "-C", str(repo), "grep", "-lF", DIR], text=True).split()

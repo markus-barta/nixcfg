@@ -56,7 +56,7 @@ def start_drill():
 
 def test_account_is_shut():
     """Locked, nobody logged in, nothing left of the throwaway password."""
-    server.succeed("getent shadow sostest | grep -q '^sostest:!:'", "test ! -e /run/emergency-login-throwaway")
+    server.succeed("getent shadow sostest | grep -q '^sostest:!:'", "test ! -e /run/emergency-login-throwaway", "test ! -e /run/emergency-login-test-open")
     server.fail("pgrep -u sostest", "grep 'populated 1' /sys/fs/cgroup/user.slice/user-$(id -u sostest).slice/cgroup.events")
 
 
@@ -85,6 +85,14 @@ def console_login(user, password):
     server.send_chars(f"{user}\n", delay=0.05)
     server.wait_until_tty_matches("2", "Password: ")
     type_line(password)
+
+
+def no_shell():
+    """The password may be right, but without an open test the account gets no shell."""
+    server.sleep(3)
+    server.fail("pgrep -u sostest bash")
+    server.wait_until_fails("pgrep -u sostest", timeout=30)  # its user manager
+    assert screen()[-1].endswith("login:"), screen()
 
 
 def open_root_shell(marker):
@@ -326,6 +334,33 @@ with subtest("the end of a test does not need logind"):
     server.fail("pgrep -f 'sleep 7003'")
     server.succeed("systemctl kill -s CONT systemd-logind")
 
+with subtest("a login that logind holds up does not outlive the test"):
+    start_drill()
+    server.succeed("systemctl kill -s STOP systemd-logind")
+    console_login("sostest", THROWAWAY)
+    server.fail("pgrep -u sostest")  # still login(1), as root
+    server.succeed("pgrep -x login", "emergency-login drill-end")
+    server.succeed("systemctl kill -s CONT systemd-logind")
+    server.wait_until_succeeds("journalctl -b -o cat | grep 'New session.*sostest' | tail -1", timeout=60)
+    server.wait_until_fails("pgrep -x login", timeout=60)
+    no_shell()
+    test_account_is_shut()
+
+with subtest("the account cannot be locked: no shell all the same, and it keeps trying"):
+    open_root_shell(7004)
+    server.succeed("chattr +i /etc/shadow")  # like a full disk
+    server.fail("emergency-login drill-end")
+    server.fail("pgrep -f 'sleep 7004'", "getent shadow sostest | grep -q '^sostest:!:'")
+    server.sleep(3)
+    console_login("sostest", THROWAWAY)
+    no_shell()
+    assert works(PASSWORD)
+    server.succeed("chattr -i /etc/shadow")
+    server.wait_until_succeeds("getent shadow sostest | grep -q '^sostest:!:'", timeout=150)
+    server.wait_until_succeeds("systemctl show -P ActiveState emergency-login-lock-test | grep inactive", timeout=60)
+    server.succeed("emergency-login drill-end")
+    test_account_is_shut()
+
 with subtest("a start that dies half way leaves nothing open"):
     server.succeed(
         "mkdir -p /run/systemd/system/emergency-login-drill.service.d",
@@ -346,21 +381,24 @@ with subtest("a switch leaves an open test alone, a clean shutdown ends it"):
     server.shutdown()
     server.start()
     server.wait_for_unit("multi-user.target")
-    server.succeed("journalctl -b -1 -u emergency-login-drill | grep -q 'Deactivated successfully'")
+    last = server.succeed("journalctl -b -1 -u emergency-login-drill -o cat | tail -n 2")
+    assert "Deactivated successfully" in last and "Stopped" in last, last
     test_account_is_shut()
     assert shadow() == before and works(PASSWORD)
 
-with subtest("power cut in the middle of a console test: the boot locks the account first"):
+with subtest("power cut in the middle of a console test"):
     start_drill()
     server.succeed("sync")
     server.crash()
     server.start()
     server.wait_for_unit("multi-user.target")
-    moments = {
-        unit: int(server.succeed(f"systemctl show -P {which}TimestampMonotonic {unit}"))
-        for unit, which in (("emergency-login-lock-test", "ExecMainExit"), ("sshd", "ExecMainStart"), ("getty@tty1", "ExecMainStart"))
-    }
-    assert 0 < moments["emergency-login-lock-test"] < min(moments["sshd"], moments["getty@tty1"]), moments
+    server.wait_until_succeeds("getent shadow sostest | grep -q '^sostest:!:'", timeout=30)
+    test_account_is_shut()
+    # And before that moment: the password alone opens nothing.
+    server.succeed(f"printf 'sostest:%s\\n' '{THROWAWAY}' | chpasswd")
+    console_login("sostest", THROWAWAY)
+    no_shell()
+    server.succeed("systemctl start emergency-login-lock-test")
     test_account_is_shut()
     assert shadow() == before and works(PASSWORD)
     self_test(True)

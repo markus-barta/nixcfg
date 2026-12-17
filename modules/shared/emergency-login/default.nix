@@ -36,7 +36,8 @@
 # with a throwaway password, at the console only, locked except during a test. So a test never touches
 # the real password, and every login of `sostest` belongs to a test. One unit is the whole test:
 # however it ends (time, drill-end, switch, rollback, shutdown), the account is locked and everything
-# in its logins is killed. After a power cut the boot locks it before anybody can log in.
+# in its logins is killed. What holds in any case is its shell: it opens only while a test is open, and
+# that mark is in memory, so it is gone after a power cut and can be removed from a full disk.
 {
   config,
   lib,
@@ -47,6 +48,7 @@ let
   cfg = config.nixcfg.emergencyLogin;
   user = "sos";
   testUser = "sostest"; # for the console test
+  testOpen = "/run/emergency-login-test-open"; # there while a console test is open
   dir = "/var/emergency-login";
   passwordFile = "${dir}/password";
   tailnet = [
@@ -65,6 +67,18 @@ let
     text = ''
       #!${pkgs.bashNonInteractive}/bin/bash
       exec ${pkgs.bashInteractive}/bin/bash --noprofile --norc "$@"
+    '';
+  };
+
+  testShell = pkgs.writeTextFile {
+    name = "emergency-test-shell";
+    executable = true;
+    destination = "/bin/emergency-test-shell";
+    # In its own slice, or the end of the test could not find everything started in it.
+    text = ''
+      #!${pkgs.bashNonInteractive}/bin/bash
+      [[ -e ${testOpen} && $(</proc/self/cgroup) == *"/user-$UID.slice/"* ]] || { echo "no console test is open"; exit 1; }
+      exec ${shell}/bin/emergency-shell "$@"
     '';
   };
 
@@ -138,14 +152,14 @@ let
   lockTestUser = "chpasswd -e <<< '${testUser}:!'";
   # Asks systemd, not logind: the slice holds the logins with everything started in them, root shells too.
   endDrill = ''
-    rm -f ${throwawayFile}
+    rm -f ${testOpen} ${throwawayFile}
     uid=$(id -u ${testUser})
     quiet=0
     for _ in {1..30}; do
       [ "$(getent shadow ${testUser} | cut -d: -f2)" = '!' ] || ${lockTestUser} || true
       if [ "$(getent shadow ${testUser} | cut -d: -f2)" = '!' ] && ! pgrep -u ${testUser} >/dev/null &&
         ! grep -qs 'populated 1' "/sys/fs/cgroup/user.slice/user-$uid.slice/cgroup.events"; then
-        # Three times in a row: a login that was just under way has shown up by then.
+        # Three times in a row, for a login that was just under way.
         quiet=$((quiet + 1))
         [ "$quiet" -lt 3 ] || exit 0
       else
@@ -289,7 +303,11 @@ in
       # Root-owned and not writable: no start files, and nobody can plant a key.
       home = "/var/empty";
       createHome = false;
-      shell = "${shell}/bin/emergency-shell";
+      shell =
+        if name == testUser then
+          "${testShell}/bin/emergency-test-shell"
+        else
+          "${shell}/bin/emergency-shell";
       # First creation only (mutableUsers); emergency-login-password opens ${user}, a test ${testUser}.
       hashedPassword = "!";
     });
@@ -355,6 +373,7 @@ in
         # A switch leaves an open test alone; one that removes this module ends it.
         restartIfChanged = false;
         unitConfig.ConditionPathExists = throwawayFile;
+        onFailure = [ "emergency-login-lock-test.service" ];
         serviceConfig = {
           Type = "exec";
           UMask = "0077";
@@ -364,26 +383,27 @@ in
         preStart = ''
           chpasswd < ${throwawayFile}
           rm ${throwawayFile}
+          install -m 0644 /dev/null ${testOpen}
         '';
         postStop = endDrill;
       };
 
-      # After a power cut in the middle of a console test. Once per boot, before anybody can log in.
+      # Locks the account again after a power cut or a failed end, and keeps trying. Nothing waits for it:
+      # without an open test the shell of the account does not open anyway.
       emergency-login-lock-test = {
         description = "Lock the account of the console test (OPS-1090)";
         wantedBy = [ "multi-user.target" ];
-        before = [
-          "getty.target"
-          "sshd.service"
-          "systemd-user-sessions.service"
-        ];
         path = tools;
-        restartIfChanged = false;
+        unitConfig = {
+          ConditionPathExists = "!${testOpen}";
+          StartLimitIntervalSec = 0;
+        };
         serviceConfig = {
           Type = "oneshot";
-          RemainAfterExit = true;
+          Restart = "on-failure";
+          RestartSec = 60;
         };
-        script = lockTestUser;
+        script = endDrill;
       };
 
       # By hand, after a switch and around a console test: one try, the result is the exit code.
