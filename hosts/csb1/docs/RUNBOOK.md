@@ -968,11 +968,16 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
 
    ```bash
    scripts/app-cred-rotate.sh --app edge-token preflight --secrets-repo <worktree>
-   scripts/app-cred-rotate.sh --app edge-token prepare --secrets-repo <worktree>
    ```
 
    `preflight` only reports AEON, so continue only if it prints
-   `aeon health: ok`. `prepare` changes nothing live. It records whole-file digests and the base
+   `aeon health: ok`:
+
+   ```bash
+   scripts/app-cred-rotate.sh --app edge-token prepare --secrets-repo <worktree>
+   ```
+
+   `prepare` changes nothing live. It records whole-file digests and the base
    revision in `/root/app-cred-rotate/` on csb1. `finish` removes that state, so
    record the base revision (`git rev-parse HEAD` of the worktree before
    `prepare`) on the ticket now: it is the rollback reference. `abandon`
@@ -995,7 +1000,9 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    ```
 
    Both files must name the merge commit. A pin ships everything in that
-   revision, so check its diff against the previous pin. Run T47 and T58
+   revision, so check its diff against the previous pin. Any new pin also changes
+   the store path of the whole input, which hsb1's Farbspiel units reference: the
+   next hsb1 switch may restart them even if none of their files changed. Run T47 and T58
    (offline and `--online`, environment in `tests/README.md`) and dry-activate
    csb1 at the exact head. Merge requires CI and the adversarial approval gate.
 
@@ -1067,7 +1074,8 @@ require Markus's decision and arrange a fresh rotation promptly.
    - no state (`null`, after `finish`): `preflight`. It proves that the restored
      file is the live value and that all three runtime places hold it. It only
      reports AEON, so also require the line `aeon health: ok`.
-5. Rerun T58 and T103 against the rollback generation.
+5. Rerun T58 with `--online` and T103 with `--live` against the rollback
+   generation; without these flags both only check the repository.
 
 ### Shared Flow origin (NIX-501)
 
