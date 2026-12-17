@@ -165,7 +165,9 @@ for label, unit, hosts in (("on", csb0["alertsOn"], expected),
     parts = subprocess.check_output(["nix-store", "-qR", unit], text=True).split()
     script = next(p for p in parts if p.endswith("-ops-alerts-checks.py.drv"))
     shown = json.loads(subprocess.check_output(["nix", "derivation", "show", f"{script}^*"], text=True))
-    source = next(iter(shown.get("derivations", shown).values()))["env"]["text"]
+    built = next(iter(shown.get("derivations", shown).values()))
+    # Nix versions show the attributes in different places.
+    source = (built.get("structuredAttrs") or json.loads(built["env"].get("__json", "null")) or built["env"])["text"]
     asked = json.loads(re.search(r'^EMERGENCY_LOGINS = json\.loads\(r"""(.*)"""\)$', source, re.M)[1])
     if sorted(asked, key=str) != sorted(hosts, key=str):
         sys.exit(f"T140 csb0 {label}: ops-alerts asks {asked}, it should be {hosts}")
