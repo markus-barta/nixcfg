@@ -354,9 +354,8 @@ function cleanSnapshot(session, symbol) {
   if (!session.state.gateway || session.state.account !== ACCOUNT || blockingErrors(session, symbol).length) throw new Error("broker reconciliation is incomplete or has errors");
 }
 
-function uncertain(error) {
-  // onPlan can publish a ledger body after an earlier broker cancellation.
-  // Preserve that error's identity so callers cannot overwrite the visible plan.
+export function uncertain(error) {
+  // Preserve a published ledger error so callers cannot overwrite the visible plan.
   if (error?.published === true) return error;
   const result = new Error(`broker outcome uncertain; reconcile before retry: ${message(error)}`);
   result.code = "uncertain";
@@ -380,7 +379,7 @@ function before(session, contract, expected, intent, guard) {
   assertSideEffect(intent, guard);
 }
 
-export async function placeProtectiveBracket(session, intent, resolved, guard = {}) {
+export async function placeProtectiveBracket(session, intent, resolved, guard = {}, onPlaced = () => {}) {
   paperGuard();
   const parentId = session.state.nextId;
   const stopId = parentId + 1;
@@ -395,10 +394,16 @@ export async function placeProtectiveBracket(session, intent, resolved, guard = 
     session.api.placeOrder(parentId, resolved.contract, { ...common, action: intent.order.side, orderType: intent.order.entryType === "STP_LMT" ? "STP LMT" : "LMT", lmtPrice: intent.order.limitPrice, ...(intent.order.entryType === "STP_LMT" ? { auxPrice: intent.order.triggerPrice } : {}), transmit: false });
     before(session, resolved.contract, expected, intent, guard);
     session.api.placeOrder(stopId, resolved.contract, { ...common, action: intent.order.side === "BUY" ? "SELL" : "BUY", orderType: "STP", auxPrice: intent.order.stopPrice, parentId, transmit: true });
+    // Only the stop transmits the bracket. Report both IDs before waiting.
+    const bracket = { parentOrderId: parentId, stopOrderId: stopId, clientId: intent.clientId };
+    onPlaced(bracket);
     await session.wait(3_000);
     const statuses = acceptance(session, [parentId, stopId], { quantities: { [parentId]: intent.order.quantity, [stopId]: intent.order.quantity }, symbol: expected.symbol });
-    return { parentOrderId: parentId, stopOrderId: stopId, clientId: intent.clientId, orderRef: intent.orderRef, statuses, errors: [] };
-  } catch (error) { if (sent) throw uncertain(error); throw error; }
+    return { ...bracket, orderRef: intent.orderRef, statuses, errors: [] };
+  } catch (error) {
+    if (sent) throw uncertain(error);
+    throw error;
+  }
 }
 
 export function readPusherExecutions(filePath, now = Date.now(), readFile = readFileSync, { allowIntradayGaps = false } = {}) {

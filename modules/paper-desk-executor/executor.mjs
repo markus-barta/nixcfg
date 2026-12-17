@@ -1,5 +1,5 @@
 import { ACCOUNT, LIMITS, newYorkDay, normalizeOrderRef, assertSideEffect, evaluatePlacement, mergeExecutions } from "./policy.mjs";
-import { assertBrokerRuntime, deskPositions, flattenOwned, freshExecutionSnapshot, freshMarks, freshUsdToEur, modifyStopOwned, openSession, placeProtectiveBracket, publicSnapshot, readPusherExecutions, reconcileDeskPositions, resolveStock } from "./ib.mjs";
+import { assertBrokerRuntime, deskPositions, flattenOwned, freshExecutionSnapshot, freshMarks, freshUsdToEur, modifyStopOwned, openSession, placeProtectiveBracket, publicSnapshot, readPusherExecutions, reconcileDeskPositions, resolveStock, uncertain } from "./ib.mjs";
 import { rememberFirstOrders } from "./state.mjs";
 import { assertPlacementAttribution, attributionConfig, reconcileAttribution } from "./attribution.mjs";
 
@@ -72,6 +72,11 @@ function resolveUncertain(state, broker, clientId, replayedClients) {
     record.status = resolution === "partial" ? "uncertain" : "done";
     record.resolution = { status: resolution, action: record.action, observedAt: new Date().toISOString(), orderRef: ref || null, clientId };
     record.result = { ...record.result, status: resolution === "partial" ? "uncertain" : "ok", resolution: record.resolution };
+    if (record.action === "place") {
+      // Restore a claim interrupted before finish, but release both pusher keys on absence.
+      if (resolution === "absent") delete record.result.bracket;
+      else if (plan?.placedBracket) record.result.bracket ??= plan.placedBracket;
+    }
     if (record.action === "flatten") {
       // The pusher indexes result.flattened. Keep absent IDs only in the plan so they can be reused.
       if (resolution === "absent") delete record.result.flattened;
@@ -287,7 +292,7 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
   state.placements.push(placement);
   rememberFirstOrders(state);
   saveState(state);
-  let placingSession;
+  let placingSession, placed, bracketSaveError;
   try {
     placingSession = await connect(clientId);
     syncExecutions(state.executions, placingSession.state.executions);
@@ -295,7 +300,16 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
     if (!historyError) reconcileDeskPositions(state.executions, placingSession.state, config.ownership, clientId, { conId: resolved.contract.conId, attribution });
     const current = publicSnapshot(placingSession.state, { ...attribution, executions: state.executions, ownershipComplete: !historyError });
     evaluatePlacement(intent, current, { ...state, placements: state.placements.filter((row) => row !== placement) }, { halt: guard.getHalt().active, stockType: resolved.stockType, usdToEur, blockOnInitDay: config.blockOnInitDay });
-    const placed = await placeProtectiveBracket(placingSession, { ...intent, clientId }, resolved, guard);
+    placed = await placeProtectiveBracket(placingSession, { ...intent, clientId }, resolved, guard, (placedBracket) => {
+      // The stop transmitted both legs. Only acknowledgement can grant ownership.
+      placement.status = "uncertain";
+      const record = state.intents?.get(intent.intentId);
+      if (!record) return;
+      record.brokerPlan = { placedBracket };
+      // Defer this error until we can save both acknowledged order IDs.
+      try { saveState(state); }
+      catch (error) { bracketSaveError = uncertain(error); }
+    });
     placement.status = "submitted";
     placement.orderIds = [placed.parentOrderId, placed.stopOrderId];
     syncExecutions(state.executions, placingSession.state.executions);
@@ -303,18 +317,27 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
     state.activeOrders = [...snapshot.openOrders, ...placed.statuses.map((row) => ({ ...row, desk: intent.desk, symbol: intent.order.symbol, orderRef: intent.orderRef, clientId }))];
     state.concurrentObservedAt = new Date().toISOString();
     saveState(state);
-    return result({ paperPort: 4002, account: ACCOUNT, contract: resolved.contract, budget, bracket: placed, ownershipHistory: historyError ? { status: "unavailable", reason: historyError, concurrency: "conservative_account_wide" } : { status: "complete" } });
   } catch (error) {
     if (error?.published === true) throw error;
-    if (placingSession?.sideEffects) error.code = "uncertain";
-    placement.status = error.code === "uncertain" ? "uncertain" : "rejected";
-    placement.error = publicError(error);
-    saveState(state);
-    throw error;
+    if (bracketSaveError?.published === true) throw bracketSaveError;
+    const failure = placingSession?.sideEffects && error?.code !== "uncertain" ? uncertain(error) : error;
+    placement.status = failure?.code === "uncertain" ? "uncertain" : "rejected";
+    placement.error = publicError(failure);
+    try { saveState(state); }
+    catch (saveError) {
+      // The server can still save the uncertain result. An unpublished write
+      // failure must not replace the broker error with an apparent refusal.
+      throw placement.status === "uncertain" ? uncertain(saveError) : saveError;
+    }
+    throw failure;
   } finally {
     // Cleanup cannot replace either a saved acknowledgement or the original
     // published/uncertain error and drive the server's failure-save path.
     try { placingSession?.close(); }
     catch { try { console.error(JSON.stringify({ event: "placing_session_cleanup_failed" })); } catch {} }
   }
+  // The acknowledgement is saved. Surface the earlier failure without
+  // downgrading the placement or replacing a published claim.
+  if (bracketSaveError) throw bracketSaveError;
+  return result({ paperPort: 4002, account: ACCOUNT, contract: resolved.contract, budget, bracket: placed, ownershipHistory: historyError ? { status: "unavailable", reason: historyError, concurrency: "conservative_account_wide" } : { status: "complete" } });
 }
