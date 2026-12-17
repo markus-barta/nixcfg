@@ -84,7 +84,7 @@
     # device panel say "Should always answer" instead of "canary" and explain what accepting it does (HNET-877). Words
     # only; no new or changed route. capabilities.json, cmd/, go.mod, go.sum, flake.nix, flake.lock and nix/ are
     # unchanged against 128, persisted formats too. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
-    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-LEAD under standing
+    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-OPS under standing
     # approval (Desk 45df1430; OPS-1104). Rollback: previous generation (pin 128); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
