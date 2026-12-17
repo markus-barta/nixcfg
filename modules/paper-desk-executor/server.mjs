@@ -429,13 +429,15 @@ export function createServer(options) {
             ledger.audit({ event: "intent_finished", intentId: intent.intentId, status: "rejected", result });
             return result;
           }
+          // A cancellation target or stop reservation can exist before a
+          // send. Track actual broker calls separately from the durable plan.
+          const submission = { sent: false };
           function failureResult(error, { responseOnly = false } = {}) {
-            // Only the transmitting stop sets placedBracket. A later write
-            // error cannot tell the desk that the broker refused the order.
             const bracket = intent.action === "place" && state.intents.get(intent.intentId).brokerPlan?.placedBracket;
-            if (responseOnly && !bracket) throw error;
+            const sent = bracket || submission.sent;
+            if (responseOnly && !sent) throw error;
             logError(error);
-            const failure = bracket ? { code: "uncertain" } : error;
+            const failure = sent ? { code: "uncertain" } : error;
             const status = failure?.code === "uncertain" ? "uncertain" : "rejected";
             const result = {
               status,
@@ -456,7 +458,7 @@ export function createServer(options) {
           let result;
           try {
             assertSideEffect(intent, { getHalt: () => activeHalt(ledger.haltBody()) });
-            result = await runner(intent, state, { halt, getHalt: () => activeHalt(ledger.haltBody()), saveState: ledger.save, audit: ledger.audit, alertForeign: options.alertForeign });
+            result = await runner(intent, state, { halt, getHalt: () => activeHalt(ledger.haltBody()), submission, saveState: ledger.save, audit: ledger.audit, alertForeign: options.alertForeign });
           } catch (error) {
             // Never finish over a published claim, even if its durability is uncertain.
             if (error?.published === true) return failureResult(error, { responseOnly: true });

@@ -961,29 +961,76 @@ function pendingCancellation(ledger) {
   ledger.save(state);
 }
 
-for (const noAck of [false, true]) test(`place result directory fsync failure reports uncertainty without replacing the result (noAck=${noAck})`, async t => {
-  const h = realPublicationApp(t, "place", { noAck }), ledger = h.app.ledger;
-  const faults = storageFaults(t, ledger.root, "none", "directory-fsync", "ledger.json", {
-    once: true, when: () => !!h.state?.intents.get(h.value.intentId)?.result,
+for (const action of ["place", "flatten", "cancel", "modify-stop"]) for (const noAck of [false, true]) {
+  test(`${action} result directory fsync failure reports uncertainty without replacing the result (noAck=${noAck})`, async t => {
+    const h = realPublicationApp(t, action, {
+      noAck,
+      // Exercise a close without a preceding cancellation. For cancel, lost
+      // acknowledgement also requires that absence cannot confirm the send.
+      ...(action === "flatten" ? { orders: [] } : {}),
+      ...(action === "cancel" && noAck ? { noCancelAck: true, keepCancelledOrder: true } : {}),
+    }), ledger = h.app.ledger;
+    const faults = storageFaults(t, ledger.root, "none", "directory-fsync", "ledger.json", {
+      once: true, when: () => !!h.state?.intents.get(h.value.intentId)?.result,
+    });
+    const first = await request(h.app, "POST", "/v1/intents", h.value);
+    assert.equal(faults.counts.postErrors, 1);
+    const row = JSON.parse(faults.faultBody).intents[h.value.intentId];
+    assert.equal(row.status, noAck ? "uncertain" : "done");
+    assert.equal(first.status, 409);
+    assert.equal(first.body.status, "uncertain");
+    assert.equal(first.body.code, "uncertain");
+    if (action === "place") assert.deepEqual(first.body.bracket, row.brokerPlan.placedBracket);
+    if (action === "flatten") assert.deepEqual(first.body.flattened, row.brokerPlan.placedClosing);
+    if (action === "cancel") assert.deepEqual(h.broker.cancelled, [30]);
+    if (action === "modify-stop") assert.equal(h.broker.orders[0].auxPrice, 100);
+    const lookup = await request(h.app, "GET", `/v1/intents/${h.value.intentId}`);
+    assert.equal(lookup.status, noAck ? 409 : 200);
+    assert.deepEqual(lookup.body, { ...row.result, ledgerStatus: row.status });
+    const replay = await request(h.app, "POST", "/v1/intents", h.value);
+    assert.equal(replay.status, noAck ? 409 : 200);
+    assert.deepEqual(replay.body, { ...row.result, idempotentReplay: true });
+    assert.equal(h.executed, 1);
+    assert.equal(h.broker.placed.length, action === "place" ? 2 : action === "cancel" ? 0 : 1);
+    assert.equal(faults.ledgerBodies.length, faults.faultLedgerPublications);
+    assert.equal(readFileSync(ledger.statePath, "utf8"), faults.faultBody);
+  });
+}
+
+for (const noPriceAck of [false, true]) test(`modify-stop recovery save failure stays reconcilable and permits a later amend (noPriceAck=${noPriceAck})`, async t => {
+  const h = realPublicationApp(t, "modify-stop", { noPriceAck }), ledger = h.app.ledger;
+  // Fail the acknowledgement (if received) and the uncertainty write. Let
+  // the server write the final result so a false rejection would persist.
+  const faults = storageFaults(t, ledger.root, "renameSync", "none", "ledger.json", {
+    when: () => h.broker.placed.length === 1 && h.state.intents.get(h.value.intentId).status === "claimed",
   });
   const first = await request(h.app, "POST", "/v1/intents", h.value);
-  assert.equal(faults.counts.postErrors, 1);
-  const row = JSON.parse(faults.faultBody).intents[h.value.intentId];
-  assert.equal(row.status, noAck ? "uncertain" : "done");
+  assert.equal(faults.counts.preErrors, noPriceAck ? 1 : 2);
+  faults.restore();
+  assert.equal(h.broker.orders[0].auxPrice, 100);
+  const disk = readState(ledger), row = disk.intents.get(h.value.intentId);
+  assert.equal(disk.placements[0].stopHistory[0].status, "uncertain");
+  assert.equal(row.status, "uncertain");
+  assert.equal(row.result.status, "uncertain");
+  assert.equal(h.lastError.code, "uncertain");
   assert.equal(first.status, 409);
-  assert.equal(first.body.status, "uncertain");
   assert.equal(first.body.code, "uncertain");
-  assert.deepEqual(first.body.bracket, row.brokerPlan.placedBracket);
   const replay = await request(h.app, "POST", "/v1/intents", h.value);
-  assert.equal(replay.status, noAck ? 409 : 200);
+  assert.equal(replay.status, 409);
   assert.deepEqual(replay.body, { ...row.result, idempotentReplay: true });
-  assert.equal(h.executed, 1);
-  assert.equal(h.broker.placed.length, 2);
-  assert.equal(faults.ledgerBodies.length, faults.faultLedgerPublications);
-  assert.equal(readFileSync(ledger.statePath, "utf8"), faults.faultBody);
+  assert.equal(h.broker.placed.length, 1);
+  h.broker.noPriceAck = false;
+  const recon = await request(h.app, "POST", "/v1/intents", intent("recon", { intentId: "j-reconcile-stop" }));
+  assert.equal(recon.status, 200);
+  const next = await request(h.app, "POST", "/v1/intents", { ...h.value, intentId: "j-tighten-again", order: { stopPrice: 101 } });
+  assert.equal(next.status, 200);
+  const resolved = readState(ledger);
+  assert.equal(resolved.intents.get(h.value.intentId).resolution.status, "modified");
+  assert.deepEqual(resolved.placements[0].stopHistory.map(row => [row.to, row.status]), [[100, "submitted"], [101, "submitted"]]);
+  assert.deepEqual(h.broker.placed.map(row => row.order.auxPrice), [100, 101]);
 });
 
-for (const action of ["place", "recon"]) test(`durability manifest: ${action} result audit EIO keeps done and replay`, async t => {
+for (const action of ["place", "flatten", "cancel", "modify-stop", "recon"]) test(`durability manifest: ${action} result audit EIO keeps done and replay`, async t => {
   const h = realPublicationApp(t, action), ledger = h.app.ledger;
   if (action === "recon") pendingCancellation(ledger);
   const faults = storageFaults(t, ledger.root, "writeFileSync", "none", "audit.jsonl", {
@@ -991,7 +1038,7 @@ for (const action of ["place", "recon"]) test(`durability manifest: ${action} re
   });
   const first = await request(h.app, "POST", "/v1/intents", h.value);
   assert.equal(faults.counts.preErrors, 1);
-  assert.equal(first.status, action === "place" ? 409 : 500);
+  assert.equal(first.status, action === "recon" ? 500 : 409);
   assert.equal(readFileSync(ledger.statePath, "utf8"), faults.faultBody, "no second ledger rename after result audit failure");
   assert.equal(faults.ledgerBodies.at(-1), faults.faultBody);
   assert.equal(faults.ledgerBodies.length, faults.faultLedgerPublications);
@@ -1001,9 +1048,10 @@ for (const action of ["place", "recon"]) test(`durability manifest: ${action} re
     assert.equal(disk.intents["earlier-cancel"].resolution.status, "absent");
     assert.deepEqual(disk.intents["earlier-cancel"].resolution, JSON.parse(faults.ledgerBodies.at(-2)).intents["earlier-cancel"].resolution);
   } else {
-    assert.equal(h.broker.placed.length, 2);
+    assert.equal(h.broker.placed.length, action === "place" ? 2 : action === "cancel" ? 0 : 1);
     assert.equal(first.body.status, "uncertain");
-    assert.deepEqual(first.body.bracket, disk.intents[h.value.intentId].brokerPlan.placedBracket);
+    assert.equal(first.body.code, "uncertain");
+    if (action === "place") assert.deepEqual(first.body.bracket, disk.intents[h.value.intentId].brokerPlan.placedBracket);
   }
   const renames = faults.ledgerBodies.length;
   const replay = await request(h.app, "POST", "/v1/intents", h.value);

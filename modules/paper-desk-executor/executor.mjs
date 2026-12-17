@@ -148,7 +148,12 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
     state.executions = keepAttribution(mergeExecutions(...collections), ...collections);
     reconcileAttribution(state, attribution, { ...context, saveState });
   };
-  const guard = { getHalt: context.getHalt || (() => context.halt || { active: false }), now: context.now || Date.now };
+  const submission = context.submission || {};
+  const guard = {
+    getHalt: context.getHalt || (() => context.halt || { active: false }),
+    now: context.now || Date.now,
+    onSend() { submission.sent = true; },
+  };
   const ownershipClientIds = config.ownership[intent.desk];
   if (!Array.isArray(ownershipClientIds) || !ownershipClientIds.length) throw new Error("desk has no ownership client IDs");
   const result = (body) => ({ status: "ok", intentId: intent.intentId, desk: intent.desk, action: intent.action, observedAt: new Date().toISOString(), ...body });
@@ -178,10 +183,16 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
       return result({ paperPort: 4002, account: ACCOUNT, modification: outcome.modification });
     } catch (error) {
       if (error?.published === true) throw error;
-      // An unpublished acknowledgement after submission still needs recon.
-      if (change?.status === "submitted") error.code = "uncertain";
-      if (change) { change.status = error.code === "uncertain" ? "uncertain" : "rejected"; change.error = publicError(error); saveState(state); }
-      throw error;
+      const failure = submission.sent && error?.code !== "uncertain" ? uncertain(error) : error;
+      if (change) {
+        change.status = failure.code === "uncertain" ? "uncertain" : "rejected";
+        change.error = publicError(failure);
+        // A second write failure must not strand uncertain history under
+        // a rejected intent that reconciliation would skip.
+        try { saveState(state); }
+        catch (saveError) { throw change.status === "uncertain" ? uncertain(saveError) : saveError; }
+      }
+      throw failure;
     }
   }
 

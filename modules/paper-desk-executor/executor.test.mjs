@@ -1633,14 +1633,16 @@ for (const faults of [["rename"], ["fsync"], ["rename", "rename"], ["rename", "f
     const placed = [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }, { orderId: 101, symbol: "MSFT", quantity: 3, clientId: 705 }];
     const stored = app.ledger.load().intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedClosing, placed);
+    assert.equal(response.status, 409);
+    assert.equal(response.result.status, "uncertain");
+    assert.equal(response.result.code, "uncertain");
+    assert.deepEqual(response.result.flattened, placed);
     const error = logged.mock.calls[0].arguments[0];
     if (faults.includes("fsync")) {
-      assert.equal(response.status, 500);
       assert.equal(error, published.error);
       assert.equal(error.published, true);
       assert.equal(stored.status, "claimed");
     } else {
-      assert.equal(response.status, 409);
       assert.match(error.message, /rename failed on leg 1/);
       assert.equal(stored.status, "uncertain");
       assert.deepEqual(stored.result.flattened, placed);
@@ -2205,11 +2207,12 @@ for (const action of ["place", "modify-stop", "cancel", "flatten"]) {
     }
     const first = await post();
     assert.equal(faults.fired, 1, "the real intermediate save must hit the directory fault");
-    if (action === "place" && phase === "acknowledgement") {
+    if (phase === "acknowledgement") {
       assert.equal(first.status, 409);
       assert.equal(first.body.status, "uncertain");
       assert.equal(first.body.code, "uncertain");
-      assert.deepEqual(first.body.bracket, bracketIds);
+      if (action === "place") assert.deepEqual(first.body.bracket, bracketIds);
+      if (action === "flatten") assert.equal(first.body.flattened, undefined, "only the cancellation has been sent");
     } else assert.equal(first.status, 500);
     assert.equal(faults.error.code, "EIO", "publication error must retain its type");
     assert.equal(readFileSync(store.statePath, "utf8"), faults.body, "no catch may re-save the published body as failed");
