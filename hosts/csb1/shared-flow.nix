@@ -5,11 +5,14 @@
 # harness selector is retired (OPS-922) and stays disabled.
 #
 # NIX-584: classic Paimos is not a shared-Flow backend. Keep /paimos as a
-# public path (browserUrls) so Janus/Pharos Flow hosts still name the origin
+# public path (browserUrls) so the Pharos Flow host still names the origin
 # that Traefik redirects to Aeon; do not assign it a network address or
 # routing-edge upstream. The contract still lists the app (validate.py
 # requires all four ids) but `enabled = false` so the compiler never
 # proxies 10.253.253.4:8888.
+#
+# OPS-907: Janus is removed from csb1. It stays in the contract as a disabled
+# app for the same reason; nothing serves /janus and it has no address.
 let
   active = true;
   publicHost = "flow.inspr.at";
@@ -18,7 +21,6 @@ let
     aithema = "/aithema";
     paimos = "/paimos";
     pharos = "/pharos";
-    janus = "/janus";
   };
   browserUrls = builtins.mapAttrs (_: path: "${publicOrigin}${path}") basePaths;
   network = {
@@ -30,17 +32,14 @@ let
     addresses = {
       host = "10.253.253.1";
       traefik = "10.253.253.2";
-      janus = "10.253.253.3";
-      janusPlaceholder = "10.253.253.6"; # OPS-280: retain .3 for Janus rollback.
-      # Classic Paimos occupied the next host address in this /28; left unused
-      # so Janus and Pharos stay on their reviewed pins.
+      # .3 and .6 (Janus, OPS-907) and the classic Paimos address stay unused,
+      # so Pharos keeps its reviewed pin.
       pharos = "10.253.253.5";
     };
   };
   ports = {
     aithema = 8787;
     pharos = 8080;
-    janus = 8080;
   };
   contract = {
     contract_version = "inspr.routing/0.1-draft";
@@ -90,8 +89,16 @@ let
         };
       };
       janus = {
-        enabled = true;
-        public_base_path = basePaths.janus;
+        # Disabled (OPS-907): the edge denies /janus. The external origin only
+        # names the product page, which inspr-www serves.
+        enabled = false;
+        public_base_path = "";
+        disconnected = {
+          external_origin = {
+            scheme = "https";
+            host = "janus.inspr.at";
+          };
+        };
         oidc = {
           client_ref = "janus:zitadel:flow";
           redirect_path = "/oidc/callback";
@@ -152,28 +159,11 @@ in
     paimosHarness.enable = false;
   };
 
-  # Server-to-server callers retain origin-only HTTPS URLs. Resolution is
-  # changed at the caller boundary instead of putting an app prefix into a
-  # machine URL; Host and TLS SNI therefore stay on the established names.
-  machineOrigins = {
-    pharos = "https://pharos.barta.cm";
-    janus = "https://vault.barta.cm";
-  };
-
-  privateSourceRanges = {
-    # Only the Janus container calls Pharos private paths. The native host
-    # agent uses Pharos's /agent/managed-services/* API instead.
-    pharos = [ "${network.addresses.janus}/32" ];
-    # The native host agent calls Janus /internal/* from the bridge gateway.
-    janus = [ "${network.addresses.host}/32" ];
-  };
-
   routingEdgeActivation = {
     contractFile = builtins.toFile "csb1-shared-flow-routing.json" (builtins.toJSON contract);
     upstreams = {
       aithema.url = "http://${network.addresses.host}:${toString ports.aithema}";
       pharos.url = "http://${network.addresses.pharos}:${toString ports.pharos}";
-      janus.url = "http://${network.addresses.janusPlaceholder}:${toString ports.janus}";
     };
     external.existingTraefikVersion = "3.7.20";
   };

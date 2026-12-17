@@ -108,7 +108,7 @@ class Workflow(unittest.TestCase):
     def test_scope_and_contract_ownership(self):
         fleet = [name for name in self.jobs if name.startswith(("pharos-contracts-", "pharos-hausnetz-"))]
         self.assertEqual(len(fleet), 10)
-        for name in fleet + ["janus-flow-mounts", "farbspiel-v3-vm", "aeon-pin-gate"]:
+        for name in fleet + ["farbspiel-v3-vm", "aeon-pin-gate"]:
             job = self.jobs[name]
             self.assertEqual(job["needs"], ["changes"])
             self.assertEqual(job["if"], "${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}")

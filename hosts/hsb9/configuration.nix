@@ -102,7 +102,7 @@ in
     # Safe HERE because every project-docker container on hsb9 is declared in
     # the spec (verified live 2026-08-01) — this is what removes the retired
     # watchtower container at first reconcile. Do NOT copy to hsb1 (health-pixoo
-    # legacy) or csb1 (Janus-managed containers) without their own audits.
+    # legacy) or csb1 (undeclared leftovers) without their own audits.
     removeOrphans = true;
     # OPS-125: the one updater — weekly pull+up through compose replaces
     # watchtower. Same Saturday cadence.

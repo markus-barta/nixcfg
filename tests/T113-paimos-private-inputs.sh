@@ -67,7 +67,6 @@ standalone = {
         'pure Python shard inventory; textual T125 expansion includes unused local eval modes',
     ('build.yml', 'build'): 'nix-build of pkgs/nixbit/package.nix via <nixpkgs>',
     ('format-check.yml', 'format-check'): 'formatter packages from devenv.lock, eval --file only',
-    ('janus-engine-pin-check.yml', 'pin-check'): 'offline eval --expr of local value-free metadata',
 }
 # These execute mock subprocesses and inspect workflow YAML; expanding their
 # source would mistake fixture strings for actual flake consumers. T125's CD
@@ -103,7 +102,6 @@ expected_jobs = {
     ('check.yml', 'joedesk-contracts'),
     *(('check.yml', f'pharos-contracts-{n}') for n in range(1, 5)),
     ('pharos-system-update.yml', 'propose'),
-    ('pharos-host-removal.yml', 'propose'),
     ('pharos-host-settings.yml', 'update-and-merge'),
     ('pharos-release-rollout.yml', 'propose'),
     ('update-flake-lock.yml', 'update-and-merge'),
@@ -167,8 +165,8 @@ assert jobs['check']['steps'][1]['uses'] == yaml('.github/actions/pharos-nix/act
 # consumers too, especially the two identities in the Pharos rollout job.
 writer = '${{ steps.nixcfg-token.outputs.token }}'
 reader = '${{ steps.release-token.outputs.token }}'
-for workflow_name in ('update-flake-lock', 'pharos-host-removal', 'pharos-host-settings',
-                      'pharos-system-update', 'pharos-release-rollout', 'janus-engine-pin-check'):
+for workflow_name in ('update-flake-lock', 'pharos-host-settings',
+                      'pharos-system-update', 'pharos-release-rollout'):
     workflow = yaml(f'.github/workflows/{workflow_name}.yml')
     job, = workflow['jobs'].values()
     steps = job['steps']
@@ -202,11 +200,9 @@ for workflow_name in ('update-flake-lock', 'pharos-host-removal', 'pharos-host-s
                     assert result.returncode == 0 and json.loads(result.stdout) == {'Username': 'fixture', 'Secret': 'synthetic'}
                 else:
                     assert result.returncode != 0 and not result.stdout
-    expected = {}
-    if workflow_name != 'janus-engine-pin-check':
-        expected['nixcfg-token'] = ('NIXCFG_AUTOMATION', 'markus-barta', 'nixcfg')
-    if workflow_name in ('pharos-release-rollout', 'janus-engine-pin-check'):
-        expected['release-token'] = ('INSPR_RELEASE_READER', 'inspr-at', workflow_name.split('-')[0])
+    expected = {'nixcfg-token': ('NIXCFG_AUTOMATION', 'markus-barta', 'nixcfg')}
+    if workflow_name == 'pharos-release-rollout':
+        expected['release-token'] = ('INSPR_RELEASE_READER', 'inspr-at', 'pharos')
     mints = {s['id']: s for s in steps if s.get('uses', '').startswith('actions/create-github-app-token@')}
     assert mints.keys() == expected.keys(), workflow_name
     for key, (prefix, owner, repo) in expected.items():
@@ -230,7 +226,7 @@ for workflow_name in ('update-flake-lock', 'pharos-host-removal', 'pharos-host-s
             assert '::error::' in result.stdout and missing[4:] in result.stdout
     for step in steps:
         action = step.get('uses', '').split('@')[0]
-        if 'nixcfg-token' in expected and action in ('actions/checkout', 'peter-evans/create-pull-request',
+        if action in ('actions/checkout', 'peter-evans/create-pull-request',
                                                      'DeterminateSystems/update-flake-lock'):
             assert step['with']['token'] == writer, workflow_name
         run = step.get('run', '')
@@ -242,8 +238,6 @@ for workflow_name in ('update-flake-lock', 'pharos-host-removal', 'pharos-host-s
                 assert step['env']['GIT_CONFIG_VALUE_0'] == '!gh auth git-credential'
         if 'repos/inspr-at/pharos/' in run:
             assert step['env']['GH_TOKEN'] == reader
-        if 'scripts/janus-engine-pin-check.sh' in run:
-            assert step['env']['JANUS_ENGINE_GITHUB_TOKEN'] == reader
     if workflow_name == 'update-flake-lock':
         merge, = [s['run'] for s in steps if 'gh pr merge' in s.get('run', '')]
         assert '--auto' in merge and '--merge' in merge and '--admin' not in merge

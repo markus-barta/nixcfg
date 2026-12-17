@@ -305,7 +305,7 @@ assert node['locked']['revCount'] == 3079  # git rev-list --count of the pin (pi
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
-workflows = ('check', 'pharos-system-update', 'pharos-host-removal', 'pharos-host-settings', 'update-flake-lock', 'pharos-release-rollout')
+workflows = ('check', 'pharos-system-update', 'pharos-host-settings', 'update-flake-lock', 'pharos-release-rollout')
 for name in workflows:
     text = Path(f'.github/workflows/{name}.yml').read_text()
     # OPS-911: allow only the GitHub App helper in a step env isolated from hausnetz.

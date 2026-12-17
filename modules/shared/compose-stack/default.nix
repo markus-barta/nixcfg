@@ -34,10 +34,9 @@
 #
 # PRECEDENT
 # =========
-# csb1 already does this for one service: environment.etc holds
-# janus/managed/docker-compose.yml and systemd.services.janus-managed-canary
-# runs compose against it. This generalises a pattern already in production
-# here; it is not a new architecture.
+# csb1 first did this for one service (the Janus canary, removed in OPS-907):
+# a compose file in environment.etc and a unit that ran compose against it.
+# This generalises that pattern; it is not a new architecture.
 {
   config,
   pkgs,
@@ -52,8 +51,8 @@ let
   # Bridge-network services must keep Docker's embedded resolver (127.0.0.11),
   # which forwards to the host file at QUERY time and is therefore never
   # stranded — setting `dns` on them would replace that resolver and break
-  # container-name resolution. network_mode "none" has no network stack at all
-  # (csb1's janus-managed-canary), so there is nothing to configure.
+  # container-name resolution. network_mode "none" has no network stack at all,
+  # so there is nothing to configure.
   #
   # On hsb0 this distinction is load-bearing in a second way: its nameserver is
   # 127.0.0.1, which means the HOST's loopback (AdGuard Home) only because these
@@ -274,8 +273,7 @@ in
 
         Correct in principle — the closure should be the whole truth — but it
         reaps any container in the project that this spec does not declare, and
-        on csb1 the Janus-managed services and hausv-org are driven by their own
-        units inside project `csb1`. Default off; turn it on per host only after
+        a host may run others inside the same project from their own units. Default off; turn it on per host only after
         checking `docker compose -p <project> ps` against the spec.
       '';
     };
@@ -409,8 +407,8 @@ in
           startLimitIntervalSec = 300;
           startLimitBurst = 3;
 
-          # docker-compose v2 standalone, matching the binary csb1's existing
-          # janus-managed-canary unit already uses. `docker compose` as a CLI plugin
+          # docker-compose v2 standalone, matching the manual compose
+          # calls on the hosts. `docker compose` as a CLI plugin
           # depends on the plugin path resolving inside the unit's environment;
           # this does not.
           #

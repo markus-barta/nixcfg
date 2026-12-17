@@ -310,8 +310,7 @@ The action precedes flake consumers in these workflows/jobs:
   Nix installation. The matrix has no Nix cache. Exact image-only pin
   replacements still skip the four contract shards.
 - `pharos-system-update.yml` / `propose`: host discovery, update and fleet
-  evaluation; `pharos-host-removal.yml` / `propose`: fleet evaluation;
-  `pharos-host-settings.yml` / `update-and-merge`: hsb8 manifest and target
+  evaluation; `pharos-host-settings.yml` / `update-and-merge`: hsb8 manifest and target
   evaluation; `pharos-release-rollout.yml` / `propose`: release contracts.
 - `update-flake-lock.yml` / `update-and-merge`: selected lock updates.
   Both this weekly updater and the Pharos system updater exclude `hausnetz`,
@@ -337,7 +336,7 @@ remain unchanged: `ghcr.io/inspr-at/aeon` must remain anonymously pullable.
 The signed Darwin agent's private GitHub release-asset URL is a separate
 unresolved consumer; SSH input prefetch does not make that asset accessible.
 
-`build.yml`, `format-check.yml` and `janus-engine-pin-check.yml` use standalone
+`build.yml` and `format-check.yml` use standalone
 Nix expressions or external tool packages, without consuming this flake.
 The Bash 5 contract `bash tests/T113-paimos-private-inputs.sh` scans every
 workflow, recursively inspects local script/action references, checks these
