@@ -860,8 +860,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main 1550507c164ca99a440e2cc4e3533e27b1ec9c5b
-(JoeDesk release-coordinate PR #256, published by its merge to main, release 67 / continuous merge: Show each desk’s latest paper trades and after-fee outcomes (#254).; contracts unchanged from release 66); supersedes
+active v2 source is main 33f9cb2764e2f9bd1b99d87631978d1aef41c0a5
+(JoeDesk release-coordinate PR #258, published by its merge to main, release 68 / continuous merge: Show what happened and what to check next on each paper desk (#257).; contracts unchanged from release 67); supersedes
+1550507 / 261217135658.0.0 / sequence 67, live 2026-12-17 17:37 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #256, release 67 / continuous merge: Show each desk’s latest paper trades and after-fee outcomes (#254).; contracts unchanged from release 66),
 b1841d3 / 261217102040.0.0 / sequence 66, live 2026-12-17 13:44 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #255, release 66 / continuous merge: Explain incomplete desk totals and surface rollback and Account History failures (#251). Speed up browser CI with CPU-limited parallel groups and exact DOM reuse (#253). Speed up package tests, OCI builds and release-set verification (#252).; contracts unchanged from release 65),
 3cb755c / 261217032824.0.0 / sequence 65, live 2026-12-17 06:33 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #250, release 65 / continuous merge: Withhold incomplete desk totals and correct feed ages and Account History headers (#249).; contracts unchanged from release 64),
 3d5448c / 261216172247.0.0 / sequence 64, live 2026-12-16 20:26 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #248, release 64 / continuous merge: r64: UX polish (Tick r63 L1 + remaining P-items) (#247).; contracts unchanged from release 63),
@@ -899,23 +900,23 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 695ee422278d133a58e6f0836ea208453b4d5771,
-`inspr-calver-3` / 261217135658.0.0 / sequence 67. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-The release set comes from JoeDesk main CI run `50076193132` attempt 1 (package, browser and docker validation; reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 0a045718b3b5919f8e6ef15a236bcd715e130d66,
+`inspr-calver-3` / 261217172825.0.0 / sequence 68. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `50121106326` attempt 1 (package, browser and docker validation; reproducible identical);
 `release-set.json` SHA256 is
-`60fd7c3d55f28e0abf2e427c487199b15925c229ae3ed270c9dae562b983612a`.
-Its source closure SHA256 is `287b7feffd70cff5edecbe3dd99f25fa1bb65fb702f173d98953ac1f7911674c`.
-Image `csb0-joe-board:source-1550507c164ca99a440e2cc4e3533e27b1ec9c5b`
-has digest `sha256:01315b7b7611998351ca46e61e0ec92be6daa3823c32178ba13f243b4c95e664`.
+`8d707155263970b28467ab6387b968aa51d540d3175f6d9b5052165e311dbc0f`.
+Its source closure SHA256 is `80684329573c32e11924fad32c1059c2db04440cef60195a7e1883e9009950db`.
+Image `csb0-joe-board:source-33f9cb2764e2f9bd1b99d87631978d1aef41c0a5`
+has digest `sha256:b1bfe451e7533733f42fba5e9b591cd59db62578193beecf026507c296142293`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-rollback target is `csb0-joe-board:source-b1841d3dfe75df4e3d55aa9152c59ec4fd785881` (sequence 66, image digest
-`sha256:c6a405efed839147461d4cd0b54034a115d33282cb98b51b5a5b206237dfe8a0`). Release 66 went live on csb0 at 2026-12-17 13:44 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
+rollback target is `csb0-joe-board:source-1550507c164ca99a440e2cc4e3533e27b1ec9c5b` (sequence 67, image digest
+`sha256:01315b7b7611998351ca46e61e0ec92be6daa3823c32178ba13f243b4c95e664`). Release 67 went live on csb0 at 2026-12-17 17:37 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
 db621bf stays the v1 rollback.
-The published release-67 contracts manifest revision 12 has set SHA256
+The published release-68 contracts manifest revision 12 has set SHA256
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`;
 published `release/contracts.json` SHA256 is
 `d3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f`.
-Both hashes are unchanged from releases 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
+Both hashes are unchanged from releases 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored
