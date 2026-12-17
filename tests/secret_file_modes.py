@@ -93,6 +93,9 @@ def check_the_rule(host, secrets):
 if __name__ == "__main__":
     target = sys.argv[1]
     declared = json.load(sys.stdin)
+    for secret in declared.values():
+        # Nix copies a source file to /nix/store/HASH-NAME.
+        secret["file"] = re.sub(r"^[0-9a-z]{32}-", "", secret["file"])
     failures = problems(target, declared)
     if failures:
         sys.exit("\n".join(failures))
