@@ -151,6 +151,9 @@ for machine in (server, client):
     machine.wait_for_unit("sshd.service")
     machine.wait_until_succeeds("getent shadow sos | grep -q 'sos:.y.'")
 server.wait_for_unit("fail2ban.service")
+# If the clock jumps to the noon of the test during boot, the timer catches up on a run. Start without one.
+server.wait_until_fails("systemctl show -P ActiveState emergency-login-daily | grep activating", timeout=60)
+server.succeed("rm -f /var/lib/private/emergency-login/last-ok")
 
 with subtest("the server makes its own password"):
     PASSWORD = secret()
