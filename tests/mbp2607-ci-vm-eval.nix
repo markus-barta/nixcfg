@@ -166,6 +166,11 @@ let
       repositories.hausnetz.repository = "inspr-at/hausnetz";
     };
   };
+  onDemandPause = evaluate {
+    services.ciVm = home2607.services.ciVm // {
+      pauseUntilInputIdleSeconds = 1200;
+    };
+  };
   agent = host.launchd.agents.ci-vm-dispatcher;
   launch = agent.config;
   loadAgent = host.launchd.agents.ci-host-load;
@@ -318,6 +323,12 @@ let
       && sizedColima.disk == 80
       && sizedColima.rootDisk == 80;
     undersizedRejected = !lib.all (a: a.assertion) undersized.assertions;
+    inputPause =
+      lib.hasInfix "export CI_VM_INPUT_IDLE_SECONDS=1200\n" (builtins.head second.home.packages).text
+      && !lib.hasInfix "CI_VM_INPUT_IDLE_SECONDS=" command;
+    inputPauseNeedsAlwaysOn = lib.any (
+      a: !a.assertion && lib.hasInfix "pauseUntilInputIdleSeconds" a.message
+    ) onDemandPause.assertions;
     enabled = agent.enable && host.services.ciVm.enable;
     explicitColimaHome =
       lib.hasInfix "export XDG_CONFIG_HOME=/Users/markus/.config" command

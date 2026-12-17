@@ -594,8 +594,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `7e5338a07bf381b9410aa9c61a0bd1d37a8f377a`
-(`v261216180001.0.0`, HNET pin 126, release sequence 197; OPS-1080).
+The private flake input is pinned to `7ee0a2238d7bf2dec75c0148bf51ce73359e22ff`
+(`v261217073708.0.0`, HNET pin 127, release sequence 198; OPS-1088).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
@@ -622,6 +622,30 @@ The web source and Starlink status keep their approved outgoing-only defaults
 The module now retries hausnetz indefinitely with a five-step 2s..60s restart
 backoff, offers an empty-by-default `onFailure` hook, and limits lease copies
 to 30s plus 5s stop grace. Lease-copy start limiting is disabled for DHCP bursts.
+
+`services.hausnetz.energy.enable = true` turns on the private energy store and
+the invoice reader (OPS-1089 / HNET-871; Markus's go of 2026-12-17). hausnetz
+keeps the data in `/var/lib/private/hausnetz/energy` (folders 0700, files 0600).
+The socket `/run/hausnetz-invoice-reader.sock` (`root:hausnetz-invoice`, 0660)
+starts one confined `hausnetz-invoice-reader@` process per PDF, without network.
+There is no new port, outbound connection or credential. The page has no login
+yet (HNET-840), so anyone in the home network can open it, and so can the family
+tailnet nodes that the Headscale ACL lets reach `http://100.64.0.6:8378/`
+(OPS-1013).
+Restic covers the folder; only the short-lived `current.json.pending` and
+`.pending` files may vanish during a run, which Restic reports as a warning.
+Never write invoice file names into tickets or logs.
+After the switch: the socket is listening with that owner and mode, hausnetz is
+active, and this prints the store's revision (a number; every request needs a
+session header of 32 lowercase hex characters, without it the answer is 403):
+
+```bash
+curl -fsS -H "X-Hausnetz-Energy-Session: $(openssl rand -hex 16)" \
+  http://hausnetz.lan/api/energy/summary | jq -e .revision
+```
+
+Rollback: remove the option and switch; the folder stays. A re-pin below 122
+must remove the option in the same change (older modules lack it).
 
 `services.hausnetz.sheetsDir = "/var/lib/hausnetz-sheets"` enables static HTML
 sheets in Smarthome (OPS-582 / HNET-469). The module creates the directory
