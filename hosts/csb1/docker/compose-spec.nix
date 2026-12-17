@@ -1321,7 +1321,9 @@ in
       # migrations run inside `start-from-init` below. v4 switches on web keys:
       # the JWKS is rebuilt (old v2 key no longer published). Rollback =
       # revert this line + restore the pre-switch pg_dump (OPS-618 plan).
-      image = "ghcr.io/zitadel/zitadel:v4.20.4@sha256:2133708c00930ba90e2deb38eddc671fe40a2aaff06fa3a09b99d54f89e34be6";
+      # OPS-1101: v4.20.4 → v4.22.1 (3 critical, 5 high advisories), rehearsed
+      # on a copy of this DB with the way back.
+      image = "ghcr.io/zitadel/zitadel:v4.22.1@sha256:51439038cac3dfeaf866581875ef38152538cc9068f66eed8066581f303cb228";
       container_name = "zitadel";
       restart = "unless-stopped";
       depends_on = {
