@@ -4,7 +4,7 @@
 # nothing reads the password.
 # 1. sshd -T on the host's own settings, as the host is and with the login switched on: who may use a
 #    password, from where. A host whose turn is still to come behaves as before.
-# 2. PAM checks passwords for sshd; `sos` and its twin for console tests, `sostest`, have no SSH key,
+# 2. PAM checks passwords for sshd only under our rule; `sos` and its twin for console tests, `sostest`, have no SSH key,
 #    no writable home and the plain shell. `sostest` gets in nowhere over SSH.
 # 3. No container, unit, file share, ZFS snapshot or replication covers /var/emergency-login.
 # 4. German console layout; csb0's built alert script asks nobody before its own turn, then exactly
@@ -79,7 +79,7 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
             lines.append(f"{key} {value}")
         # paths of the target system are left out
         lines += [l for l in side["extra"].splitlines()
-                  if not re.match(r"\s*(HostKey|Subsystem|XAuthLocation|AuthorizedKeys\w*|ListenAddress|Port)\b", l)]
+                  if not re.match(r"\s*(PAMServiceName|HostKey|Subsystem|XAuthLocation|AuthorizedKeys\w*|ListenAddress|Port)\b", l)]
         need(side["settings"].get("UsePAM") is True, f"{label}: sshd must use PAM")
         lines = [l for l in lines if not l.startswith("UsePAM ")]  # unknown to sshd on macOS
         config = work / f"{host}.conf"
@@ -96,6 +96,7 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
                 # With PAM checking passwords, this is a second way to use them.
                 second = seen["kbdinteractiveauthentication"] == "yes" and side["unixAuth"]
                 need(second == (allowed and label == "before"), f"{label}: {user} from {address}: keyboard-interactive takes the password: {second}")
+                need(seen["pubkeyauthentication"] == "yes", f"{label}: {user} from {address}: keys must keep working")
                 need(seen["authenticationmethods"] == "any", f"{label}: one method must be enough")
                 need(seen["permitrootlogin"] == "no", f"{label}: root login must stay off")
 
@@ -114,7 +115,9 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
     need(d["fail2ban"] is None or set(networks) <= set(d["fail2ban"]), "fail2ban must spare our networks")
 
     # 2. PAM and the user
-    need(on["unixAuth"] is True, "PAM must check passwords for sshd")
+    need(on["ourAuth"] is True and re.search(r"^\s*Match User .*\n\s*PasswordAuthentication yes\n\s*PAMServiceName emergency-login-sshd\n\s*Match all$", on["extra"].strip(), re.M),
+         "our block must bring its own PAM service that checks passwords")
+    need(on["unixAuth"] is False, "PAM must go on refusing passwords for everybody else, also in the moment of a switch")
     for name, account in d["accounts"].items():  # sostest, for the console test, is a twin of sos
         need(account["home"] == "/var/empty" and not account["createHome"], f"{name} must not have a writable home")
         need(account["keys"] == [] and account["keyFiles"] == [], f"{name} must have no SSH key")

@@ -35,6 +35,7 @@ let
     ];
     extra = c.services.openssh.extraConfig;
     unixAuth = c.security.pam.services.sshd.unixAuth;
+    ourAuth = c.security.pam.services.emergency-login-sshd.unixAuth or null;
     users = builtins.attrNames c.users.users;
     keyMap = c.console.keyMap;
   };

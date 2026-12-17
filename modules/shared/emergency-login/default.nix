@@ -13,10 +13,12 @@
 # Never from the open internet. Keys keep working from everywhere.
 #
 # Three sshd facts decide the shape of the rule below (proven in tests/emergency-login-vm.nix):
-#   * nixpkgs derives PAM's unixAuth for sshd from the GLOBAL PasswordAuthentication.
-#     With "no" the PAM stack is only pam_deny, so a Match block alone refuses every password.
-#   * With unixAuth on, keyboard-interactive is a second door for the same password, and a
-#     Match on PasswordAuthentication does not close it. It has to be off globally.
+#   * nixpkgs derives PAM's unixAuth for sshd from the GLOBAL PasswordAuthentication. With "no" the
+#     PAM stack is only pam_deny, so a Match block alone refuses every password. The block names a PAM
+#     service of its own; that of sshd stays as it is. Otherwise the old sshd would accept passwords
+#     from everywhere in the moment of the first switch, between the new PAM file and its restart.
+#   * keyboard-interactive would be a second door for the same password, and a Match on
+#     PasswordAuthentication does not close it. It has to be off globally.
 #   * sshd itself refuses an address for up to ten minutes after a few wrong passwords
 #     (PerSourcePenalties), keys included. fail2ban does the same. Both must spare our networks.
 #
@@ -231,7 +233,8 @@ let
             sha256sum < ${passwordFile} > ${dir}/copy-ok
             echo identical
           else
-            rm -f ${dir}/copy-ok
+            # Unconfirmed from now on. The digest stays: it guards the known password after a rollback.
+            [ ! -e ${dir}/copy-ok ] || touch -d @0 ${dir}/copy-ok
             echo different
             exit 1
           fi
@@ -322,10 +325,14 @@ in
       extraConfig = lib.mkAfter ''
         Match User ${lib.concatStringsSep "," cfg.passwordUsers} Address ${networkList}
           PasswordAuthentication yes
+          PAMServiceName emergency-login-sshd
         Match all
       '';
     };
-    security.pam.services.sshd.unixAuth = lib.mkForce true;
+    security.pam.services.emergency-login-sshd = {
+      inherit (config.security.pam.services.sshd) startSession showMotd;
+      unixAuth = true;
+    };
     services.fail2ban.ignoreIP = networks;
 
     environment.systemPackages = [ tool ];
@@ -403,7 +410,11 @@ in
           Restart = "on-failure";
           RestartSec = 60;
         };
-        script = endDrill;
+        script = ''
+          ${lock}
+          [ ! -e ${testOpen} ] || exit 0 # a new test has started meanwhile
+          ${endDrill}
+        '';
       };
 
       # By hand, after a switch and around a console test: one try, the result is the exit code.

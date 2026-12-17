@@ -13,10 +13,10 @@ SSH = (
 FILE = "/var/emergency-login/password"
 
 
-def login(source, user, password, method="password", command="sudo -n id -u"):
+def login(source, user, password, method="password", command="sudo -n id -u", port=22):
     code, out = client.execute(
         f"sshpass -p '{password}' ssh -n {SSH} -o PubkeyAuthentication=no "
-        f"-o PreferredAuthentications={method} -b {source} {user}@{DESTINATION[source]} '{command}' 2>&1",
+        f"-o PreferredAuthentications={method} -p {port} -b {source} {user}@{DESTINATION[source]} '{command}' 2>&1",
         timeout=40,
     )
     return code, out.strip()
@@ -92,6 +92,7 @@ def no_shell():
     server.sleep(3)
     server.fail("pgrep -u sostest bash")
     server.wait_until_fails("pgrep -u sostest", timeout=30)  # its user manager
+    server.wait_until_tty_matches("2", "login: ")
     assert screen()[-1].endswith("login:"), screen()
 
 
@@ -340,8 +341,9 @@ with subtest("a login that logind holds up does not outlive the test"):
     console_login("sostest", THROWAWAY)
     server.fail("pgrep -u sostest")  # still login(1), as root
     server.succeed("pgrep -x login", "emergency-login drill-end")
+    cursor = server.succeed("journalctl -n 0 --show-cursor | sed -n 's/^-- cursor: //p'").strip()
     server.succeed("systemctl kill -s CONT systemd-logind")
-    server.wait_until_succeeds("journalctl -b -o cat | grep 'New session.*sostest' | tail -1", timeout=60)
+    server.wait_until_succeeds(f"journalctl --after-cursor='{cursor}' -o cat | grep 'New session.*sostest.*tty'", timeout=60)
     server.wait_until_fails("pgrep -x login", timeout=60)
     no_shell()
     test_account_is_shut()
@@ -441,10 +443,21 @@ with subtest("rollback removes the user, the next switch brings it back"):
     assert secret() == PASSWORD and works(PASSWORD)
     self_test(True)
 
+with subtest("the moment of the first switch: the old sshd accepts no password with the new PAM files"):
+    old = "$(command -v sshd) -f /run/booted-system/specialisation/without/etc/ssh/sshd_config -p 2200 -o PidFile=/run/old-sshd.pid"
+    for variant, allowed in ((None, False), ("keyboard-interactive", True)):  # the second: PAM opened for all of sshd
+        switch(variant)
+        server.succeed(f"PATH=$PATH:/run/current-system/sw/bin {old}")
+        code, out = login(INTERNET, "mba", MBA, "keyboard-interactive", "id -un", port=2200)
+        assert ((code, out) == (0, "mba")) == allowed, (variant, code, out)
+        server.succeed("kill $(cat /run/old-sshd.pid)")
+    switch(None)
+
 with subtest("rollback in the middle of a console test, even with a hanging logind"):
     open_root_shell(7020)
     server.succeed("systemctl kill -s STOP systemd-logind")
-    server.execute("timeout 300 /run/booted-system/specialisation/without/bin/switch-to-configuration test >&2")
+    code, _ = server.execute("timeout 300 /run/booted-system/specialisation/without/bin/switch-to-configuration test >&2")
+    assert code in (0, 4), code  # 4: done, but logind did not answer
     server.fail("getent passwd sostest", "pgrep -f 'sleep 7020'", "grep '^sos' /etc/shadow")
     server.succeed("systemctl kill -s CONT systemd-logind")
     switch(None)
@@ -454,7 +467,7 @@ with subtest("rollback in the middle of a console test, even with a hanging logi
 with subtest("rollback and a changed file: the password known to 1Password is not replaced"):
     server.succeed(f"printf '%s' '{PASSWORD}' | emergency-login copy-ok", f"cp -p {FILE} /root/away")
     server.fail(f"printf '%s\\nmore' '{PASSWORD}' | emergency-login copy-ok")
-    server.succeed(f"printf '%s\\n' '{PASSWORD}' | emergency-login copy-ok")
+    assert stamps()[2] == 0  # unconfirmed, and still the known password below
     for damage in (f"echo aaa.bbb.ccc.ddd.eee.fff.ggg > {FILE}", f"rm {FILE}"):
         server.succeed(damage)
         switch("without")

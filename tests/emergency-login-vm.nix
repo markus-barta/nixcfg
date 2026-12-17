@@ -45,7 +45,10 @@ pkgs.testers.runNixOSTest {
         "192.168.1.101"
         "203.0.113.1"
       ]);
-      networking.firewall.interfaces.eth1.allowedTCPPorts = [ 9108 ];
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [
+        2200
+        9108
+      ];
       console.keyMap = "de-latin1-nodeadkeys";
       programs.fish.enable = true;
       services.fail2ban = {
@@ -77,11 +80,17 @@ pkgs.testers.runNixOSTest {
         public-server.configuration.nixcfg.emergencyLogin.lanNetworks = lib.mkForce [ ];
         mba-key-only.configuration.nixcfg.emergencyLogin.passwordUsers = lib.mkForce [ "sos" ];
         # Rollback target.
-        without.configuration.nixcfg.emergencyLogin.enable = false;
+        # Keys only, like the home servers before their turn.
+        without.configuration = {
+          nixcfg.emergencyLogin.enable = false;
+          services.openssh.settings.PasswordAuthentication = false;
+        };
         # Each guard of the module removed on its own must break something visible.
-        no-pam.configuration.security.pam.services.sshd.unixAuth = lib.mkOverride 40 false;
-        keyboard-interactive.configuration.services.openssh.settings.KbdInteractiveAuthentication =
-          lib.mkOverride 40 true;
+        no-pam.configuration.security.pam.services.emergency-login-sshd.unixAuth = lib.mkOverride 40 false;
+        keyboard-interactive.configuration = {
+          services.openssh.settings.KbdInteractiveAuthentication = lib.mkOverride 40 true;
+          security.pam.services.sshd.unixAuth = lib.mkOverride 40 true;
+        };
         no-exemption.configuration = {
           services.openssh.settings.PerSourcePenaltyExemptList = lib.mkOverride 40 "198.51.100.1";
           services.fail2ban.enable = lib.mkForce false;
