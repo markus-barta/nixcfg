@@ -197,6 +197,7 @@ expressions = dict(re.findall(r'"([^"]+\.age)"\.publicKeys\s*=\s*([^;]+);', rule
 # after OPS-846 #1463): every server must yield at least the declarations it had on
 # 2026-12-17. Lower a number only in the change that retires those declarations.
 WIRED_HOSTS = {"csb0": 15, "csb1": 27, "hsb0": 22, "hsb1": 25, "hsb8": 6, "hsb9": 4}
+total_referenced = 0
 for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     host = os.path.basename(host_dir.rstrip("/"))
     referenced: set[str] = set()
@@ -207,6 +208,7 @@ for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     if len(referenced) < expected:
         failures.append(f"{host}: {len(referenced)} secretPath declarations found, expected at least {expected}; "
                         "a declaration was retired without lowering this number, or the scan pattern drifted")
+    total_referenced += len(referenced)
     failures.extend(host_recipient_failures(host, referenced, expressions))
 
 if failures:
