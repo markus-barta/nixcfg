@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# T140 (OPS-1090): the emergency login on the real configuration of every server, switched on even
-# where its turn in the rollout is still to come. Behaviour is proven in tests/emergency-login-vm.nix;
-# this test proves that each host gets the rule it should have and that nothing reads the password:
-# 1. sshd -T on the host's own settings: who may use a password, from where; keyboard-interactive off.
+# T140 (OPS-1090): the emergency login on the configuration of every server. Behaviour is proven in
+# tests/emergency-login-vm.nix; this test proves that each host gets the rule it should have and that
+# nothing reads the password.
+# 1. sshd -T on the host's own settings, as the host is and with the login switched on: who may use a
+#    password, from where. A host whose turn is still to come behaves as before.
 # 2. PAM checks passwords for sshd; `sos` has no SSH key, no writable home and the plain shell.
 # 3. No container, unit, file share, ZFS snapshot or replication covers /var/emergency-login.
 # 4. German console layout; csb0 asks exactly these servers at exactly their addresses.
@@ -41,6 +42,7 @@ sources = {  # address -> kind
     "100.63.255.1": "other", "203.0.113.5": "other", "2001:db8::5": "other", "fe80::1": "other",
 }
 addresses = {}
+sshd = subprocess.check_output(["bash", "-c", "command -v sshd"], text=True).strip()
 
 
 def covers(path):
@@ -65,31 +67,49 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
     addresses[host] = d["address"]
     networks = TAILNET + ([] if host in PUBLIC else [LAN])
 
-    # 1. the rule as sshd reads it (paths of the target system are left out)
-    lines = [f"{k} {('no' if v is False else 'yes' if v is True else v)}" for k, v in d["settings"].items()]
-    lines += [l for l in d["extra"].splitlines()
-              if not re.match(r"\s*(HostKey|Subsystem|XAuthLocation|AuthorizedKeys\w*|ListenAddress|Port)\b", l)]
-    need([l.strip() for l in d["extra"].splitlines() if l.strip()][-1] == "Match all", "our Match block must be closed and last")
-    config = work / f"{host}.conf"
-    config.write_text(f"HostKey {work}/hostkey\n" + "\n".join(lines) + "\n")
-    sshd = subprocess.check_output(["bash", "-c", "command -v sshd"], text=True).strip()
-    for user in ("sos", "mba", "markus", "gb", "kiosk", "root"):
-        for address, kind in sources.items():
-            out = subprocess.run([sshd, "-T", "-f", str(config), "-C",
-                                  f"user={user},addr={address},laddr={d['address']},lport={d['ports'][0]}"],
-                                 capture_output=True, text=True)
-            need(out.returncode == 0, f"sshd -T: {out.stderr}")
-            seen = dict(line.lower().split(" ", 1) for line in out.stdout.splitlines() if " " in line)
-            allowed = (user == "sos" or (user == "mba" and host in MBA)) and (
-                kind == "tailnet" or (kind == "lan" and host not in PUBLIC))
-            need(seen["passwordauthentication"] == ("yes" if allowed else "no"), f"{user} from {address}: password should be {allowed}")
-            need(seen["kbdinteractiveauthentication"] == "no", f"{user} from {address}: keyboard-interactive is on")
-            need(seen["permitrootlogin"] == "no", "root login must stay off")
-    need(d["settings"]["PerSourcePenaltyExemptList"] == ",".join(networks), "sshd penalties must spare exactly our networks")
+    # 1. the rule as sshd reads it
+    def check_rule(side, label, may):
+        lines = []
+        for key, value in side["settings"].items():
+            if value is None or str(value).startswith("/nix/store/"):
+                continue
+            value = " ".join(value) if isinstance(value, list) else {True: "yes", False: "no"}.get(value, value)
+            lines.append(f"{key} {value}")
+        # paths of the target system are left out
+        lines += [l for l in side["extra"].splitlines()
+                  if not re.match(r"\s*(HostKey|Subsystem|XAuthLocation|AuthorizedKeys\w*|ListenAddress|Port)\b", l)]
+        config = work / f"{host}.conf"
+        config.write_text(f"HostKey {work}/hostkey\n" + "\n".join(lines) + "\n")
+        for user in ("sos", "mba", "markus", "gb", "kiosk", "root"):
+            for address, kind in sources.items():
+                out = subprocess.run([sshd, "-T", "-f", str(config), "-C",
+                                      f"user={user},addr={address},laddr={d['address']},lport={side['ports'][0]}"],
+                                     capture_output=True, text=True)
+                need(out.returncode == 0, f"{label}: sshd -T: {out.stderr}")
+                seen = dict(line.lower().split(" ", 1) for line in out.stdout.splitlines() if " " in line)
+                allowed = may(user, kind)
+                need(seen["passwordauthentication"] == ("yes" if allowed else "no"), f"{label}: {user} from {address}: password should be {allowed}")
+                # With PAM checking passwords, this is a second way to use them.
+                second = seen["kbdinteractiveauthentication"] == "yes" and side["unixAuth"]
+                need(second == (allowed and label == "before"), f"{label}: {user} from {address}: keyboard-interactive takes the password: {second}")
+                need(seen["permitrootlogin"] == "no", f"{label}: root login must stay off")
+
+    on, real = d["on"], d["real"]
+    rule = lambda user, kind: (user == "sos" or (user == "mba" and host in MBA)) and (
+        kind == "tailnet" or (kind == "lan" and host not in PUBLIC))
+    need([l.strip() for l in on["extra"].splitlines() if l.strip()][-1] == "Match all", "our Match block must be closed and last")
+    check_rule(on, "on", rule)
+    if real["enabled"]:
+        check_rule(real, "now", rule)
+    else:
+        check_rule(real, "before", lambda user, kind: host in MBA)
+        need("sos" not in real["users"], "sos exists before its turn")
+        need(real["keyMap"] == ("us" if host == "hsb9" else "de-latin1-nodeadkeys"), "console layout changed before its turn")
+    need(on["settings"]["PerSourcePenaltyExemptList"] == ",".join(networks), "sshd penalties must spare exactly our networks")
     need(d["fail2ban"] is None or set(networks) <= set(d["fail2ban"]), "fail2ban must spare our networks")
 
     # 2. PAM and the user
-    need(d["unixAuth"] is True, "PAM must check passwords for sshd")
+    need(on["unixAuth"] is True, "PAM must check passwords for sshd")
     sos = d["sos"]
     need(sos["home"] == "/var/empty" and not sos["createHome"], "sos must not have a writable home")
     need(sos["keys"] == [] and sos["keyFiles"] == [], "sos must have no SSH key")
@@ -97,18 +117,26 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
     need(sos["shell"].endswith("-emergency-shell/bin/emergency-shell"), f"shell of sos: {sos['shell']}")
     need(sos["hashedPassword"] == "!", "no password may be in the configuration")
     need(9108 in d["firewall"] and 9108 not in d["firewallEverywhere"], "the status port belongs on tailscale0 only")
+    need(d["socket"]["ListenStream"] == f"{d['address']}:9108" and d["socket"]["IPAddressAllow"] == TAILNET
+         and d["socket"]["IPAddressDeny"] == "any", "the status port must refuse everybody outside the tailnet by itself")
 
     # 3. nothing reads the password
     need(covers("/var") and covers("/") and covers(DIR) and not covers("/var/lib") and not covers("/var/empty"), "self-check of covers()")
     readers = {f"container {n}": [source_of(v) for v in vs] for n, vs in {**d["containers"], **d["oci"]}.items()}
     readers |= {f"volume {n}": [device] for n, device in d["volumes"].items() if device}
-    readers |= {f"unit {n}": [re.sub(r"^[^/]*:", "", p) for p in ps] for n, ps in d["units"].items()}
+    for name, entries in d["units"].items():
+        for kind, value in entries:
+            # LoadCredential=name:path, BindPaths=source:destination
+            path = value.split(":", 1)[-1] if kind == "LoadCredential" else value.split(":", 1)[0]
+            # These two only narrow what a unit sees anyway; a bind mount or a file hands something over.
+            if kind == "ReadOnlyPaths" and path.lstrip("-+") in ("/", "/var"):
+                continue
+            readers.setdefault(f"unit {name} {kind}", []).append(path)
     readers |= {f"share {n}": [p] for n, p in d["shares"].items() if p}
     need(any(n.startswith("container ") for n in readers), "no containers found, the check would be empty")
     for name, paths in readers.items():
         for path in paths:
-            # ReadOnlyPaths=/ only narrows a unit that sees the whole system anyway.
-            if not path.startswith("/") or (name.startswith("unit ") and path in ("/", "/var")):
+            if not path.lstrip("-+").startswith("/"):
                 continue
             need(not covers(path), f"{name} reads {path}, which contains {DIR}")
     mount = max((m for m in d["mounts"] if DIR == m or DIR.startswith(m.rstrip("/") + "/")), key=len)
@@ -120,8 +148,8 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
     need(d["syncoid"] == [], f"replication needs a look: {d['syncoid']}")
 
     # 4. console
-    need(d["keyMap"] == "de-latin1-nodeadkeys", f"console layout is {d['keyMap']}")
-    print(f"ok {host}: password from {', '.join(networks)}; {len(readers)} possible readers checked; {DIR} on {dataset}")
+    need(on["keyMap"] == "de-latin1-nodeadkeys", f"console layout is {on['keyMap']}")
+    print(f"ok {host} ({'on' if real['enabled'] else 'its turn is still to come'}): password from {', '.join(networks)}; {len(readers)} possible readers checked; {DIR} on {dataset}")
 
 text = (repo / "hosts/csb0/ops-alerts.nix").read_text()
 block = text[text.index("emergencyLogins ="):text.index("# paho-mqtt only")]

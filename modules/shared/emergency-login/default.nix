@@ -29,6 +29,12 @@
 #
 # Once a password is set, neither boot nor switch touches it. A damaged or lost file therefore
 # makes the self-test fail (alert) instead of silently replacing the password people know.
+#
+# THE CONSOLE TEST
+# ================
+# `emergency-login drill` sets a throwaway password for the quarterly test of the provider's console.
+# The real hash is saved first (verifier) and comes back by `drill-end`, by a timer, or at boot before
+# anybody can log in. Everything that changes the password runs under one lock.
 {
   config,
   lib,
@@ -97,7 +103,7 @@ let
         # Order only: the test must never start or repair what it tests.
         after = [
           "emergency-login-password.service"
-          "emergency-login-restore.service"
+          "emergency-login-cleanup.service"
           "sshd.service"
           "tailscaled.service"
         ];
@@ -120,24 +126,66 @@ let
       extra
     ];
 
+  # ── console test ─────────────────────────────────────────────────────────────────────────
+  verifier = "${dir}/verifier"; # the real hash while a console test is open
+  endSessions = "/run/emergency-login-end-sessions"; # logins older than this moment belonged to the test
+  # One at a time: whoever changes the password or the verifier.
+  lock = ''
+    exec 9>/run/emergency-login.lock
+    flock -w 60 9 || { echo "another change of the emergency password hangs" >&2; exit 1; }
+  '';
+  # Puts the real hash back. Needs no password file, network or logind.
+  putBack = ''
+    if [ -s ${verifier} ]; then
+      chpasswd -e < ${verifier}
+      # From now on only the real password works. Two seconds for a login that was just under way.
+      awk '{ printf "%d\n", ($1 + 2) * 1000000 }' /proc/uptime > ${endSessions}
+      rm ${verifier}
+      sync ${dir}
+    fi
+  '';
+  # Prints the logins of the user, one per line; fails if logind does not answer in time.
+  listLogins = ''
+    set -o pipefail
+    logins() {
+      timeout 5 loginctl list-sessions --json=short |
+        jq -r '.[] | select(.user == "${user}" and .class != "manager") | .session'
+    }
+  '';
+  tools = [
+    pkgs.coreutils
+    pkgs.gawk
+    pkgs.getent
+    pkgs.jq
+    pkgs.shadow
+    pkgs.util-linux
+    config.systemd.package
+  ];
+
   tool = pkgs.writeShellApplication {
     name = "emergency-login";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.gawk
-      pkgs.getent
-      pkgs.shadow
-      config.systemd.package
-    ];
+    runtimeInputs = tools;
     text = ''
       umask 077
       usage() {
-        echo "usage: emergency-login drill [MINUTES] | console-ok | copy-ok | new-password" >&2
+        echo "usage: emergency-login drill [MINUTES] | drill-end | console-ok | copy-ok | new-password" >&2
         exit 2
       }
       [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
+      ${listLogins}
+      # Exit code 3 tells the console script that the open test belongs to somebody else.
       no_drill() {
-        [ ! -e ${dir}/verifier ] || { echo "a console test is still open: systemctl start emergency-login-restore" >&2; exit 1; }
+        [ ! -e ${verifier} ] && [ ! -e ${endSessions} ] ||
+          { echo "a console test is still open: emergency-login drill-end" >&2; exit 3; }
+      }
+      nobody() {
+        local left
+        for _ in {1..15}; do
+          if left=$(logins) && [ -z "$left" ]; then return 0; fi
+          sleep 1
+        done
+        echo "somebody is logged in as ${user}, or logind does not answer; no test now" >&2
+        return 1
       }
       case "''${1:-}" in
         # Starts a console test. The throwaway password comes on stdin. The real hash is saved and the
@@ -145,18 +193,30 @@ let
         drill)
           minutes=''${2:-20}
           [[ $minutes =~ ^([1-9]|[1-5][0-9]|60)$ ]] || usage
+          ${lock}
           no_drill
           systemctl start emergency-login-test.service
           IFS= read -r throwaway
           [[ $throwaway =~ ${format} ]] || { echo "the throwaway password has the wrong format" >&2; exit 1; }
-          getent shadow ${user} | cut -d: -f1,2 > ${dir}/verifier.new
-          sync ${dir}/verifier.new
-          mv ${dir}/verifier.new ${dir}/verifier
+          nobody
+          # An old timer of an ended test is in the way.
+          systemctl stop emergency-login-drill-end.timer 2>/dev/null || true
           systemd-run --quiet --collect --on-active="''${minutes}min" --timer-property=AccuracySec=1s \
-            --unit=emergency-login-drill-end systemctl start emergency-login-restore.service
+            --unit=emergency-login-drill-end systemctl start emergency-login-cleanup.service
           systemctl is-active --quiet emergency-login-drill-end.timer
+          getent shadow ${user} | cut -d: -f1,2 > ${verifier}.new
+          sync ${verifier}.new
+          mv ${verifier}.new ${verifier}
+          sync ${dir}
           printf '${user}:%s\n' "$throwaway" | chpasswd
           echo "throwaway password set, the real one comes back in $minutes minutes at the latest"
+          ;;
+        drill-end)
+          systemctl start emergency-login-cleanup.service
+          no_drill
+          systemctl stop emergency-login-drill-end.timer 2>/dev/null || true
+          systemctl start emergency-login-test.service
+          echo "real password back and tested"
           ;;
         # After a complete console test: the real password must be back and working.
         console-ok)
@@ -165,11 +225,14 @@ let
           touch ${dir}/console-ok
           echo "console test recorded"
           ;;
-        # Compares the copy from 1Password (stdin) with the password of this server.
+        # Compares the copy from 1Password (stdin) with the password of this server, and remembers for
+        # which password that was.
         copy-ok)
-          IFS= read -r copy || [ -n "$copy" ]
-          if [ "$copy" = "$(cat ${passwordFile})" ]; then
-            touch ${dir}/copy-ok
+          ${lock}
+          password=$(cat ${passwordFile})
+          copy=$(cat)
+          if [ -n "$password" ] && [ "$copy" = "$password" ]; then
+            sha256sum < ${passwordFile} > ${dir}/copy-ok
             echo identical
           else
             rm -f ${dir}/copy-ok
@@ -179,9 +242,12 @@ let
           ;;
         # Makes a new password on purpose. The copy in 1Password has to be saved again.
         new-password)
-          no_drill
-          rm -f ${passwordFile} ${dir}/copy-ok
-          echo '${user}:!' | chpasswd -e
+          (
+            ${lock}
+            no_drill
+            rm -f ${passwordFile} ${dir}/copy-ok
+            echo '${user}:!' | chpasswd -e
+          )
           systemctl restart emergency-login-password.service
           systemctl start emergency-login-test.service
           echo "new password set and tested; save the copy in 1Password again"
@@ -270,15 +336,13 @@ in
       emergency-login-password = {
         description = "Give the new emergency user its password (OPS-1090)";
         wantedBy = [ "multi-user.target" ];
-        path = [
-          pkgs.getent
-          pkgs.shadow
-        ];
+        path = tools;
         serviceConfig = {
           Type = "oneshot";
           UMask = "0077";
         };
         script = ''
+          ${lock}
           install -d -m 0700 -o root -g root ${dir}
           case "$(getent shadow ${user} | cut -d: -f2)" in
             '!') ;;
@@ -290,6 +354,10 @@ in
             shuf -r -n 7 --random-source=/dev/urandom ${words} | paste -sd. > ${passwordFile}.new
             sync ${passwordFile}.new
             mv ${passwordFile}.new ${passwordFile}
+          elif [ -e ${dir}/copy-ok ] && [ "$(sha256sum < ${passwordFile})" != "$(cat ${dir}/copy-ok)" ]; then
+            # The user comes back after a rollback. 1Password holds another password than the file.
+            echo "the password file changed since its copy was confirmed; ${user} stays locked" >&2
+            exit 1
           fi
           password=$(< ${passwordFile})
           format='${format}'
@@ -298,38 +366,69 @@ in
         '';
       };
 
-      # Ends a console test: at once, by the timer of `emergency-login drill`, at boot or at a switch.
-      # Needs only the saved hash: no password file, secret store or network.
+      # A reboot in the middle of a console test: the real password is back before anybody can log in.
       emergency-login-restore = {
-        description = "End a console test: real password back, sessions closed (OPS-1090)";
+        description = "Put the real emergency password back (OPS-1090)";
         wantedBy = [ "multi-user.target" ];
-        path = [
-          pkgs.gawk
-          pkgs.shadow
+        before = [
+          "emergency-login-password.service"
+          "getty.target"
+          "sshd.service"
+          "systemd-user-sessions.service"
         ];
+        path = tools;
+        unitConfig.ConditionPathExists = verifier;
+        serviceConfig = {
+          Type = "oneshot";
+          UMask = "0077";
+          TimeoutStartSec = 90;
+        };
+        script = lock + putBack;
+      };
+
+      # Ends a console test: real password back, then its logins closed with everything started in them.
+      # Logins made after that moment used the real password and are left alone.
+      emergency-login-cleanup = {
+        description = "End a console test (OPS-1090)";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "emergency-login-restore.service" ];
+        path = tools;
         unitConfig = {
-          ConditionPathExists = "${dir}/verifier";
+          ConditionPathExists = [
+            "|${verifier}"
+            "|${endSessions}"
+          ];
           StartLimitIntervalSec = 0;
         };
         serviceConfig = {
           Type = "oneshot";
+          UMask = "0077";
           Restart = "on-failure";
           RestartSec = 30;
         };
         script = ''
-          chpasswd -e < ${dir}/verifier
-          timeout 5 loginctl terminate-user ${user} 2>/dev/null || true
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
+          ${lock}
+          ${putBack}
+          [ -e ${endSessions} ] || exit 0
+          ${listLogins}
+          moment=$(cat ${endSessions})
+          for _ in {1..10}; do
+            open=0
             # A list that cannot be read, or not in time, counts as "still open".
-            if sessions=$(timeout 5 loginctl list-sessions --no-legend) &&
-              ! awk '$3 == "${user}" { found = 1 } END { exit !found }' <<< "$sessions"; then
-              rm ${dir}/verifier
-              systemctl stop emergency-login-drill-end.timer 2>/dev/null || true
+            list=$(logins) || open=1
+            for session in $list; do
+              since=$(timeout 5 loginctl show-session "$session" -P TimestampMonotonic) || { open=1; continue; }
+              [ "$since" -lt "$moment" ] || continue
+              open=1
+              timeout 5 loginctl terminate-session "$session" || true
+            done
+            if [ "$open" = 0 ]; then
+              rm ${endSessions}
               exit 0
             fi
             sleep 1
           done
-          echo "a session of ${user} is still open" >&2
+          echo "a login of the console test is still open" >&2
           exit 1
         '';
       };
@@ -340,6 +439,8 @@ in
       # By its timer only. last-ok is the 09:00 this run belongs to, so a success by hand or a late
       # catch-up can never hide a failed or skipped run from ops-alerts.
       emergency-login-daily = selfTest {
+        # By hand it would hide a scheduled run that never came.
+        unitConfig.RefuseManualStart = true;
         serviceConfig = {
           StateDirectory = "emergency-login";
           TimeoutStartSec = lib.mkForce "30min";
@@ -365,7 +466,7 @@ in
           '';
           InaccessiblePaths = [
             "-${passwordFile}"
-            "-${dir}/verifier"
+            "-${verifier}"
           ];
           ProtectSystem = "strict";
           ProtectHome = true;
@@ -398,6 +499,9 @@ in
         # tailscale0 may not exist yet when sockets.target is reached.
         FreeBind = true;
         Accept = true;
+        # hsb1 has no host firewall, so the port refuses everybody else by itself.
+        IPAddressAllow = tailnet;
+        IPAddressDeny = "any";
       };
     };
     networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ cfg.statusPort ];

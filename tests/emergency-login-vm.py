@@ -49,6 +49,20 @@ def stamps():
     return [int(field) for field in client.succeed("nc -w 3 100.64.0.7 9108 </dev/null").split()]
 
 
+def test_is_over(seconds):
+    """Real password back and the logins of the console test closed."""
+    server.wait_until_fails("ls /var/emergency-login/verifier /run/emergency-login-end-sessions | grep .", timeout=seconds)
+
+
+def stay_logged_in(password, marker):
+    """Leaves a login of sos open in the background, recognisable by its sleep."""
+    client.succeed(
+        f"sshpass -p '{password}' ssh {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 "
+        f"'sleep {marker}' >/dev/null 2>&1 & disown"
+    )
+    server.wait_until_succeeds(f"pgrep -u sos -f 'sleep {marker}'", timeout=20)
+
+
 def self_test(passes):
     """By hand: the exit code is the result, last-ok never moves."""
     before = stamps()[0]
@@ -108,12 +122,26 @@ with subtest("only root can read it, and it is nowhere else"):
     # The journal, process arguments and every file (the store is fixed before the password exists).
     server.succeed(f"printf '%s' '{PASSWORD}' > /root/needle")
     server.fail("journalctl -o cat --no-pager | grep -qFf /root/needle")
-    server.fail("cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -qFf /root/needle")
+    # Arguments and environments of all processes while the self-test runs, again and again.
+    sampler = (
+        "for i in $(seq 400); do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; done "
+        "| grep -vF needle > /run/sample & "
+        "while kill -0 $! 2>/dev/null; do systemctl start emergency-login-test; done"
+    )
+    server.succeed(sampler)
+    server.succeed("grep -q SSH_ASKPASS_REQUIRE /run/sample")  # the sample did catch the test at work
+    server.fail("grep -qFf /root/needle /run/sample")
+    server.succeed("rm /run/sample")
     found = server.succeed(
         "grep -rlsFf /root/needle / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev --exclude-dir=nix || true"
     ).split()
     assert sorted(found) == ["/root/needle", FILE], found
     server.succeed("shred -u /root/needle")
+
+with subtest("the status port answers the tailnet only"):
+    assert client.succeed(f"nc -w 3 -s {TAILNET} 100.64.0.7 9108 </dev/null").strip() == "0 0 0"
+    for source in (LAN, INTERNET):
+        assert client.execute(f"nc -w 3 -s {source} 100.64.0.7 9108 </dev/null")[1].strip() == ""
 
 with subtest("who may log in by password, from where"):
     for source, allowed in ((TAILNET, True), (LAN, True), (INTERNET, False)):
@@ -151,6 +179,7 @@ with subtest("the login does not depend on start files or /home"):
 with subtest("scheduled self-test and its stamp"):
     assert stamps() == [0, 0, 0], stamps()
     self_test(True)
+    server.fail("systemctl start emergency-login-daily")
     server.execute("systemctl stop systemd-timesyncd")
     at_nine("2027-01-10", "success", "2027-01-10 09:00:00")
     server.succeed(f"mv {FILE} /root/away")
@@ -219,25 +248,41 @@ with subtest("console test: German layout, aborted with an open root shell"):
     type_line("sudo sh")
     type_line("sleep 9999")
     server.succeed("pgrep -u root -f 'sleep 9999'")
-    server.wait_until_fails("test -e /var/emergency-login/verifier", timeout=150)
+    test_is_over(150)
     server.fail("pgrep -f 'sleep 9999'", "loginctl list-sessions --no-legend | grep sos | grep tty2")
     server.sleep(2)
     assert screen()[-1].endswith("login:"), screen()
     assert works(PASSWORD) and not works(THROWAWAY)
-    server.succeed(f"mv /root/away {FILE}", "emergency-login console-ok")
+    server.succeed(f"mv /root/away {FILE}", "emergency-login drill-end", "emergency-login console-ok")
     assert stamps()[1] > 0
 
-with subtest("restore keeps trying while the sessions cannot be checked"):
+with subtest("no console test while somebody uses the emergency login"):
     before = shadow()
+    stay_logged_in(PASSWORD, 7001)
+    server.fail(f"echo '{THROWAWAY}' | emergency-login drill")
+    assert shadow() == before
+    server.succeed("pgrep -f 'sleep 7001'", "pkill -f 'sleep 7001'")
+
+with subtest("two console tests at the same time"):
+    start = f"echo '{THROWAWAY}' | emergency-login drill"
+    codes = server.succeed(f"({start}; echo code=$?) & ({start}; echo code=$?) & wait")
+    assert sorted(re.findall(r"code=(\d)", codes)) == ["0", "3"], codes
+    assert works(THROWAWAY)
+    assert "real password back and tested" in server.succeed("emergency-login drill-end")
+    assert shadow() == before and works(PASSWORD)
+
+with subtest("the end of a test closes its logins, even with a hanging logind, and no later ones"):
     server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
+    stay_logged_in(THROWAWAY, 7002)
     server.succeed("systemctl kill -s STOP systemd-logind")  # answers nobody
-    server.succeed("systemctl start --no-block emergency-login-restore")
-    server.wait_until_succeeds("journalctl -u emergency-login-restore -b | grep 'still open'", timeout=120)
+    server.succeed("systemctl start --no-block emergency-login-cleanup")
+    server.wait_until_succeeds("journalctl -u emergency-login-cleanup -b | grep 'still open'", timeout=180)
     assert shadow() == before  # the password itself came back at once
-    server.succeed("test -e /var/emergency-login/verifier")
     server.succeed("systemctl kill -s CONT systemd-logind")
-    server.wait_until_fails("test -e /var/emergency-login/verifier", timeout=120)
-    assert works(PASSWORD) and not works(THROWAWAY)
+    stay_logged_in(PASSWORD, 7003)  # a real emergency right now
+    test_is_over(120)
+    server.fail("pgrep -f 'sleep 7002'")
+    server.succeed("pgrep -f 'sleep 7003'", "pkill -f 'sleep 7003'")
 
 with subtest("reboot in the middle of a console test"):
     server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")
@@ -245,9 +290,14 @@ with subtest("reboot in the middle of a console test"):
     server.shutdown()
     server.start()
     server.wait_for_unit("multi-user.target")
-    server.wait_for_unit("sshd.service")
-    server.wait_until_fails("test -e /var/emergency-login/verifier")
-    assert works(PASSWORD) and not works(THROWAWAY)
+    # The real password was back before sshd and the console took anybody.
+    moments = {
+        unit: int(server.succeed(f"systemctl show -P {which}TimestampMonotonic {unit}"))
+        for unit, which in (("emergency-login-restore", "ExecMainExit"), ("sshd", "ExecMainStart"), ("getty@tty1", "ExecMainStart"))
+    }
+    assert 0 < moments["emergency-login-restore"] < min(moments["sshd"], moments["getty@tty1"]), moments
+    test_is_over(60)
+    assert shadow() == before and works(PASSWORD) and not works(THROWAWAY)
     self_test(True)
 
 with subtest("wrong passwords do not lock the person out"):
@@ -286,6 +336,19 @@ with subtest("rollback removes the user, the next switch brings it back"):
     server.fail("getent passwd sos", "grep '^sos:' /etc/shadow", "test -e /run/current-system/sw/bin/emergency-login")
     switch(None)
     assert secret() == PASSWORD and works(PASSWORD)
+    self_test(True)
+
+with subtest("rollback and a changed file: the password known to 1Password is not replaced"):
+    server.succeed(f"printf '%s' '{PASSWORD}' | emergency-login copy-ok", f"cp -p {FILE} /root/away")
+    server.fail(f"printf '%s\\nmore' '{PASSWORD}' | emergency-login copy-ok")
+    server.succeed(f"printf '%s\\n' '{PASSWORD}' | emergency-login copy-ok")
+    server.succeed(f"echo aaa.bbb.ccc.ddd.eee.fff.ggg > {FILE}")
+    switch("without")
+    server.fail("/run/booted-system/bin/switch-to-configuration test >&2")  # says that a unit failed
+    assert shadow().split(":")[1] == "!"
+    self_test(False)
+    server.succeed(f"cp -p /root/away {FILE}", "systemctl restart emergency-login-password")
+    assert works(PASSWORD)
     self_test(True)
 
 print("emergency login VM: OK", datetime.datetime.now().isoformat(timespec="seconds"))

@@ -1,7 +1,8 @@
-# One server's configuration with the emergency login switched on, as facts for tests/T140-emergency-login.sh.
+# One server's configuration as facts for tests/T140-emergency-login.sh: `real` as it is, `on` with the
+# emergency login switched on, also where its turn in the rollout is still to come.
 host:
 let
-  c =
+  on =
     (host.extendModules {
       modules = [
         (
@@ -20,69 +21,87 @@ let
       [ ]
     else
       [ (toString v) ];
-  spec = c.nixcfg.composeStack.spec or { };
   ours = name: builtins.substring 0 15 name == "emergency-login";
+  login = c: {
+    enabled = c.nixcfg.emergencyLogin.enable;
+    ports = c.services.openssh.ports;
+    # Everything sshd gets, except what only exists on the host (store paths, algorithm lists).
+    settings = builtins.removeAttrs c.services.openssh.settings [
+      "Ciphers"
+      "KexAlgorithms"
+      "Macs"
+      "ModuliFile"
+    ];
+    extra = c.services.openssh.extraConfig;
+    unixAuth = c.security.pam.services.sshd.unixAuth;
+    users = builtins.attrNames c.users.users;
+    keyMap = c.console.keyMap;
+  };
 in
 {
-  address = c.nixcfg.emergencyLogin.tailnetAddress;
-  ports = c.services.openssh.ports;
-  settings = {
-    inherit (c.services.openssh.settings)
-      PasswordAuthentication
-      KbdInteractiveAuthentication
-      PermitRootLogin
-      PerSourcePenaltyExemptList
-      ;
-  };
-  extra = c.services.openssh.extraConfig;
-  unixAuth = c.security.pam.services.sshd.unixAuth;
-  fail2ban = if c.services.fail2ban.enable then c.services.fail2ban.ignoreIP else null;
+  real = login host.config;
+  on = login on;
+  address = on.nixcfg.emergencyLogin.tailnetAddress;
+  fail2ban = if on.services.fail2ban.enable then on.services.fail2ban.ignoreIP else null;
   sos = {
-    inherit (c.users.users.sos)
+    inherit (on.users.users.sos)
       home
       createHome
       extraGroups
       hashedPassword
       ;
-    shell = toString c.users.users.sos.shell;
-    keys = c.users.users.sos.openssh.authorizedKeys.keys;
-    keyFiles = map toString c.users.users.sos.openssh.authorizedKeys.keyFiles;
+    shell = toString on.users.users.sos.shell;
+    keys = on.users.users.sos.openssh.authorizedKeys.keys;
+    keyFiles = map toString on.users.users.sos.openssh.authorizedKeys.keyFiles;
   };
-  keyMap = c.console.keyMap;
-  firewall = c.networking.firewall.interfaces.tailscale0.allowedTCPPorts or [ ];
-  firewallEverywhere = c.networking.firewall.allowedTCPPorts;
-  containers = builtins.mapAttrs (_: s: s.volumes or [ ]) (spec.services or { });
-  volumes = builtins.mapAttrs (_: v: if v == null then "" else v.driver_opts.device or "") (
-    spec.volumes or { }
+  firewall = on.networking.firewall.interfaces.tailscale0.allowedTCPPorts or [ ];
+  firewallEverywhere = on.networking.firewall.allowedTCPPorts;
+  socket = on.systemd.sockets.emergency-login-status.socketConfig;
+  containers = builtins.mapAttrs (_: s: s.volumes or [ ]) (
+    on.nixcfg.composeStack.spec.services or { }
   );
-  oci = builtins.mapAttrs (_: s: s.volumes) c.virtualisation.oci-containers.containers;
+  volumes = builtins.mapAttrs (_: v: if v == null then "" else v.driver_opts.device or "") (
+    on.nixcfg.composeStack.spec.volumes or { }
+  );
+  oci = builtins.mapAttrs (_: s: s.volumes) on.virtualisation.oci-containers.containers;
   units =
     builtins.mapAttrs
       (
         _: s:
-        builtins.concatMap (k: strings (s.serviceConfig.${k} or null)) [
-          "BindPaths"
-          "BindReadOnlyPaths"
-          "ReadOnlyPaths"
-          "ReadWritePaths"
-          "LoadCredential"
-          "EnvironmentFile"
-        ]
+        builtins.concatMap
+          (
+            k:
+            map (path: [
+              k
+              path
+            ]) (strings (s.serviceConfig.${k} or null))
+          )
+          [
+            "BindPaths"
+            "BindReadOnlyPaths"
+            "ReadOnlyPaths"
+            "ReadWritePaths"
+            "LoadCredential"
+            "EnvironmentFile"
+            "WorkingDirectory"
+            "RootDirectory"
+          ]
       )
       (
-        builtins.removeAttrs c.systemd.services (
-          builtins.filter ours (builtins.attrNames c.systemd.services)
+        builtins.removeAttrs on.systemd.services (
+          builtins.filter ours (builtins.attrNames on.systemd.services)
         )
       );
   shares = builtins.mapAttrs (_: s: toString (s.path or "")) (
-    if c.services.samba.enable then c.services.samba.settings else { }
+    if on.services.samba.enable then on.services.samba.settings else { }
   );
-  mounts = builtins.mapAttrs (_: f: f.device) c.fileSystems;
+  mounts = builtins.mapAttrs (_: f: f.device) on.fileSystems;
   sanoid =
-    if c.services.sanoid.enable then
-      builtins.mapAttrs (_: d: toString d.recursive) c.services.sanoid.datasets
+    if on.services.sanoid.enable then
+      builtins.mapAttrs (_: d: toString d.recursive) on.services.sanoid.datasets
     else
       { };
-  syncoid = if c.services.syncoid.enable then builtins.attrNames c.services.syncoid.commands else [ ];
-  auto = c.services.zfs.autoSnapshot.enable;
+  syncoid =
+    if on.services.syncoid.enable then builtins.attrNames on.services.syncoid.commands else [ ];
+  auto = on.services.zfs.autoSnapshot.enable;
 }

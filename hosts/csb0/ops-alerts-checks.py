@@ -7,6 +7,7 @@ alert). This file owns only WHAT is checked and HOW it reads to a human.
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -33,9 +34,7 @@ PEERS = json.loads(r"""@PEERS_JSON@""")
 SMARTHOME_LINKS = json.loads(r"""@SMARTHOME_LINKS_JSON@""")
 EMERGENCY_LOGINS = json.loads(r"""@EMERGENCY_LOGINS_JSON@""")
 
-# OPS-1090. The stamp of the daily self-test is the 09:00 it belongs to, so 26 hours
-# report a failed or skipped run the same morning. Console tests are due every quarter.
-EMERGENCY_LOGIN_MAX_AGE = 26 * 3600
+# OPS-1090. Console tests are due every quarter.
 EMERGENCY_CONSOLE_MAX_AGE = 100 * 86400
 
 # Only tailnet Home Assistant addresses may ever be requested. Anchored and
@@ -153,6 +152,17 @@ def check_peer(peer: dict) -> list[Problem]:
     return []
 
 
+def emergency_login_due(now: float) -> float:
+    """The 09:00 whose self-test must have passed by now: today's from 11:00 on, before that yesterday's.
+
+    In local time, so the days with a clock change are right as well. The self-test
+    stamps the 09:00 it belongs to and needs at most 25 minutes.
+    """
+    local = datetime.datetime.fromtimestamp(now)
+    day = local.date() if local.hour >= 11 else local.date() - datetime.timedelta(days=1)
+    return datetime.datetime.combine(day, datetime.time(9)).timestamp()
+
+
 def check_emergency_login(host: dict) -> list[Problem]:
     """Does the emergency way into this server still work? (OPS-1090)
 
@@ -172,7 +182,14 @@ def check_emergency_login(host: dict) -> list[Problem]:
                 raw += chunk
         login, console, copy = (int(field) for field in raw.decode().split())
     except Exception as error:  # noqa: BLE001
-        return [
+        # No answer is no recovery: what was announced about this host stays announced.
+        seen = engine.load_state(STATE_PATH)["seen"]
+        kept = [
+            Problem(known, str(entry.get("text") or known))
+            for known, entry in seen.items()
+            if known.startswith(f"{key}:") and known != f"{key}:unread" and entry.get("alerted")
+        ]
+        return kept + [
             Problem(
                 f"{key}:unread",
                 f"{name}: emergency login status not readable ({type(error).__name__}). "
@@ -182,8 +199,9 @@ def check_emergency_login(host: dict) -> list[Problem]:
 
     now = time.time()
     found: list[Problem] = []
-    if now - login > EMERGENCY_LOGIN_MAX_AGE:
-        when = f"last passed {int((now - login) // 3600)} h ago" if login > 0 else "has never passed"
+    if login < emergency_login_due(now):
+        last = datetime.datetime.fromtimestamp(login)
+        when = f"last passed on {last:%Y-%m-%d}" if login > 0 else "has never passed"
         found.append(
             Problem(
                 f"{key}:login",
