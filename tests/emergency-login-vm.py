@@ -259,6 +259,9 @@ with subtest("copy in 1Password"):
 
     server.succeed(f"cp -p {FILE} /root/away", f"echo aaa.bbb.ccc.ddd.eee.fff.ggg > {FILE}", "touch -d @1800000000 /var/emergency-login/copy-ok")
     server.fail("echo aaa.bbb.ccc.ddd.eee.fff.ggg | emergency-login copy-ok")
+    # The password and one more line: sshd would take it, a later start from the file would not.
+    server.succeed(f"printf '%s\\nmore\\n' '{PASSWORD}' > {FILE}")
+    server.fail(f"printf '%s\\nmore\\n' '{PASSWORD}' | emergency-login copy-ok")
     assert stamps()[2] == 1800000000, "a damaged file is never confirmed"
     server.succeed(f"cp -p /root/away {FILE}")
 
