@@ -72,6 +72,11 @@ function resolveUncertain(state, broker, clientId, replayedClients) {
     record.status = resolution === "partial" ? "uncertain" : "done";
     record.resolution = { status: resolution, action: record.action, observedAt: new Date().toISOString(), orderRef: ref || null, clientId };
     record.result = { ...record.result, status: resolution === "partial" ? "uncertain" : "ok", resolution: record.resolution };
+    // A crash after submission can leave only the claimed intent and its plan.
+    if (record.action === "flatten" && Array.isArray(plan?.placedClosing) && plan.placedClosing.length
+      && (!Array.isArray(record.result.flattened) || !record.result.flattened.length)) {
+      record.result.flattened = plan.placedClosing;
+    }
     if (placement) placement.status = resolution === "absent" ? "absent" : resolution === "filled" ? "filled" : "partial";
   }
 }

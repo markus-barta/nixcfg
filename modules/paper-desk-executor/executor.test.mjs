@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { createExecutorAttribution } from "../../hosts/hsb0/docker/joe-board-pusher/executor-attribution.mjs";
 import { createServer } from "./server.mjs";
 import { executeIntent } from "./executor.mjs";
 import { deskPositions, flattenOwned, freshMarks, openSession, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
@@ -1018,6 +1019,7 @@ test("flatten uses corrected ownership, cancels then reconnects recon, and broke
   const h = harness({ history: [first, corrected], positions: [{ ...contract(), position: 2 }], orders: [order({ action: "SELL", orderType: "STP" })] });
   const result = await h.run(intent("flatten"));
   assert.equal(result.status, "ok"); assert.deepEqual(h.broker.cancelled, [30]); assert.equal(h.broker.placed[0].order.totalQuantity, 2);
+  assert.deepEqual(result.flattened, [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }]);
   assert.deepEqual(h.broker.connections, [700, 705, 700, 705]); assert.equal(h.broker.live.size, 0);
   const bad = harness({ history: [corrected], positions: [{ ...contract(), position: 2 }], errorOnPlace: true });
   await assert.rejects(bad.run(intent("flatten")), { code: "uncertain" });
@@ -1035,7 +1037,7 @@ test("flatten and cancel persistence failures after broker effects are uncertain
     let before = 0, after = 0;
     const audit = [];
     await assert.rejects(h.run(value, state, { audit: (row) => audit.push(row), alertForeign: () => {}, saveState: () => {
-      if (h.broker.placed.length || h.broker.cancelled.length) { after++; throw new Error(`post-send ${failure} save failed`); }
+      if (!h.broker.live.size && (h.broker.placed.length || h.broker.cancelled.length)) { after++; throw new Error(`post-send ${failure} save failed`); }
       before++;
     } }), (error) => error.code === "uncertain" && /post-send/.test(error.message));
     assert.ok(before > 0); assert.equal(after, 1);
@@ -1065,6 +1067,7 @@ test("cancel is desk-owned, working, unfilled and allowed during HALT", async ()
   const h = harness({ orders: [order()] });
   const result = await h.run(intent("cancel", { orderRef: ref() }), ledger(), { getHalt: () => ({ active: true }) });
   assert.equal(result.status, "ok"); assert.deepEqual(h.broker.cancelled, [30]); assert.deepEqual(h.broker.placed, []);
+  assert.deepEqual(result.flattened, []);
   for (const options of [{ orders: [order({ orderRef: ref("joe") })] }, { orders: [order({ status: "Filled" })] }, { orders: [order({ filled: 1 })], executions: [fill({ orderId: 30 })], positions: [{ ...contract(), position: 2 }] }]) {
     const denied = harness(options);
     await assert.rejects(denied.run(intent("cancel", { orderId: 30 })), /working|unfilled/);
@@ -1284,10 +1287,11 @@ test("recon includes tagged positions, order legs, FX time, executions and desk 
   assert.equal(result.pnlPerDesk.j.realized, 1.8); assert.equal(result.pnlPerDesk.j.unrealized, 1);
 });
 
-test("HTTP stores the real executor's uncertain result and GET exposes recon resolution", async () => {
-  const h = harness({ noAck: true });
+function executorHttp(t, h) {
   const stateDir = mkdtempSync(path.join(tmpdir(), "ops266-real-http-"));
   const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir, execute: (value, state, context) => executeIntent(value, state, context, h.runtime) });
+  t.after(() => app.close().catch(() => {}));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   async function request(method, url, body) {
     const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
     req.method = method; req.url = url; req.socket = { remoteAddress: "127.0.0.1" };
@@ -1295,6 +1299,12 @@ test("HTTP stores the real executor's uncertain result and GET exposes recon res
     await app.handle(req, { writeHead(code) { status = code; }, end(value) { result = JSON.parse(value); } });
     return { status, result };
   }
+  return { app, request };
+}
+
+test("HTTP stores the real executor's uncertain result and GET exposes recon resolution", async (t) => {
+  const h = harness({ noAck: true });
+  const { app, request } = executorHttp(t, h);
   const value = intent();
   assert.equal((await request("POST", "/v1/intents", value)).result.status, "uncertain");
   const stored = app.ledger.load();
@@ -1303,6 +1313,63 @@ test("HTTP stores the real executor's uncertain result and GET exposes recon res
   assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-real-http-recon" }))).status, 200);
   const lookup = await request("GET", `/v1/intents/${value.intentId}`);
   assert.equal(lookup.status, 200); assert.equal(lookup.result.resolution.status, "absent");
+});
+
+test("an unconfirmed flatten retains exact closing IDs through recon for pusher attribution", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const value = intent("flatten");
+  const h = harness({ noAck: true, history: [fill()], positions: [{ ...contract(), position: 2 }] });
+  const { app, request } = executorHttp(t, h);
+  const readLedger = () => JSON.parse(readFileSync(app.ledger.statePath, "utf8"));
+  let atWait;
+  h.broker.wait = async (ms) => {
+    if (ms === 4_000) atWait = readLedger().intents[value.intentId];
+  };
+  const response = await request("POST", "/v1/intents", value);
+  assert.equal(response.status, 409);
+  assert.equal(response.result.status, "uncertain");
+  const flattened = [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }];
+  assert.equal(atWait.status, "claimed");
+  assert.deepEqual(atWait.brokerPlan.placedClosing, flattened);
+  const stored = readLedger().intents[value.intentId];
+  assert.equal(stored.status, "uncertain");
+  assert.deepEqual(stored.result.flattened, flattened);
+
+  const closing = fill({ execId: "closing.1", orderId: 100, orderRef: value.orderRef, side: "SLD" });
+  h.broker.executions = [closing];
+  h.broker.positions = [];
+  assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-flatten-recon" }))).status, 200);
+  const ledger = readLedger();
+  const resolved = ledger.intents[value.intentId];
+  assert.equal(resolved.status, "done");
+  assert.equal(resolved.result.resolution.status, "filled");
+  assert.deepEqual(resolved.result.flattened, flattened);
+  const attribute = () => createExecutorAttribution({ ledger, account: ACCOUNT }).resolve(closing.execution);
+  assert.equal(attribute(), value.desk);
+  delete resolved.result.flattened;
+  assert.throws(attribute, { executorCause: "intent_unmatched" });
+});
+
+test("a flatten saves each close and retains both IDs when post-processing fails", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const value = intent("flatten");
+  const short = { ...fill({ execId: "short.1", orderId: 21, side: "SLD", shares: 3 }), contract: contract("MSFT", 2) };
+  const h = harness({ history: [fill(), short], positions: [{ ...contract(), position: 2 }, { ...short.contract, position: -3 }] });
+  const { app, request } = executorHttp(t, h);
+  let firstClose;
+  h.broker.afterPlace = (count) => {
+    if (count === 2) firstClose = app.ledger.load().intents.get(value.intentId).brokerPlan.placedClosing;
+  };
+  const save = app.ledger.save;
+  t.mock.method(app.ledger, "save", (state) => {
+    if (h.broker.placed.length && !h.broker.live.size && state.intents.get(value.intentId).status === "claimed") throw new Error("post-processing save failed");
+    save(state);
+  });
+  assert.equal((await request("POST", "/v1/intents", value)).status, 409);
+  const stored = app.ledger.load().intents.get(value.intentId);
+  assert.equal(stored.status, "uncertain");
+  assert.deepEqual(firstClose, [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }]);
+  assert.deepEqual(stored.result.flattened, [...firstClose, { orderId: 101, symbol: "MSFT", quantity: 3, clientId: 705 }]);
 });
 
 test("a later contract mismatch refuses the entire cancellation batch", async () => {
@@ -1335,11 +1402,20 @@ test("recon resolves uncertain cancellation and flatten plans to filled, partial
     const quantity = resolution === "filled" ? 2 : resolution === "partial" ? 1 : 0;
     const executions = quantity ? [fill({ execId: "outcome.1", orderRef: refs, side: action === "flatten" ? "SLD" : "BOT", shares: quantity, orderId: 30 })] : [];
     state.intents.set("uncertain-plan", { status: "uncertain", action, claimedAt: new Date().toISOString(), orderRef: refs, result: { status: "uncertain" }, brokerPlan: { clientId: 705, orderRef: refs, closing: action === "flatten" ? [{ conId: 1, quantity: 2, side: "SELL" }] : [], cancellationTargets: action === "cancel" ? [{ clientId: 705, orderId: 30, quantity: 2 }] : [] } });
+    const record = state.intents.get("uncertain-plan");
+    const placed = [{ orderId: 30, symbol: "AAPL", quantity: 2, clientId: 705 }];
+    if (action === "flatten") {
+      record.brokerPlan.placedClosing = placed;
+      if (resolution === "partial") record.result.flattened = [];
+      if (resolution === "filled") record.result.flattened = [{ ...placed[0], orderId: 31 }];
+    }
+    const expected = record.result.flattened?.length ? record.result.flattened : placed;
     const positions = quantity ? [{ ...contract(), position: action === "flatten" ? 2 - quantity : quantity }].filter((row) => row.position) : [];
     const h = harness({ executions, history: action === "flatten" ? [fill({ execId: "opening.1" })] : [], positions });
     await h.run(intent("recon"), state);
     assert.equal(state.intents.get("uncertain-plan").resolution.status, resolution);
     assert.equal(state.intents.get("uncertain-plan").status, resolution === "partial" ? "uncertain" : "done");
+    assert.deepEqual(record.result.flattened, action === "flatten" ? expected : undefined);
   }
 });
 

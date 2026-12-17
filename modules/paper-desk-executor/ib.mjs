@@ -903,6 +903,8 @@ export async function flattenOwned(options) {
           sideEffects = true;
           session.api.placeOrder(orderId, resolved.contract, { account: ACCOUNT, action: position.quantity > 0 ? "SELL" : "BUY", totalQuantity: Math.abs(position.quantity), orderType: "MKT", tif: "DAY", outsideRth: false, orderRef: intent.orderRef, transmit: true });
           placed.push({ orderId, symbol: position.symbol, quantity: Math.abs(position.quantity), clientId });
+          // Persist each submitted order before another leg or the fill wait can fail.
+          onPlan({ placedClosing: [...placed] });
         }
         await session.wait(4_000);
         statuses.push(...acceptance(session, placed.map((row) => row.orderId), { filledOnly: true, quantities: Object.fromEntries(placed.map((row) => [row.orderId, row.quantity])) }));
