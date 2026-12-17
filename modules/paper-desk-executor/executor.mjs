@@ -72,6 +72,11 @@ function resolveUncertain(state, broker, clientId, replayedClients) {
     record.status = resolution === "partial" ? "uncertain" : "done";
     record.resolution = { status: resolution, action: record.action, observedAt: new Date().toISOString(), orderRef: ref || null, clientId };
     record.result = { ...record.result, status: resolution === "partial" ? "uncertain" : "ok", resolution: record.resolution };
+    if (record.action === "place") {
+      // Restore a claim interrupted before finish, but release both pusher keys on absence.
+      if (resolution === "absent") delete record.result.bracket;
+      else if (plan?.placedBracket) record.result.bracket ??= plan.placedBracket;
+    }
     if (record.action === "flatten") {
       // The pusher indexes result.flattened. Keep absent IDs only in the plan so they can be reused.
       if (resolution === "absent") delete record.result.flattened;
@@ -295,7 +300,11 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
     if (!historyError) reconcileDeskPositions(state.executions, placingSession.state, config.ownership, clientId, { conId: resolved.contract.conId, attribution });
     const current = publicSnapshot(placingSession.state, { ...attribution, executions: state.executions, ownershipComplete: !historyError });
     evaluatePlacement(intent, current, { ...state, placements: state.placements.filter((row) => row !== placement) }, { halt: guard.getHalt().active, stockType: resolved.stockType, usdToEur, blockOnInitDay: config.blockOnInitDay });
-    const placed = await placeProtectiveBracket(placingSession, { ...intent, clientId }, resolved, guard);
+    const placed = await placeProtectiveBracket(placingSession, { ...intent, clientId }, resolved, guard, (placedBracket) => {
+      // Keep attribution separate from the acknowledged orderIds used for ownership and modify-stop.
+      const record = state.intents?.get(intent.intentId);
+      if (record) { record.brokerPlan = { placedBracket }; saveState(state); }
+    });
     placement.status = "submitted";
     placement.orderIds = [placed.parentOrderId, placed.stopOrderId];
     syncExecutions(state.executions, placingSession.state.executions);

@@ -448,6 +448,10 @@ export function createServer(options) {
               observedAt: new Date().toISOString(),
               ...publicFailure(error),
             };
+            if (status === "uncertain" && intent.action === "place") {
+              const bracket = state.intents.get(intent.intentId).brokerPlan?.placedBracket;
+              if (bracket) result.bracket = bracket;
+            }
             if (status === "uncertain" && intent.action === "flatten") {
               const placed = state.intents.get(intent.intentId).brokerPlan?.placedClosing;
               if (Array.isArray(placed) && placed.length) result.flattened = placed;
