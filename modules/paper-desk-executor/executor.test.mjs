@@ -1350,11 +1350,87 @@ test("an unconfirmed flatten retains exact closing IDs through recon for pusher 
   assert.throws(attribute, { executorCause: "intent_unmatched" });
 });
 
+test("absent recon releases an uncertain flatten's closing ID for reuse", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const value = intent("flatten");
+  const h = harness({ noAck: true, history: [fill()], positions: [{ ...contract(), position: 2 }] });
+  const { app, request } = executorHttp(t, h);
+  const response = await request("POST", "/v1/intents", value);
+  assert.equal(response.result.status, "uncertain");
+  const placed = [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }];
+  assert.deepEqual(app.ledger.load().intents.get(value.intentId).result.flattened, placed);
+
+  assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-absent-recon" }))).status, 200);
+  const resolved = app.ledger.load().intents.get(value.intentId);
+  assert.equal(resolved.result.resolution.status, "absent");
+  assert.equal(Object.hasOwn(resolved.result, "flattened"), false);
+  assert.deepEqual(resolved.brokerPlan.placedClosing, placed);
+
+  h.broker.noAck = false;
+  h.broker.placed.length = 0; // The fake gateway will issue order ID 100 again.
+  const next = intent("flatten", { intentId: "j-reused-id" });
+  assert.equal((await request("POST", "/v1/intents", next)).status, 200);
+  const ledger = JSON.parse(readFileSync(app.ledger.statePath, "utf8"));
+  const closing = fill({ execId: "reused.1", orderId: 100, orderRef: next.orderRef, side: "SLD" });
+  assert.equal(createExecutorAttribution({ ledger, account: ACCOUNT }).resolve(closing.execution), next.desk);
+});
+
+function twoLegFlatten() {
+  const short = { ...fill({ execId: "short.1", orderId: 21, side: "SLD", shares: 3 }), contract: contract("MSFT", 2) };
+  return harness({ history: [fill(), short], positions: [{ ...contract(), position: 2 }, { ...short.contract, position: -3 }] });
+}
+
+for (const faults of [["rename"], ["fsync"], ["rename", "rename"], ["rename", "fsync"]]) {
+  test(`flatten places both legs and waits despite a live save failure (${faults.join(" then ")})`, async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    const value = intent("flatten");
+    const h = twoLegFlatten();
+    h.broker.orders = [order({ action: "SELL", orderType: "STP" }), order({ ...contract("MSFT", 2), orderId: 31, orderType: "STP", quantity: 3 })];
+    const { app, request } = executorHttp(t, h);
+    const fault = () => h.broker.live.has(705) && faults[h.broker.placed.length - 1];
+    const rename = fs.renameSync;
+    let failedRenames = 0;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      if (to === app.ledger.statePath && fault() === "rename") {
+        failedRenames++;
+        throw new Error(`rename failed on leg ${h.broker.placed.length}`);
+      }
+      return rename(from, to);
+    });
+    const published = publishedSaveFault(t, app.ledger, () => fault() === "fsync");
+    // A missing acknowledgement must not mask the published error either.
+    h.broker.noAck = faults[0] === "fsync";
+    let atWait;
+    h.broker.wait = async (ms) => {
+      if (ms === 4_000) atWait = h.broker.placed.map(row => row.id);
+    };
+    const response = await request("POST", "/v1/intents", value);
+    assert.deepEqual(h.broker.cancelled, [30, 31]);
+    assert.deepEqual(atWait, [100, 101]);
+    assert.equal(h.broker.live.size, 0);
+    assert.equal(failedRenames, faults.filter(name => name === "rename").length);
+    const placed = [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }, { orderId: 101, symbol: "MSFT", quantity: 3, clientId: 705 }];
+    const stored = app.ledger.load().intents.get(value.intentId);
+    assert.deepEqual(stored.brokerPlan.placedClosing, placed);
+    const error = logged.mock.calls[0].arguments[0];
+    if (faults.includes("fsync")) {
+      assert.equal(response.status, 500);
+      assert.equal(error, published.error);
+      assert.equal(error.published, true);
+      assert.equal(stored.status, "claimed");
+    } else {
+      assert.equal(response.status, 409);
+      assert.match(error.message, /rename failed on leg 1/);
+      assert.equal(stored.status, "uncertain");
+      assert.deepEqual(stored.result.flattened, placed);
+    }
+  });
+}
+
 test("a flatten saves each close and retains both IDs when post-processing fails", async (t) => {
   t.mock.method(console, "error", () => {});
   const value = intent("flatten");
-  const short = { ...fill({ execId: "short.1", orderId: 21, side: "SLD", shares: 3 }), contract: contract("MSFT", 2) };
-  const h = harness({ history: [fill(), short], positions: [{ ...contract(), position: 2 }, { ...short.contract, position: -3 }] });
+  const h = twoLegFlatten();
   const { app, request } = executorHttp(t, h);
   let firstClose;
   h.broker.afterPlace = (count) => {
@@ -1415,7 +1491,7 @@ test("recon resolves uncertain cancellation and flatten plans to filled, partial
     await h.run(intent("recon"), state);
     assert.equal(state.intents.get("uncertain-plan").resolution.status, resolution);
     assert.equal(state.intents.get("uncertain-plan").status, resolution === "partial" ? "uncertain" : "done");
-    assert.deepEqual(record.result.flattened, action === "flatten" ? expected : undefined);
+    assert.deepEqual(record.result.flattened, action === "flatten" && resolution !== "absent" ? expected : undefined);
   }
 });
 

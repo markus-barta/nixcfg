@@ -878,6 +878,7 @@ export async function flattenOwned(options) {
   onPlan({ clientId, orderRef: intent.orderRef || null, closing: owned.map((row) => ({ conId: row.conId, symbol: row.symbol, quantity: Math.abs(row.quantity), side: row.quantity > 0 ? "SELL" : "BUY" })), cancellationTargets: selected.filter((row) => belongsToDesk(row, desk, ownershipClientIds, clientId, attribution) && working(row)).map((row) => ({ orderId: row.orderId, clientId: row.clientId, orderRef: row.orderRef, quantity: row.quantity })) });
   const cancelled = await cancelOwnedOrders(selected, { desk, ownershipClientIds, executorClientId: clientId, intent, guard, connect, history: historyError ? undefined : history, attribution });
   let sideEffects = cancelled.length > 0;
+  let closingSaveError;
   try {
     const confirmation = await connect(reconClientId);
     try {
@@ -903,8 +904,11 @@ export async function flattenOwned(options) {
           sideEffects = true;
           session.api.placeOrder(orderId, resolved.contract, { account: ACCOUNT, action: position.quantity > 0 ? "SELL" : "BUY", totalQuantity: Math.abs(position.quantity), orderType: "MKT", tif: "DAY", outsideRth: false, orderRef: intent.orderRef, transmit: true });
           placed.push({ orderId, symbol: position.symbol, quantity: Math.abs(position.quantity), clientId });
-          // Persist each submitted order before another leg or the fill wait can fail.
-          onPlan({ placedClosing: [...placed] });
+          // Stops may already be cancelled. Keep closing and retry the full list on each leg.
+          try { onPlan({ placedClosing: [...placed] }); }
+          catch (error) {
+            if (!closingSaveError || (error?.published === true && closingSaveError.published !== true)) closingSaveError = error;
+          }
         }
         await session.wait(4_000);
         statuses.push(...acceptance(session, placed.map((row) => row.orderId), { filledOnly: true, quantities: Object.fromEntries(placed.map((row) => [row.orderId, row.quantity])) }));
@@ -914,8 +918,13 @@ export async function flattenOwned(options) {
         ownershipSnapshot = { account: session.state.account, positions: session.state.positions };
       } finally { session.close(); }
     }
+    if (closingSaveError) throw closingSaveError;
     return { desk, gateway: true, account: ACCOUNT, keepExcluded: KEEP, cancelled, flattened: placed, statuses, errors: [], executions, ownershipExecutions, ownershipSnapshot, ownershipComplete: true };
-  } catch (error) { if (sideEffects) throw uncertain(error); throw error; }
+  } catch (error) {
+    // A later broker failure must not mask a published ledger error.
+    if (sideEffects) throw uncertain(closingSaveError ?? error);
+    throw error;
+  }
 }
 
 export function publicSnapshot(state, { executions = state.executions, ownership = {}, executorClientId, ownClientIds, foreignAlertSince, ownershipComplete = true } = {}) {
