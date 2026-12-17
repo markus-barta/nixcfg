@@ -1380,10 +1380,10 @@ test("absent recon releases both bracket IDs for a subsequent successful place",
 });
 
 for (const published of [false, true]) {
-  test(`place transmits and waits despite a bracket save failure (published=${published})`, async (t) => {
+  async function placeWithFailedPlanSave(t, { noAck = false } = {}) {
     const logged = t.mock.method(console, "error", () => {});
     const value = intent();
-    const h = harness({ noAck: published }); // A missing acknowledgement must not mask a published error.
+    const h = harness({ noAck, ackModification: true });
     const { app, request } = executorHttp(t, h);
     let atWait;
     h.broker.wait = async (ms) => {
@@ -1400,7 +1400,8 @@ for (const published of [false, true]) {
     assert.deepEqual(atWait, [[100, false], [101, true]]);
     assert.equal(h.broker.live.size, 0);
     assert.equal(response.status, published ? 500 : 409);
-    const stored = app.ledger.load().intents.get(value.intentId);
+    const ledger = app.ledger.load();
+    const stored = ledger.intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedBracket, bracketIds);
     const error = logged.mock.calls[0].arguments[0];
     if (published) {
@@ -1408,12 +1409,37 @@ for (const published of [false, true]) {
       assert.equal(error.published, true);
       assert.equal(stored.status, "claimed");
       assert.equal(stored.result, undefined);
+      if (noAck) assert.equal(readFileSync(app.ledger.statePath, "utf8"), fault.body);
     } else {
       assert.match(error.message, /bracket save failed/);
       assert.equal(stored.status, "uncertain");
       assert.deepEqual(stored.result.bracket, bracketIds);
     }
+    return { h, app, request, value, placement: ledger.placements[0] };
+  }
 
+  test(`acknowledged place permits modify-stop after a bracket plan save failure (published=${published})`, async (t) => {
+    const { h, app, request, placement } = await placeWithFailedPlanSave(t);
+    // The parent filled and its original stop is working on the next snapshot.
+    h.broker.executions = [fill({ orderId: 100 })];
+    h.broker.positions = [{ ...contract(), position: 2 }];
+    h.broker.orders = [order({ ...h.broker.placed[1].order, orderId: 101 })];
+    const amend = intent("modify-stop", { intentId: "j-amend-after-save", symbol: "AAPL", orderId: 101, order: { stopPrice: 100 } });
+    const modified = await request("POST", "/v1/intents", amend);
+    assert.equal(modified.status, 200, modified.result.reason);
+    assert.equal(placement.status, "submitted");
+    assert.deepEqual(placement.orderIds, [100, 101]);
+    assert.deepEqual(h.broker.placed.map(row => row.id), [100, 101, 101]);
+    assert.equal(app.ledger.load().placements[0].currentStopPrice, 100);
+  });
+
+  test(`place transmits and waits despite a bracket save failure (published=${published})`, async (t) => {
+    // A missing acknowledgement must not mask a published error.
+    const { h, app, request, value, placement } = await placeWithFailedPlanSave(t, { noAck: published });
+    if (published) {
+      assert.equal(placement.status, "uncertain");
+      assert.equal(placement.orderIds, undefined);
+    }
     h.broker.executions = [fill({ orderId: 100, shares: 1, orderRef: value.orderRef })];
     h.broker.positions = [{ ...contract(), position: 1 }];
     assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-partial-recon" }))).status, 200);
@@ -1423,6 +1449,42 @@ for (const published of [false, true]) {
     assert.deepEqual(partial.result.bracket, bracketIds);
   });
 }
+
+test("a failed uncertainty save cannot turn a transmitted place into a rejection", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const h = harness({ noAck: true });
+  const { app, request } = executorHttp(t, h);
+  const value = intent();
+  const save = app.ledger.save;
+  let failed = false;
+  t.mock.method(app.ledger, "save", (state) => {
+    // Fail the executor's catch write once. The server's result write can succeed.
+    if (!failed && state.placements[0]?.status === "uncertain" && state.placements[0].error) {
+      failed = true;
+      throw Object.assign(new Error("uncertainty save failed"), { code: "EIO", published: false });
+    }
+    save(state);
+  });
+  const response = await request("POST", "/v1/intents", value);
+  assert.equal(failed, true);
+  assert.equal(h.broker.placed[1].order.transmit, true);
+  const stored = app.ledger.load();
+  const record = stored.intents.get(value.intentId);
+  assert.equal(record.status, "uncertain");
+  assert.equal(record.result.status, "uncertain");
+  assert.deepEqual(record.result.bracket, bracketIds);
+  assert.equal(stored.placements[0].status, "uncertain");
+  assert.equal(stored.placements[0].orderIds, undefined);
+  assert.equal(response.status, 409);
+  assert.equal(response.result.code, "uncertain");
+  assert.equal((await request("POST", "/v1/intents", value)).status, 409);
+  assert.equal(h.broker.placed.length, 2);
+
+  h.broker.executions = [fill({ orderId: 100 })];
+  h.broker.positions = [{ ...contract(), position: 2 }];
+  assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-recon-after-save" }))).status, 200);
+  assert.equal(app.ledger.load().intents.get(value.intentId).resolution.status, "filled");
+});
 
 test("an unconfirmed flatten retains exact closing IDs through recon for pusher attribution", async (t) => {
   t.mock.method(console, "error", () => {});
