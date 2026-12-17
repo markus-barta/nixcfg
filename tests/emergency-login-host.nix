@@ -43,17 +43,17 @@ in
   on = login on;
   address = on.nixcfg.emergencyLogin.tailnetAddress;
   fail2ban = if on.services.fail2ban.enable then on.services.fail2ban.ignoreIP else null;
-  sos = {
-    inherit (on.users.users.sos)
+  accounts = builtins.mapAttrs (_: u: {
+    inherit (u)
       home
       createHome
       extraGroups
       hashedPassword
       ;
-    shell = toString on.users.users.sos.shell;
-    keys = on.users.users.sos.openssh.authorizedKeys.keys;
-    keyFiles = map toString on.users.users.sos.openssh.authorizedKeys.keyFiles;
-  };
+    shell = toString u.shell;
+    keys = u.openssh.authorizedKeys.keys;
+    keyFiles = map toString u.openssh.authorizedKeys.keyFiles;
+  }) { inherit (on.users.users) sos sostest; };
   firewall = on.networking.firewall.interfaces.tailscale0.allowedTCPPorts or [ ];
   firewallEverywhere = on.networking.firewall.allowedTCPPorts;
   socket = on.systemd.sockets.emergency-login-status.socketConfig;

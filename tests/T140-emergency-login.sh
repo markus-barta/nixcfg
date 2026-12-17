@@ -4,7 +4,8 @@
 # nothing reads the password.
 # 1. sshd -T on the host's own settings, as the host is and with the login switched on: who may use a
 #    password, from where. A host whose turn is still to come behaves as before.
-# 2. PAM checks passwords for sshd; `sos` has no SSH key, no writable home and the plain shell.
+# 2. PAM checks passwords for sshd; `sos` and its twin for console tests, `sostest`, have no SSH key,
+#    no writable home and the plain shell. `sostest` gets in nowhere over SSH.
 # 3. No container, unit, file share, ZFS snapshot or replication covers /var/emergency-login.
 # 4. German console layout; csb0 asks exactly these servers at exactly their addresses.
 set -euo pipefail
@@ -82,7 +83,7 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
         lines = [l for l in lines if not l.startswith("UsePAM ")]  # unknown to sshd on macOS
         config = work / f"{host}.conf"
         config.write_text(f"HostKey {work}/hostkey\n" + "\n".join(lines) + "\n")
-        for user in ("sos", "mba", "markus", "gb", "kiosk", "root"):
+        for user in ("sos", "sostest", "mba", "markus", "gb", "kiosk", "root"):
             for address, kind in sources.items():
                 out = subprocess.run([sshd, "-T", "-f", str(config), "-C",
                                       f"user={user},addr={address},laddr={d['address']},lport={side['ports'][0]}"],
@@ -106,19 +107,19 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
         check_rule(real, "now", rule)
     else:
         check_rule(real, "before", lambda user, kind: host in MBA)
-        need("sos" not in real["users"], "sos exists before its turn")
+        need(not {"sos", "sostest"} & set(real["users"]), "sos exists before its turn")
         need(real["keyMap"] == ("us" if host == "hsb9" else "de-latin1-nodeadkeys"), "console layout changed before its turn")
     need(on["settings"]["PerSourcePenaltyExemptList"] == ",".join(networks), "sshd penalties must spare exactly our networks")
     need(d["fail2ban"] is None or set(networks) <= set(d["fail2ban"]), "fail2ban must spare our networks")
 
     # 2. PAM and the user
     need(on["unixAuth"] is True, "PAM must check passwords for sshd")
-    sos = d["sos"]
-    need(sos["home"] == "/var/empty" and not sos["createHome"], "sos must not have a writable home")
-    need(sos["keys"] == [] and sos["keyFiles"] == [], "sos must have no SSH key")
-    need(sos["extraGroups"] == ["wheel"], f"groups of sos: {sos['extraGroups']}")
-    need(sos["shell"].endswith("-emergency-shell/bin/emergency-shell"), f"shell of sos: {sos['shell']}")
-    need(sos["hashedPassword"] == "!", "no password may be in the configuration")
+    for name, account in d["accounts"].items():  # sostest, for the console test, is a twin of sos
+        need(account["home"] == "/var/empty" and not account["createHome"], f"{name} must not have a writable home")
+        need(account["keys"] == [] and account["keyFiles"] == [], f"{name} must have no SSH key")
+        need(account["extraGroups"] == ["wheel"], f"groups of {name}: {account['extraGroups']}")
+        need(account["shell"].endswith("-emergency-shell/bin/emergency-shell"), f"shell of {name}: {account['shell']}")
+        need(account["hashedPassword"] == "!", "no password may be in the configuration")
     need(9108 in d["firewall"] and 9108 not in d["firewallEverywhere"], "the status port belongs on tailscale0 only")
     need(d["socket"]["ListenStream"] == f"{d['address']}:9108" and d["socket"]["IPAddressAllow"] == TAILNET
          and d["socket"]["IPAddressDeny"] == "any", "the status port must refuse everybody outside the tailnet by itself")

@@ -50,20 +50,50 @@ def stamps():
     return [int(field) for field in client.succeed("nc -w 3 100.64.0.7 9108 </dev/null").split()]
 
 
+def start_drill():
+    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
+
+
+def test_account_is_shut():
+    """Locked, nobody logged in, nothing left of the throwaway password."""
+    server.succeed("getent shadow sostest | grep -q '^sostest:!:'", "test ! -e /run/emergency-login-throwaway")
+    server.fail("pgrep -u sostest", "grep 'populated 1' /sys/fs/cgroup/user.slice/user-$(id -u sostest).slice/cgroup.events")
+
+
 def test_is_over(seconds):
-    """Real password back and the logins of the console test closed."""
-    server.wait_until_fails(
-        "test -e /var/emergency-login/verifier || test -e /run/emergency-login-end-sessions", timeout=seconds
+    server.wait_until_succeeds(
+        "systemctl show -P ActiveState emergency-login-drill | grep -qE '^(inactive|failed)$'", timeout=seconds
     )
+    test_account_is_shut()
 
 
-def stay_logged_in(password, marker):
-    """Leaves a login of sos open in the background, recognisable by its sleep."""
+def stay_logged_in(marker):
+    """Leaves a real login of sos open in the background, recognisable by its sleep."""
     client.succeed(
-        f"sshpass -p '{password}' ssh -n {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 "
+        f"sshpass -p '{PASSWORD}' ssh -n {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 "
         f"'sleep {marker}' >/dev/null 2>&1 & disown"
     )
     server.wait_until_succeeds(f"pgrep -u sos -f 'sleep {marker}'", timeout=20)
+
+
+def console_login(user, password):
+    """Logs in on the second console, as a person would."""
+    server.succeed("systemctl start getty@tty2")
+    server.send_key("alt-f2")
+    server.wait_until_tty_matches("2", "login: ")
+    server.sleep(1)
+    server.send_chars(f"{user}\n", delay=0.05)
+    server.wait_until_tty_matches("2", "Password: ")
+    type_line(password)
+
+
+def open_root_shell(marker):
+    """A console test with a root shell and something running in it."""
+    start_drill()
+    console_login("sostest", THROWAWAY)
+    type_line("sudo sh")
+    type_line(f"sleep {marker}")
+    server.succeed(f"pgrep -u root -f 'sleep {marker}'")
 
 
 def self_test(passes):
@@ -86,9 +116,13 @@ def at_nine(day, result, last_ok):
     assert stamp == last_ok, stamp
 
 
-def switch(name):
+def logins_are_gone():
     # Let the user managers of finished logins end first, or the switch trips over them.
     server.wait_until_fails("loginctl list-users --no-legend | grep -E 'sos|mba'", timeout=60)
+
+
+def switch(name):
+    logins_are_gone()
     path = f"specialisation/{name}/" if name else ""
     server.succeed(f"/run/booted-system/{path}bin/switch-to-configuration test >&2")
 
@@ -200,8 +234,6 @@ with subtest("a damaged or lost file never replaces the password"):
         server.succeed(damage, "systemctl restart emergency-login-password")
         assert shadow() == before and works(PASSWORD)
         self_test(False)
-        server.fail(f"echo '{THROWAWAY}' | emergency-login drill")
-        assert shadow() == before
     server.fail(f"test -e {FILE}")
     server.succeed(f"cp -p /root/away {FILE}")
     self_test(True)
@@ -222,14 +254,7 @@ with subtest("a new password on purpose; a lock by hand stays"):
     self_test(True)
     assert stamps()[2] == 0, "the copy has to be confirmed again"
 
-with subtest("console test: German layout, aborted with an open root shell"):
-    server.fail("echo wrong | emergency-login drill")
-    server.fail(f"echo '{THROWAWAY}' | emergency-login drill 0")
-    assert works(PASSWORD)
-    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill 2")
-    server.fail(f"echo '{THROWAWAY}' | emergency-login drill")
-    server.fail("emergency-login new-password")
-    server.succeed(f"mv {FILE} /root/away")  # going back must not need this file
+with subtest("the real login on the console, German layout"):
     server.succeed("systemctl start getty@tty2")
     server.send_key("alt-f2")
     server.wait_until_tty_matches("2", "login: ")
@@ -243,94 +268,101 @@ with subtest("console test: German layout, aborted with an open root shell"):
     server.wait_until_tty_matches("2", "Password: ")
     server.send_chars("half.typed", delay=0.05)
     server.send_key("ctrl-u")
-    type_line(THROWAWAY)
+    type_line(PASSWORD)
     type_line("sudo id")
     assert "uid=0(root)" in screen()[-2], screen()
-    type_line("sudo sh")
-    type_line("sleep 9999")
-    server.succeed("pgrep -u root -f 'sleep 9999'")
-    test_is_over(150)
-    server.fail("pgrep -f 'sleep 9999'", "loginctl list-sessions --no-legend | grep sos | grep tty2")
+    type_line("exit")
     server.sleep(2)
-    assert screen()[-1].endswith("login:"), screen()
-    assert works(PASSWORD) and not works(THROWAWAY)
-    server.succeed(f"mv /root/away {FILE}", "emergency-login drill-end complete")
-    assert stamps()[1] > 0
 
-with subtest("no console test while somebody uses the emergency login"):
+with subtest("console test: aborted with an open root shell, it ends by itself"):
     before = shadow()
-    stay_logged_in(PASSWORD, 7001)
-    server.fail(f"echo '{THROWAWAY}' | emergency-login drill")
-    assert shadow() == before
+    test_account_is_shut()
+    server.fail("echo wrong | emergency-login drill")
+    test_account_is_shut()
+    # The same unit, only shorter than 20 minutes.
+    server.succeed(
+        "mkdir -p /run/systemd/system/emergency-login-drill.service.d",
+        "printf '[Service]\\nExecStart=\\nExecStart=/run/current-system/sw/bin/sleep 60\\n' "
+        "> /run/systemd/system/emergency-login-drill.service.d/short.conf",
+        "systemctl daemon-reload",
+    )
+    stay_logged_in(7001)  # a real emergency at the same time
+    open_root_shell(7002)
+    assert works(PASSWORD)  # the real login is never touched
+    for source in DESTINATION:  # the throwaway password opens the console only
+        for method in ("password", "keyboard-interactive"):
+            expect_login(False, source, "sostest", THROWAWAY, method)
+    code, _ = server.execute(f"echo '{THROWAWAY}' | emergency-login drill")
+    assert code == 3, code
+    test_is_over(90)
+    server.fail("pgrep -f 'sleep 7002'")
     server.succeed("pgrep -f 'sleep 7001'", "pkill -f 'sleep 7001'")
+    server.sleep(3)
+    assert screen()[-1].endswith("login:"), screen()
+    assert shadow() == before and works(PASSWORD)
+    server.succeed("rm -r /run/systemd/system/emergency-login-drill.service.d", "systemctl daemon-reload")
+    assert stamps()[1] == 0
+    assert "console test recorded" in server.succeed("emergency-login drill-end complete")
+    assert stamps()[1] > 0
 
 with subtest("two console tests at the same time"):
     start = f"echo '{THROWAWAY}' | emergency-login drill"
     once = f"({start} && echo code=0 || echo code=$?)"
     codes = server.succeed(f"{once} & {once} & wait")
     assert sorted(re.findall(r"code=(\d)", codes)) == ["0", "3"], codes
-    assert works(THROWAWAY)
-    assert "real password back and tested" in server.succeed("emergency-login drill-end")
+    assert "sostest locked" in server.succeed("emergency-login drill-end")
+    test_account_is_shut()
     # The caller of a starting test is gone: its end waits for the start and wins.
-    for delay in ("0.4", "0.7", "1", "1.5"):
+    for delay in ("0.1", "0.2", "0.4", "0.8"):
         server.succeed(f"(setsid sh -c \"{start}\" >/dev/null 2>&1 &); sleep {delay}; emergency-login drill-end")
-        server.sleep(4)
-        assert shadow() == before, delay
-    assert shadow() == before and works(PASSWORD)
+        server.sleep(2)
+        test_is_over(1)
 
-with subtest("the end of a test closes its logins, even with a hanging logind, and no later ones"):
-    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
-    stay_logged_in(THROWAWAY, 7002)
+with subtest("the end of a test does not need logind"):
+    open_root_shell(7003)
     server.succeed("systemctl kill -s STOP systemd-logind")  # answers nobody
-    server.succeed("systemctl start --no-block emergency-login-cleanup")
-    server.wait_until_succeeds("journalctl -u emergency-login-cleanup -b | grep 'still open'", timeout=180)
-    assert shadow() == before  # the password itself came back at once
+    server.succeed("emergency-login drill-end")
+    test_is_over(1)
+    server.fail("pgrep -f 'sleep 7003'")
     server.succeed("systemctl kill -s CONT systemd-logind")
-    stay_logged_in(PASSWORD, 7003)  # a real emergency right now
-    test_is_over(120)
-    server.fail("pgrep -f 'sleep 7002'")
-    server.succeed("pgrep -f 'sleep 7003'", "pkill -f 'sleep 7003'")
 
-with subtest("a real login in the very moment the test ends is left alone"):
-    for marker in (7010, 7011, 7012):
-        server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
-        stay_logged_in(THROWAWAY, marker)
-        server.succeed("systemctl start --no-block emergency-login-cleanup")
-        # Knocks until the real password works again; that very login has to live on.
-        out = client.succeed(
-            f"until out=$(sshpass -p '{PASSWORD}' ssh -n {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 "
-            "'echo in; sleep 12; echo survived'); [[ $out == in* ]]; do :; done; echo $out",
-            timeout=90,
-        )
-        assert out.split() == ["in", "survived"], out
-        test_is_over(60)
-        server.fail(f"pgrep -f 'sleep {marker}'")
+with subtest("a start that dies half way leaves nothing open"):
+    server.succeed(
+        "mkdir -p /run/systemd/system/emergency-login-drill.service.d",
+        "printf '[Service]\\nExecStartPre=/run/current-system/sw/bin/false\\n' "
+        "> /run/systemd/system/emergency-login-drill.service.d/broken.conf",
+        "systemctl daemon-reload",
+    )
+    server.fail(start)
+    test_is_over(1)
+    server.succeed("rm -r /run/systemd/system/emergency-login-drill.service.d", "systemctl daemon-reload")
+    server.succeed("emergency-login drill-end")
 
-with subtest("clean reboot in the middle of a console test: the shutdown puts the real password back"):
-    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")
-    assert works(THROWAWAY)
+with subtest("a switch leaves an open test alone, a clean shutdown ends it"):
+    logins_are_gone()
+    start_drill()
+    server.succeed("/run/current-system/bin/switch-to-configuration test >&2")
+    server.succeed("systemctl is-active emergency-login-drill", "getent shadow sostest | grep -q '^sostest:[$]'", "sync")
     server.shutdown()
     server.start()
     server.wait_for_unit("multi-user.target")
-    # Nothing was left for the boot to do.
-    assert server.succeed("systemctl show -P ConditionResult emergency-login-restore").strip() == "no"
-    test_is_over(60)
-    assert shadow() == before and works(PASSWORD) and not works(THROWAWAY)
+    server.succeed("journalctl -b -1 -u emergency-login-drill | grep -q 'Deactivated successfully'")
+    test_account_is_shut()
+    assert shadow() == before and works(PASSWORD)
 
-with subtest("power cut in the middle of a console test: the boot puts the real password back"):
-    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")
-    assert works(THROWAWAY)
+with subtest("power cut in the middle of a console test: the boot locks the account first"):
+    start_drill()
+    server.succeed("sync")
     server.crash()
     server.start()
     server.wait_for_unit("multi-user.target")
-    # The real password was back before sshd and the console took anybody.
     moments = {
         unit: int(server.succeed(f"systemctl show -P {which}TimestampMonotonic {unit}"))
-        for unit, which in (("emergency-login-restore", "ExecMainExit"), ("sshd", "ExecMainStart"), ("getty@tty1", "ExecMainStart"))
+        for unit, which in (("emergency-login-lock-test", "ExecMainExit"), ("sshd", "ExecMainStart"), ("getty@tty1", "ExecMainStart"))
     }
-    assert 0 < moments["emergency-login-restore"] < min(moments["sshd"], moments["getty@tty1"]), moments
-    test_is_over(60)
-    assert shadow() == before and works(PASSWORD) and not works(THROWAWAY)
+    assert 0 < moments["emergency-login-lock-test"] < min(moments["sshd"], moments["getty@tty1"]), moments
+    test_account_is_shut()
+    assert shadow() == before and works(PASSWORD)
     self_test(True)
 
 with subtest("wrong passwords do not lock the person out"):
@@ -366,18 +398,20 @@ with subtest("rollback removes the user, the next switch brings it back"):
     switch(None)
     self_test(True)
     switch("without")
-    server.fail("getent passwd sos", "grep '^sos:' /etc/shadow", "test -e /run/current-system/sw/bin/emergency-login")
+    server.fail("getent passwd sos", "getent passwd sostest", "grep '^sos' /etc/shadow", "test -e /run/current-system/sw/bin/emergency-login")
     switch(None)
     assert secret() == PASSWORD and works(PASSWORD)
     self_test(True)
 
-with subtest("rollback in the middle of a console test"):
-    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
-    stay_logged_in(THROWAWAY, 7020)
-    server.execute("/run/booted-system/specialisation/without/bin/switch-to-configuration test >&2")
-    server.fail("getent passwd sos", "pgrep -f 'sleep 7020'", "test -e /var/emergency-login/verifier")
+with subtest("rollback in the middle of a console test, even with a hanging logind"):
+    open_root_shell(7020)
+    server.succeed("systemctl kill -s STOP systemd-logind")
+    server.execute("timeout 300 /run/booted-system/specialisation/without/bin/switch-to-configuration test >&2")
+    server.fail("getent passwd sostest", "pgrep -f 'sleep 7020'", "grep '^sos' /etc/shadow")
+    server.succeed("systemctl kill -s CONT systemd-logind")
     switch(None)
-    assert works(PASSWORD) and not works(THROWAWAY)
+    test_account_is_shut()
+    assert works(PASSWORD)
 
 with subtest("rollback and a changed file: the password known to 1Password is not replaced"):
     server.succeed(f"printf '%s' '{PASSWORD}' | emergency-login copy-ok", f"cp -p {FILE} /root/away")

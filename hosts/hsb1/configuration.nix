@@ -840,9 +840,9 @@ in
     };
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # hsb1 is the pilot.
+  # Off until this host's turn in the rollout (hsb1 is the pilot); then set enable = true.
   nixcfg.emergencyLogin = {
-    enable = true;
+    enable = false;
     tailnetAddress = "100.64.0.7";
     lanNetworks = [ "192.168.1.0/24" ]; # home
   };

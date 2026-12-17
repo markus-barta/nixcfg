@@ -32,11 +32,11 @@
 #
 # THE CONSOLE TEST
 # ================
-# `emergency-login drill` sets a throwaway password for the quarterly test of the provider's console.
-# The real hash is saved first (verifier) and comes back by `drill-end`, by a timer, at a switch or
-# rollback, or at boot before anybody can log in. Everything that changes the password runs under one
-# lock. Between the two passwords the account is locked for two seconds, so every login belongs
-# clearly to one of them, and only those of the test are closed.
+# The quarterly test of the provider's console uses an account of its own, `sostest`: a twin of `sos`
+# with a throwaway password, at the console only, locked except during a test. So a test never touches
+# the real password, and every login of `sostest` belongs to a test. One unit is the whole test:
+# however it ends (time, drill-end, switch, rollback, shutdown), the account is locked and everything
+# in its logins is killed. After a power cut the boot locks it before anybody can log in.
 {
   config,
   lib,
@@ -46,6 +46,7 @@
 let
   cfg = config.nixcfg.emergencyLogin;
   user = "sos";
+  testUser = "sostest"; # for the console test
   dir = "/var/emergency-login";
   passwordFile = "${dir}/password";
   tailnet = [
@@ -105,7 +106,6 @@ let
         # Order only: the test must never start or repair what it tests.
         after = [
           "emergency-login-password.service"
-          "emergency-login-cleanup.service"
           "sshd.service"
           "tailscaled.service"
         ];
@@ -129,69 +129,40 @@ let
     ];
 
   # ── console test ─────────────────────────────────────────────────────────────────────────
-  verifier = "${dir}/verifier"; # the real hash while a console test is open
-  endSessions = "/run/emergency-login-end-sessions"; # logins older than this moment belonged to the test
-  # One at a time: whoever changes the password or the verifier.
+  throwawayFile = "/run/emergency-login-throwaway"; # only between `drill` and the start of its unit
+  # One at a time: whoever changes a password or starts and ends a test.
   lock = ''
     exec 9>/run/emergency-login.lock
-    flock -w 60 9 || { echo "another change of the emergency password hangs" >&2; exit 1; }
+    flock -w 60 9 || { echo "another change of the emergency login hangs" >&2; exit 1; }
   '';
-  # No password works. Who was just logging in with the old one is through after two seconds.
-  closeDoor = ''
-    echo '${user}:!' | chpasswd -e
-    sleep 2
-  '';
-  # Puts the real hash back. Needs no password file, network or logind.
-  putBack = ''
-    if [ -s ${verifier} ]; then
-      # Logins from before this moment belonged to the test.
-      awk '{ printf "%d\n", $1 * 1000000 }' /proc/uptime > ${endSessions}
-      chpasswd -e < ${verifier}
-      rm ${verifier}
-      sync ${dir}
-    fi
-  '';
-  # Prints the logins of the user, one per line; fails if logind does not answer in time.
-  listLogins = ''
-    set -o pipefail
-    logins() {
-      timeout 5 loginctl list-sessions --json=short |
-        jq -r '.[] | select(.user == "${user}" and .class != "manager") | .session'
-    }
-  '';
-  cleanup = ''
-    ${lock}
-    if [ -s ${verifier} ]; then
-      ${closeDoor}
-    fi
-    ${putBack}
-    [ -e ${endSessions} ] || exit 0
-    ${listLogins}
-    moment=$(cat ${endSessions})
-    for _ in {1..10}; do
-      open=0
-      # A list that cannot be read, or not in time, counts as "still open".
-      list=$(logins) || open=1
-      for session in $list; do
-        since=$(timeout 5 loginctl show-session "$session" -P TimestampMonotonic) || { open=1; continue; }
-        [ "$since" -lt "$moment" ] || continue
-        open=1
-        timeout 5 loginctl terminate-session "$session" || true
-      done
-      if [ "$open" = 0 ]; then
-        rm ${endSessions}
-        exit 0
+  lockTestUser = "chpasswd -e <<< '${testUser}:!'";
+  # Asks systemd, not logind: the slice holds the logins with everything started in them, root shells too.
+  endDrill = ''
+    rm -f ${throwawayFile}
+    uid=$(id -u ${testUser})
+    quiet=0
+    for _ in {1..30}; do
+      [ "$(getent shadow ${testUser} | cut -d: -f2)" = '!' ] || ${lockTestUser} || true
+      if [ "$(getent shadow ${testUser} | cut -d: -f2)" = '!' ] && ! pgrep -u ${testUser} >/dev/null &&
+        ! grep -qs 'populated 1' "/sys/fs/cgroup/user.slice/user-$uid.slice/cgroup.events"; then
+        # Three times in a row: a login that was just under way has shown up by then.
+        quiet=$((quiet + 1))
+        [ "$quiet" -lt 3 ] || exit 0
+      else
+        quiet=0
+        systemctl kill -s KILL "user-$uid.slice" 2>/dev/null || true
+        pkill -KILL -u ${testUser} || true
       fi
       sleep 1
     done
-    echo "a login of the console test is still open" >&2
+    echo "${testUser} is not locked or still logged in" >&2
     exit 1
   '';
   tools = [
     pkgs.coreutils
-    pkgs.gawk
     pkgs.getent
-    pkgs.jq
+    pkgs.gnugrep
+    pkgs.procps
     pkgs.shadow
     pkgs.util-linux
     config.systemd.package
@@ -203,69 +174,37 @@ let
     text = ''
       umask 077
       usage() {
-        echo "usage: emergency-login drill [MINUTES] | drill-end [complete] | copy-ok | new-password" >&2
+        echo "usage: emergency-login drill | drill-end [complete] | copy-ok | new-password" >&2
         exit 2
       }
       [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
-      ${listLogins}
-      # Exit code 3 tells the console script that the open test belongs to somebody else.
-      no_drill() {
-        [ ! -e ${verifier} ] && [ ! -e ${endSessions} ] ||
-          { echo "a console test is still open: emergency-login drill-end" >&2; exit 3; }
-      }
-      nobody() {
-        local left
-        for _ in {1..15}; do
-          if left=$(logins) && [ -z "$left" ]; then return 0; fi
-          sleep 1
-        done
-        echo "somebody is logged in as ${user}, or logind does not answer; no test now" >&2
-        return 1
-      }
       case "''${1:-}" in
-        # Starts a console test. The throwaway password comes on stdin. The real hash is saved and the
-        # way back is armed before anything changes.
+        # Starts a console test of 20 minutes. The throwaway password comes on stdin. Exit code 3 tells the
+        # console script that the open test belongs to somebody else.
         drill)
-          minutes=''${2:-20}
-          [[ $minutes =~ ^([1-9]|[1-5][0-9]|60)$ ]] || usage
           ${lock}
-          no_drill
-          systemctl start emergency-login-test.service
+          [[ $(systemctl show -P ActiveState emergency-login-drill.service) =~ ^(inactive|failed)$ ]] ||
+            { echo "a console test is still open: emergency-login drill-end" >&2; exit 3; }
           IFS= read -r throwaway
           [[ $throwaway =~ ${format} ]] || { echo "the throwaway password has the wrong format" >&2; exit 1; }
-          nobody
-          # An old timer of an ended test is in the way.
-          systemctl stop emergency-login-drill-end.timer 2>/dev/null || true
-          systemd-run --quiet --collect --on-active="''${minutes}min" --timer-property=AccuracySec=1s \
-            --unit=emergency-login-drill-end systemctl start emergency-login-cleanup.service
-          systemctl is-active --quiet emergency-login-drill-end.timer
-          getent shadow ${user} | cut -d: -f1,2 > ${verifier}.new
-          sync ${verifier}.new
-          mv ${verifier}.new ${verifier}
-          sync ${dir}
+          printf '${testUser}:%s\n' "$throwaway" > ${throwawayFile}
           systemctl start emergency-login-drill.service
-          ${closeDoor}
-          if ! left=$(logins) || [ -n "$left" ]; then
-            ${putBack}
-            rm -f ${endSessions}
-            echo "somebody just logged in as ${user}; no test now" >&2
-            exit 1
-          fi
-          printf '${user}:%s\n' "$throwaway" | chpasswd
-          echo "throwaway password set, the real one comes back in $minutes minutes at the latest"
+          systemctl is-active --quiet emergency-login-drill.service
+          echo "${testUser} has the throwaway password for 20 minutes at most"
           ;;
         # Waits for a test that is just starting. "complete" records the test.
         drill-end)
           [[ ''${2:-} =~ ^(complete)?$ ]] || usage
-          systemctl start emergency-login-cleanup.service
-          no_drill
-          # Its timer may stay: without an open test it does nothing, and the next one replaces it.
-          systemctl start emergency-login-test.service
+          ${lock}
+          systemctl stop emergency-login-drill.service
+          # Once more by itself, in case the unit could not finish.
+          ( ${endDrill} )
+          systemctl reset-failed emergency-login-drill.service 2>/dev/null || true
           if [ "''${2:-}" = complete ]; then
             touch ${dir}/console-ok
-            echo "real password back and tested, console test recorded"
+            echo "${testUser} locked, console test recorded"
           else
-            echo "real password back and tested"
+            echo "${testUser} locked"
           fi
           ;;
         # Compares the copy from 1Password (stdin) with the password of this server, and remembers for
@@ -287,7 +226,6 @@ let
         new-password)
           (
             ${lock}
-            no_drill
             rm -f ${passwordFile} ${dir}/copy-ok
             echo '${user}:!' | chpasswd -e
           )
@@ -339,22 +277,22 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = lib.elem user cfg.passwordUsers;
-        message = "nixcfg.emergencyLogin: ${user} must stay in passwordUsers.";
+        assertion = lib.elem user cfg.passwordUsers && !lib.elem testUser cfg.passwordUsers;
+        message = "nixcfg.emergencyLogin: ${user} must stay in passwordUsers, ${testUser} out of it (console only).";
       }
     ];
 
-    users.users.${user} = {
+    users.users = lib.genAttrs [ user testUser ] (name: {
       isNormalUser = true;
-      description = "Emergency login (OPS-1090)";
+      description = "Emergency login${lib.optionalString (name == testUser) ", console test"} (OPS-1090)";
       extraGroups = [ "wheel" ];
       # Root-owned and not writable: no start files, and nobody can plant a key.
       home = "/var/empty";
       createHome = false;
       shell = "${shell}/bin/emergency-shell";
-      # First creation only (mutableUsers); emergency-login-password opens the account.
+      # First creation only (mutableUsers); emergency-login-password opens ${user}, a test ${testUser}.
       hashedPassword = "!";
-    };
+    });
 
     services.openssh = {
       settings = {
@@ -410,64 +348,42 @@ in
         '';
       };
 
-      # A crash or power cut in the middle of a console test (a clean shutdown ends it through -drill):
-      # the real password is back before anybody can log in.
-      emergency-login-restore = {
-        description = "Put the real emergency password back (OPS-1090)";
+      # The console test: `emergency-login drill` starts it, its end locks the account again.
+      emergency-login-drill = {
+        description = "A console test is open (OPS-1090)";
+        path = tools;
+        # A switch leaves an open test alone; one that removes this module ends it.
+        restartIfChanged = false;
+        unitConfig.ConditionPathExists = throwawayFile;
+        serviceConfig = {
+          Type = "exec";
+          UMask = "0077";
+          ExecStart = "${pkgs.coreutils}/bin/sleep 20m";
+          TimeoutStopSec = 90;
+        };
+        preStart = ''
+          chpasswd < ${throwawayFile}
+          rm ${throwawayFile}
+        '';
+        postStop = endDrill;
+      };
+
+      # After a power cut in the middle of a console test. Once per boot, before anybody can log in.
+      emergency-login-lock-test = {
+        description = "Lock the account of the console test (OPS-1090)";
         wantedBy = [ "multi-user.target" ];
         before = [
-          "emergency-login-password.service"
           "getty.target"
           "sshd.service"
           "systemd-user-sessions.service"
         ];
         path = tools;
-        unitConfig.ConditionPathExists = verifier;
-        serviceConfig = {
-          Type = "oneshot";
-          UMask = "0077";
-          TimeoutStartSec = 90;
-        };
-        script = lock + putBack;
-      };
-
-      # Active while a console test is open. A switch to a generation without this module stops it first,
-      # and that ends the test while the user still exists.
-      emergency-login-drill = {
-        description = "A console test is open (OPS-1090)";
-        path = tools;
+        restartIfChanged = false;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          UMask = "0077";
-          ExecStart = "${pkgs.coreutils}/bin/true";
-          TimeoutStopSec = "5min";
         };
-        preStop = ''
-          [ -e ${verifier} ] || [ -e ${endSessions} ] || exit 0
-          ${cleanup}
-        '';
-      };
-
-      # Ends a console test: real password back, then its logins closed with everything started in them.
-      # Logins made after that moment used the real password and are left alone.
-      emergency-login-cleanup = {
-        description = "End a console test (OPS-1090)";
-        wantedBy = [ "multi-user.target" ];
-        after = [ "emergency-login-restore.service" ];
-        path = tools;
-        unitConfig = {
-          # No condition on the two files: a test that is just starting holds the lock and has none yet.
-          StartLimitIntervalSec = 0;
-        };
-        serviceConfig = {
-          Type = "oneshot";
-          UMask = "0077";
-          Restart = "on-failure";
-          RestartSec = 30;
-          ExecStartPost = "${config.systemd.package}/bin/systemctl stop --no-block emergency-login-drill.service";
-        };
-        script = cleanup;
+        script = lockTestUser;
       };
 
       # By hand, after a switch and around a console test: one try, the result is the exit code.
@@ -501,10 +417,7 @@ in
             stamp() { ${pkgs.coreutils}/bin/stat -L -c %Y "$1" 2>/dev/null || echo 0; }
             echo "$(stamp /var/lib/emergency-login/last-ok) $(stamp ${dir}/console-ok) $(stamp ${dir}/copy-ok)"
           '';
-          InaccessiblePaths = [
-            "-${passwordFile}"
-            "-${verifier}"
-          ];
+          InaccessiblePaths = "-${passwordFile}";
           ProtectSystem = "strict";
           ProtectHome = true;
           PrivateDevices = true;

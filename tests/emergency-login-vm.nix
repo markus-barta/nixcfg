@@ -21,6 +21,8 @@ pkgs.testers.runNixOSTest {
   defaults = {
     imports = [ ../modules/shared/emergency-login ];
     virtualisation.restrictNetwork = true;
+    # Noon, so that no 09:00 passes before the test wants one.
+    virtualisation.qemu.options = [ "-rtc base=2027-01-09T12:00:00" ];
     virtualisation.vlans = [ 1 ];
     networking.useDHCP = false;
     security.sudo.enable = false;

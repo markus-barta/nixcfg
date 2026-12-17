@@ -2242,13 +2242,13 @@ No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb0 -
 
 **Upkeep**
 
-| What                       | How                                                                                                                              |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)            |
-| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing                            |
-| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb0` in the private `ops` repo. The host counts as done only after it printed `identical` |
-| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                      |
-| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                         |
+| What                       | How                                                                                                                                                                                                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                       |
+| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.6 9108`, the first number is the last success (`date -d @NUMBER`) |
+| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                            |
+| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                 |
+| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                    |
 
 Read `/var/emergency-login` only through these commands; never print it.
 
