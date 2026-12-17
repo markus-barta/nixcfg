@@ -396,10 +396,15 @@ function correctionIdentity(execId) {
   return { prefix: match[1], revision: BigInt(match[2]) };
 }
 
+// Reuse parsed seconds (including NaN) across ownership passes.
+const executionSeconds = new Map();
+
 function executionSecond(value, cache) {
   if (value === undefined || value === null) return null;
   const source = value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : String(value).trim();
   if (cache.has(source)) return cache.get(source);
+  const saved = executionSeconds.get(source);
+  if (saved !== undefined) { cache.set(source, saved); return saved; }
   let epoch = NaN;
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(source)) epoch = Date.parse(source);
   else {
@@ -422,6 +427,11 @@ function executionSecond(value, cache) {
     }
   }
   const second = Number.isFinite(epoch) ? Math.floor(epoch / 1000) : NaN;
+  // Bound both the number and length of retained broker strings.
+  if (source.length <= 128) {
+    if (executionSeconds.size >= 16_384) executionSeconds.delete(executionSeconds.keys().next().value);
+    executionSeconds.set(source, second);
+  }
   cache.set(source, second);
   return second;
 }

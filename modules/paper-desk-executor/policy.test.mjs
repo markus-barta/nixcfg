@@ -11,6 +11,7 @@ import {
   belongsToDesk,
   brakeUsage,
   evaluatePlacement,
+  executionTimeMs,
   loadBrakeOverrides,
   newYorkDay,
   mergeExecutions,
@@ -283,6 +284,69 @@ test("duplicate times normalize ISO offsets, fractional seconds and IB UTC forma
   for (const time of ["2026-10-06T11:41:49-04:00", "2026-10-06T15:41:49.999Z", "20261006-15:41:49", "20261006 15:41:49 UTC", "20261006 11:41:49"]) {
     const live = liveFill(); live.execution.time = time;
     assert.equal(mergeExecutions([pusherFill()], [live]).length, 1, time);
+  }
+});
+
+test("execution seconds agree across fresh caller caches, including DST gaps and overlaps", () => {
+  const winter = Date.UTC(2026, 11, 17, 14, 55, 38);
+  const cases = [
+    ["2026-12-17T14:55:38.999Z", winter],
+    ["2026-12-17T09:55:38-05:00", winter],
+    [new Date(winter + 123), winter],
+    [new Date(0), 0],
+    [new Date(-1), -1000],
+    ["20261217-14:55:38", winter],
+    ["20261217 14:55:38 UTC", winter],
+    ["  20261217  09:55:38 US/Eastern\t", winter],
+    ["20261217 09:55:38 America/New_York", winter],
+    ["20261217 09:55:38", winter],
+    ["20261217 20:40:38 Asia/Kathmandu", winter],
+    ["20260307 02:30:00", Date.UTC(2026, 2, 7, 7, 30)],
+    ["20260308 01:59:59 US/Eastern", Date.UTC(2026, 2, 8, 6, 59, 59)],
+    ["20260308 02:30:00 US/Eastern", NaN],
+    ["20260308 03:00:00", Date.UTC(2026, 2, 8, 7)],
+    ["20260309 02:30:00", Date.UTC(2026, 2, 9, 6, 30)],
+    ["20261031 01:30:00", Date.UTC(2026, 9, 31, 5, 30)],
+    ["20261101 01:30:00 America/New_York", NaN],
+    ["20261101 01:30:00", NaN],
+    ["2026-11-01T01:30:00-04:00", Date.UTC(2026, 10, 1, 5, 30)],
+    ["2026-11-01T01:30:00-05:00", Date.UTC(2026, 10, 1, 6, 30)],
+    ["20261102 01:30:00", Date.UTC(2026, 10, 2, 6, 30)],
+    ["20260230 12:00:00 UTC", NaN],
+    ["20261217 25:00:00", NaN],
+    ["20261217 09:55:38 Unknown/Zone", NaN],
+    ["garbage", NaN], [" ", NaN], [new Date(NaN), NaN], [null, NaN], [undefined, NaN],
+  ];
+  for (const [value, expected] of cases) {
+    assert.equal(executionTimeMs(value), expected, String(value));
+    const cache = new Map();
+    assert.equal(executionTimeMs(value, cache), expected, String(value));
+    if (value == null) assert.equal(cache.size, 0);
+    else {
+      const source = value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : String(value).trim();
+      assert.equal(cache.get(source), expected / 1000);
+    }
+  }
+  // Missing times match one another in economic comparisons. Invalid times never do.
+  const left = liveFill(), right = liveFill();
+  left.execution.time = null;
+  delete right.execution.time;
+  assert.equal(mergeExecutions([left, right]).length, 1);
+});
+
+test("fresh callers reuse normalized zone searches without sharing caller overrides", (t) => {
+  const parts = t.mock.method(Intl.DateTimeFormat.prototype, "formatToParts");
+  for (const [source, expected] of [
+    ["20261217 09:55:38 US/Eastern", Date.UTC(2026, 11, 17, 14, 55, 38)],
+    ["20261101 01:45:00 US/Eastern", NaN],
+  ]) {
+    const before = parts.mock.callCount();
+    assert.equal(executionTimeMs(`  ${source} `), expected);
+    const after = parts.mock.callCount();
+    assert.ok(after > before);
+    assert.equal(executionTimeMs(source, new Map([[source, 42]])), 42_000);
+    assert.equal(executionTimeMs(source), expected);
+    assert.equal(parts.mock.callCount(), after);
   }
 });
 
