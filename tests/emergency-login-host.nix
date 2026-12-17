@@ -25,7 +25,6 @@ let
 in
 {
   address = c.nixcfg.emergencyLogin.tailnetAddress;
-  file = c.nixcfg.emergencyLogin.passwordFile;
   ports = c.services.openssh.ports;
   settings = {
     inherit (c.services.openssh.settings)

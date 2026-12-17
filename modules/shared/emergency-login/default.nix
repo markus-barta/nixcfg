@@ -24,8 +24,8 @@
 # ============
 # The server makes it once and keeps it in /var/emergency-login (root only), which is in no
 # backup source and in no regular ZFS snapshot (tests/T140-emergency-login.sh guards that).
-# The copy for people is in 1Password. To take the password from a secret store instead, set
-# `passwordFile`; nothing else changes.
+# The only other copy is in 1Password (decided by Markus, 2026-12-17): no secret store, no other
+# server. So a server counts as done only after `emergency-login copy-ok` compared that copy.
 #
 # Once a password is set, neither boot nor switch touches it. A damaged or lost file therefore
 # makes the self-test fail (alert) instead of silently replacing the password people know.
@@ -39,7 +39,7 @@ let
   cfg = config.nixcfg.emergencyLogin;
   user = "sos";
   dir = "/var/emergency-login";
-  localFile = "${dir}/password";
+  passwordFile = "${dir}/password";
   tailnet = [
     "100.64.0.0/10"
     "fd7a:115c:a1e0::/48"
@@ -66,23 +66,6 @@ let
     [ "$(wc -l < $out)" = 3668 ]
   '';
   format = "^[a-x]+(\\.[a-x]+){6}$";
-
-  # ── storage ──────────────────────────────────────────────────────────────────────────────
-  # The only part that knows where the password comes from.
-  providePassword =
-    if cfg.passwordFile == localFile then
-      ''
-        if [ ! -e ${localFile} ]; then
-          rm -f ${dir}/copy-ok
-          shuf -r -n 7 --random-source=/dev/urandom ${words} | paste -sd. > ${localFile}.new
-          sync ${localFile}.new
-          mv ${localFile}.new ${localFile}
-        fi
-      ''
-    else
-      ''
-        [ -s ${lib.escapeShellArg cfg.passwordFile} ] || { echo "the password file is missing" >&2; exit 1; }
-      '';
 
   # ── self-test ────────────────────────────────────────────────────────────────────────────
   tryLogin = ''
@@ -129,7 +112,7 @@ let
           Type = "oneshot";
           DynamicUser = true;
           RuntimeDirectory = "%N";
-          LoadCredential = "password:${cfg.passwordFile}";
+          LoadCredential = "password:${passwordFile}";
           TimeoutStartSec = 90;
         };
         script = tryLogin + "\ntry\n";
@@ -185,7 +168,7 @@ let
         # Compares the copy from 1Password (stdin) with the password of this server.
         copy-ok)
           IFS= read -r copy || [ -n "$copy" ]
-          if [ "$copy" = "$(cat ${lib.escapeShellArg cfg.passwordFile})" ]; then
+          if [ "$copy" = "$(cat ${passwordFile})" ]; then
             touch ${dir}/copy-ok
             echo identical
           else
@@ -196,22 +179,12 @@ let
           ;;
         # Makes a new password on purpose. The copy in 1Password has to be saved again.
         new-password)
-          ${
-            if cfg.passwordFile == localFile then
-              ''
-                no_drill
-                rm -f ${localFile} ${dir}/copy-ok
-                echo '${user}:!' | chpasswd -e
-                systemctl restart emergency-login-password.service
-                systemctl start emergency-login-test.service
-                echo "new password set and tested; save the copy in 1Password again"
-              ''
-            else
-              ''
-                echo "the password comes from ${cfg.passwordFile}; change it there" >&2
-                exit 1
-              ''
-          }
+          no_drill
+          rm -f ${passwordFile} ${dir}/copy-ok
+          echo '${user}:!' | chpasswd -e
+          systemctl restart emergency-login-password.service
+          systemctl start emergency-login-test.service
+          echo "new password set and tested; save the copy in 1Password again"
           ;;
         *) usage ;;
       esac
@@ -238,15 +211,6 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ user ];
       description = "Users who may log in over SSH by password from the allowed networks.";
-    };
-
-    passwordFile = lib.mkOption {
-      type = lib.types.str;
-      default = localFile;
-      description = ''
-        File with the password in plain text, readable by root only. With the default the server
-        makes its own password. Any other path must be provided from outside (for example agenix).
-      '';
     };
 
     retrySeconds = lib.mkOption {
@@ -321,8 +285,13 @@ in
             '!'*) echo "${user} was locked by hand; nothing changed" >&2; exit 1 ;;
             *) exit 0 ;;
           esac
-          ${providePassword}
-          password=$(< ${lib.escapeShellArg cfg.passwordFile})
+          if [ ! -e ${passwordFile} ]; then
+            rm -f ${dir}/copy-ok
+            shuf -r -n 7 --random-source=/dev/urandom ${words} | paste -sd. > ${passwordFile}.new
+            sync ${passwordFile}.new
+            mv ${passwordFile}.new ${passwordFile}
+          fi
+          password=$(< ${passwordFile})
           format='${format}'
           [[ $password =~ $format ]] || { echo "the password file has the wrong format; ${user} stays locked" >&2; exit 1; }
           printf '${user}:%s\n' "$password" | chpasswd
@@ -395,7 +364,7 @@ in
             echo "$(stamp /var/lib/emergency-login/last-ok) $(stamp ${dir}/console-ok) $(stamp ${dir}/copy-ok)"
           '';
           InaccessiblePaths = [
-            "-${cfg.passwordFile}"
+            "-${passwordFile}"
             "-${dir}/verifier"
           ];
           ProtectSystem = "strict";

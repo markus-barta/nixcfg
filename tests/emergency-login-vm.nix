@@ -9,7 +9,6 @@ let
   # Lab values, used nowhere else.
   mbaPassword = "lab-mba-password";
   throwaway = "motor.novel.ocean.paper.quilt.river.saddle";
-  external = "cable.dinner.eagle.fabric.gadget.harbor.island";
   addresses = map (address: {
     inherit address;
     prefixLength = 24;
@@ -88,7 +87,7 @@ pkgs.testers.runNixOSTest {
       };
     };
 
-  # The other end, and at the same time a server whose password comes from outside.
+  # The other end; a server of its own, so that two passwords can be compared.
   nodes.client =
     { lib, pkgs, ... }:
     {
@@ -104,23 +103,15 @@ pkgs.testers.runNixOSTest {
       nixcfg.emergencyLogin = {
         enable = true;
         tailnetAddress = "100.64.0.5";
-        passwordFile = "/run/external-password";
-      };
-      systemd.services.external-password = {
-        wantedBy = [ "multi-user.target" ];
-        before = [ "emergency-login-password.service" ];
-        serviceConfig.Type = "oneshot";
-        script = "umask 077; echo ${external} > /run/external-password";
       };
     };
 
   testScript =
     builtins.replaceStrings
-      [ "@mba@" "@throwaway@" "@external@" ]
+      [ "@mba@" "@throwaway@" ]
       [
         mbaPassword
         throwaway
-        external
       ]
       (builtins.readFile ./emergency-login-vm.py);
 }

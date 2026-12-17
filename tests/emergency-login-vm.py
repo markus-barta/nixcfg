@@ -2,13 +2,7 @@
 import datetime
 import re
 
-# The test driver provides these names.
-server = globals()["server"]
-client = globals()["client"]
-subtest = globals()["subtest"]
-start_all = globals()["start_all"]
-
-MBA, THROWAWAY, EXTERNAL = "@mba@", "@throwaway@", "@external@"
+MBA, THROWAWAY = "@mba@", "@throwaway@"
 TAILNET, LAN, INTERNET = "100.64.0.5", "192.168.1.50", "203.0.113.5"
 DESTINATION = {TAILNET: "100.64.0.7", LAN: "192.168.1.101", INTERNET: "203.0.113.1"}
 SSH = (
@@ -252,10 +246,10 @@ with subtest("wrong passwords do not lock the person out"):
     assert works(PASSWORD)
     assert "Currently banned:\t0" in server.succeed("fail2ban-client status sshd")
 
-with subtest("password from outside the module"):
+with subtest("every server has its own password"):
     client.succeed("systemctl start emergency-login-test")
-    client.succeed(f"echo '{EXTERNAL}' | emergency-login copy-ok")
-    client.fail("emergency-login new-password", "test -e /var/emergency-login/password")
+    other = client.succeed(f"cat {FILE}").strip()
+    assert other != PASSWORD and not works(other)
 
 with subtest("the other variants of the fleet"):
     switch("public-server")

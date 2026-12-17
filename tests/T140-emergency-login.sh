@@ -99,7 +99,6 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
     need(9108 in d["firewall"] and 9108 not in d["firewallEverywhere"], "the status port belongs on tailscale0 only")
 
     # 3. nothing reads the password
-    need(d["file"] != f"{DIR}/password" or covers(d["file"]), "self-check of covers()")
     need(covers("/var") and covers("/") and covers(DIR) and not covers("/var/lib") and not covers("/var/empty"), "self-check of covers()")
     readers = {f"container {n}": [source_of(v) for v in vs] for n, vs in {**d["containers"], **d["oci"]}.items()}
     readers |= {f"volume {n}": [device] for n, device in d["volumes"].items() if device}
