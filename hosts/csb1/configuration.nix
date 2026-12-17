@@ -1228,7 +1228,23 @@ in
   # What makes this acceptable is the credential, not the setting: the password
   # is 1Password-generated and unique per host. If that ever stops being true,
   # this decision must be revisited.
-  services.openssh.settings.PasswordAuthentication = lib.mkForce true;
+  #
+  # OPS-1090 replaces this: with the emergency login on, passwords work from the tailnet only.
+  services.openssh.settings.PasswordAuthentication = lib.mkIf (!config.nixcfg.emergencyLogin.enable) (
+    lib.mkForce true
+  );
+
+  # OPS-1090: emergency user `sos` with a password of its own, tested every day.
+  # Off until this host's turn in the rollout; then set enable = true.
+  nixcfg.emergencyLogin = {
+    enable = false;
+    tailnetAddress = "100.64.0.4";
+    # `mba` keeps its password login here, limited to the same networks.
+    passwordUsers = [
+      "sos"
+      "mba"
+    ];
+  };
 
   # ============================================================================
   # PASSWORDLESS SUDO
