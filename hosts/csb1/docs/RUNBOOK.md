@@ -1557,7 +1557,8 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    scripts/app-cred-rotate.sh --app edge-token prepare --secrets-repo <worktree>
    ```
 
-   `prepare` changes nothing live. It records whole-file digests and the base
+   `preflight` only reports AEON, so continue only if it prints
+   `aeon health: ok`. `prepare` changes nothing live. It records whole-file digests and the base
    revision in `/root/app-cred-rotate/` on csb1. `finish` removes that state, so
    record the base revision (`git rev-parse HEAD` of the worktree before
    `prepare`) on the ticket now: it is the rollback reference. `abandon`
@@ -1584,7 +1585,8 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    (offline and `--online`, environment in `tests/README.md`) and dry-activate
    csb1 at the exact head. Merge requires CI and the adversarial approval gate.
 
-3. After merge, use the managed csb1 refresh/switch procedure. The ciphertext
+3. After merge, use the managed csb1 refresh/switch procedure, outside the
+   csb1 blackout windows (00:30-01:30 and 04:20-05:00). The ciphertext
    is a restart trigger for both `inspr-edge-config.service` and
    `compose-csb1.service`; their Requires/After ordering renders the private
    fragment before reconciliation. The renderer publishes with `mv -f`, and an
@@ -1638,7 +1640,7 @@ require Markus's decision and arrange a fresh rotation promptly.
    check of both files; restoring the ciphertext alone leaves csb1 on the
    rotated revision. Pass T47 + CI and the approval gate, then merge. Before
    switching, confirm that both files on main name the restored revision.
-3. Perform the managed csb1 switch. The same restart triggers restore both
+3. Perform the managed csb1 switch, outside the same blackout windows. The same restart triggers restore both
    consumer generations. A host generation rollback alone is only a stopgap:
    the next switch from main would bring the rotated value back.
 4. Run the tool's `status`, with the worktree at the restored revision, and
