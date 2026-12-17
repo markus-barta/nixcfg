@@ -1515,7 +1515,7 @@ in
       # PHAROS-345: Pharos 2, read-only: CVEs, updates and reachability. Pin the
       # verified release index containing the linux/amd64 image and provenance.
       # Rollback needs the pharos_data backup too: runbook, Pharos 2 cutover.
-      image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
       container_name = "pharosd";
       restart = "unless-stopped";
       init = true;
@@ -1614,7 +1614,7 @@ in
     # (uid 1000) to read the nixcfg checkout natively; git computes commits-behind.
     # (Interim container deploy; native musl Nix-module onboarding is PHAROS-6/7.)
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;
