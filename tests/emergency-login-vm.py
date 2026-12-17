@@ -1,0 +1,289 @@
+# Test script of tests/emergency-login-vm.nix (OPS-1090).
+import datetime
+import re
+
+# The test driver provides these names.
+server = globals()["server"]
+client = globals()["client"]
+subtest = globals()["subtest"]
+start_all = globals()["start_all"]
+
+MBA, THROWAWAY, EXTERNAL = "@mba@", "@throwaway@", "@external@"
+TAILNET, LAN, INTERNET = "100.64.0.5", "192.168.1.50", "203.0.113.5"
+DESTINATION = {TAILNET: "100.64.0.7", LAN: "192.168.1.101", INTERNET: "203.0.113.1"}
+SSH = (
+    "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
+    "-o NumberOfPasswordPrompts=1 -o ConnectTimeout=10"
+)
+FILE = "/var/emergency-login/password"
+
+
+def login(source, user, password, method="password", command="sudo -n id -u"):
+    code, out = client.execute(
+        f"sshpass -p '{password}' ssh {SSH} -o PubkeyAuthentication=no "
+        f"-o PreferredAuthentications={method} -b {source} {user}@{DESTINATION[source]} '{command}' 2>&1",
+        timeout=40,
+    )
+    return code, out.strip()
+
+
+def expect_login(allowed, source, user, password, method="password"):
+    code, out = login(source, user, password, method, "id -un")
+    assert ((code, out) == (0, user)) == allowed, (allowed, source, user, method, code, out)
+
+
+def works(password):
+    return login(TAILNET, "sos", password) == (0, "0")
+
+
+def secret():
+    return server.succeed(f"cat {FILE}").strip()
+
+
+def shadow():
+    return server.succeed("getent shadow sos")
+
+
+def stamps():
+    return [int(field) for field in client.succeed("nc -w 3 100.64.0.7 9108 </dev/null").split()]
+
+
+def self_test(passes):
+    """By hand: the exit code is the result, last-ok never moves."""
+    before = stamps()[0]
+    (server.succeed if passes else server.fail)("systemctl start emergency-login-test")
+    server.execute("systemctl reset-failed emergency-login-test")
+    assert stamps()[0] == before
+
+
+def at_nine(day, result, last_ok):
+    """Let the real timer fire at 09:00 of that day."""
+    server.succeed(f"date -s '{day} 08:59:57' >&2")
+    server.sleep(16)
+    got = server.succeed("systemctl show -P Result emergency-login-daily").strip()
+    assert got == result, got
+    server.execute("systemctl reset-failed emergency-login-daily")
+    stamp = server.succeed(f"date -d @{stamps()[0]} '+%F %T'").strip()
+    assert stamp == last_ok, stamp
+
+
+def switch(name):
+    # Let the user managers of finished logins end first, or the switch trips over them.
+    server.wait_until_fails("loginctl list-users --no-legend | grep -E 'sos|mba'", timeout=60)
+    path = f"specialisation/{name}/" if name else ""
+    server.succeed(f"/run/booted-system/{path}bin/switch-to-configuration test >&2")
+
+
+def screen():
+    return [line.strip() for line in server.get_tty_text("2").splitlines() if line.strip()]
+
+
+def type_line(text):
+    server.send_chars(text + "\n", delay=0.05)
+    server.sleep(2)
+
+
+start_all()
+for machine in (server, client):
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_for_unit("sshd.service")
+    machine.wait_until_succeeds("getent shadow sos | grep -q 'sos:.y.'")
+server.wait_for_unit("fail2ban.service")
+
+with subtest("the server makes its own password"):
+    PASSWORD = secret()
+    assert re.fullmatch(r"[a-x]{1,7}(\.[a-x]{1,7}){6}", PASSWORD)
+    server.succeed("systemctl restart emergency-login-password")
+    assert secret() == PASSWORD and works(PASSWORD)
+
+with subtest("only root can read it, and it is nowhere else"):
+    modes = server.succeed(f"stat -c '%a %U:%G' /var/emergency-login {FILE}").split("\n")[:2]
+    assert modes == ["700 root:root", "600 root:root"], modes
+    for user in ("mba", "other", "nobody"):
+        server.fail(f"setpriv --reuid={user} --clear-groups cat {FILE}")
+        server.fail(f"setpriv --reuid={user} --clear-groups ls /var/emergency-login")
+    self_test(True)
+    # The journal, process arguments and every file (the store is fixed before the password exists).
+    server.succeed(f"printf '%s' '{PASSWORD}' > /root/needle")
+    server.fail("journalctl -o cat --no-pager | grep -qFf /root/needle")
+    server.fail("cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -qFf /root/needle")
+    found = server.succeed(
+        "grep -rlsFf /root/needle / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev --exclude-dir=store || true"
+    ).split()
+    assert sorted(found) == ["/root/needle", FILE], found
+    server.succeed("shred -u /root/needle")
+
+with subtest("who may log in by password, from where"):
+    for source, allowed in ((TAILNET, True), (LAN, True), (INTERNET, False)):
+        expect_login(allowed, source, "sos", PASSWORD)
+        expect_login(allowed, source, "mba", MBA)
+        expect_login(False, source, "other", MBA)
+        for user, password in (("sos", PASSWORD), ("mba", MBA), ("other", MBA)):
+            expect_login(False, source, user, password, "keyboard-interactive")
+    offered = client.execute(
+        f"ssh {SSH} -o PreferredAuthentications=none -b {INTERNET} sos@{DESTINATION[INTERNET]} 2>&1"
+    )[1]
+    assert "Permission denied (publickey)." in offered, offered
+    client.succeed("ssh-keygen -q -t ed25519 -N '' -f /root/key")
+    key = client.succeed("cat /root/key.pub").strip()
+    server.succeed(
+        f"install -d -o mba /home/mba/.ssh && echo '{key}' > /home/mba/.ssh/authorized_keys "
+        "&& chown mba /home/mba/.ssh/authorized_keys"
+    )
+    client.succeed(f"ssh {SSH} -i /root/key -b {INTERNET} mba@{DESTINATION[INTERNET]} true")
+
+with subtest("the login does not depend on start files or /home"):
+    server.succeed(
+        "for f in profile bashrc; do mv /etc/$f /etc/$f.away; echo 'sleep 600' > /etc/$f; done; mv /home /home.away"
+    )
+    assert works(PASSWORD)
+    code, out = client.execute(
+        f"(sleep 3; echo 'sudo -n id -u'; sleep 3; echo exit) | sshpass -p '{PASSWORD}' "
+        f"ssh {SSH} -o PubkeyAuthentication=no -tt -b {TAILNET} sos@100.64.0.7 2>&1",
+        timeout=40,
+    )
+    assert code == 0 and "\r\n0\r\n" in out, (code, out)
+    assert login(TAILNET, "sos", PASSWORD, command="echo id -u | sudo -s") == (0, "0")
+    server.succeed("for f in profile bashrc; do mv /etc/$f.away /etc/$f; done; mv /home.away /home")
+
+with subtest("scheduled self-test and its stamp"):
+    assert stamps() == [0, 0, 0], stamps()
+    self_test(True)
+    server.execute("systemctl stop systemd-timesyncd")
+    at_nine("2027-01-10", "success", "2027-01-10 09:00:00")
+    server.succeed(f"mv {FILE} /root/away")
+    at_nine("2027-01-11", "exit-code", "2027-01-10 09:00:00")
+    server.succeed(f"mv /root/away {FILE}")
+    self_test(True)
+    server.succeed("printf 'sos:%s\\n' wrong-on-purpose | chpasswd")  # three tries, all fail
+    at_nine("2027-01-12", "exit-code", "2027-01-10 09:00:00")
+    server.succeed(f"printf 'sos:%s\\n' '{PASSWORD}' | chpasswd")
+    at_nine("2027-01-13", "success", "2027-01-13 09:00:00")
+
+with subtest("a damaged or lost file never replaces the password"):
+    before = shadow()
+    server.succeed(f"cp -p {FILE} /root/away")
+    for damage in (f"echo aaa.bbb.ccc.ddd.eee.fff.ggg > {FILE}", f"echo garbage > {FILE}", f"rm {FILE}"):
+        server.succeed(damage, "systemctl restart emergency-login-password")
+        assert shadow() == before and works(PASSWORD)
+        self_test(False)
+        server.fail(f"echo '{THROWAWAY}' | emergency-login drill")
+        assert shadow() == before
+    server.fail(f"test -e {FILE}")
+    server.succeed(f"cp -p /root/away {FILE}")
+    self_test(True)
+
+with subtest("copy in 1Password"):
+    server.fail(f"echo '{THROWAWAY}' | emergency-login copy-ok")
+    server.fail("emergency-login copy-ok < /dev/null")
+    assert stamps()[2] == 0
+    assert server.succeed(f"printf '%s' '{PASSWORD}' | emergency-login copy-ok").strip() == "identical"
+    assert stamps()[2] > 0
+
+with subtest("a new password on purpose; a lock by hand stays"):
+    server.succeed("usermod -L sos")
+    server.fail("systemctl restart emergency-login-password")
+    server.succeed("usermod -U sos", "emergency-login new-password")
+    assert not works(PASSWORD)
+    PASSWORD = secret()
+    self_test(True)
+    assert stamps()[2] == 0, "the copy has to be confirmed again"
+
+with subtest("console test: German layout, aborted with an open root shell"):
+    server.fail("echo wrong | emergency-login drill")
+    server.fail(f"echo '{THROWAWAY}' | emergency-login drill 0")
+    assert works(PASSWORD)
+    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill 2")
+    server.fail(f"echo '{THROWAWAY}' | emergency-login drill")
+    server.fail("emergency-login console-ok")
+    server.fail("emergency-login new-password")
+    server.succeed(f"mv {FILE} /root/away")  # going back must not need this file
+    server.succeed("systemctl start getty@tty2")
+    server.send_key("alt-f2")
+    server.wait_until_tty_matches("2", "login: ")
+    server.send_chars("testwort.abc", delay=0.05)
+    server.sleep(1)
+    assert screen()[-1].endswith("login: testwort.abc"), screen()
+    server.send_key("ctrl-u")
+    server.sleep(1)
+    assert screen()[-1].endswith("login:"), screen()
+    server.send_chars("sos\n", delay=0.05)
+    server.wait_until_tty_matches("2", "Password: ")
+    server.send_chars("half.typed", delay=0.05)
+    server.send_key("ctrl-u")
+    type_line(THROWAWAY)
+    type_line("sudo id")
+    assert "uid=0(root)" in screen()[-2], screen()
+    type_line("sudo sh")
+    type_line("sleep 9999")
+    server.succeed("pgrep -u root -f 'sleep 9999'")
+    server.wait_until_fails("test -e /var/emergency-login/verifier", timeout=150)
+    server.fail("pgrep -f 'sleep 9999'", "loginctl list-sessions --no-legend | grep sos | grep tty2")
+    server.sleep(2)
+    assert screen()[-1].endswith("login:"), screen()
+    assert works(PASSWORD) and not works(THROWAWAY)
+    server.succeed(f"mv /root/away {FILE}", "emergency-login console-ok")
+    assert stamps()[1] > 0
+
+with subtest("restore keeps trying while the sessions cannot be checked"):
+    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
+    server.succeed("systemctl mask --runtime --now systemd-logind.service")
+    server.succeed("systemctl start --no-block emergency-login-restore")
+    server.wait_until_succeeds("journalctl -u emergency-login-restore -b | grep 'still open'", timeout=60)
+    server.succeed("test -e /var/emergency-login/verifier")
+    server.succeed("systemctl unmask --runtime systemd-logind.service", "systemctl start systemd-logind")
+    assert works(PASSWORD) and not works(THROWAWAY)  # the password itself is back at once
+    server.wait_until_fails("test -e /var/emergency-login/verifier", timeout=90)
+
+with subtest("reboot in the middle of a console test"):
+    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")
+    assert works(THROWAWAY)
+    server.shutdown()
+    server.start()
+    server.wait_for_unit("multi-user.target")
+    server.wait_for_unit("sshd.service")
+    server.wait_until_fails("test -e /var/emergency-login/verifier")
+    assert works(PASSWORD) and not works(THROWAWAY)
+    self_test(True)
+
+with subtest("wrong passwords do not lock the person out"):
+    for _ in range(8):
+        login(TAILNET, "sos", "wrong")
+    assert works(PASSWORD)
+    assert "Currently banned:\t0" in server.succeed("fail2ban-client status sshd")
+
+with subtest("password from outside the module"):
+    client.succeed("systemctl start emergency-login-test")
+    client.succeed(f"echo '{EXTERNAL}' | emergency-login copy-ok")
+    client.fail("emergency-login new-password", "test -e /var/emergency-login/password")
+
+with subtest("the other variants of the fleet"):
+    switch("public-server")
+    expect_login(True, TAILNET, "sos", PASSWORD)
+    expect_login(True, TAILNET, "mba", MBA)
+    expect_login(False, LAN, "sos", PASSWORD)
+    switch("mba-key-only")
+    expect_login(True, LAN, "sos", PASSWORD)
+    expect_login(False, TAILNET, "mba", MBA)
+
+with subtest("every guard is needed"):
+    switch("no-pam")
+    expect_login(False, TAILNET, "sos", PASSWORD)
+    switch("keyboard-interactive")
+    expect_login(True, INTERNET, "mba", MBA, "keyboard-interactive")
+    self_test(False)
+    switch("no-exemption")
+    for _ in range(8):
+        login(TAILNET, "sos", "wrong")
+    assert not works(PASSWORD)
+
+with subtest("rollback removes the user, the next switch brings it back"):
+    switch(None)
+    self_test(True)
+    switch("without")
+    server.fail("getent passwd sos", "grep '^sos:' /etc/shadow", "test -e /run/current-system/sw/bin/emergency-login")
+    switch(None)
+    assert secret() == PASSWORD and works(PASSWORD)
+    self_test(True)
+
+print("emergency login VM: OK", datetime.datetime.now().isoformat(timespec="seconds"))

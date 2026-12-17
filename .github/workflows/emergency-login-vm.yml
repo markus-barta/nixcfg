@@ -1,0 +1,37 @@
+name: 🛟 Emergency login VM
+
+# OPS-1090. Its own workflow, so that only changes which can affect the login pay for the two VMs.
+# flake.lock is one of them: it moves OpenSSH, PAM and systemd.
+on:
+  pull_request:
+    paths:
+      - modules/shared/emergency-login/**
+      - tests/emergency-login-vm.*
+      - scripts/pharos-ci-nix.py
+      - flake.lock
+      - .github/workflows/emergency-login-vm.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emergency-login-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emergency-login-vm:
+    name: Emergency login on two real VMs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Nix without a mutable channel
+        uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: Boot both VMs and walk through every case
+        run: bash tests/emergency-login-vm.sh

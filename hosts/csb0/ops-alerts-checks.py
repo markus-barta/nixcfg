@@ -31,6 +31,12 @@ BROKER_TIMEOUT = 8
 TARGETS = json.loads(r"""@TARGETS_JSON@""")
 PEERS = json.loads(r"""@PEERS_JSON@""")
 SMARTHOME_LINKS = json.loads(r"""@SMARTHOME_LINKS_JSON@""")
+EMERGENCY_LOGINS = json.loads(r"""@EMERGENCY_LOGINS_JSON@""")
+
+# OPS-1090. The stamp of the daily self-test is the 09:00 it belongs to, so 26 hours
+# report a failed or skipped run the same morning. Console tests are due every quarter.
+EMERGENCY_LOGIN_MAX_AGE = 26 * 3600
+EMERGENCY_CONSOLE_MAX_AGE = 100 * 86400
 
 # Only tailnet Home Assistant addresses may ever be requested. Anchored and
 # narrow so the SSRF shape is unreachable rather than merely unlikely, and so a
@@ -147,6 +153,63 @@ def check_peer(peer: dict) -> list[Problem]:
     return []
 
 
+def check_emergency_login(host: dict) -> list[Problem]:
+    """Does the emergency way into this server still work? (OPS-1090)
+
+    The host answers with three epoch seconds, 0 for never: the last scheduled
+    self-test that passed, the last complete console test, and the last time the
+    copy in 1Password was compared. See modules/shared/emergency-login.
+    """
+    name = host["name"]
+    key = f"emergency:{name}"
+    try:
+        with socket.create_connection((host["address"], host["port"]), timeout=TIMEOUT) as sock:
+            raw = b""
+            while not raw.endswith(b"\n") and len(raw) < 128:
+                chunk = sock.recv(128)
+                if not chunk:
+                    break
+                raw += chunk
+        login, console, copy = (int(field) for field in raw.decode().split())
+    except Exception as error:  # noqa: BLE001
+        return [
+            Problem(
+                f"{key}:unread",
+                f"{name}: emergency login status not readable ({type(error).__name__}). "
+                f"The host may be down.",
+            )
+        ]
+
+    now = time.time()
+    found: list[Problem] = []
+    if now - login > EMERGENCY_LOGIN_MAX_AGE:
+        when = f"last passed {int((now - login) // 3600)} h ago" if login > 0 else "has never passed"
+        found.append(
+            Problem(
+                f"{key}:login",
+                f"{name}: the daily emergency login test {when}. The password way in may not "
+                f"work: run `sudo systemctl start emergency-login-test` there and read its log.",
+            )
+        )
+    if host["console"] and now - console > EMERGENCY_CONSOLE_MAX_AGE:
+        when = f"{int((now - console) // 86400)} days ago" if console > 0 else "never"
+        found.append(
+            Problem(
+                f"{key}:console",
+                f"{name}: last complete console login test: {when}. One is due every quarter.",
+            )
+        )
+    if copy <= 0:
+        found.append(
+            Problem(
+                f"{key}:copy",
+                f"{name}: the emergency password is not confirmed in 1Password. "
+                f"Without that copy nobody can use it.",
+            )
+        )
+    return found
+
+
 def read_retained(host: str, port: int, user: str, password: str, topic: str, timeout: int):
     """Return the retained payload on `topic`, or None if none is set.
 
@@ -258,6 +321,8 @@ def collect() -> list[Problem]:
         found.extend(check_peer(peer))
     for link in SMARTHOME_LINKS:
         found.extend(check_smarthome_link(link))
+    for host in EMERGENCY_LOGINS:
+        found.extend(check_emergency_login(host))
     return found
 
 

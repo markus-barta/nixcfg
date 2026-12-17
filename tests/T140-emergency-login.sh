@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# T140 (OPS-1090): the emergency login on the real configuration of every server, switched on even
+# where its turn in the rollout is still to come. Behaviour is proven in tests/emergency-login-vm.nix;
+# this test proves that each host gets the rule it should have and that nothing reads the password:
+# 1. sshd -T on the host's own settings: who may use a password, from where; keyboard-interactive off.
+# 2. PAM checks passwords for sshd; `sos` has no SSH key, no writable home and the plain shell.
+# 3. No container, unit, file share, ZFS snapshot or replication covers /var/emergency-login.
+# 4. German console layout; csb0 asks exactly these servers at exactly their addresses.
+set -euo pipefail
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+flake="${T140_FLAKE:-$repo}"
+command -v sshd >/dev/null || {
+  echo "T140: sshd is needed (nix-shell -p openssh)" >&2
+  exit 2
+}
+work=$(mktemp -d)
+trap 'trash "$work" >/dev/null 2>&1 || true' EXIT
+ssh-keygen -q -t ed25519 -N "" -f "$work/hostkey"
+
+facts=$(<"$repo/tests/emergency-login-host.nix")
+for host in hsb0 hsb1 hsb8 hsb9 csb0 csb1; do
+  nix eval --json "$flake#nixosConfigurations.$host" --apply "$facts" >"$work/$host.json"
+done
+
+PYTHONDONTWRITEBYTECODE=1 python3 - "$repo" "$work" <<'PY'
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+repo, work = Path(sys.argv[1]), Path(sys.argv[2])
+PUBLIC = {"csb0", "csb1"}
+MBA = {"csb0", "csb1", "hsb0"}
+TAILNET = ["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
+LAN = "192.168.1.0/24"
+DIR = "/var/emergency-login"
+sources = {  # address -> kind
+    "100.64.0.5": "tailnet", "fd7a:115c:a1e0::5": "tailnet", "192.168.1.50": "lan",
+    "192.168.33.9": "other", "172.17.0.2": "other", "10.255.5.2": "other", "127.0.0.1": "other",
+    "100.63.255.1": "other", "203.0.113.5": "other", "2001:db8::5": "other", "fe80::1": "other",
+}
+addresses = {}
+
+
+def covers(path):
+    """True if reading `path` recursively would reach the password, or path lies inside the directory."""
+    path = path.strip().lstrip("-+!").rstrip("/") or "/"
+    return path == "/" or DIR == path or DIR.startswith(path + "/") or path.startswith(DIR + "/")
+
+
+def source_of(volume):
+    if isinstance(volume, dict):
+        return volume.get("source") or ""
+    return volume.split(":", 1)[0]
+
+
+for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
+    d = json.loads((work / f"{host}.json").read_text())
+
+    def need(ok, message):
+        if not ok:
+            sys.exit(f"T140 {host}: {message}")
+
+    addresses[host] = d["address"]
+    networks = TAILNET + ([] if host in PUBLIC else [LAN])
+
+    # 1. the rule as sshd reads it (paths of the target system are left out)
+    lines = [f"{k} {('no' if v is False else 'yes' if v is True else v)}" for k, v in d["settings"].items()]
+    lines += [l for l in d["extra"].splitlines()
+              if not re.match(r"\s*(HostKey|Subsystem|XAuthLocation|AuthorizedKeys\w*|ListenAddress|Port)\b", l)]
+    need([l.strip() for l in d["extra"].splitlines() if l.strip()][-1] == "Match all", "our Match block must be closed and last")
+    config = work / f"{host}.conf"
+    config.write_text(f"HostKey {work}/hostkey\n" + "\n".join(lines) + "\n")
+    sshd = subprocess.check_output(["bash", "-c", "command -v sshd"], text=True).strip()
+    for user in ("sos", "mba", "markus", "gb", "kiosk", "root"):
+        for address, kind in sources.items():
+            out = subprocess.run([sshd, "-T", "-f", str(config), "-C",
+                                  f"user={user},addr={address},laddr={d['address']},lport={d['ports'][0]}"],
+                                 capture_output=True, text=True)
+            need(out.returncode == 0, f"sshd -T: {out.stderr}")
+            seen = dict(line.lower().split(" ", 1) for line in out.stdout.splitlines() if " " in line)
+            allowed = (user == "sos" or (user == "mba" and host in MBA)) and (
+                kind == "tailnet" or (kind == "lan" and host not in PUBLIC))
+            need(seen["passwordauthentication"] == ("yes" if allowed else "no"), f"{user} from {address}: password should be {allowed}")
+            need(seen["kbdinteractiveauthentication"] == "no", f"{user} from {address}: keyboard-interactive is on")
+            need(seen["permitrootlogin"] == "no", "root login must stay off")
+    need(d["settings"]["PerSourcePenaltyExemptList"] == ",".join(networks), "sshd penalties must spare exactly our networks")
+    need(d["fail2ban"] is None or set(networks) <= set(d["fail2ban"]), "fail2ban must spare our networks")
+
+    # 2. PAM and the user
+    need(d["unixAuth"] is True, "PAM must check passwords for sshd")
+    sos = d["sos"]
+    need(sos["home"] == "/var/empty" and not sos["createHome"], "sos must not have a writable home")
+    need(sos["keys"] == [] and sos["keyFiles"] == [], "sos must have no SSH key")
+    need(sos["extraGroups"] == ["wheel"], f"groups of sos: {sos['extraGroups']}")
+    need(sos["shell"].endswith("-emergency-shell/bin/emergency-shell"), f"shell of sos: {sos['shell']}")
+    need(sos["hashedPassword"] == "!", "no password may be in the configuration")
+    need(9108 in d["firewall"] and 9108 not in d["firewallEverywhere"], "the status port belongs on tailscale0 only")
+
+    # 3. nothing reads the password
+    need(d["file"] != f"{DIR}/password" or covers(d["file"]), "self-check of covers()")
+    need(covers("/var") and covers("/") and covers(DIR) and not covers("/var/lib") and not covers("/var/empty"), "self-check of covers()")
+    readers = {f"container {n}": [source_of(v) for v in vs] for n, vs in {**d["containers"], **d["oci"]}.items()}
+    readers |= {f"volume {n}": [device] for n, device in d["volumes"].items() if device}
+    readers |= {f"unit {n}": [re.sub(r"^[^/]*:", "", p) for p in ps] for n, ps in d["units"].items()}
+    readers |= {f"share {n}": [p] for n, p in d["shares"].items() if p}
+    need(any(n.startswith("container ") for n in readers), "no containers found, the check would be empty")
+    for name, paths in readers.items():
+        for path in paths:
+            # ReadOnlyPaths=/ only narrows a unit that sees the whole system anyway.
+            if not path.startswith("/") or (name.startswith("unit ") and path in ("/", "/var")):
+                continue
+            need(not covers(path), f"{name} reads {path}, which contains {DIR}")
+    mount = max((m for m in d["mounts"] if DIR == m or DIR.startswith(m.rstrip("/") + "/")), key=len)
+    dataset = d["mounts"][mount]
+    need(not d["auto"], "zfs auto-snapshot would keep old passwords")
+    for name, recursive in d["sanoid"].items():
+        need(name != dataset and not (recursive and dataset.startswith(name + "/")),
+             f"sanoid snapshots {name}, which holds {DIR}")
+    need(d["syncoid"] == [], f"replication needs a look: {d['syncoid']}")
+
+    # 4. console
+    need(d["keyMap"] == "de-latin1-nodeadkeys", f"console layout is {d['keyMap']}")
+    print(f"ok {host}: password from {', '.join(networks)}; {len(readers)} possible readers checked; {DIR} on {dataset}")
+
+text = (repo / "hosts/csb0/ops-alerts.nix").read_text()
+block = text[text.index("emergencyLogins ="):text.index("# paho-mqtt only")]
+listed = dict(re.findall(r'name = "(\w+)";\s+address = "([\d.]+)";', block))
+consoles = set(re.findall(r'name = "(\w+)";\s+address = "[\d.]+";\s+console = true;', block))
+if listed != addresses or consoles != PUBLIC:
+    sys.exit(f"T140: csb0 asks {listed}, consoles {consoles}; the hosts say {addresses}")
+
+# The directory is named only where it is meant to be.
+named = subprocess.check_output(["git", "-C", str(repo), "grep", "-lF", DIR], text=True).split()
+unexpected = [n for n in named if not re.match(
+    r"modules/shared/emergency-login/|tests/(T140-emergency-login\.sh|emergency-login-vm\.\w+)$|hosts/\w+/(docs/RUNBOOK|README)\.md$", n)]
+if unexpected:
+    sys.exit(f"T140: {DIR} is used in {unexpected}")
+print("T140 ok")
+PY

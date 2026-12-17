@@ -20,6 +20,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
 # loud failure rather than a silently skipped suite.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_ops_alerts_smarthome_link.py' -v
+# OPS-1090: the daily emergency login stamps of all six servers.
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
+  discover -s "${repo}/tests" -p 'test_ops_alerts_emergency_login.py' -v
+grep -Fq 'EMERGENCY_LOGINS_JSON' "${csb0mod}"
 for module in "${heartbeat}" "${fleetlib}" "${csb0mod}" "${csb1mod}"; do
   nix-instantiate --parse "${module}" >/dev/null
 done

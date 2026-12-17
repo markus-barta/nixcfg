@@ -839,6 +839,14 @@ in
       };
     };
 
+  # OPS-1090: emergency user `sos` with a password of its own, tested every day.
+  # hsb1 is the pilot.
+  nixcfg.emergencyLogin = {
+    enable = true;
+    tailnetAddress = "100.64.0.7";
+    lanNetworks = [ "192.168.1.0/24" ]; # home
+  };
+
   # ============================================================================
   # 🚨 PASSWORDLESS SUDO - Lost when removing serverMba mixin
   # ============================================================================
