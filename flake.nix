@@ -93,6 +93,8 @@
     # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by
     # MAC-LEAD under standing approval (Desk 45df1430; OPS-1103). Rollback: previous generation (pin 127); the floor is
     # pin 114.
+    # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
+    # 65 also homeAssistant.
     hausnetz = {
       url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=a5aa6be639cea44facea12f3126d2718bc8733bd";
       inputs.nixpkgs.follows = "nixpkgs";
