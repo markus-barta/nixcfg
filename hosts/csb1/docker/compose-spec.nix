@@ -835,8 +835,8 @@ in
         "/home:/backup/home:ro"
         "/root:/backup/root:ro"
         "/etc:/backup/etc:ro"
-        # SSH private key from agenix: the shared sub1 key (OPS-918)
-        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
+        # OPS-1100: own key
+        "/run/agenix/csb1-restic-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_backup.sh:ro"
         "./restic-cron/hetzner/run_check.sh:/usr/local/bin/run_check.sh:ro"
@@ -847,7 +847,7 @@ in
       environment = {
         RESTIC_BACKUP_OPTIONS = "-r sftp:u387549-sub1@u387549.your-storagebox.de:/";
         # OPS-918: identity for key-rotation tooling and ad-hoc `restic` in the
-        # container (same value; the scripts keep passing -r explicitly).
+        # container (same value; the backup script also passes -r).
         RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:/";
         # OPS-175: Resend accepts From only on the verified barta.cm domain.
         MAIL_FROM = "fleet@barta.cm";

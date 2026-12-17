@@ -41,9 +41,6 @@ ssh mba@152.53.64.166 -p 2222
 ║ • Docmost:     https://docmost.barta.cm                    ║
 ║ • Excalidraw:  https://draw.barta.cm                       ║
 ╠════════════════════════════════════════════════════════════╣
-║ ⚠️  CRITICAL DEPENDENCIES                                  ║
-║ • Cleanup → Managed by csb0 (not here!)                    ║
-╠════════════════════════════════════════════════════════════╣
 ║ 🚨 IF DOWN                                                 ║
 ║ 1. SSH check: ssh mba@cs1.barta.cm -p 2222                 ║
 ║ 2. VNC console via Netcup SCP (if SSH fails)               ║
@@ -372,7 +369,7 @@ same name. Preserve the GitHub registration.
 | csb1-traefik-1              | Reverse proxy                                                 |
 | csb1-hostdash-1             | HostDash service dashboard                                    |
 | csb1-docker-proxy-traefik-1 | Traefik proxy                                                 |
-| csb1-restic-cron-hetzner-1  | Backup (cleanup on csb0!)                                     |
+| csb1-restic-cron-hetzner-1  | Backup                                                        |
 | csb1-smtp-1                 | Mail relay                                                    |
 | csb1-excalidraw-1           | Whiteboard (draw.barta.cm)                                    |
 | ppm                         | PAIMOS PM (pm.barta.cm)                                       |
@@ -1251,11 +1248,11 @@ docker-compose up -d docmost
 
 ## Backup System
 
-### ⚠️ Shared Repository with csb0
+### Own repository
 
-- Both servers backup to the same Hetzner repository
-- Snapshots identified by hostname (csb0 vs csb1)
-- **Cleanup managed by csb0** (runs at 03:15 AM daily)
+- Since OPS-1100 csb1 has its own SSH key and cleans up and checks its repository itself.
+  Retention: newest 12, 7 daily, 5 weekly, 12 monthly, 3 yearly; `classic-final` is always kept.
+- Older repositories and total loss of csb1: PPM runbook `host-csb1` (project OPS).
 
 ### Schedule
 
@@ -1263,7 +1260,7 @@ docker-compose up -d docmost
 | --------------------- | ---------------------- | -------------------------------------- |
 | HAUSV PostgreSQL dump | 01:10 AM daily         | `hausv-postgres-backup-snapshot.timer` |
 | Backup                | 01:30 AM daily         | csb1-restic-cron-hetzner-1             |
-| Cleanup               | N/A (done on csb0)     | -                                      |
+| Cleanup               | 03:15 AM daily         | csb1-restic-cron-hetzner-1             |
 | Check                 | 05:30 AM monthly (1st) | csb1-restic-cron-hetzner-1             |
 
 ### Updating Restic files

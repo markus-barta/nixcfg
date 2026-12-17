@@ -1514,10 +1514,16 @@ in
     mode = "0400";
   };
 
-  # SSH private key for restic-cron: the Storage Box sub1 key shared with
-  # csb0/hsb0/hsb8/hsb9 (OPS-918, Markus Desk 663f1127 "shared", 2026-12-10).
-  # Replaces csb1-restic-cron-id-rsa (same key material). Root 0400: an SSH
+  # SSH private key for restic-cron, csb1's own (OPS-1100). Root 0400: an SSH
   # identity mounted into the root-run restic container.
+  age.secrets.csb1-restic-ssh-key = {
+    file = secretPath "csb1-restic-ssh-key.age";
+    owner = "root";
+    group = "root";
+    mode = "0400";
+  };
+
+  # The former key, mounted nowhere. Needed once more for OPS-1100, then it goes.
   age.secrets.restic-hetzner-ssh-key = {
     file = secretPath "restic-hetzner-ssh-key.age";
     owner = "root";

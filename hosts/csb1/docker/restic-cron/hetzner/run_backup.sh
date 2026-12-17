@@ -40,6 +40,12 @@ write_pharos_backup_status() {
     summary="restic backup failed"
   fi
 
+  # run_check.sh leaves this mark; only a passed check removes it.
+  if [ "$state" = healthy ] && [ -e "$status_dir/repository-check-failed" ]; then
+    state="failed"
+    summary="repository check failed"
+  fi
+
   tmp_file="${status_file}.tmp"
   {
     printf '{\n'
