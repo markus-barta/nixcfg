@@ -7,7 +7,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[[ $# -gt 0 ]] || set -- csb0 csb1 hsb0 hsb1 hsb8 hsb9
+if [ $# -eq 0 ]; then
+  set -- csb0 csb1 hsb0 hsb1 hsb8 hsb9
+fi
 
 cd "$REPO_ROOT"
 for host in "$@"; do
