@@ -267,6 +267,12 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # OPS-582 / HNET-469: static HTML sheets; publish HTML first, sheets.json last by atomic rename.
     # Writers join hausnetz-sheets and publish 0640 files.
     sheetsDir = "/var/lib/hausnetz-sheets";
+    # OPS-1089 / HNET-871 (pin 127; Markus 2026-12-17 11:16, new capability; see the ticket): a private energy
+    # store in hausnetz's own state directory, and the invoice reader: a root-owned socket (group
+    # hausnetz-invoice) that starts one confined process per PDF, without network. No new port, outbound
+    # connection or credential. The page has no login yet (HNET-840). Rollback: remove this line; the energy
+    # folder stays. A re-pin below 122 must remove it too (older modules lack the option).
+    energy.enable = true;
     # OPS-703 / HNET-556 (pin 65; Markus 2026-11-26 07:10Z, go record on HNET-556): read-only link to
     # Home Assistant on hsb1 for floors, areas and devices. The client sends only the auth message and
     # three registry list commands (module :344-375). HA user "hausnetz" is non-admin (system-read-only,

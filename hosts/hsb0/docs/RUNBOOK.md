@@ -624,6 +624,21 @@ The module now retries hausnetz indefinitely with a five-step 2s..60s restart
 backoff, offers an empty-by-default `onFailure` hook, and limits lease copies
 to 30s plus 5s stop grace. Lease-copy start limiting is disabled for DHCP bursts.
 
+`services.hausnetz.energy.enable = true` turns on the private energy store and
+the invoice reader (OPS-1089 / HNET-871; Markus's go of 2026-12-17). hausnetz
+keeps the data in `/var/lib/private/hausnetz/energy` (folders 0700, files 0600).
+The socket `/run/hausnetz-invoice-reader.sock` (`root:hausnetz-invoice`, 0660)
+starts one confined `hausnetz-invoice-reader@` process per PDF, without network.
+There is no new port, outbound connection or credential. The page has no login
+yet (HNET-840), so anyone in the home network can open it.
+Restic covers the folder; only the short-lived `current.json.pending` and
+`.pending` files may vanish during a run, which Restic reports as a warning.
+Never write invoice file names into tickets or logs.
+After the switch: the socket is listening with that owner and mode, hausnetz is
+active, and `curl -s http://hausnetz.lan/api/energy/summary` answers.
+Rollback: remove the option and switch; the folder stays. A re-pin below 122
+must remove the option in the same change (older modules lack it).
+
 `services.hausnetz.sheetsDir = "/var/lib/hausnetz-sheets"` enables static HTML
 sheets in Smarthome (OPS-582 / HNET-469). The module creates the directory
 as `2775 root:hausnetz-sheets` and gives the service that supplementary group
