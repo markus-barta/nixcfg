@@ -26,6 +26,13 @@ def expect_login(allowed, source, user, password, method="password"):
     assert ((code, out) == (0, user)) == allowed, (allowed, source, user, method, code, out)
 
 
+def wrong_passwords():
+    # At the same time, so that sshd's penalties add up faster than they run out.
+    client.succeed(
+        f"for i in $(seq 8); do sshpass -p wrong ssh {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 true & done; wait"
+    )
+
+
 def works(password):
     return login(TAILNET, "sos", password) == (0, "0")
 
@@ -244,8 +251,7 @@ with subtest("reboot in the middle of a console test"):
     self_test(True)
 
 with subtest("wrong passwords do not lock the person out"):
-    for _ in range(8):
-        login(TAILNET, "sos", "wrong")
+    wrong_passwords()
     assert works(PASSWORD)
     assert "Currently banned:\t0" in server.succeed("fail2ban-client status sshd")
 
@@ -270,8 +276,7 @@ with subtest("every guard is needed"):
     expect_login(True, INTERNET, "mba", MBA, "keyboard-interactive")
     self_test(False)
     switch("no-exemption")
-    for _ in range(8):
-        login(TAILNET, "sos", "wrong")
+    wrong_passwords()
     assert not works(PASSWORD)
 
 with subtest("rollback removes the user, the next switch brings it back"):
