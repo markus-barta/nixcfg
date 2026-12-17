@@ -262,6 +262,8 @@ with subtest("copy in 1Password"):
     # The password and one more line: sshd would take it, a later start from the file would not.
     server.succeed(f"printf '%s\\nmore\\n' '{PASSWORD}' > {FILE}")
     server.fail(f"printf '%s\\nmore\\n' '{PASSWORD}' | emergency-login copy-ok")
+    server.succeed(f"printf '%s\\n\\n' '{PASSWORD}' > {FILE}")  # only a newline more
+    server.fail(f"printf '%s' '{PASSWORD}' | emergency-login copy-ok")
     assert stamps()[2] == 1800000000, "a damaged file is never confirmed"
     server.succeed(f"cp -p /root/away {FILE}")
 

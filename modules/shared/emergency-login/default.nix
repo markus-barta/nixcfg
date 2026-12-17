@@ -151,6 +151,8 @@ let
     exec 9>/run/emergency-login.lock
     flock -w 60 9 || { echo "another change of the emergency login hangs" >&2; exit 1; }
   '';
+  # Nothing confirmed yet, or exactly this file.
+  confirmed = ''{ [ ! -e ${dir}/copy-ok ] || { [ -e ${passwordFile} ] && [ "$(sha256sum < ${passwordFile})" = "$(cat ${dir}/copy-ok)" ]; }; }'';
   lockTestUser = "chpasswd -e <<< '${testUser}:!'";
   # Asks systemd, not logind: the slice holds the logins with everything started in them, root shells too.
   endDrill = ''
@@ -232,6 +234,7 @@ let
           if [ "$copy" = "$password" ]; then
             # A damaged file must not become the confirmed password.
             [[ $password =~ ${format} ]] || { echo "the password file has the wrong format" >&2; exit 1; }
+            ${confirmed} || { echo "the password file changed since its copy was confirmed; on purpose: emergency-login new-password" >&2; exit 1; }
             systemctl start emergency-login-test.service ||
               { echo "this server itself does not accept the password in its file" >&2; exit 1; }
             sha256sum < ${passwordFile} > ${dir}/copy-ok
@@ -360,7 +363,7 @@ in
             *) exit 0 ;;
           esac
           # The user comes back after a rollback: 1Password must not end up with another password.
-          if [ -e ${dir}/copy-ok ] && { [ ! -e ${passwordFile} ] || [ "$(sha256sum < ${passwordFile})" != "$(cat ${dir}/copy-ok)" ]; }; then
+          if ! ${confirmed}; then
             echo "the password file is gone or changed since its copy was confirmed; ${user} stays locked" >&2
             echo "bring the file back from 1Password, or: emergency-login new-password" >&2
             exit 1
