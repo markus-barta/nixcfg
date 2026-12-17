@@ -1558,8 +1558,10 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    ```
 
    `prepare` changes nothing live. It records whole-file digests and the base
-   revision (the rollback reference) in `/root/app-cred-rotate/` on csb1. To
-   drop a prepared rotation before the switch, run `abandon`.
+   revision in `/root/app-cred-rotate/` on csb1. `finish` removes that state, so
+   record the base revision (`git rev-parse HEAD` of the worktree before
+   `prepare`) on the ticket now: it is the rollback reference. To drop a
+   prepared rotation before the switch, run `abandon`.
 
 2. Commit only `csb1-inspr-auth-env.age` and open the nixcfg-secrets PR. Pin
    it in a nixcfg PR, run T47 and T58 (offline and `--online`, environment in
@@ -1610,13 +1612,28 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    `finish`, which repeats the step 4 proof and removes the state. Record only
    revisions, image digest, recipient/generation verdicts and status codes.
 
-**Rollback:** restore the previous `.age` from the recorded Git revision in a
-reviewed PR, pass T47 + CI, merge, then perform the managed csb1 switch again.
-The same restart triggers restore both consumer generations. Run the tool's
-`rollback` (verify-only; `abandon` if `apply` never ran) and T58/T103 against the
-rollback generation. The
-previous token generation returns with this rollback, so keep API containment
-active, require Markus's decision and arrange a fresh rotation promptly.
+**Rollback:** the previous token returns with it, so keep API containment active,
+require Markus's decision and arrange a fresh rotation promptly.
+
+1. nixcfg-secrets PR: restore only `csb1-inspr-auth-env.age` from the base
+   revision recorded on the ticket. If the file changed again since this
+   rotation, stop: the old ciphertext would also revert those values. Merge it.
+2. nixcfg PR: run `just secrets-pin` so `flake.nix` and `flake.lock` name that
+   merge; restoring the ciphertext alone leaves csb1 on the rotated revision.
+   Pass T47 + CI and the approval gate, then merge. Before switching, confirm
+   that `flake.nix` on main names the restored nixcfg-secrets revision.
+3. Perform the managed csb1 switch. The same restart triggers restore both
+   consumer generations. A host generation rollback alone is only a stopgap:
+   the next switch from main would bring the rotated value back.
+4. Run the tool's `status`, with the worktree at the restored revision, and
+   choose by the phase it prints. An `apply` that refused early can leave
+   `prepared`.
+   - `prepared`: `abandon`. It first proves that all three runtime places hold
+     the live value, then removes the state.
+   - `apply-started` or `applied`: `rollback` (verify-only), then `abandon`.
+   - no state (`null`, after `finish`): `preflight`. It proves that the restored
+     file is the live value and that all three runtime places hold it.
+5. Rerun T58 and T103 against the rollback generation.
 
 ### Shared Flow origin (NIX-501)
 
