@@ -1704,6 +1704,81 @@ run_tick
 ! grep -q 'no-agent-token' "$case_dir/out" || fail 'always-on tried to read a host agent token'
 echo 'ok always-on: starts without a host token, stays up beyond idle/API caps, never polls or retries cancellations'
 
+# OPS-1082: while somebody uses the Mac, idle listeners go offline, running
+# jobs continue, a stopped VM is not booted, and an unreadable value is "in use".
+cat >"$work/bin/ioreg" <<'STUB'
+#!/usr/bin/env bash
+printf 'ioreg %s\n' "$*" >>"$CI_TEST_CALLS"
+[[ "$*" == '-rd1 -c IOHIDSystem' ]] || exit 85
+printf '%s' "${CI_TEST_IOREG-}"
+exit "${CI_TEST_IOREG_EXIT:-0}"
+STUB
+chmod +x "$work/bin/ioreg"
+input_idle() { printf '+-o IOHIDSystem  <class IOHIDSystem>\n    {\n      "HIDIdleTime" = %s000000000\n      "HIDParameters" = {"HIDIdleTime"=1}\n    }\n' "$1"; }
+input_pause_contract() {
+  local candidate=$1 bad
+  new_case
+  export CI_VM_MODE=always-on CI_TEST_SCENARIO=failure CI_TEST_ENROLLED=hausnetz
+  unset CI_VM_INPUT_IDLE_SECONDS CI_TEST_IOREG CI_TEST_IOREG_EXIT
+  # Unset: no idle read, normal start.
+  run_tick "$candidate" || return 1
+  started && [[ "$(calls '^ioreg')" == 0 ]] || return 1
+  # In use while running: drain, no activation, VM stays up, one log line.
+  export CI_VM_INPUT_IDLE_SECONDS=1200
+  : >"$case_dir/calls"
+  CI_TEST_IOREG=$(input_idle 1199) && export CI_TEST_IOREG
+  run_tick "$candidate" || return 1
+  grep -q 'Mac in use (idle 1199s, limit 1200s)' "$case_dir/out" || return 1
+  run_tick "$candidate" || return 1
+  ! grep -q 'Mac in use' "$case_dir/out" || return 1
+  [[ "$(calls 'control drain')" == 2 && "$(calls 'host-ready')" == 0 ]] && unchanged || return 1
+  # A running job is retained; an unavailable drain is retried, not escalated.
+  CI_TEST_WORKER=0 run_tick "$candidate" || return 1
+  CI_TEST_DRAIN=2 run_tick "$candidate" || return 1
+  grep -q 'guest drain unavailable; retrying' "$case_dir/out" && unchanged || return 1
+  # Idle at the limit: listeners return without a VM restart.
+  : >"$case_dir/calls"
+  CI_TEST_IOREG=$(input_idle 1200) && export CI_TEST_IOREG
+  run_tick "$candidate" || return 1
+  grep -q 'runner available' "$case_dir/out" || return 1
+  [[ "$(calls 'control drain')" == 0 && "$(calls 'host-ready')" == 1 ]] && unchanged || return 1
+  # Unreadable, missing, duplicate or failing reads all mean "in use".
+  for bad in '' '      "HIDIdleTime" = -5' '      "HIDIdleTime" = 9999999999999999999' \
+    "$(input_idle 5000)"$'\n'"$(input_idle 5000)"; do
+    : >"$case_dir/calls"
+    CI_TEST_IOREG=$bad run_tick "$candidate" || return 1
+    [[ "$(calls 'control drain')" == 1 && "$(calls 'host-ready')" == 0 ]] && unchanged || return 1
+  done
+  : >"$case_dir/calls"
+  CI_TEST_IOREG=$(input_idle 5000) CI_TEST_IOREG_EXIT=1 run_tick "$candidate" || return 1
+  [[ "$(calls 'control drain')" == 1 && "$(calls 'host-ready')" == 0 ]] || return 1
+  # An unwritable state note does not end the pause.
+  : >"$case_dir/calls"
+  chmod 400 "$CI_VM_STATE_DIR/input-pause"
+  CI_TEST_IOREG=$(input_idle 3) run_tick "$candidate" || return 1
+  chmod 600 "$CI_VM_STATE_DIR/input-pause"
+  [[ "$(calls 'control drain')" == 1 && "$(calls 'host-ready')" == 0 ]] && unchanged || return 1
+  # In use while stopped: no boot and no guest call. Idle: normal boot.
+  echo stopped >"$case_dir/vm"
+  : >"$case_dir/calls"
+  CI_TEST_IOREG=$(input_idle 3) run_tick "$candidate" || return 1
+  unchanged && [[ "$(calls 'control')" == 0 && "$(<"$case_dir/vm")" == stopped ]] || return 1
+  CI_TEST_IOREG=$(input_idle 5000) run_tick "$candidate" || return 1
+  started
+}
+input_pause_contract "$dispatcher" || fail 'input pause contract failed'
+python3 - "$dispatcher" "$work/input-pause-mutant.sh" <<'PY_INPUT_MUTANT'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+old = "elif ! idle=$(host_input_idle); then"
+assert source.count(old) == 1
+Path(sys.argv[2]).write_text(source.replace(old, "elif ! idle=$(host_input_idle || echo 999999); then"))
+PY_INPUT_MUTANT
+if input_pause_contract "$work/input-pause-mutant.sh"; then fail 'input pause contract accepts an unreadable idle time as idle'; fi
+unset CI_VM_INPUT_IDLE_SECONDS CI_TEST_IOREG CI_TEST_IOREG_EXIT
+echo 'ok input pause: in-use Macs drain idle listeners, keep running jobs, never boot, and fail closed; idle Macs resume'
+
 # The switch applies to automatic and explicit starts in both modes. Disable
 # freezes/drains just like idle stop and persists while active work finishes.
 for dispatch_mode in on-demand always-on; do

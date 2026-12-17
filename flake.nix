@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/3cb755c6f25e4ffbb6aebd81f80ccff776f76c12";
+      url = "github:markus-barta/joedesk/b1841d3dfe75df4e3d55aa9152c59ec4fd785881";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,23 +77,22 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=a6aea16a3d35a66e6965efe585f2c65ca3cb225a";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=1b4b87026be88cc7698684e70f4664c47c35f17e";
       flake = false;
     };
-    # HNET pin 126: v261216180001.0.0 (sequence 197; hausnetz main 7e5338a0 = merge of release PR #684). Since 125,
-    # visible: add a room on an existing floor from the Inbox's Simple view (HNET-862) and immediate feedback for
-    # device pictures and response-time resets (HNET-863). Production Go changes in internal/{history,identityfile,
-    # live,probe,server,site}: write-timing instrumentation on the existing atomic store paths, an optional new_room on
-    # the existing POST /api/inbox/accept (validated, same guards), /api/icons Cache-Control; no new route, outbound
-    # call, exec, flag or file, and no stored-format change; one capabilities.json listener sentence. go.mod/go.sum
-    # and *.nix unchanged. Capability-free per MAC-LEAD's review (OPS-1080). No hsb0 config change (lights.farbspiel,
-    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1080). Rollback: previous generation
-    # (pin 125); the floor is pin 114.
+    # HNET pin 127: v261217073708.0.0 (sequence 198; hausnetz main 7ee0a223 = merge of release PR #688). Since 126,
+    # visible: updates and clicks on devices are as quick as before 125 (HNET-868), the device panel's "Try again",
+    # strip and phone chart (HNET-858), Discard works on the first press (HNET-857). Production Go changes only in
+    # internal/{history,live}: history.json, its hourly file and baselines.json get their own encoder, same format,
+    # same atomic writes (HNET-867); no new route, outbound call, exec, env, flag or write path. capabilities.json,
+    # go.mod/go.sum and *.nix unchanged. Capability-free per MAC-LEAD's review (OPS-1088). No hsb0 config change
+    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
+    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1088). Rollback: previous generation
+    # (pin 126); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=7e5338a07bf381b9410aa9c61a0bd1d37a8f377a";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=7ee0a2238d7bf2dec75c0148bf51ce73359e22ff";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,

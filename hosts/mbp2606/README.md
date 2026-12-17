@@ -81,6 +81,12 @@ Runner `mbp2606-hausnetz` serves `inspr-at/hausnetz` with labels
 `services.ciVm.mode = "always-on"` starts it at graphical login and keeps the
 runner listening, with a 60-second retry/health tick. There is no host demand
 polling, GitHub API access, busy cancellation or idle shutdown in this mode.
+While somebody uses the Mac, new jobs wait (OPS-1082): with
+`pauseUntilInputIdleSeconds = 1200`, each tick reads the host's input idle time
+and, below 20 minutes or if it can't be read, takes the idle runner offline with
+the guest drain. The VM stays up, and a job that is already running continues;
+whoever started it must cancel it if the Mac is needed. The runner returns on
+the first tick after 20 idle minutes. State changes are in the dispatcher log.
 The `ci` account needs **no GH_TOKEN or agent secrets**; none are to be created.
 After one-shot enrollment the runner uses its own guest-side registration.
 Workflows can use the shared selector

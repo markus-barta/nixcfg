@@ -794,6 +794,40 @@ runtime_allowed() {
   fi
 }
 
+# Seconds since the last keyboard, mouse or trackpad input on the host.
+host_input_idle() {
+  local idle
+  idle=$(bounded 10 input-idle 2>/dev/null |
+    sed -n 's/^[ |]*"HIDIdleTime" = \([0-9][0-9]*\)$/\1/p') || return 1
+  # Exactly one nanosecond value; anything else is unknown, never "idle".
+  [[ "$idle" =~ ^[0-9]{1,18}$ ]] || return 1
+  printf '%s\n' "$((10#$idle / 1000000000))"
+}
+input_pause_state() {
+  local previous=
+  if [ -f "$state/input-pause" ] && [ ! -L "$state/input-pause" ]; then previous=$(<"$state/input-pause"); fi
+  if [ "$previous" != "$1" ]; then log "$2"; fi
+  printf '%s\n' "$1" >"$state/input-pause"
+}
+# True while somebody uses this Mac. Queued jobs then wait on GitHub: the guest
+# drain takes only idle listeners offline, so a running job is never stopped.
+paused_for_input() {
+  local idle limit=${CI_VM_INPUT_IDLE_SECONDS:-}
+  [ -n "$limit" ] || return 1
+  if ! [[ "$limit" =~ ^[1-9][0-9]{0,5}$ ]]; then
+    input_pause_state invalid 'input pause: invalid limit; runner stays paused'
+  elif ! idle=$(host_input_idle); then
+    input_pause_state unreadable 'input pause: host input idle time unreadable; treating the Mac as in use'
+  elif [ "$idle" -lt "$limit" ]; then
+    input_pause_state in-use "input pause: Mac in use (idle ${idle}s, limit ${limit}s); no new jobs"
+  else
+    input_pause_state idle "input pause: Mac idle for ${idle}s; runner available"
+    return 1
+  fi
+  # Paused even when the state note above could not be written.
+  return 0
+}
+
 now=$(date +%s)
 : >"$state/heavy-demand.jsonl"
 if { [ "$action" = start ] || [ "$action" = tick ]; } && ! runtime_allowed; then
@@ -869,6 +903,13 @@ if [ "$mode" = always-on ]; then
   # No demand scan, runner-inventory API, busy cancellation or idle shutdown.
   vm_status
   if [ "$running" = true ]; then heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"; fi
+  if paused_for_input; then
+    # Keep the VM up: the next idle tick only has to reactivate the listeners.
+    if [ "$running" = true ] && [ "$(guest_status 150 drain)" = unknown ]; then
+      log 'input pause: guest drain unavailable; retrying next tick'
+    fi
+    exit 0
+  fi
   if [ "$running" = false ]; then
     if backoff_pending; then exit 0; fi
     if heavy_acquire; then :; else
