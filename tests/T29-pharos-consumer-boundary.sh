@@ -115,7 +115,7 @@ def problems(h):
         found.append("guarded deploy enabled")
     for kind, names in h["names"].items():
         for name in names:
-            if any(gone in name.lower() for gone in ("janus", "vault.barta.cm", *RETIRED_UNITS)):
+            if any(gone in name.lower() for gone in ("janus", "vault.barta.cm", "hetzner-cloud-provider", *RETIRED_UNITS)):
                 found.append(f"{kind} {name}")
     return found
 
@@ -156,6 +156,7 @@ mutants = {
     "executor timer": lambda h: h["names"]["timers"].append("pharos-retirement-executor"),
     "publisher": lambda h: h["names"]["units"].append("pharos-managed-service-declarations.service"),
     "secret": lambda h: h["names"]["secrets"].append("csb1-janus-env"),
+    "revoked Hetzner token": lambda h: h["names"]["secrets"].append("csb1-hetzner-cloud-provider-env"),
     "hosts entry": lambda h: h["names"]["hosts"].append("vault.barta.cm"),
 }
 for target in RETIRED_TARGETS:

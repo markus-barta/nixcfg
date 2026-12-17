@@ -197,7 +197,7 @@ expressions = dict(re.findall(r'"([^"]+\.age)"\.publicKeys\s*=\s*([^;]+);', rule
 # after OPS-846 #1463): every server must yield at least the declarations it had on
 # 2026-12-17. Lower a number only in the change that retires those declarations.
 # hsb1 has 25; its LaMetric Sky key is optional (OPS-967), so 24 must do.
-WIRED_HOSTS = {"csb0": 15, "csb1": 27, "hsb0": 22, "hsb1": 24, "hsb8": 6, "hsb9": 4}
+WIRED_HOSTS = {"csb0": 15, "csb1": 26, "hsb0": 22, "hsb1": 24, "hsb8": 6, "hsb9": 4}
 unseen = set(WIRED_HOSTS)
 total_referenced = 0
 for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):

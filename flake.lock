@@ -454,16 +454,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797498398,
-        "narHash": "sha256-MGtCXSW//QA76Fcvp0UExPaqe4zw1qcxjbr93WzsUEY=",
+        "lastModified": 1797518145,
+        "narHash": "sha256-4nS9KknqWeNh1+p3m4dOMvNc6lAvWauiYlraW/AZNEY=",
         "ref": "refs/heads/main",
-        "rev": "7ee0a2238d7bf2dec75c0148bf51ce73359e22ff",
-        "revCount": 3079,
+        "rev": "a5aa6be639cea44facea12f3126d2718bc8733bd",
+        "revCount": 3098,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "7ee0a2238d7bf2dec75c0148bf51ce73359e22ff",
+        "rev": "a5aa6be639cea44facea12f3126d2718bc8733bd",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
@@ -642,17 +642,17 @@
     "joedesk": {
       "flake": false,
       "locked": {
-        "lastModified": 1797508787,
-        "narHash": "sha256-koH7507QnVAbzocMevoFXgFzC91ZgONUfe0ctgtnkZA=",
+        "lastModified": 1797517777,
+        "narHash": "sha256-g3wRoy+4gIiaAot9uINe8iSF92UhhHLTkKn5ozMQdTY=",
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "b1841d3dfe75df4e3d55aa9152c59ec4fd785881",
+        "rev": "1550507c164ca99a440e2cc4e3533e27b1ec9c5b",
         "type": "github"
       },
       "original": {
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "b1841d3dfe75df4e3d55aa9152c59ec4fd785881",
+        "rev": "1550507c164ca99a440e2cc4e3533e27b1ec9c5b",
         "type": "github"
       }
     },
@@ -803,16 +803,16 @@
     "nixcfg-secrets": {
       "flake": false,
       "locked": {
-        "lastModified": 1797509496,
-        "narHash": "sha256-323evFjEJbLNSecuBIKLaKgEs6HrnM/SlYgTy/FD02c=",
+        "lastModified": 1797514849,
+        "narHash": "sha256-5mAoq5R86GZ6up/gthalHXFTIWHz0Oe6aFVHXMOlJGg=",
         "ref": "refs/heads/main",
-        "rev": "1b4b87026be88cc7698684e70f4664c47c35f17e",
-        "revCount": 151,
+        "rev": "132b7adaa8470c6ef631201bbd40d10ea50281f8",
+        "revCount": 154,
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       },
       "original": {
-        "rev": "1b4b87026be88cc7698684e70f4664c47c35f17e",
+        "rev": "132b7adaa8470c6ef631201bbd40d10ea50281f8",
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       }
