@@ -80,19 +80,21 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=1b4b87026be88cc7698684e70f4664c47c35f17e";
       flake = false;
     };
-    # HNET pin 127: v261217073708.0.0 (sequence 198; hausnetz main 7ee0a223 = merge of release PR #688). Since 126,
-    # visible: updates and clicks on devices are as quick as before 125 (HNET-868), the device panel's "Try again",
-    # strip and phone chart (HNET-858), Discard works on the first press (HNET-857). Production Go changes only in
-    # internal/{history,live}: history.json, its hourly file and baselines.json get their own encoder, same format,
-    # same atomic writes (HNET-867); no new route, outbound call, exec, env, flag or write path. capabilities.json,
-    # go.mod/go.sum and *.nix unchanged. Capability-free per MAC-LEAD's review (OPS-1088). No hsb0 config change
-    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1088). Rollback: previous generation
-    # (pin 126); the floor is pin 114.
-    # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
-    # 65 also homeAssistant.
+    # HNET pin 128: v261217114822.0.0 (sequence 199; hausnetz main a5aa6be6). Since 127, visible: "Check now" in the
+    # Inbox asks whether a found device answers at this moment (HNET-872), a device that says what it is gets its kind
+    # and picture by itself (HNET-873), the tray keeps the keyboard focus (HNET-869). Capability review by MAC-LEAD on
+    # 2026-12-17 covers exactly this commit (OPS-1103): one new route, POST /api/inbox/check, behind the same peer,
+    # host, origin, JSON and instance guards as the other Inbox writes; a request names one or two hardware addresses
+    # from the last finished scan or the saved site, the server looks up the IPv4 itself, drops anything outside the
+    # current scan targets and uses only the scanner's existing ping, neighbour table and opt-in ARP source; 4 KB body,
+    # 3 s, one check at a time, a pause per address; no state written, no addresses returned. No new listener, outbound
+    # host, credential, command or dependency; hausnetz's nix/, flake and go.mod are unchanged, so hsb0's rights here
+    # stay as they are. Markus approved the button on 2026-12-17. No hsb0 config change (lights.farbspiel,
+    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by
+    # MAC-LEAD under standing approval (Desk 45df1430; OPS-1103). Rollback: previous generation (pin 127); the floor is
+    # pin 114.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=7ee0a2238d7bf2dec75c0148bf51ce73359e22ff";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=a5aa6be639cea44facea12f3126d2718bc8733bd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
