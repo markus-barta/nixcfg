@@ -1768,9 +1768,28 @@ sudo systemctl start garage-bot-watch.service
 journalctl -u garage-bot-watch.service --since "1 hour ago" --no-pager
 ```
 
-Recovery: the Node-RED flow has no message-age guard, so restarting it with
-queued commands can replay stale gate-open requests. **Never restart
-`csb0-nodered-1` before the queue reads 0.** The watcher only observes the queue;
+Age guard (OPS-603, OPS-1099): the Node-RED flow on csb0 (node `ops603-age-guard`)
+drops every command that is older than 58 s by Telegram's date (60 s minus 2 s for
+clock differences), has no valid date, is a duplicate, or was sent before the bot
+last began to poll, plus 2 s (container start, deploy, bot restart, failed poll,
+or a poll that hung for more than 15 s). A new bot's very first poll, which
+normally lasts up to 10 s, does not count as a known start, so commands it brings
+are refused as well. After a clock jump of more than 1 s on csb0, Telegram
+commands are refused for 60 s (the web route `/open` is not); after one on hsb1,
+everything from csb0 is refused for 60 s from the next command on, while buttons,
+HomeKit and the local gateway go on. csb0 answers the sender, in most cases with
+the request to send the command again. A known duplicate gets no answer. The list
+of known commands survives a clean restart; after a crash its last 30 s can be
+missing, then the repeat is still dropped, but with an answer. Node-RED on hsb1
+checks the age again before the gate, the door lock and the parking plug (node
+`ops1099-age-check`); it only logs and sends no answer, so nothing may happen
+after "Befehl wird bearbeitet". Both log `[age-guard] dropped …`; csb0 logs
+`[age-guard] polling works` after each start.
+
+Recovery by hand: the guard is the second line of defence, the empty queue stays
+the first, because a rolled-back or edited flow can be without the guard. **Never
+restart `csb0-nodered-1` by hand before the queue reads 0.** (The OPS-1099
+installer may, it checks the guards itself.) The watcher only observes the queue;
 it never consumes or drops updates.
 
 On csb1, run this Python heredoc as root to discard the stale updates. It reads
