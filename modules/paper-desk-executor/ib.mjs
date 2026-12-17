@@ -354,9 +354,8 @@ function cleanSnapshot(session, symbol) {
   if (!session.state.gateway || session.state.account !== ACCOUNT || blockingErrors(session, symbol).length) throw new Error("broker reconciliation is incomplete or has errors");
 }
 
-function uncertain(error) {
-  // onPlan can publish a ledger body after an earlier broker cancellation.
-  // Preserve that error's identity so callers cannot overwrite the visible plan.
+export function uncertain(error) {
+  // Preserve a published ledger error so callers cannot overwrite the visible plan.
   if (error?.published === true) return error;
   const result = new Error(`broker outcome uncertain; reconcile before retry: ${message(error)}`);
   result.code = "uncertain";
@@ -388,7 +387,6 @@ export async function placeProtectiveBracket(session, intent, resolved, guard = 
   const expected = { symbol: intent.order.symbol, conId: resolved.contract.conId };
   const common = { account: ACCOUNT, totalQuantity: intent.order.quantity, tif: "DAY", outsideRth: false, orderRef: intent.orderRef };
   let sent = false;
-  let bracketSaveError;
   try {
     before(session, resolved.contract, expected, intent, guard);
     sent = true;
@@ -396,17 +394,14 @@ export async function placeProtectiveBracket(session, intent, resolved, guard = 
     session.api.placeOrder(parentId, resolved.contract, { ...common, action: intent.order.side, orderType: intent.order.entryType === "STP_LMT" ? "STP LMT" : "LMT", lmtPrice: intent.order.limitPrice, ...(intent.order.entryType === "STP_LMT" ? { auxPrice: intent.order.triggerPrice } : {}), transmit: false });
     before(session, resolved.contract, expected, intent, guard);
     session.api.placeOrder(stopId, resolved.contract, { ...common, action: intent.order.side === "BUY" ? "SELL" : "BUY", orderType: "STP", auxPrice: intent.order.stopPrice, parentId, transmit: true });
-    // Only the stop transmits the bracket. Save both IDs before waiting, but
-    // still check the acknowledgement if the ledger write fails.
+    // Only the stop transmits the bracket. Report both IDs before waiting.
     const bracket = { parentOrderId: parentId, stopOrderId: stopId, clientId: intent.clientId };
-    try { onPlaced(bracket); }
-    catch (error) { bracketSaveError = error; }
+    onPlaced(bracket);
     await session.wait(3_000);
     const statuses = acceptance(session, [parentId, stopId], { quantities: { [parentId]: intent.order.quantity, [stopId]: intent.order.quantity }, symbol: expected.symbol });
-    if (bracketSaveError) throw bracketSaveError;
     return { ...bracket, orderRef: intent.orderRef, statuses, errors: [] };
   } catch (error) {
-    if (sent) throw uncertain(bracketSaveError ?? error);
+    if (sent) throw uncertain(error);
     throw error;
   }
 }

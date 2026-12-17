@@ -1087,7 +1087,9 @@ test("durability manifest: placing close throw cannot replace a saved acknowledg
   assert.equal((await request(h.app, "POST", "/v1/intents", h.value)).status, 200);
   assert.equal(fired, 1);
   assert.equal(JSON.parse(faults.ledgerBodies.at(-1)).intents[h.value.intentId].status, "done");
-  assert.ok(faults.ledgerBodies.every(body => !["uncertain", "rejected"].includes(JSON.parse(body).placements.at(-1)?.status)));
+  // Transmission is uncertain until acknowledgement. Close cannot undo it.
+  const statuses = faults.ledgerBodies.map(body => JSON.parse(body).placements.at(-1)?.status).filter(Boolean);
+  assert.deepEqual(statuses, ["reserved", "uncertain", "submitted", "submitted"]);
   assert.equal(readFileSync(ledger.statePath, "utf8"), faults.ledgerBodies.at(-1));
 });
 
