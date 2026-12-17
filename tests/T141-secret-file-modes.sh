@@ -13,6 +13,6 @@ cd "$REPO_ROOT"
 for host in "$@"; do
   # The host evaluation needs a commit (NIX-348): commit local changes first.
   secrets=$(nix eval --no-update-lock-file --json ".#nixosConfigurations.$host.config.age.secrets" \
-    --apply 'builtins.mapAttrs (_: s: { inherit (s) mode owner; })')
+    --apply 'builtins.mapAttrs (_: s: { inherit (s) mode owner; file = baseNameOf (toString s.file); })')
   python3 "$REPO_ROOT/tests/secret_file_modes.py" "$host" <<<"$secrets"
 done
