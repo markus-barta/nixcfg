@@ -639,27 +639,6 @@
         "type": "github"
       }
     },
-    "janus-paimos-reporter": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1789147686,
-        "narHash": "sha256-HPD/7OlhRfTeXP690fO2LWc00fOpJPmI3Q8bA+aS8To=",
-        "owner": "inspr-at",
-        "repo": "janus",
-        "rev": "2a28285bd0e3e95c5292eda26c3f9cc0bfb3bcbb",
-        "type": "github"
-      },
-      "original": {
-        "owner": "inspr-at",
-        "ref": "rust-engine-v0.1.36",
-        "repo": "janus",
-        "type": "github"
-      }
-    },
     "joedesk": {
       "flake": false,
       "locked": {
@@ -1264,7 +1243,6 @@
         "hostdash": "hostdash",
         "inspr-modules": "inspr-modules",
         "janus": "janus",
-        "janus-paimos-reporter": "janus-paimos-reporter",
         "joedesk": "joedesk",
         "ncps": "ncps",
         "nixcfg": "nixcfg",

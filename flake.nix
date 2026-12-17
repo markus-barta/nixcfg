@@ -95,25 +95,10 @@
       url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=7ee0a2238d7bf2dec75c0148bf51ce73359e22ff";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
+    # disabled) still names this engine package; the input goes with that module.
     janus = {
       url = "github:inspr-at/janus/rust-engine-v0.1.17";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    # NIX-381 — a SECOND, deliberately separate Janus pin.
-    #
-    # JANUS-441's static dependency reporter and JANUS-461's managed-completion
-    # reporter are built from reviewed rust-engine-v0.1.36 source. The
-    # release container image copies eleven engine binaries, not either
-    # reporter; these root-only units therefore use the separate Nix package.
-    # Host producer-image rollout and explicit activation remain separate gates.
-    #
-    # It is a separate input rather than a bump of `janus` above because that
-    # attribute feeds two live csb1 paths — modules/pharos-guarded-deploy
-    # (`janusd`) and modules/janus-host-secrets. Keep reporter package upgrades
-    # isolated from those consumers. Retire this input once `janus` itself
-    # contains both reporters from v0.1.35 or later.
-    janus-paimos-reporter = {
-      url = "github:inspr-at/janus/rust-engine-v0.1.36";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up

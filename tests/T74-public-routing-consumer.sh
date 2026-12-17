@@ -96,7 +96,7 @@ jq -e --arg provider "$provider_file" '
   and .providerFile == $provider
   and .allowUnpinnedTraefik == true
   and .existingTraefikVersion == "3.7.20"
-  and .upstreamIds == ["aithema", "janus", "pharos"]
+  and .upstreamIds == ["aithema", "pharos"]
   and .packageSystem == "x86_64-linux"
   and (.packageName == "inspr-routing-edge" or .packageName == "routing-edge")
   and .hasRoutingEdgeService == false

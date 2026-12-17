@@ -67,7 +67,7 @@ nix-instantiate --eval --strict --json --expr "
       };
     } (builtins.removeAttrs f.routingEdgeActivation [ \"contractFile\" ]);
   in {
-    inherit (f) active basePaths browserUrls contract machineOrigins network ports privateSourceRanges publicHost publicOrigin;
+    inherit (f) active basePaths browserUrls contract network ports publicHost publicOrigin;
     aithema = f.aithema;
     inherit activeRoutingEdge;
   }
@@ -77,10 +77,9 @@ jq -e '
   .active == true
   and .publicHost == "flow.inspr.at"
   and .publicOrigin == "https://flow.inspr.at"
-  and .basePaths == {aithema:"/aithema",janus:"/janus",paimos:"/paimos",pharos:"/pharos"}
+  and .basePaths == {aithema:"/aithema",paimos:"/paimos",pharos:"/pharos"}
   and .browserUrls == {
     aithema:"https://flow.inspr.at/aithema",
-    janus:"https://flow.inspr.at/janus",
     paimos:"https://flow.inspr.at/paimos",
     pharos:"https://flow.inspr.at/pharos"
   }
@@ -88,8 +87,6 @@ jq -e '
   and .network.gateway == "10.253.253.1"
   and .network.addresses == {
     host:"10.253.253.1",
-    janus:"10.253.253.3",
-    janusPlaceholder:"10.253.253.6",
     pharos:"10.253.253.5",
     traefik:"10.253.253.2"
   }
@@ -97,10 +94,8 @@ jq -e '
   and .contract.apps.paimos.public_base_path == ""
   and .contract.apps.aithema.enabled == true
   and .contract.apps.pharos.enabled == true
-  and .contract.apps.janus.enabled == true
-  and .machineOrigins == {janus:"https://vault.barta.cm",pharos:"https://pharos.barta.cm"}
-  and .privateSourceRanges.janus == ["10.253.253.1/32"]
-  and .privateSourceRanges.pharos == ["10.253.253.3/32"]
+  and .contract.apps.janus.enabled == false
+  and .contract.apps.janus.public_base_path == ""
   and .aithema.configFile == "/run/aithema-workspace-config.json"
   and .aithema.paimosHarness == {enable:false}
   and .activeRoutingEdge == {
@@ -116,7 +111,6 @@ jq -e '
     },
     upstreams:{
       aithema:{url:"http://10.253.253.1:8787"},
-      janus:{url:"http://10.253.253.6:8080"},
       pharos:{url:"http://10.253.253.5:8080"}
     }
   }
@@ -145,9 +139,8 @@ python3 "$repo_root/doctrine/packages/routing-edge/generate.py" \
 nix-instantiate --eval --strict --json --expr "
   let
     lib = import <nixpkgs/lib>;
-    f = import ${helper};
     aeon = import ${aeon} { };
-  in lib.recursiveUpdate (import ${legacy} { privateSourceRanges = f.privateSourceRanges; }) aeon
+  in lib.recursiveUpdate (import ${legacy} { }) aeon
 " >"$work/legacy.json"
 
 PATH="$(dirname -- "$(command -v yq)"):$PATH" \
@@ -167,7 +160,7 @@ if PATH="$(dirname -- "$(command -v yq)"):$PATH" \
   exit 1
 fi
 
-for app in aithema pharos janus; do
+for app in aithema pharos; do
   jq -e --arg app "$app" '.apps[$app].oidc_redirect_url | startswith("https://flow.inspr.at/" + $app + "/")' \
     "$work/rendered/wiring-report.json" >/dev/null
   yq eval -e ".http.routers.\"inspr-routing-edge-app-${app}\".middlewares[0] == \"cloudflarewarp@file\"" \
@@ -177,16 +170,15 @@ jq -e '
   .apps.paimos.enabled == false
   and .apps.paimos.proxied == false
   and .apps.paimos.disconnected_external_origin == "https://aeon.barta.cm"
+  and .apps.janus.enabled == false
+  and .apps.janus.proxied == false
+  and .apps.janus.disconnected_external_origin == "https://janus.inspr.at"
 ' "$work/rendered/wiring-report.json" >/dev/null
 
 yq eval -e '
   .http.routers."inspr-legacy-pharos-proxy"
-  and .http.services."inspr-routing-edge-upstream-janus".loadBalancer.servers[0].url == "http://10.253.253.6:8080"
-  and .http.routers."inspr-legacy-janus-proxy"
-  and .http.routers."inspr-legacy-pharos-private-internal-root"
-  and .http.routers."inspr-legacy-janus-private-internal-root"
+  and .http.routers."inspr-legacy-pharos-public-internal"
   and .http.routers."inspr-routing-edge-deny-pharos"
-  and .http.routers."inspr-routing-edge-deny-janus"
   and .http.routers."ops231-aeon-classic-api".priority == 15100
   and .http.routers."ops231-aeon-classic-api".service == "ops231-aeon"
   and .http.routers."ops231-aeon-classic-browser".priority == 15000
@@ -210,6 +202,26 @@ if yq eval -e '.http.services."inspr-routing-edge-upstream-paimos"' "$work/merge
   printf '%s\n' 'merged routing still defines a classic paimos upstream' >&2
   exit 1
 fi
+# OPS-907: /janus is denied as disabled vocabulary; nothing else names Janus.
+yq eval -o=json '.' "$work/merged.yml" | python3 -c '
+import json, sys
+http = json.load(sys.stdin)["http"]
+naming = {
+    f"{kind}/{name}"
+    for kind, resources in http.items()
+    for name, value in resources.items()
+    if "janus" in (name + json.dumps(value)).lower() or "vault.barta.cm" in json.dumps(value)
+}
+assert naming == {"routers/inspr-routing-edge-deny-disabled-vocabulary"}, naming
+rule = http["routers"]["inspr-routing-edge-deny-disabled-vocabulary"]["rule"]
+assert "flow.inspr.at" in rule and "/janus" in rule, rule
+'
+for address in 10.253.253.3: 10.253.253.6:; do
+  if grep -Fq "$address" "$work/merged.yml"; then
+    printf 'retired Janus address %s is still wired\n' "$address" >&2
+    exit 1
+  fi
+done
 if grep -Fq '10.253.253.4' "$work/merged.yml"; then
   printf '%s\n' 'classic paimos address 10.253.253.4 is still wired' >&2
   exit 1
@@ -267,44 +279,6 @@ for required in (
         raise SystemExit(f"active compose restart triggers are missing: {required}")
 PY
 
-nix --offline eval --impure --json --expr "
-  let services = (import $compose).services; in {
-    inherit (services) janus janus-placeholder;
-  }
-" | jq -e '
-  .janus.profiles == ["janus-retired"] and .janus.restart == "no"
-  and .["janus-placeholder"].networks == {"shared-flow":{ipv4_address:"10.253.253.6"}}
-  and .["janus-placeholder"].profiles == ["janus-retired"]
-  and .["janus-placeholder"].read_only == true
-  and .["janus-placeholder"].cap_drop == ["ALL"]
-  and .["janus-placeholder"].security_opt == ["no-new-privileges:true"]
-  and .["janus-placeholder"].volumes == [{
-    type:"bind", source:"./janus-placeholder", target:"/srv/janus-placeholder",
-    read_only:true, bind:{create_host_path:false}
-  }]
-' >/dev/null
-
-python3 - "$repo_root/hosts/csb1/docker/janus-placeholder" <<'PY'
-import hashlib
-import pathlib
-import sys
-
-root = pathlib.Path(sys.argv[1])
-if hashlib.sha256((root / "index.html").read_bytes()).hexdigest() != "32e8c0ea9e5ad90d60638e2a47929b40431e116aa0ef4e57c67db34fa661bf0c":
-    raise SystemExit("Janus placeholder HTML differs from the approved exact copy")
-caddy = (root / "Caddyfile").read_text()
-for required in (
-    ":8080 {", "admin off", "auto_https off", "persist_config off",
-    "@internal path /internal /internal/* /janus/internal /janus/internal/*",
-    'respond "" 204', "@pageBody not method HEAD", "method @pageBody GET",
-    "Retry-After 86400", "Cache-Control no-store",
-    "X-Robots-Tag noindex", "rewrite * /index.html", "status 503",
-):
-    if required not in caddy:
-        raise SystemExit(f"Janus placeholder Caddy contract missing: {required}")
-PY
-
-grep -Fq 'networks = flowNetwork sharedFlow.network.addresses.janus;' "$compose"
 grep -Fq 'networks = flowNetwork sharedFlow.network.addresses.pharos;' "$compose"
 if grep -Fq 'networks = flowNetwork sharedFlow.network.addresses.paimos;' "$compose"; then
   printf '%s\n' 'compose still attaches the retired classic paimos container to the shared Flow network' >&2
@@ -318,11 +292,7 @@ if grep -Fq '10.253.253.4' "$compose"; then
   printf '%s\n' 'compose still mentions classic paimos address 10.253.253.4' >&2
   exit 1
 fi
-# This checks literal Nix interpolation syntax, not a Bash expansion.
-# shellcheck disable=SC2016
-grep -Fq 'pharos.barta.cm:${sharedFlow.network.addresses.traefik}' "$compose"
 grep -Fq 'privateBind "/run/inspr-shared-flow/dynamic.yml" "/etc/traefik/dynamic/inspr-shared-flow.yml"' "$compose"
-grep -Fq 'image = "ghcr.io/inspr-at/janus/janus-envelope:go-envelope-v260922094507.0.0@sha256:519888c17e736fdea27e5881d7a1ed10c5f3932fa0d28e0e9368511a2866c639"' "$compose"
-grep -Fq 'image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91"' "$compose"
+grep -Fq 'image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751"' "$compose"
 
 printf 'shared_flow_activation=passed active=true runtime_proof_required=true\n'

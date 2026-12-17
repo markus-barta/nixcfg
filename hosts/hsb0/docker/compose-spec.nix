@@ -182,7 +182,7 @@
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;

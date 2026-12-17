@@ -47,7 +47,7 @@ ssh -p 2222 mba@cs1.barta.cm
 docker ps -q | wc -l
 ```
 
-**Expected**: Should show ~20 containers (Docmost, Paperless, Traefik, Janus, HostDash, backup, etc. — influx/grafana retired 2026-06, NIX-193/OPS-60)
+**Expected**: Should show ~20 containers (Docmost, Paperless, Traefik, HostDash, backup, etc. — influx/grafana retired 2026-06, NIX-193/OPS-60)
 
 ### Step 5: Check for Unhealthy Containers
 

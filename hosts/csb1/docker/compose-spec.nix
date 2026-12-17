@@ -9,7 +9,6 @@
 #
 # Largest stack. Live data in paperless/docmost/postgres/minio on csb1_* named
 # volumes — the project name is load-bearing above all other hosts.
-# janus-managed-canary is network_mode: none and gets no DNS injection.
 # traefik holds a STATIC IP on hausv-proxy (10.253.254.2).
 #
 # Verify any change with:
@@ -53,14 +52,6 @@ let
       ]
     else
       [ ];
-  janusPublicEnvironment =
-    if sharedFlow.active then
-      [
-        "JANUS_PUBLIC_URL=${sharedFlow.publicOrigin}"
-        "JANUS_PUBLIC_BASE_PATH=${sharedFlow.basePaths.janus}"
-      ]
-    else
-      [ "JANUS_PUBLIC_URL=https://vault.barta.cm" ];
   sharedFlowRouteVolumes =
     if sharedFlow.active then
       [
@@ -103,39 +94,6 @@ let
       [
         (privateBind "/run/pharos/flow-host" "/run/pharos/flow-host")
         (privateBind flow.hostApiKeyFile flow.apiKeyFile)
-      ]
-    else
-      [ ];
-  # NIX-481 / JANUS-458 — Janus parses JANUS_FLOW_CONFIG_FILE during startup,
-  # so absent is the only safe inactive state. The private directory is bound
-  # first to preserve uid-100/mode-0700 custody, then the API key is overlaid as
-  # a distinct inode. The deployment revision makes a reviewed binding change
-  # recreate Janus so it cannot retain startup-cached authorization.
-  janusFlow =
-    let
-      staged = import ../janus-flow-host.nix;
-    in
-    assert
-      !staged.active
-      || (
-        builtins.isString staged.credentialRevision
-        && builtins.match "[0-9a-f]{64}" staged.credentialRevision != null
-      );
-    staged;
-  janusFlowHostEnvironment =
-    if janusFlow.active then [ "JANUS_FLOW_CONFIG_FILE=${janusFlow.configFile}" ] else [ ];
-  janusFlowHostVolumes =
-    if janusFlow.active then
-      [
-        (privateBind (builtins.dirOf janusFlow.configFile) (builtins.dirOf janusFlow.configFile))
-        (privateBind janusFlow.hostApiKeyFile janusFlow.apiKeyFile)
-      ]
-    else
-      [ ];
-  janusFlowHostLabels =
-    if janusFlow.active then
-      [
-        "at.inspr.janus.flow-config-revision=${builtins.hashString "sha256" (builtins.toJSON janusFlow)}"
       ]
     else
       [ ];
@@ -954,532 +912,6 @@ in
     # flow.inspr.at/paimos redirect to Aeon via ppm-aeon-redirect-routing.nix.
     # The named volume `ppm_data` is kept below so compose does not delete it.
     # ============================================
-    # Janus - secret metadata control plane
-    # ============================================
-    janus = {
-      # Source lives at github.com/inspr-at/janus (go-envelope/). This canonical
-      # organization release is deployed from a cosign-signed image with SPDX
-      # SBOM + SLSA build provenance, pinned by digest.
-      # To bump: cut a go-envelope-v* release, verify, then update the digest.
-      image = "ghcr.io/inspr-at/janus/janus-envelope:go-envelope-v260922094507.0.0@sha256:519888c17e736fdea27e5881d7a1ed10c5f3932fa0d28e0e9368511a2866c639";
-      container_name = "janus";
-      profiles = [ "janus-retired" ];
-      restart = "no";
-      # The image's named janus account is uid 100/gid 101. Pin the numeric
-      # identity because uid 100 is the reviewed read-only custody bridge.
-      user = "100:101";
-      group_add = [
-        "991"
-      ];
-      read_only = true;
-      cap_drop = [
-        "ALL"
-      ];
-      security_opt = [
-        "no-new-privileges:true"
-      ];
-      tmpfs = [
-        "/tmp:rw,noexec,nosuid,nodev,size=16m"
-      ];
-      environment = [
-        "JANUS_PRODUCT_MODE=self_hosted"
-        "JANUS_DATA_DIR=/data"
-        "JANUS_CATALOG_FILE=/catalog/agenix-catalog.json"
-        "JANUS_REQUIRE_AUTH=true"
-        "JANUS_UNSAFE_BOOTSTRAP_OWNER=false"
-        "JANUS_VIEWER_GROUPS=janus:viewer"
-        # NIX-574 / JANUS-476: browser-only; a separate exact Flow binding is required.
-        "JANUS_FLOW_VIEWER_GROUPS=janus:flow_viewer"
-        "JANUS_OWNER_GROUPS=janus:admin"
-        "JANUS_APPROVER_GROUPS=janus:approver"
-        "JANUS_AUDITOR_GROUPS=janus:auditor"
-        "JANUS_OPERATOR_GROUPS=janus:operator"
-        "JANUS_SECURITY_ADMIN_GROUPS=janus:security_admin"
-        "JANUS_BREAK_GLASS_ADMIN_GROUPS=janus:break_glass_admin"
-        "JANUS_SERVICE_ADMIN_GROUPS=janus:service_admin"
-        "JANUS_WORKLOAD_ADMIN_GROUPS=janus:workload_admin"
-        "OIDC_ISSUER=https://auth.inspr.at"
-        "OIDC_PROJECT_ID=375139131258306571"
-        "JANUS_MANAGED_SETUP_PHAROS_ORIGIN=https://pharos.barta.cm"
-        "JANUS_MANAGED_SETUP_PHAROS_RETURN_ORIGIN=https://pharos.barta.cm"
-        "JANUS_MANAGED_SETUP_INTERNAL_TOKEN_FILE=/run/janus/managed/internal-token"
-        "JANUS_MANAGED_SETUP_VERIFICATION_KEYS_FILE=/etc/janus/managed/pharos-verification-keys.json"
-        "JANUS_MANAGED_SETUP_MANIFEST_PATHS=/managed-services/manifest.json"
-        "JANUS_MANAGED_WEB_TRANSACTION_SOCKET=/run/janus-managed-central/transaction.sock"
-        "JANUS_MANAGED_HOST_TOKEN_GENERATION_DIR=/run/pharos/beacon-token-hashes"
-        "JANUS_MANAGED_HOST_ENVELOPE_OUTBOX_DIR=/var/lib/janus-managed-central/outbox"
-      ]
-      ++ janusFlowHostEnvironment
-      ++ janusPublicEnvironment;
-      env_file = [
-        "/run/agenix/csb1-janus-env"
-      ];
-      volumes = [
-        "janus_data:/data"
-        "./janus/catalog:/catalog:ro"
-        {
-          type = "bind";
-          source = "/run/agenix/csb1-janus-managed-internal-token";
-          target = "/run/janus/managed/internal-token";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/etc/janus/managed/pharos-verification-keys.json";
-          target = "/etc/janus/managed/pharos-verification-keys.json";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/run/pharos/managed-service-declarations";
-          target = "/managed-services";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/run/janus-managed-central";
-          target = "/run/janus-managed-central";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/var/lib/janus-managed-central/outbox";
-          target = "/var/lib/janus-managed-central/outbox";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        "janus_pharos_production_hash_out:/run/pharos/beacon-token-hashes:ro"
-      ]
-      ++ janusFlowHostVolumes;
-      networks = flowNetwork sharedFlow.network.addresses.janus;
-      labels = [
-        "com.centurylinklabs.watchtower.enable=false" # OPS-125: composeStack owns this service's image
-        "traefik.enable=true"
-        "traefik.http.routers.janus.rule=Host(`vault.barta.cm`)"
-        "traefik.http.routers.janus.tls.certresolver=default"
-        "traefik.http.routers.janus.tls=true"
-        "traefik.http.services.janus.loadbalancer.server.port=8080"
-        "traefik.docker.network=csb1_traefik"
-        "traefik.http.routers.janus.middlewares=cloudflarewarp@file"
-      ]
-      ++ janusFlowHostLabels;
-    }
-    // (
-      if sharedFlow.active then
-        {
-          # The native public-prefix adapter also scopes readiness. Preserve
-          # the image's ready:true probe and timing at the actual live path.
-          healthcheck = {
-            test = [
-              "CMD-SHELL"
-              "wget -qO- http://127.0.0.1:8080${sharedFlow.basePaths.janus}/readyz | grep -q '\"ready\":true' || exit 1"
-            ];
-            interval = "30s";
-            timeout = "3s";
-            start_period = "10s";
-            retries = 3;
-          };
-          # Preserve the HTTPS origin/Host/SNI while resolving Janus's private
-          # Pharos fetches directly into Traefik on the private bridge.
-          extra_hosts = [
-            "pharos.barta.cm:${sharedFlow.network.addresses.traefik}"
-          ];
-        }
-      else
-        { }
-    );
-    # ============================================
-    # OPS-280: keep Janus v1's data/runtime for rollback; serve its public
-    # routes and quiet host-agent polling from this repository-owned page.
-    janus-placeholder = {
-      image = "caddy:2-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648";
-      container_name = "janus-placeholder";
-      profiles = [ "janus-retired" ]; # OPS-514: retain routes/data for rollback only.
-      restart = "unless-stopped";
-      user = "1000:1000";
-      read_only = true;
-      cap_drop = [ "ALL" ];
-      # The image's caddy binary carries the file capability
-      # cap_net_bind_service. Without it in the bounding set, no-new-privileges
-      # makes exec fail with "operation not permitted" (OPS-280). It listens on
-      # 8080 and never binds a privileged port.
-      cap_add = [ "NET_BIND_SERVICE" ];
-      security_opt = [ "no-new-privileges:true" ];
-      tmpfs = [
-        "/tmp:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000"
-        "/data:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000"
-        "/config:rw,noexec,nosuid,nodev,size=16m,uid=1000,gid=1000"
-      ];
-      command = [
-        "caddy"
-        "run"
-        "--config"
-        "/srv/janus-placeholder/Caddyfile"
-        "--adapter"
-        "caddyfile"
-      ];
-      networks =
-        if sharedFlow.active then
-          { ${sharedFlow.network.composeKey}.ipv4_address = sharedFlow.network.addresses.janusPlaceholder; }
-        else
-          [ "traefik" ];
-      volumes = [
-        (privateBind "./janus-placeholder" "/srv/janus-placeholder")
-      ];
-      labels = [
-        "traefik.enable=false"
-        "com.centurylinklabs.watchtower.enable=false"
-      ];
-      healthcheck = {
-        test = [
-          "CMD"
-          "wget"
-          "-q"
-          "-O"
-          "/dev/null"
-          "http://127.0.0.1:8080/internal/"
-        ];
-        interval = "30s";
-        timeout = "3s";
-        start_period = "10s";
-        retries = 3;
-      };
-    };
-    # ============================================
-    # Janus Rust engine — staged approved-use runtime
-    # ============================================
-    janus-engine-staged = {
-      # Disabled by default. Initialize and verify with:
-      #   just janus-engine-smoke
-      #
-      # This is intentionally not on Traefik and does not replace the live
-      # go-envelope service above. It uses the same non-prod Docker volumes and
-      # manifests as the smoke harness; no production secret or host SSH key is
-      # mounted into the staged Rust engine. Use the smoke harness, not manual
-      # project-wide compose lifecycle commands, when testing this profile.
-      image = "ghcr.io/inspr-at/janus/janus-engine:rust-engine-v0.1.44@sha256:bee5a2449d9d87516f57d0e2910e99d97915e12b6beb3af0a38bc6310e024487";
-      container_name = "janus-engine-staged";
-      profiles = [ "janus-retired" ];
-      restart = "unless-stopped";
-      user = "65532:65532";
-      read_only = true;
-      cap_drop = [
-        "ALL"
-      ];
-      security_opt = [
-        "no-new-privileges:true"
-      ];
-      network_mode = "none";
-      stdin_open = true;
-      entrypoint = [
-        "/usr/local/bin/janus-warden"
-      ];
-      tmpfs = [
-        "/tmp:rw,noexec,nosuid,nodev,size=16m,uid=65532,gid=65532,mode=0700"
-      ];
-      environment = [
-        "JANUS_PRODUCT_MODE=self_hosted"
-        "JANUS_ROLE_AUTHORIZATION_MODE=enforced"
-        "JANUS_ROLE_BINDINGS_ROOT=/var/lib/janus/role-authorization/bindings"
-        "JANUS_ROLE_AUDIT_FILE=/var/lib/janus/role-authorization/audit.jsonl"
-        "JANUS_WARDEN_AUDIT_FILE=/var/lib/janus/role-authorization/warden-audit.jsonl"
-        "JANUS_PERMIT_DIR=/run/janus/permits"
-        "JANUS_WARDEN_PERMIT_DIR=/run/janus/permits"
-        "JANUS_RUN_PERMIT_DIR=/run/janus/permits"
-        "JANUS_WARDEN_BACKEND=age"
-        "JANUS_WARDEN_DESTINATION=janus-engine-nonprod-smoke"
-        "JANUS_WARDEN_EXECUTOR=janus-run@csb1"
-        "JANUS_RUN_EXECUTOR=janus-run@csb1"
-        "JANUS_WARDEN_SCOPE=janus/csb1/staged"
-        "JANUS_RUN_SCOPE=janus/csb1/staged"
-        "JANUS_WARDEN_SCOPE_ORGANIZATION=inspr"
-        "JANUS_WARDEN_SCOPE_PROJECT=janus"
-        "JANUS_WARDEN_SCOPE_REPOSITORY=nixcfg"
-        "JANUS_WARDEN_SCOPE_ENVIRONMENT=staged"
-        "JANUS_SCOPE_ORGANIZATION=inspr"
-        "JANUS_SCOPE_PROJECT=janus"
-        "JANUS_SCOPE_REPOSITORY=nixcfg"
-        "JANUS_SCOPE_ENVIRONMENT=staged"
-        "JANUS_WARDEN_AGE_MANIFEST_FILE=/etc/janus/secretspec.toml"
-        "JANUS_AGE_MANIFEST_FILE=/etc/janus/secretspec.toml"
-        "JANUS_WARDEN_AGE_METADATA_FILE=/etc/janus/metadata.toml"
-        "JANUS_AGE_METADATA_FILE=/etc/janus/metadata.toml"
-        "JANUS_WARDEN_AGE_PROFILE=csb1"
-        "JANUS_AGE_PROFILE=csb1"
-        "JANUS_WARDEN_AGE_STORE_DIR=/var/lib/janus/secrets"
-        "JANUS_AGE_STORE_DIR=/var/lib/janus/secrets"
-        "JANUS_LIFECYCLE_EVIDENCE_DIR=/var/lib/janus/secrets/.lifecycle-evidence"
-        "JANUS_WARDEN_AGE_IDENTITY_FILE=/run/janus/age/identity"
-        "JANUS_AGE_IDENTITY_FILE=/run/janus/age/identity"
-        "JANUS_WARDEN_AGE_RECIPIENTS_FILE=/run/janus/age/recipient.pub"
-        "JANUS_AGE_RECIPIENTS_FILE=/run/janus/age/recipient.pub"
-        "JANUS_RUN_PROFILE_MANIFEST=/etc/janus/managed-commands.toml"
-        "JANUS_MANAGED_PROFILE_MANIFEST=/etc/janus/managed-commands.toml"
-      ];
-      volumes = [
-        "./janus/nonprod-smoke/secretspec.toml:/etc/janus/secretspec.toml:ro"
-        "./janus/nonprod-smoke/metadata.toml:/etc/janus/metadata.toml:ro"
-        "./janus/nonprod-smoke/managed-commands.toml:/etc/janus/managed-commands.toml:ro"
-        "janus_engine_smoke_secrets:/var/lib/janus/secrets"
-        "janus_engine_smoke_permits:/run/janus/permits"
-        "janus_engine_smoke_age:/run/janus/age:ro"
-        {
-          type = "bind";
-          source = "/var/lib/janus-role-authorization-csb1/staged";
-          target = "/var/lib/janus/role-authorization";
-          bind = {
-            create_host_path = false;
-          };
-        }
-      ];
-      healthcheck = {
-        test = [
-          "CMD"
-          "/usr/local/bin/janusd-use"
-          "--help"
-        ];
-        interval = "30s";
-        timeout = "15s";
-        retries = 3;
-        start_period = "10s";
-      };
-      labels = [
-        "com.centurylinklabs.watchtower.enable=false" # OPS-125: composeStack owns this service's image
-        "traefik.enable=false"
-      ];
-    };
-    # ============================================
-    # Janus managed-service transaction boundary
-    # ============================================
-    janus-managed-transactiond = {
-      image = "ghcr.io/inspr-at/janus/janus-engine:rust-engine-v0.1.33@sha256:5b14100e0601810116e210b0b9eabe6b8d1a833792d0bc29fba239641c0a3752";
-      container_name = "janus-managed-transactiond";
-      profiles = [ "janus-retired" ];
-      restart = "no";
-      init = true;
-      user = "100:993";
-      read_only = true;
-      cap_drop = [
-        "ALL"
-      ];
-      security_opt = [
-        "no-new-privileges:true"
-      ];
-      pids_limit = 64;
-      mem_limit = "128m";
-      cpus = "0.50";
-      network_mode = "none";
-      entrypoint = [
-        "/usr/local/bin/janusd-web-transactiond"
-      ];
-      tmpfs = [
-        "/tmp:rw,noexec,nosuid,nodev,size=16m,uid=100,gid=993,mode=0700"
-      ];
-      environment = [
-        "JANUS_PRODUCT_MODE=production"
-        "JANUS_RELEASE_CHANNEL_POLICY=/etc/janus/managed/release-channels-v1.json"
-        "JANUS_RELEASE_ADMISSION_RECEIPT=/etc/janus/managed/release-admission.json"
-        "JANUS_RELEASE_ARTIFACT_DIGEST=sha256:5b14100e0601810116e210b0b9eabe6b8d1a833792d0bc29fba239641c0a3752"
-        "JANUS_RELEASE_AUDIT_FILE=/var/lib/janus-managed-central/audit/release-admission.jsonl"
-        "JANUS_RELEASE_EXECUTOR=janusd-web-transactiond"
-        "JANUS_RUNTIME_AUDIT_FILE=/var/lib/janus-managed-central/audit/runtime.jsonl"
-        "JANUS_SCOPE_ORGANIZATION=inspr"
-        "JANUS_SCOPE_PROJECT=janus"
-        "JANUS_SCOPE_REPOSITORY=nixcfg"
-        "JANUS_SCOPE_ENVIRONMENT=production"
-        "JANUS_LIFECYCLE_ENTRY_EXECUTOR=janusd-web-transactiond"
-        "JANUS_LIFECYCLE_TOMBSTONE_DIR=/var/lib/janus-managed-central/tombstones"
-        "JANUS_AGE_MANIFEST_FILE=/etc/janus/managed/secretspec.toml"
-        "JANUS_AGE_METADATA_FILE=/var/lib/janus-managed-central/metadata.toml"
-        "JANUS_AGE_PROFILE=production"
-        "JANUS_AGE_STORE_DIR=/var/lib/janus-managed-central/age-store"
-        "JANUS_AGE_IDENTITY_FILE=/run/agenix/csb1-janus-managed-age-identity"
-        "JANUS_AGE_RECIPIENT=age12njev59mvt5vyxghh43w9gvxkurdhatkj2y30k25uttg7swphuqsj6vyku"
-        "JANUS_RUN_PROFILE_MANIFEST=/etc/janus/managed/managed-env-files.toml"
-        "JANUS_MANAGED_PROFILE_MANIFEST=/etc/janus/managed/managed-env-files.toml"
-        "JANUS_MANAGED_WEB_TRANSACTION_SOCKET=/run/janus-managed-central/transaction.sock"
-        "JANUS_MANAGED_WEB_TRANSACTION_CATALOG_FILE=/etc/janus/managed/web-transaction-catalog.json"
-        "JANUS_MANAGED_WEB_TRANSACTION_ALLOWED_UID=100"
-      ];
-      volumes = [
-        {
-          type = "bind";
-          source = "/var/lib/janus-managed-central";
-          target = "/var/lib/janus-managed-central";
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/run/janus-managed-central";
-          target = "/run/janus-managed-central";
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/run/agenix/csb1-janus-managed-host-signing-key";
-          target = "/run/agenix/csb1-janus-managed-host-signing-key";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/run/agenix/csb1-janus-managed-age-identity";
-          target = "/run/agenix/csb1-janus-managed-age-identity";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/etc/janus/managed/secretspec.toml";
-          target = "/etc/janus/managed/secretspec.toml";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/etc/janus/managed/managed-env-files.toml";
-          target = "/etc/janus/managed/managed-env-files.toml";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/etc/janus/managed/hooks.toml";
-          target = "/etc/janus/managed/hooks.toml";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/etc/janus/managed/web-transaction-catalog.json";
-          target = "/etc/janus/managed/web-transaction-catalog.json";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/etc/janus/managed/release-channels-v1.json";
-          target = "/etc/janus/managed/release-channels-v1.json";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-        {
-          type = "bind";
-          source = "/etc/janus/managed/release-admission.json";
-          target = "/etc/janus/managed/release-admission.json";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-      ];
-      healthcheck = {
-        # The release image is FROM scratch and has no shell. Container process
-        # liveness plus this exec-form binary probe is complemented by the
-        # host-side readiness check for the exact private socket.
-        test = [
-          "CMD"
-          "/usr/local/bin/janusd-use"
-          "--help"
-        ];
-        interval = "5s";
-        timeout = "3s";
-        retries = 3;
-        start_period = "5s";
-      };
-      labels = [
-        "com.centurylinklabs.watchtower.enable=false"
-        "traefik.enable=false"
-      ];
-    };
-    # ============================================
-    # Janus managed-secret production canary
-    # ============================================
-    janus-managed-canary = {
-      image = "alpine:3.22.5@sha256:14358309a308569c32bdc37e2e0e9694be33a9d99e68afb0f5ff33cc1f695dce";
-      container_name = "janus-managed-canary";
-      profiles = [ "janus-retired" ];
-      restart = "no";
-      init = true;
-      user = "65534:65534";
-      read_only = true;
-      cap_drop = [
-        "ALL"
-      ];
-      security_opt = [
-        "no-new-privileges:true"
-      ];
-      pids_limit = 32;
-      mem_limit = "32m";
-      cpus = "0.10";
-      network_mode = "none";
-      tmpfs = [
-        "/run/canary:rw,noexec,nosuid,nodev,size=1m,uid=65534,gid=65534,mode=0700"
-      ];
-      volumes = [
-        {
-          type = "bind";
-          source = "/run/janus-managed/svc_0bca8d31f7e2/slot_49c0e8a17d63.env";
-          target = "/run/secrets/canary-api-token";
-          read_only = true;
-          bind = {
-            create_host_path = false;
-          };
-        }
-      ];
-      command = [
-        "/bin/sh"
-        "-ec"
-        "umask 077\ntest -s /run/secrets/canary-api-token\nsha256sum /run/secrets/canary-api-token | cut -d' ' -f1 > /run/canary/loaded.sha256\nexec sleep 2147483647\n"
-      ];
-      healthcheck = {
-        test = [
-          "CMD-SHELL"
-          "test -s /run/secrets/canary-api-token && test -s /run/canary/loaded.sha256 && test \"$$(sha256sum /run/secrets/canary-api-token | cut -d' ' -f1)\" = \"$$(cat /run/canary/loaded.sha256)\""
-        ];
-        interval = "5s";
-        timeout = "3s";
-        retries = 3;
-        start_period = "5s";
-      };
-      labels = [
-        "com.centurylinklabs.watchtower.enable=false"
-        "traefik.enable=false"
-      ];
-    };
-    # ============================================
     # MinIO - Object storage (PPM attachments)
     # ============================================
     minio = {
@@ -1515,7 +947,7 @@ in
       # PHAROS-345: Pharos 2, read-only: CVEs, updates and reachability. Pin the
       # verified release index containing the linux/amd64 image and provenance.
       # Rollback needs the pharos_data backup too: runbook, Pharos 2 cutover.
-      image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
       container_name = "pharosd";
       restart = "unless-stopped";
       init = true;
@@ -1581,7 +1013,7 @@ in
         "PHAROS_ALLOWED_OPERATORS=verified-email-ref:e65b48cbfa4cd57b4ab89eb88eb758b77f8e66bcdd11bc3b86655f358fe12f27,operator-ref:f168f630edf0814cc053c2988d5dee045ee9856e824e5573b439d8d53e88bc25"
       ]
       # NIX-442 / PHAROS-257 — opt-in Flow host. Projection and guarded
-      # Review/Start navigation only; no delivery, provider or Janus authority.
+      # Review/Start navigation only; no delivery or provider authority.
       ++ flowHostEnvironment
       ++ pharosPublicEnvironment;
       ports = [
@@ -1614,7 +1046,7 @@ in
     # (uid 1000) to read the nixcfg checkout natively; git computes commits-behind.
     # (Interim container deploy; native musl Nix-module onboarding is PHAROS-6/7.)
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261216105534.0.0@sha256:7875978740b9f4fbab1221192b2fd07c553b32be556e2f23fad273c967c15f91";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;
@@ -1993,14 +1425,6 @@ in
   };
   volumes = {
     pharos_data = { };
-    janus_pharos_production_hash_out = {
-      external = true;
-      name = "\${JANUS_PHAROS_HASH_OUT_VOLUME:-janus_pharos_production_hash_out}";
-    };
-    janus_pharos_production_provider_out = {
-      external = true;
-      name = "\${JANUS_PHAROS_PROVIDER_OUT_VOLUME:-janus_pharos_production_provider_out}";
-    };
     aeon_db_data = { }; # AEON-12
     docmost_db_data = { };
     docmost_redis_data = { };
@@ -2014,19 +1438,6 @@ in
     # NIX-584: classic PPM data. Declared so compose never deletes it. No
     # running service mounts it.
     ppm_data = { };
-    janus_data = { };
-    janus_engine_smoke_age = {
-      external = true;
-      name = "\${JANUS_SMOKE_AGE_VOLUME:-janus_engine_smoke_age}";
-    };
-    janus_engine_smoke_secrets = {
-      external = true;
-      name = "\${JANUS_SMOKE_STORE_VOLUME:-janus_engine_smoke_secrets}";
-    };
-    janus_engine_smoke_permits = {
-      external = true;
-      name = "\${JANUS_SMOKE_PERMIT_VOLUME:-janus_engine_smoke_permits}";
-    };
     minio_data = { };
     # OPS-136 — volumes adopted from the legacy inspr-at/paimos projects.
     # 🔴 external + name is load-bearing: without it, project csb1 would

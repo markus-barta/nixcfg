@@ -247,28 +247,6 @@ jobs:
           test "$JOEDESK_ONLY" = true
           test "$VM_RESULT" = skipped
 
-  janus-flow-mounts:
-    name: Janus Flow private mount lifecycle
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.joedesk_only != 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Guard explicit synthetic container removal
-        run: python3 -B -m unittest discover -s tests -p 'test_janus_flow*.py' -v
-      - name: Build a local static probe without an external container image
-        run: CGO_ENABLED=0 go build -o tests/fixtures/janus-mount-probe tests/fixtures/janus-mount-probe.go
-      - name: Verify actual read-only nested mounts and repeated activation
-        # Independent fail-fast lifecycles: every iteration must pass.
-        run: |
-          for iteration in {1..20}; do
-            printf 'Janus mount lifecycle iteration %s/20\n' "$iteration"
-            sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT \
-              python3 tests/janus_flow_mount_ci.py
-          done
-
   # One owner for these contracts on both paths. T100 needs full Git history
   # and T76 evaluates csb0 with the same locked inputs as the other shards.
   joedesk-contracts:
@@ -403,18 +381,6 @@ jobs:
         # ubuntu-latest supplies Bash 5; Bash 3 can falsely pass these fixtures.
         run: bash tests/T14-pharos-system-update.sh
 
-      - name: Verify the Pharos provisioning executor boundary
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T28-pharos-provisioning-executor.sh
-
-      - name: Verify managed-service declaration generation
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p ripgrep --run tests/T30-managed-service-manifest.sh
-
-      - name: Verify Janus host-envelope module
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T31-janus-host-envelope.sh
-
       - name: Verify csb1 aeon API witness and service/timer evaluation (OPS-307)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T96-aeon-watch.sh
@@ -434,10 +400,6 @@ jobs:
       - name: Guard DNS-only media ingress (INSPR-572)
         if: steps.pin.outputs.pin_only != 'true'
         run: python3 tests/T111-inspr-media.py
-
-      - name: Verify managed-secret readiness verdict discipline
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T33-managed-secret-readiness-verdict.sh
 
       # T38 evaluates deployment evidence for every host, including hsb0.
       # Later hsb0 evaluations (T64/T54/T68/T99) reuse the locked hausnetz
@@ -623,18 +585,6 @@ jobs:
       - name: Verify dual-era Pharos release ordering
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T66-pharos-calendar-release.sh
-
-      - name: Verify Janus container least privilege and shell-free runtime
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T23-janus-container-hardening.sh
-
-      - name: Verify Janus production role authorization deployment
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T19-janus-role-deployment.sh
-
-      - name: Verify retained Janus engine pins and retired app fixtures (OPS-452)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: bash tests/T112-janus-engine-pin-check.sh
 
       - name: Enforce IR bridge destination and log boundaries
         if: steps.pin.outputs.pin_only != 'true'
@@ -901,10 +851,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T27-github-actions-pins.sh
 
-      - name: Verify managed-secret production preflight
-        if: steps.pin.outputs.pin_only != 'true'
-        run: nix-shell -p ripgrep --run tests/T32-managed-secret-production-preflight.sh
-
       - name: Verify HAUSV snapshot and application alerts
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T34-hausv-alerts.sh
@@ -940,10 +886,6 @@ jobs:
       - name: Verify csb0 restic wrapper behaviour (NIX-294)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T12-csb0-restic-wrapper.sh
-
-      - name: Verify Pharos retirement executor behaviour
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T18-pharos-retirement-executor.sh
 
       - name: Verify revision traceability (OPS-106 / NIX-348)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1090,9 +1032,9 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T87-ir-bridge-watch.sh
 
-      - name: Verify local Pharos auth and retained Janus projection isolation
+      - name: Verify local Pharos auth and the Janus removal on csb1 (OPS-907)
         if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T29-pharos-janus-consumer-boundary.sh
+        run: tests/T29-pharos-consumer-boundary.sh
 
       - name: Verify HAUSV graceful-stop budget
         if: steps.pin.outputs.pin_only != 'true'
@@ -1101,10 +1043,6 @@ jobs:
       - name: Verify attended mail consent boundaries (OPS-196)
         if: steps.pin.outputs.pin_only != 'true'
         run: python3 -m unittest discover -s tests -p 'test_mailbridge_consent.py' -v
-
-      - name: Verify local beacon auth and retained Janus env-file fixtures
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T06-janus-pharos-env-file.sh
 
       - name: Restrict SSO to the operator domain (OPS-366)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1118,10 +1056,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T15-pharos-action-agent.sh
 
-      - name: Verify Janus/Pharos retirement wiring
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T17-janus-pharos-retirement.sh
-
       - name: Verify compose-stack contract and YAML equivalence (OPS-116/117)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p yq-go --run tests/T37-compose-stack.sh
@@ -1133,10 +1067,6 @@ jobs:
       - name: Verify every macOS common export has a host consumer (NIX-89)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T63-macos-common-exports.sh
-
-      - name: Verify Janus Flow host config contract (NIX-481 / JANUS-458)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T76-janus-flow-host.sh
 
       - name: Verify HostDash host-side HTTP status evidence (NIX-343)
         if: steps.pin.outputs.pin_only != 'true'

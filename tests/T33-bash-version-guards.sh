@@ -79,11 +79,10 @@ ruby - "$repo_root/.github/workflows" "${checked[@]}" <<'RUBY'
 require "psych"
 
 workflow_dir = ARGV.shift
-# These two existing contracts belong to their specialized workflows; moving
-# them into check.yml would expand the suite rather than shard it.
+# This existing contract belongs to its specialized workflow; moving it into
+# check.yml would expand the suite rather than shard it.
 specialized = {
   "T05-hostdash-manifest.sh" => "pharos-host-settings.yml",
-  "T16-pharos-host-removal.sh" => "pharos-host-removal.yml",
 }
 locations = Hash.new { |hash, name| hash[name] = [] }
 t125_modes = []
