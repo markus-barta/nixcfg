@@ -694,6 +694,7 @@ export async function modifyStopOwned(options) {
     before(session, details.contract, stop, intent, guard);
     sent = true;
     session.sideEffects = true;
+    guard.onSend?.();
     session.api.placeOrder(stop.orderId, details.contract, { ...details.order, orderType: "STP", auxPrice: modification.to, transmit: true });
     await session.wait(3_000);
     const ack = acknowledgements.at(-1);
@@ -765,6 +766,7 @@ async function cancelOwnedOrders(orders, options) {
           if (history && (intent.action !== "cancel" || clientId !== executorClientId)) freshExecutionSnapshot(session, history.coverage);
           before(session, current, order, intent, guard);
           sent = true;
+          guard.onSend?.();
           session.api.cancelOrder(order.orderId);
           cancelled.push({ orderId: order.orderId, symbol: order.symbol, clientId, orderRef: order.orderRef });
         }
@@ -907,6 +909,7 @@ export async function flattenOwned(options) {
           if (!Number.isSafeInteger(Math.abs(position.quantity))) throw new Error("owned stock quantity is not an integer");
           const orderId = nextId++;
           sideEffects = true;
+          guard.onSend?.();
           session.api.placeOrder(orderId, resolved.contract, { account: ACCOUNT, action: position.quantity > 0 ? "SELL" : "BUY", totalQuantity: Math.abs(position.quantity), orderType: "MKT", tif: "DAY", outsideRth: false, orderRef: intent.orderRef, transmit: true });
           placed.push({ orderId, symbol: position.symbol, quantity: Math.abs(position.quantity), clientId });
           // Stops may already be cancelled. Keep closing and retry the full list on each leg.
