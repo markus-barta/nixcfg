@@ -154,8 +154,12 @@ OPS installs the two ciphertexts at the root of a nixcfg-secrets checkout,
 commits and pushes them there on a branch. `just secrets-pin` accepts only a
 revision that is already on nixcfg-secrets `main`, so the review pin is set by
 hand: put the branch revision into `flake.nix`, then run
-`nix flake lock --update-input nixcfg-secrets`. After the merge, run
-`just secrets-pin` for the merge commit. Each host receives only `/run/agenix/<host>-adguard-users`
+`nix flake lock --update-input nixcfg-secrets`. CI and the hosts could fetch such an
+unmerged, pushed revision (2026-12-16); if one reports it as unavailable, merge first.
+After the merge, check out the merge commit in the nixcfg-secrets checkout (the recipe
+pins its HEAD), run `just secrets-pin`, then confirm in `flake.lock` that `rev` is the
+merge commit and `narHash` is unchanged.
+Each host receives only `/run/agenix/<host>-adguard-users`
 (root:root, 0400). Run T105 with the flake-pinned `NIXPKGS_LIB`, T47 and full-host
 evaluations, then obtain review for both PRs (nixcfg-secrets and nixcfg). Merge
 the nixcfg-secrets PR only when the switch slot is booked, re-pin the nixcfg PR
