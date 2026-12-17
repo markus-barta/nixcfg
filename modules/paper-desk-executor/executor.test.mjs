@@ -1463,22 +1463,27 @@ for (const published of [false, true]) {
   });
 }
 
-for (const failure of ["execution sync", "acknowledgement save"]) {
+for (const failure of ["execution sync", "receipt save", "acknowledgement save"]) {
   test(`a published plan still saves acknowledged bracket IDs after a failed ${failure}`, async t => {
     const logged = t.mock.method(console, "error", () => {});
     const h = harness(), value = intent();
     const { app, request } = executorHttp(t, h);
     const fault = publishedSaveFault(t, app.ledger, () => h.broker.placed.length === 2);
-    // Introduce a malformed execution only after both legs were sent.
+    // Introduce a malformed execution or a new foreign receipt only after transmission.
     let placingSession;
     h.broker.onSnapshot = session => { if (session.api.clientId === 705) placingSession = session; };
     h.broker.afterPlace = count => {
       if (count === 2 && failure === "execution sync") placingSession.state.executions.push({});
+      if (count === 2 && failure === "receipt save") placingSession.state.executions.push(
+        fill({ execId: "foreign.01", clientId: 28, orderRef: "", time: new Date().toISOString() }));
     };
     let attempts = 0;
     const save = app.ledger.save;
     t.mock.method(app.ledger, "save", state => {
       if (state.placements[0]?.orderIds) attempts++;
+      if (state.foreignAlerts?.length && failure === "receipt save") {
+        throw Object.assign(new Error("private receipt details"), { errorClass: "ENOSPC", published: false });
+      }
       if (attempts === 1 && failure === "acknowledgement save") {
         throw Object.assign(new Error("acknowledgement write failed"), { published: false });
       }
@@ -1489,6 +1494,12 @@ for (const failure of ["execution sync", "acknowledgement save"]) {
     assert.equal(logged.mock.calls.at(-1).arguments[0], fault.error);
     assert.equal(JSON.parse(fault.body).placements[0].orderIds, undefined);
     const ledger = app.ledger.load();
+    if (failure === "receipt save") {
+      assert.deepEqual(JSON.parse(logged.mock.calls.at(-2).arguments[0]), {
+        event: "place_save_failed", intentId: value.intentId, stage: "receipt", code: "ENOSPC", published: false,
+      });
+      assert.equal(ledger.foreignAlerts?.length ?? 0, 0);
+    }
     assert.deepEqual(ledger.placements[0].orderIds, [100, 101]);
     assert.equal(ledger.placements[0].status, "submitted");
     assert.equal(attempts, failure === "execution sync" ? 1 : 2);

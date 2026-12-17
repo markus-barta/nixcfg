@@ -3111,13 +3111,21 @@ budget on disk, and the background sender retries that published receipt.
 Verify health and Amy's inbox before re-arming again. Do not edit the ledger or
 evidence files.
 
-After the executor transmits a `place` bracket, the POST returns HTTP 409
-`uncertain` with the bracket IDs if a later ledger save or final result audit
-fails. Before transmission and for other actions, a post-publication intent-save
-error still returns HTTP 500. The visible claim or result remains authoritative.
-Retrying the same intent replays the stored result or returns HTTP 409
-`uncertain` if only the claim was published. The executor never runs the same
-intent again automatically.
+Once the executor transmits a `place` bracket or attempts to send a `flatten`,
+`cancel` or amend-stop (`modify-stop`) request to the broker, the POST returns
+HTTP 409 `uncertain` if a later ledger save or final result audit fails.
+The response includes the bracket IDs for `place` or the closing order IDs
+for `flatten` when available.
+Before a send, a post-publication intent-save error still returns HTTP 500.
+
+`GET /v1/intents/<intentId>` reports the stored claim or result.
+Check GET first; 404 means nothing was stored and a retry will run.
+Retrying a stored intent replays its result or returns HTTP 409 `uncertain`
+if only the claim was published.
+
+On stderr, `place_save_failed` records the intent ID, error class, publication
+flag and stage (`plan`, `receipt` for foreign alerts, `acknowledgement` or
+`acknowledgement_retry`).
 
 Mailbox recovery alone does not re-arm an exhausted receipt. Capture
 degradation clears by itself only after a successful capture, catch-up and

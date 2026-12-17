@@ -961,8 +961,8 @@ function pendingCancellation(ledger) {
   ledger.save(state);
 }
 
-test("ENOSPC at the final place result save leaves the acknowledged claim uncertain without resubmission", async t => {
-  const h = realPublicationApp(t, "place"), ledger = h.app.ledger;
+for (const action of ["place", "flatten", "cancel", "modify-stop"]) test(`ENOSPC at the final ${action} result save leaves the acknowledged claim uncertain without resubmission`, async t => {
+  const h = realPublicationApp(t, action, action === "flatten" ? { orders: [] } : {}), ledger = h.app.ledger;
   const faults = storageFaults(t, ledger.root, "writeFileSync", "none", "ledger.json", {
     code: "ENOSPC", once: true, when: () => h.state?.intents.get(h.value.intentId)?.status === "done",
   });
@@ -973,19 +973,34 @@ test("ENOSPC at the final place result save leaves the acknowledged claim uncert
   assert.equal(first.status, 409);
   assert.equal(first.body.status, "uncertain");
   assert.equal(first.body.code, "uncertain");
-  assert.deepEqual(first.body.bracket, { parentOrderId: 100, stopOrderId: 101, clientId: 705 });
   const disk = JSON.parse(faults.faultBody), row = disk.intents[h.value.intentId];
   assert.equal(row.status, "claimed");
   assert.equal(row.result, undefined);
-  assert.deepEqual(row.brokerPlan.placedBracket, first.body.bracket);
-  assert.equal(disk.placements[0].status, "submitted");
-  assert.deepEqual(disk.placements[0].orderIds, [100, 101]);
+  if (action === "place") {
+    assert.deepEqual(first.body.bracket, { parentOrderId: 100, stopOrderId: 101, clientId: 705 });
+    assert.deepEqual(row.brokerPlan.placedBracket, first.body.bracket);
+    assert.equal(disk.placements[0].status, "submitted");
+    assert.deepEqual(disk.placements[0].orderIds, [100, 101]);
+  } else if (action === "flatten") {
+    assert.deepEqual(first.body.flattened, [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }]);
+    assert.deepEqual(row.brokerPlan.placedClosing, first.body.flattened);
+  } else if (action === "cancel") {
+    assert.deepEqual(row.brokerPlan.cancellationTargets.map(target => target.orderId), [30]);
+  } else {
+    assert.equal(h.broker.orders[0].auxPrice, 100);
+    assert.equal(disk.placements[0].stopHistory[0].status, "submitted");
+    assert.equal(disk.placements[0].currentStopPrice, 100);
+  }
+  const lookup = await request(h.app, "GET", `/v1/intents/${h.value.intentId}`);
+  assert.equal(lookup.status, 409);
+  assert.equal(lookup.body.status, "uncertain");
   const replay = await request(h.app, "POST", "/v1/intents", h.value);
   assert.equal(replay.status, 409);
   assert.equal(replay.body.status, "uncertain");
   assert.equal(replay.body.idempotentReplay, true);
   assert.equal(h.executed, 1);
-  assert.equal(h.broker.placed.length, 2);
+  assert.equal(h.broker.placed.length, action === "place" ? 2 : action === "cancel" ? 0 : 1);
+  assert.deepEqual(h.broker.cancelled, action === "cancel" ? [30] : []);
   assert.equal(faults.ledgerBodies.length, faults.faultLedgerPublications);
   assert.equal(readFileSync(ledger.statePath, "utf8"), faults.faultBody);
 });

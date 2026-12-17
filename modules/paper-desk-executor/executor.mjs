@@ -144,9 +144,10 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
   if (!Number.isSafeInteger(clientId) || clientId <= 0 || !Number.isSafeInteger(reconClientId) || reconClientId <= 0 || clientId === reconClientId) throw new Error("executor and recon require distinct valid client IDs");
   const saveState = context.saveState || (() => {});
   const attribution = attributionConfig(config);
+  const saveReceipt = intent.action === "place" ? () => savePlacement("receipt") : saveState;
   const syncExecutions = (...collections) => {
     state.executions = keepAttribution(mergeExecutions(...collections), ...collections);
-    reconcileAttribution(state, attribution, { ...context, saveState });
+    reconcileAttribution(state, attribution, { ...context, saveState: saveReceipt });
   };
   const submission = context.submission || {};
   const guard = {
