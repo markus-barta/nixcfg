@@ -181,6 +181,8 @@ def check_emergency_login(host: dict) -> list[Problem]:
                     break
                 raw += chunk
         login, console, copy = (int(field) for field in raw.decode().split())
+        if not all(0 <= stamp <= time.time() + 3600 for stamp in (login, console, copy)):
+            raise ValueError("time stamp out of range")
     except Exception as error:  # noqa: BLE001
         # No answer is no recovery: what was announced about this host stays announced.
         seen = engine.load_state(STATE_PATH)["seen"]

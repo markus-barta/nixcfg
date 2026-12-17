@@ -108,7 +108,7 @@ class EmergencyLogin(unittest.TestCase):
         self.assertEqual(self.ask(whole[:7], whole[7:]), [])
 
     def test_anything_unreadable_is_a_problem(self):
-        for answer in ((b"",), (b"\n",), (b"12 13\n",), (b"a b c\n",), (b"9" * 200,)):
+        for answer in ((b"",), (b"\n",), (b"12 13\n",), (b"a b c\n",), (b"9" * 200,), (b"9999999999 0 1\n",), (b"-99999999999999 0 1\n",)):
             self.assertEqual(self.ask(*answer), ["emergency:h:unread"], answer)
         host = {"name": "h", "address": "127.0.0.1", "port": 1, "console": False}
         self.assertEqual([p.key for p in checks.check_emergency_login(host)], ["emergency:h:unread"])

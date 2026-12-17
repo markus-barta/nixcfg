@@ -78,6 +78,8 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
         # paths of the target system are left out
         lines += [l for l in side["extra"].splitlines()
                   if not re.match(r"\s*(HostKey|Subsystem|XAuthLocation|AuthorizedKeys\w*|ListenAddress|Port)\b", l)]
+        need(side["settings"].get("UsePAM") is True, f"{label}: sshd must use PAM")
+        lines = [l for l in lines if not l.startswith("UsePAM ")]  # unknown to sshd on macOS
         config = work / f"{host}.conf"
         config.write_text(f"HostKey {work}/hostkey\n" + "\n".join(lines) + "\n")
         for user in ("sos", "mba", "markus", "gb", "kiosk", "root"):
@@ -92,6 +94,7 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
                 # With PAM checking passwords, this is a second way to use them.
                 second = seen["kbdinteractiveauthentication"] == "yes" and side["unixAuth"]
                 need(second == (allowed and label == "before"), f"{label}: {user} from {address}: keyboard-interactive takes the password: {second}")
+                need(seen["authenticationmethods"] == "any", f"{label}: one method must be enough")
                 need(seen["permitrootlogin"] == "no", f"{label}: root login must stay off")
 
     on, real = d["on"], d["real"]

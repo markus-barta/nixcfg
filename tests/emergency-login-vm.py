@@ -128,11 +128,12 @@ with subtest("only root can read it, and it is nowhere else"):
     # Arguments and environments of all processes while the self-test runs, again and again.
     server.succeed(
         "(for i in 1 2 3 4; do systemctl start emergency-login-test; sleep 2; done) & "
-        "while kill -0 $! 2>/dev/null; do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ >> /run/sample 2>/dev/null || true; done"
+        "while kill -0 $! 2>/dev/null; do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ >> /run/sample 2>/dev/null || true; "
+        "setpriv --reuid=mba --clear-groups cat /run/credentials/emergency-login-*/password >> /run/stolen 2>/dev/null || true; done"
     )
     server.succeed("grep -aq SSH_ASKPASS_REQUIRE /run/sample")  # the sample did catch the test at work
     server.fail("grep -aqFf /root/needle /run/sample")
-    server.succeed("rm /run/sample")
+    server.succeed("test ! -s /run/stolen", "rm /run/sample /run/stolen")
     found = server.succeed(
         "grep -rlsFf /root/needle / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev --exclude-dir=nix || true"
     ).split()
@@ -290,6 +291,21 @@ with subtest("the end of a test closes its logins, even with a hanging logind, a
     server.fail("pgrep -f 'sleep 7002'")
     server.succeed("pgrep -f 'sleep 7003'", "pkill -f 'sleep 7003'")
 
+with subtest("a real login in the very moment the test ends is left alone"):
+    for marker in (7010, 7011, 7012):
+        server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
+        stay_logged_in(THROWAWAY, marker)
+        server.succeed("systemctl start --no-block emergency-login-cleanup")
+        # Knocks until the real password works again; that very login has to live on.
+        out = client.succeed(
+            f"until out=$(sshpass -p '{PASSWORD}' ssh -n {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 "
+            "'echo in; sleep 12; echo survived'); [[ $out == in* ]]; do :; done; echo $out",
+            timeout=90,
+        )
+        assert out.split() == ["in", "survived"], out
+        test_is_over(60)
+        server.fail(f"pgrep -f 'sleep {marker}'")
+
 with subtest("reboot in the middle of a console test"):
     server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")
     assert works(THROWAWAY)
@@ -344,17 +360,26 @@ with subtest("rollback removes the user, the next switch brings it back"):
     assert secret() == PASSWORD and works(PASSWORD)
     self_test(True)
 
+with subtest("rollback in the middle of a console test"):
+    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
+    stay_logged_in(THROWAWAY, 7020)
+    server.execute("/run/booted-system/specialisation/without/bin/switch-to-configuration test >&2")
+    server.fail("getent passwd sos", "pgrep -f 'sleep 7020'", "test -e /var/emergency-login/verifier")
+    switch(None)
+    assert works(PASSWORD) and not works(THROWAWAY)
+
 with subtest("rollback and a changed file: the password known to 1Password is not replaced"):
     server.succeed(f"printf '%s' '{PASSWORD}' | emergency-login copy-ok", f"cp -p {FILE} /root/away")
     server.fail(f"printf '%s\\nmore' '{PASSWORD}' | emergency-login copy-ok")
     server.succeed(f"printf '%s\\n' '{PASSWORD}' | emergency-login copy-ok")
-    server.succeed(f"echo aaa.bbb.ccc.ddd.eee.fff.ggg > {FILE}")
-    switch("without")
-    server.fail("/run/booted-system/bin/switch-to-configuration test >&2")  # says that a unit failed
-    assert shadow().split(":")[1] == "!"
-    self_test(False)
-    server.succeed(f"cp -p /root/away {FILE}", "systemctl restart emergency-login-password")
-    assert works(PASSWORD)
-    self_test(True)
+    for damage in (f"echo aaa.bbb.ccc.ddd.eee.fff.ggg > {FILE}", f"rm {FILE}"):
+        server.succeed(damage)
+        switch("without")
+        server.fail("/run/booted-system/bin/switch-to-configuration test >&2")  # says that a unit failed
+        assert shadow().split(":")[1] == "!"
+        self_test(False)
+        server.succeed(f"cp -p /root/away {FILE}", "systemctl restart emergency-login-password")
+        assert works(PASSWORD)
+        self_test(True)
 
 print("emergency login VM: OK", datetime.datetime.now().isoformat(timespec="seconds"))

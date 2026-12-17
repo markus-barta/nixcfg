@@ -33,8 +33,10 @@
 # THE CONSOLE TEST
 # ================
 # `emergency-login drill` sets a throwaway password for the quarterly test of the provider's console.
-# The real hash is saved first (verifier) and comes back by `drill-end`, by a timer, or at boot before
-# anybody can log in. Everything that changes the password runs under one lock.
+# The real hash is saved first (verifier) and comes back by `drill-end`, by a timer, at a switch or
+# rollback, or at boot before anybody can log in. Everything that changes the password runs under one
+# lock. Between the two passwords the account is locked for two seconds, so every login belongs
+# clearly to one of them, and only those of the test are closed.
 {
   config,
   lib,
@@ -134,12 +136,17 @@ let
     exec 9>/run/emergency-login.lock
     flock -w 60 9 || { echo "another change of the emergency password hangs" >&2; exit 1; }
   '';
+  # No password works. Who was just logging in with the old one is through after two seconds.
+  closeDoor = ''
+    echo '${user}:!' | chpasswd -e
+    sleep 2
+  '';
   # Puts the real hash back. Needs no password file, network or logind.
   putBack = ''
     if [ -s ${verifier} ]; then
+      # Logins from before this moment belonged to the test.
+      awk '{ printf "%d\n", $1 * 1000000 }' /proc/uptime > ${endSessions}
       chpasswd -e < ${verifier}
-      # From now on only the real password works. Two seconds for a login that was just under way.
-      awk '{ printf "%d\n", ($1 + 2) * 1000000 }' /proc/uptime > ${endSessions}
       rm ${verifier}
       sync ${dir}
     fi
@@ -151,6 +158,34 @@ let
       timeout 5 loginctl list-sessions --json=short |
         jq -r '.[] | select(.user == "${user}" and .class != "manager") | .session'
     }
+  '';
+  cleanup = ''
+    ${lock}
+    if [ -s ${verifier} ]; then
+      ${closeDoor}
+    fi
+    ${putBack}
+    [ -e ${endSessions} ] || exit 0
+    ${listLogins}
+    moment=$(cat ${endSessions})
+    for _ in {1..10}; do
+      open=0
+      # A list that cannot be read, or not in time, counts as "still open".
+      list=$(logins) || open=1
+      for session in $list; do
+        since=$(timeout 5 loginctl show-session "$session" -P TimestampMonotonic) || { open=1; continue; }
+        [ "$since" -lt "$moment" ] || continue
+        open=1
+        timeout 5 loginctl terminate-session "$session" || true
+      done
+      if [ "$open" = 0 ]; then
+        rm ${endSessions}
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "a login of the console test is still open" >&2
+    exit 1
   '';
   tools = [
     pkgs.coreutils
@@ -208,6 +243,14 @@ let
           sync ${verifier}.new
           mv ${verifier}.new ${verifier}
           sync ${dir}
+          systemctl start emergency-login-drill.service
+          ${closeDoor}
+          if ! left=$(logins) || [ -n "$left" ]; then
+            ${putBack}
+            rm -f ${endSessions}
+            echo "somebody just logged in as ${user}; no test now" >&2
+            exit 1
+          fi
           printf '${user}:%s\n' "$throwaway" | chpasswd
           echo "throwaway password set, the real one comes back in $minutes minutes at the latest"
           ;;
@@ -349,15 +392,16 @@ in
             '!'*) echo "${user} was locked by hand; nothing changed" >&2; exit 1 ;;
             *) exit 0 ;;
           esac
+          # The user comes back after a rollback: 1Password must not end up with another password.
+          if [ -e ${dir}/copy-ok ] && { [ ! -e ${passwordFile} ] || [ "$(sha256sum < ${passwordFile})" != "$(cat ${dir}/copy-ok)" ]; }; then
+            echo "the password file is gone or changed since its copy was confirmed; ${user} stays locked" >&2
+            echo "bring the file back from 1Password, or: emergency-login new-password" >&2
+            exit 1
+          fi
           if [ ! -e ${passwordFile} ]; then
-            rm -f ${dir}/copy-ok
             shuf -r -n 7 --random-source=/dev/urandom ${words} | paste -sd. > ${passwordFile}.new
             sync ${passwordFile}.new
             mv ${passwordFile}.new ${passwordFile}
-          elif [ -e ${dir}/copy-ok ] && [ "$(sha256sum < ${passwordFile})" != "$(cat ${dir}/copy-ok)" ]; then
-            # The user comes back after a rollback. 1Password holds another password than the file.
-            echo "the password file changed since its copy was confirmed; ${user} stays locked" >&2
-            exit 1
           fi
           password=$(< ${passwordFile})
           format='${format}'
@@ -386,6 +430,24 @@ in
         script = lock + putBack;
       };
 
+      # Active while a console test is open. A switch to a generation without this module stops it first,
+      # and that ends the test while the user still exists.
+      emergency-login-drill = {
+        description = "A console test is open (OPS-1090)";
+        path = tools;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          UMask = "0077";
+          ExecStart = "${pkgs.coreutils}/bin/true";
+          TimeoutStopSec = "5min";
+        };
+        preStop = ''
+          [ -e ${verifier} ] || [ -e ${endSessions} ] || exit 0
+          ${cleanup}
+        '';
+      };
+
       # Ends a console test: real password back, then its logins closed with everything started in them.
       # Logins made after that moment used the real password and are left alone.
       emergency-login-cleanup = {
@@ -402,32 +464,9 @@ in
           UMask = "0077";
           Restart = "on-failure";
           RestartSec = 30;
+          ExecStartPost = "${config.systemd.package}/bin/systemctl stop --no-block emergency-login-drill.service";
         };
-        script = ''
-          ${lock}
-          ${putBack}
-          [ -e ${endSessions} ] || exit 0
-          ${listLogins}
-          moment=$(cat ${endSessions})
-          for _ in {1..10}; do
-            open=0
-            # A list that cannot be read, or not in time, counts as "still open".
-            list=$(logins) || open=1
-            for session in $list; do
-              since=$(timeout 5 loginctl show-session "$session" -P TimestampMonotonic) || { open=1; continue; }
-              [ "$since" -lt "$moment" ] || continue
-              open=1
-              timeout 5 loginctl terminate-session "$session" || true
-            done
-            if [ "$open" = 0 ]; then
-              rm ${endSessions}
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "a login of the console test is still open" >&2
-          exit 1
-        '';
+        script = cleanup;
       };
 
       # By hand, after a switch and around a console test: one try, the result is the exit code.
