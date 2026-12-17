@@ -424,14 +424,14 @@ in
     mode = "0400";
   };
 
-  # OPS-53: off-box restic backups — shared Hetzner key + password (agenix
+  # OPS-53, OPS-1100: off-box restic backups — own key + password (agenix
   # default 0400 root; the container reads via bind. csb0/hsb0 pattern; the
   # explicit mode=444 that broke hsb0 for 7 months is deliberately absent).
-  age.secrets.restic-hetzner-ssh-key = {
-    file = secretPath "restic-hetzner-ssh-key.age";
+  age.secrets.hsb9-restic-ssh-key = {
+    file = secretPath "hsb9-restic-ssh-key.age";
   };
-  age.secrets.restic-hetzner-env = {
-    file = secretPath "restic-hetzner-env.age";
+  age.secrets.hsb9-restic-env = {
+    file = secretPath "hsb9-restic-env.age";
   };
 
   # hsb9 was installed at NixOS 25.05; common.nix's "24.11" is the fleet

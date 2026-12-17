@@ -447,12 +447,12 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     owner = "1883";
     group = "1883";
   };
-  age.secrets.restic-hetzner-ssh-key = {
-    file = secretPath "restic-hetzner-ssh-key.age";
+  age.secrets.csb0-restic-ssh-key = {
+    file = secretPath "csb0-restic-ssh-key.age";
     owner = "mba";
   };
-  age.secrets.restic-hetzner-env = {
-    file = secretPath "restic-hetzner-env.age";
+  age.secrets.csb0-restic-env = {
+    file = secretPath "csb0-restic-env.age";
     owner = "mba";
   };
   age.secrets.uptime-kuma-env = {

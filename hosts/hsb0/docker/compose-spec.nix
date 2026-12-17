@@ -36,8 +36,8 @@
         "/var/lib:/backup/var/lib:ro"
         "/home:/backup/home:ro"
         "/root:/backup/root:ro"
-        # Use SSH key from agenix (shared with csb0)
-        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
+        # OPS-1100: hsb0's own key for its own Storage Box account
+        "/run/agenix/hsb0-restic-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         # BIND MOUNTS: Local scripts override container defaults
         "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_backup.sh:ro"
@@ -48,8 +48,8 @@
         "/var/lib/hsb0-docker/pharos-backup-status:/pharos-backup-status"
       ];
       environment = {
-        # Target shared sub1 but in a dedicated folder /hsb0
-        RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:23/hsb0";
+        # OPS-1100: own account and repository
+        RESTIC_REPOSITORY = "sftp:u387549-sub6@u387549.your-storagebox.de:/";
         # OPS-175: Resend accepts From only on the verified barta.cm domain.
         MAIL_FROM = "fleet@barta.cm";
         MAIL_SUBJECT = "💾 Restic backup report (hsb0)";
@@ -57,8 +57,8 @@
         PHAROS_BACKUP_STATUS_FILE = "/pharos-backup-status/restic-cron-hetzner.json";
       };
       env_file = [
-        # Load RESTIC_PASSWORD from agenix (shared with csb0)
-        "/run/agenix/restic-hetzner-env"
+        # Load RESTIC_PASSWORD from agenix (own password)
+        "/run/agenix/hsb0-restic-env"
       ];
       labels = [
         (import ../../../lib/restic-bind-label.nix ./. volumes)
