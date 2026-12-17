@@ -53,7 +53,8 @@ def self_test(passes):
 def at_nine(day, result, last_ok):
     """Let the real timer fire at 09:00 of that day."""
     server.succeed(f"date -s '{day} 08:59:57' >&2")
-    server.sleep(16)
+    server.sleep(6)
+    server.wait_until_fails("systemctl show -P ActiveState emergency-login-daily | grep activating", timeout=60)
     got = server.succeed("systemctl show -P Result emergency-login-daily").strip()
     assert got == result, got
     server.execute("systemctl reset-failed emergency-login-daily")
@@ -102,7 +103,7 @@ with subtest("only root can read it, and it is nowhere else"):
     server.fail("journalctl -o cat --no-pager | grep -qFf /root/needle")
     server.fail("cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -qFf /root/needle")
     found = server.succeed(
-        "grep -rlsFf /root/needle / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev --exclude-dir=store || true"
+        "grep -rlsFf /root/needle / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev --exclude-dir=nix || true"
     ).split()
     assert sorted(found) == ["/root/needle", FILE], found
     server.succeed("shred -u /root/needle")
@@ -220,14 +221,16 @@ with subtest("console test: German layout, aborted with an open root shell"):
     assert stamps()[1] > 0
 
 with subtest("restore keeps trying while the sessions cannot be checked"):
+    before = shadow()
     server.succeed(f"echo '{THROWAWAY}' | emergency-login drill")
-    server.succeed("systemctl mask --runtime --now systemd-logind.service")
+    server.succeed("systemctl kill -s STOP systemd-logind")  # answers nobody
     server.succeed("systemctl start --no-block emergency-login-restore")
-    server.wait_until_succeeds("journalctl -u emergency-login-restore -b | grep 'still open'", timeout=60)
+    server.wait_until_succeeds("journalctl -u emergency-login-restore -b | grep 'still open'", timeout=120)
+    assert shadow() == before  # the password itself came back at once
     server.succeed("test -e /var/emergency-login/verifier")
-    server.succeed("systemctl unmask --runtime systemd-logind.service", "systemctl start systemd-logind")
-    assert works(PASSWORD) and not works(THROWAWAY)  # the password itself is back at once
-    server.wait_until_fails("test -e /var/emergency-login/verifier", timeout=90)
+    server.succeed("systemctl kill -s CONT systemd-logind")
+    server.wait_until_fails("test -e /var/emergency-login/verifier", timeout=120)
+    assert works(PASSWORD) and not works(THROWAWAY)
 
 with subtest("reboot in the middle of a console test"):
     server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")

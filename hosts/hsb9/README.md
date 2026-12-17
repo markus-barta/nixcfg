@@ -62,6 +62,42 @@ Then deploy. Gateway at parents-in-law is confirmed `192.168.1.1` (Fritz!Box);
 DNS via Cloudflare (`1.1.1.1` / `1.0.0.1`). Live at `192.168.1.200` since
 2026-05-31 (NIX-138).
 
+## Emergency login `sos` (OPS-1090)
+
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos hsb9`**, and on this host only. SSH accepts it from the
+tailnet and this house's LAN, never from the internet. A test by hand or by the timer changes nothing.
+
+**Getting in, in this order**
+
+1. Key login as usual: `ssh mba@100.64.0.12`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -o PreferredAuthentications=password sos@100.64.0.12   # tailnet
+   ssh -o PreferredAuthentications=password sos@192.168.1.200   # in the house
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
+
+3. Screen and keyboard on the machine. Type `sos`, the password, then `sudo sh`.
+4. No prompt, login refused or `sudo` broken: restart and choose an older generation in the boot menu.
+   Generations from before `sos` know only `mba` with its old password (1Password `hsb9 - system login`).
+5. Does not boot: NixOS ISO on a USB stick.
+
+**Upkeep**
+
+| What                       | How                                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)            |
+| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing                            |
+| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb9` in the private `ops` repo. The host counts as done only after it printed `identical` |
+| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                      |
+| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                         |
+
+Read `/var/emergency-login` only through these commands; never print it. `mba` stays key-only over SSH and for the console.
+
 ## HostDash status and caching (OPS-746)
 
 `hostdash-status.service` atomically writes `/var/lib/hostdash-status/status.json`

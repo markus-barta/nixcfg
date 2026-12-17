@@ -318,10 +318,10 @@ in
         };
         script = ''
           chpasswd -e < ${dir}/verifier
-          loginctl terminate-user ${user} 2>/dev/null || true
+          timeout 5 loginctl terminate-user ${user} 2>/dev/null || true
           for _ in 1 2 3 4 5 6 7 8 9 10; do
-            # A list that cannot be read counts as "still open".
-            if sessions=$(loginctl list-sessions --no-legend) &&
+            # A list that cannot be read, or not in time, counts as "still open".
+            if sessions=$(timeout 5 loginctl list-sessions --no-legend) &&
               ! awk '$3 == "${user}" { found = 1 } END { exit !found }' <<< "$sessions"; then
               rm ${dir}/verifier
               systemctl stop emergency-login-drill-end.timer 2>/dev/null || true
