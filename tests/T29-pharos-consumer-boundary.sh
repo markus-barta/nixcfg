@@ -43,9 +43,9 @@ nix eval --json "$flake_ref#nixosConfigurations.csb1.config" --apply '
 ' >"$evaluated"
 
 # Compose's own parser must accept the rendered file (no daemon, no env files).
-python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["compose"]))' "$evaluated" >"$rendered"
+python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["compose"], ensure_ascii=False))' "$evaluated" >"$rendered"
 docker compose -f "$rendered" config --no-interpolate --no-env-resolution --no-path-resolution --quiet
-if python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c["services"]["pharosd"]["restartt"] = "no"; print(json.dumps(c))' \
+if python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c["services"]["pharosd"]["restartt"] = "no"; print(json.dumps(c, ensure_ascii=False))' \
   "$rendered" | docker compose -f - config --no-interpolate --no-env-resolution --no-path-resolution --quiet 2>/dev/null; then
   echo "the Compose parser check accepts an invalid service key" >&2
   exit 1
