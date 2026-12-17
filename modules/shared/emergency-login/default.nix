@@ -410,7 +410,8 @@ in
         '';
       };
 
-      # A reboot in the middle of a console test: the real password is back before anybody can log in.
+      # A crash or power cut in the middle of a console test (a clean shutdown ends it through -drill):
+      # the real password is back before anybody can log in.
       emergency-login-restore = {
         description = "Put the real emergency password back (OPS-1090)";
         wantedBy = [ "multi-user.target" ];

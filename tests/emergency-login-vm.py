@@ -306,10 +306,21 @@ with subtest("a real login in the very moment the test ends is left alone"):
         test_is_over(60)
         server.fail(f"pgrep -f 'sleep {marker}'")
 
-with subtest("reboot in the middle of a console test"):
+with subtest("clean reboot in the middle of a console test: the shutdown puts the real password back"):
     server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")
     assert works(THROWAWAY)
     server.shutdown()
+    server.start()
+    server.wait_for_unit("multi-user.target")
+    # Nothing was left for the boot to do.
+    assert server.succeed("systemctl show -P ConditionResult emergency-login-restore").strip() == "no"
+    test_is_over(60)
+    assert shadow() == before and works(PASSWORD) and not works(THROWAWAY)
+
+with subtest("power cut in the middle of a console test: the boot puts the real password back"):
+    server.succeed(f"echo '{THROWAWAY}' | emergency-login drill", "sync")
+    assert works(THROWAWAY)
+    server.crash()
     server.start()
     server.wait_for_unit("multi-user.target")
     # The real password was back before sshd and the console took anybody.
