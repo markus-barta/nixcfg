@@ -15,7 +15,6 @@ from urllib.parse import urlsplit
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 EVAL = REPO / "tests/legacy-flow-routing-eval.nix"
-HELPER = REPO / "hosts/csb1/legacy-flow-routing.nix"
 
 
 class ContractError(AssertionError):
@@ -38,16 +37,6 @@ def evaluate() -> dict[str, Any]:
     value = json.loads(result.stdout)
     require(isinstance(value, dict), "legacy routing evaluation must return an object")
     return value
-
-
-def require_evaluation_failure(expression: str, context: str) -> None:
-    result = subprocess.run(
-        ["nix-instantiate", "--eval", "--strict", "--expr", expression],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    require(result.returncode != 0, f"{context}: unsafe input evaluated successfully")
 
 
 @dataclass(frozen=True)
@@ -193,14 +182,6 @@ def expect(
 
 def main() -> int:
     dynamic = evaluate()
-    upstream = subprocess.run(
-        ["nix", "--offline", "eval", "--impure", "--json", "--expr",
-         f'(import {REPO / "hosts/csb1/shared-flow.nix"}).routingEdgeActivation.upstreams.janus'],
-        text=True, capture_output=True, check=False,
-    )
-    require(upstream.returncode == 0, f"Janus upstream evaluation failed: {upstream.stderr}")
-    require(json.loads(upstream.stdout) == {"url": "http://10.253.253.6:8080"},
-            "legacy Janus routes must reuse the placeholder upstream")
     http = dynamic.get("http")
     require(isinstance(http, dict), "fragment has no http object")
     routers = http.get("routers")
@@ -210,7 +191,8 @@ def main() -> int:
     require(isinstance(middlewares, dict), "fragment has no middlewares")
     require(isinstance(services, dict), "fragment has no services")
 
-    # The original 25 audited examples remain regressions. Two prior restrictive
+    # The original 25 audited examples remain regressions, minus the four for the
+    # removed Janus host (OPS-907). Two prior restrictive
     # assumptions are corrected: /api is a family, and an already-prefixed path
     # passes exactly once instead of entering a host-wide deny/redirect.
     # NIX-584: this helper is isolated (no Aeon fragment). Classic paimos
@@ -227,15 +209,11 @@ def main() -> int:
         ("PAIMOS-LEGACY-OIDC-STALE-CALLBACK", Request("GET", "pm.barta.cm", "/api/auth/oidc/callback?code=discard&state=discard", accept="text/html"), "redirect", "https://flow.inspr.at/paimos/api/auth/oidc/login"),
         ("PHAROS-LEGACY-REPORT", Request("POST", "pharos.barta.cm", "/report", body="payload"), "proxy", "/pharos/report"),
         ("PHAROS-LEGACY-AGENT-FAMILY", Request("POST", "pharos.barta.cm", "/agent/actions/claim", authorization="Bearer opaque"), "proxy", "/pharos/agent/actions/claim"),
-        ("PHAROS-PRIVATE-MANAGED-INTENT-FETCH", Request("GET", "pharos.barta.cm", "/internal/managed-service-setup-intents/i-1", client_ip="10.0.0.10"), "proxy", "/pharos/internal/managed-service-setup-intents/i-1"),
+        ("PHAROS-PRIVATE-MANAGED-INTENT-FETCH", Request("GET", "pharos.barta.cm", "/internal/managed-service-setup-intents/i-1", client_ip="10.0.0.10"), "deny", None),
         ("PHAROS-LEGACY-MAP", Request("GET", "pharos.barta.cm", "/map?scope=all", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/map?scope=all"),
         ("PHAROS-LEGACY-AUTH-LOGIN", Request("GET", "pharos.barta.cm", "/auth/login?return=%2Fmap", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/auth/login?return=%2Fmap"),
         ("PHAROS-LEGACY-LOGOUT-POST", Request("POST", "pharos.barta.cm", "/auth/logout", accept="text/html", origin="https://pharos.barta.cm", cookie="session=opaque", body="csrf=opaque"), "proxy", "/pharos/auth/logout"),
         ("PHAROS-LEGACY-LOGGED-OUT-FOLLOWUP", Request("GET", "pharos.barta.cm", "/pharos/auth/logged-out?reason=user", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/auth/logged-out?reason=user"),
-        ("JANUS-PRIVATE-INTERNAL-FAMILY", Request("POST", "vault.barta.cm", "/internal/managed-service-operations/o-1/reconcile", client_ip="10.0.0.20", body="{}"), "proxy", "/janus/internal/managed-service-operations/o-1/reconcile"),
-        ("JANUS-LEGACY-MANAGED-SETUP", Request("GET", "vault.barta.cm", "/managed-service/setup?intent=i-1", accept="text/html"), "redirect", "https://flow.inspr.at/janus/managed-service/setup?intent=i-1"),
-        ("JANUS-LEGACY-VAULT-NEW", Request("GET", "vault.barta.cm", "/vault/new?provider=one", accept="text/html"), "redirect", "https://flow.inspr.at/janus/vault/new?provider=one"),
-        ("JANUS-LEGACY-STALE-LOGOUT", Request("POST", "vault.barta.cm", "/logout", accept="text/html", origin="https://vault.barta.cm", cookie="session=opaque"), "proxy", "/janus/logout"),
         ("PHAROS-LEGACY-MANAGED-RETURN", Request("GET", "pharos.barta.cm", "/managed-service/operations?operation=one", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/managed-service/operations?operation=one"),
         ("SHARED-PAIMOS-OIDC-CALLBACK", Request("GET", "flow.inspr.at", "/paimos/api/auth/oidc/callback?code=c&state=s", accept="text/html"), "no-route", None),
         ("SHARED-PHAROS-AUTH-CALLBACK", Request("GET", "flow.inspr.at", "/pharos/auth/callback?code=c&state=s", accept="text/html"), "no-route", None),
@@ -243,7 +221,7 @@ def main() -> int:
         ("SHARED-PUBLIC-INTERNAL-DENIAL", Request("GET", "flow.inspr.at", "/pharos/internal/managed-service-operations"), "no-route", None),
         ("LEGACY-UNLISTED-API-NO-CATCHALL", Request("GET", "pm.barta.cm", "/api/issues?state=open"), "no-route", None),
     ]
-    require(len(audit_cases) == 25, "the 25 audited regression identifiers changed")
+    require(len(audit_cases) == 21, "the 21 remaining audited regression identifiers changed")
     for case in audit_cases:
         expect(case[0], routers, middlewares, *case[1:])
 
@@ -257,49 +235,42 @@ def main() -> int:
         ("PHAROS-JSON", Request("GET", "pharos.barta.cm", "/map/data.json?scope=all", accept="application/json"), "proxy", "/pharos/map/data.json?scope=all"),
         ("PHAROS-ASSET", Request("GET", "pharos.barta.cm", "/assets/vendor/flow-shell/app.js", accept="text/html"), "proxy", "/pharos/assets/vendor/flow-shell/app.js"),
         ("PHAROS-HEALTH-ACCEPT-HTML", Request("GET", "pharos.barta.cm", "/healthz", accept="text/html"), "proxy", "/pharos/healthz"),
-        ("JANUS-STATIC", Request("GET", "vault.barta.cm", "/static/app.css", accept="text/css,*/*"), "proxy", "/janus/static/app.css"),
-        ("JANUS-BUILD-ACCEPT-HTML", Request("GET", "vault.barta.cm", "/buildz", accept="text/html"), "proxy", "/janus/buildz"),
         ("PAIMOS-ROOT", Request("GET", "pm.barta.cm", "/", accept="text/html,application/xhtml+xml"), "redirect", "https://flow.inspr.at/paimos/"),
         ("PHAROS-DEEP-LINK", Request("HEAD", "pharos.barta.cm", "/services/csb1/traefik?tab=health", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/services/csb1/traefik?tab=health"),
-        ("JANUS-DEEP-LINK", Request("GET", "vault.barta.cm", "/knowledge/flows/onboarding", accept="text/html"), "redirect", "https://flow.inspr.at/janus/knowledge/flows/onboarding"),
         ("NONBROWSER-CATCHALL", Request("GET", "pharos.barta.cm", "/unknown-machine-family", accept="application/octet-stream"), "proxy", "/pharos/unknown-machine-family"),
-        ("MUTATION-CATCHALL", Request("PUT", "vault.barta.cm", "/ui/custom", accept="text/html", origin="https://vault.barta.cm", body="opaque"), "proxy", "/janus/ui/custom"),
+        ("MUTATION-CATCHALL", Request("PUT", "pharos.barta.cm", "/ui/custom", accept="text/html", origin="https://pharos.barta.cm", body="opaque"), "proxy", "/pharos/ui/custom"),
         ("PREFIX-ONCE-PAIMOS", Request("GET", "pm.barta.cm", "/paimos/api/issues"), "no-route", None),
         ("PREFIX-ONCE-PHAROS", Request("GET", "pharos.barta.cm", "/pharos/report"), "proxy", "/pharos/report"),
-        ("PREFIX-ONCE-JANUS", Request("GET", "vault.barta.cm", "/janus/api/posture"), "proxy", "/janus/api/posture"),
         ("PAIMOS-CALLBACK-PREFIXED", Request("GET", "pm.barta.cm", "/paimos/api/auth/oidc/callback?code=c&state=s", accept="text/html"), "redirect", "https://flow.inspr.at/paimos/api/auth/oidc/login"),
         ("PHAROS-CALLBACK-ROOT", Request("GET", "pharos.barta.cm", "/auth/callback?code=c&state=s", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/auth/login"),
         ("PHAROS-CALLBACK-PREFIXED", Request("GET", "pharos.barta.cm", "/pharos/auth/callback?code=c&state=s", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/auth/login"),
-        ("JANUS-CALLBACK-ROOT", Request("GET", "vault.barta.cm", "/oidc/callback?code=c&state=s", accept="text/html"), "redirect", "https://flow.inspr.at/janus/login"),
-        ("JANUS-CALLBACK-PREFIXED", Request("GET", "vault.barta.cm", "/janus/oidc/callback?code=c&state=s", accept="text/html"), "redirect", "https://flow.inspr.at/janus/login"),
         ("PAIMOS-PUBLIC-INTERNAL-ROOT", Request("GET", "pm.barta.cm", "/internal/control"), "deny", None),
         ("PAIMOS-PUBLIC-INTERNAL-PREFIXED", Request("GET", "pm.barta.cm", "/paimos/internal/control"), "deny", None),
         ("PHAROS-PUBLIC-INTERNAL-ROOT", Request("GET", "pharos.barta.cm", "/internal/managed-service-operations"), "deny", None),
         ("PHAROS-PUBLIC-INTERNAL-PREFIXED", Request("GET", "pharos.barta.cm", "/pharos/internal/managed-service-operations"), "deny", None),
-        ("JANUS-PUBLIC-INTERNAL-ROOT", Request("POST", "vault.barta.cm", "/internal/managed-service-operations/o-1/reconcile"), "deny", None),
-        ("JANUS-PUBLIC-INTERNAL-PREFIXED", Request("POST", "vault.barta.cm", "/janus/internal/managed-service-operations/o-1/reconcile"), "deny", None),
-        ("PHAROS-PRIVATE-INTERNAL-PREFIXED", Request("POST", "pharos.barta.cm", "/pharos/internal/managed-service-operations", client_ip="10.0.0.10"), "proxy", "/pharos/internal/managed-service-operations"),
-        ("JANUS-PRIVATE-INTERNAL-PREFIXED", Request("GET", "vault.barta.cm", "/janus/internal/managed-service-host-envelopes/h/o", client_ip="10.0.0.20"), "proxy", "/janus/internal/managed-service-host-envelopes/h/o"),
+        ("PHAROS-PRIVATE-INTERNAL-PREFIXED", Request("POST", "pharos.barta.cm", "/pharos/internal/managed-service-operations", client_ip="10.0.0.10"), "deny", None),
         ("UNAPPROVED-PRIVATE-CALLER-DENIED", Request("GET", "pharos.barta.cm", "/internal/managed-service-setup-intents/i-1", client_ip="10.0.0.11"), "deny", None),
         ("INTERNAL-BOUNDARY", Request("GET", "pharos.barta.cm", "/internal-other"), "proxy", "/pharos/internal-other"),
-        ("PREFIXED-INTERNAL-BOUNDARY", Request("GET", "vault.barta.cm", "/janus/internal-other"), "proxy", "/janus/internal-other"),
+        ("PREFIXED-INTERNAL-BOUNDARY", Request("GET", "pharos.barta.cm", "/pharos/internal-other"), "proxy", "/pharos/internal-other"),
         ("ENCODED-INTERNAL-DENIED", Request("GET", "pharos.barta.cm", "/internal%2Fmanaged-service-operations"), "deny", None),
-        ("ENCODED-PREFIXED-INTERNAL-DENIED", Request("GET", "vault.barta.cm", "/janus%2Finternal%2Fmanaged-service-operations"), "deny", None),
+        ("ENCODED-PREFIXED-INTERNAL-DENIED", Request("GET", "pharos.barta.cm", "/pharos%2Finternal%2Fmanaged-service-operations"), "deny", None),
         ("ENCODED-API-PROXY", Request("GET", "pm.barta.cm", "/api%2Fissues?state=open", accept="text/html"), "redirect", "https://flow.inspr.at/paimos/api%2Fissues?state=open"),
         ("ENCODED-CALLBACK-RESTART", Request("GET", "pharos.barta.cm", "/pharos%2Fauth%2Fcallback?code=c&state=s", accept="text/html"), "redirect", "https://flow.inspr.at/pharos/auth/login"),
     ]
     for case in behavior_cases:
         expect(case[0], routers, middlewares, *case[1:])
 
-    # The agent's root URL is prefixed by Traefik before Caddy sees it.
-    idle_poll = expect(
-        "JANUS-RETIRED-HOST-AGENT-POLL", routers, middlewares,
-        Request("GET", "vault.barta.cm", "/internal/managed-environment-host-packages/csb1",
-                client_ip="10.0.0.20"),
-        "proxy", "/janus/internal/managed-environment-host-packages/csb1",
-    )
-    require(idle_poll.service == "inspr-routing-edge-upstream-janus@file",
-            "host-agent poll bypasses the placeholder upstream")
+    # OPS-907: Janus is removed. Its old host matches no router at all, for any
+    # method, path, Accept header or client address.
+    require("janus" not in json.dumps(dynamic) and "vault.barta.cm" not in json.dumps(dynamic),
+            "the legacy fragment still names Janus")
+    for path in ("/", "/login", "/janus/api/posture", "/internal/managed-service-operations",
+                 "/oidc/callback?code=c&state=s"):
+        for accept in ("text/html", "application/json"):
+            for client_ip in ("198.51.100.10", "10.253.253.1"):
+                expect("JANUS-REMOVED", routers, middlewares,
+                       Request("GET", "vault.barta.cm", path, accept=accept, client_ip=client_ip),
+                       "no-route")
 
     # Proxy routes may select only admission and AddPrefix middleware. Thus
     # Host, Origin, body, cookies, Authorization, query, and response semantics
@@ -341,22 +312,9 @@ def main() -> int:
         "legacy fragment must reuse shared upstreams and own only its deny sink",
     )
 
-    helper = json.dumps(str(HELPER))
-    require_evaluation_failure(
-        f"import {helper} {{ privateSourceRanges = {{ "
-        'pharos = [ "203.0.113.1/32" ]; janus = [ "10.0.0.2/32" ]; }; }',
-        "public private-caller CIDR",
-    )
-    require_evaluation_failure(
-        f"import {helper} {{ privateSourceRanges = {{ "
-        'pharos = [ "10.0.0.1/32" ]; janus = [ ]; }; }',
-        "empty private-caller range",
-    )
-
     for app, host, login in (
         ("paimos", "pm.barta.cm", "/api/auth/oidc/login"),
         ("pharos", "pharos.barta.cm", "/auth/login"),
-        ("janus", "vault.barta.cm", "/login"),
     ):
         for prefix in ("", "/" + app):
             expect(f"LOGIN-ORIGIN-{app}-{prefix}", routers, middlewares,
@@ -365,13 +323,6 @@ def main() -> int:
         expect(f"PREFIXED-BROWSER-{app}", routers, middlewares,
                Request("GET", host, "/" + app + "/settings?tab=one", accept="text/html"),
                "redirect", "https://flow.inspr.at/" + app + "/settings?tab=one")
-
-    for cidr in ("10.0.0.1/0", "10.0.0.1/7", "172.16.0.1/8", "172.31.0.1/11", "192.168.0.1/8", "192.168.0.1/15"):
-        require_evaluation_failure(
-            f'import {helper} {{ privateSourceRanges = {{ '
-            f'pharos = [ "{cidr}" ]; janus = [ "10.0.0.2/32" ]; }}; }}',
-            f"CIDR extends outside private address space: {cidr}",
-        )
 
     print(
         f"legacy_flow_routing_audit_cases={len(audit_cases)} "

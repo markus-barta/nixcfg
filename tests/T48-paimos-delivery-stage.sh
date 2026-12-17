@@ -43,9 +43,6 @@ fi
 if grep -Fq 'inspr.pharosPaimosDelivery' "$host_config"; then
   fail 'pharos Paimos v1 delivery adapter must stay unwired on csb1'
 fi
-if grep -Fq 'inspr.janusPaimosDependencyReporter' "$host_config"; then
-  fail 'janus classic Paimos reporter must stay unwired on csb1'
-fi
 
 has_ppm=$(nix eval --impure --json --expr "(import $compose).services ? ppm")
 [[ "$has_ppm" == "false" ]] || fail "classic ppm service must not be in compose, got $has_ppm"

@@ -343,7 +343,7 @@ jobs:
           tests/T21-pharos-release-rollout.sh
           tests/T22-pharos-release-update.sh
           tests/T66-pharos-calendar-release.sh
-          tests/T32-managed-secret-production-preflight.sh
+          tests/T29-pharos-consumer-boundary.sh
 
       - name: Record dry-run evidence
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run == true
