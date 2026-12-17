@@ -303,6 +303,19 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
   state.placements.push(placement);
   rememberFirstOrders(state);
   saveState(state);
+  // Several writes can fail after transmission, but only one error reaches the server.
+  function savePlacement(stage) {
+    try { saveState(state); }
+    catch (error) {
+      try {
+        console.error(JSON.stringify({
+          event: "place_save_failed", intentId: intent.intentId, stage,
+          code: error?.errorClass ?? "unavailable", published: error?.published === true,
+        }));
+      } catch { /* Logging must preserve the original save error. */ }
+      throw error;
+    }
+  }
   let placingSession, placed, bracketSaveError;
   try {
     placingSession = await connect(clientId);
@@ -318,7 +331,7 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
       if (!record) return;
       record.brokerPlan = { placedBracket };
       // Defer this error until we can save both acknowledged order IDs.
-      try { saveState(state); }
+      try { savePlacement("plan"); }
       catch (error) { bracketSaveError = uncertain(error); }
     });
     placement.status = "submitted";
@@ -327,14 +340,14 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
     state.deskPositions = historyError ? [] : deskPositions(state.executions, config.ownership, clientId, placingSession.state, attribution);
     state.activeOrders = [...snapshot.openOrders, ...placed.statuses.map((row) => ({ ...row, desk: intent.desk, symbol: intent.order.symbol, orderRef: intent.orderRef, clientId }))];
     state.concurrentObservedAt = new Date().toISOString();
-    saveState(state);
+    savePlacement("acknowledgement");
   } catch (error) {
     if (error?.published === true) throw error;
     if (bracketSaveError?.published === true) {
       // The plan is visible, but the acknowledgement isn't. Only advance
       // the claim with confirmed IDs, never replace it with a failure.
       if (placement.orderIds) {
-        try { saveState(state); }
+        try { savePlacement("acknowledgement_retry"); }
         catch (saveError) { if (saveError?.published === true) throw saveError; }
       }
       throw bracketSaveError;
