@@ -719,6 +719,29 @@ def status_shape(status, pendant):
         return dict(shape="unreadable")
 
 
+def mqtt_stayed_connected(samples, renewals, sign_ins):
+    """OPS-1069: ready once, then ready until the end, bar one known flicker.
+
+    samples: (microseconds, ready, flicker) in order; renewals: microseconds
+    of each SUBSCRIBE in the broker log, on the same clock; sign_ins: how often
+    the service signed in at the broker in the window. A flicker is one sample
+    that differs from ready only by state=offline, blocked=device-unreachable.
+    At most one is accepted, only between two ready samples, within 1 s of a
+    renewal and with a single sign-in. Limit: a real outage that only one
+    sample sees (always shorter than two sample gaps, about 1 s), with MQTT
+    still connected, right at a renewal, passes too.
+    """
+    first = next((i for i, sample in enumerate(samples) if sample[1]), None)
+    if first is None or not samples[-1][1]:
+        return False
+    lost = [i for i in range(first, len(samples)) if not samples[i][1]]
+    if not lost:
+        return True
+    at, _, flicker = samples[lost[0]]
+    return (len(lost) == 1 and flicker and sign_ins == 1
+            and any(abs(at - renewal) <= 1_000_000 for renewal in renewals))
+
+
 def observe_mqtt():
     """Observe the real service for 60 guest seconds after its process starts."""
     properties = unit_properties()
@@ -729,13 +752,12 @@ def observe_mqtt():
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     connected = False
     observed = False
-    ever_connected = False
-    disconnected_after_connect = False
+    samples = []  # (microseconds since the unit start, ready, flicker)
     devices_match = False
     # OPS-1069: value-free diagnostics only. Record each change of the fields
     # the verdict reads (status words and booleans, no topics or credentials),
     # with its offset from the unit start, so a failure names the field that
-    # was missing or dropped. The verdict below is unchanged.
+    # was missing or dropped. The verdict never reads this trace.
     transitions = []
     last_shape = None
 
@@ -748,9 +770,10 @@ def observe_mqtt():
             pass
     # Requests sent in-window count even if their response arrives after the
     # deadline. A fixed timeout avoids false failures from a shrinking budget.
-    # Require the final sample AND no sampled loss after the first connection.
+    # Require the final sample AND no sampled loss after the first connection,
+    # except the one flicker mqtt_stayed_connected() describes.
     while (sent := time.monotonic()) < deadline:
-        stage, shape = "http", None
+        stage, shape, flicker = "http", None, False
         try:
             with opener.open("http://127.0.0.1:8766/api/status", timeout=2) as response:
                 if response.status != 200:
@@ -774,11 +797,16 @@ def observe_mqtt():
             observed = True
             stage = "fields"
             shape = status_shape(status, pendant)
-            connected = (status["contract_version"] == 3
-                         and status["mqtt"] == "connected"
-                         and pendant["playback"]["mqtt"] == "connected"
-                         and pendant["state"] == "ready" and pendant["paired"]
-                         and pendant["mode"] == "direct")
+            # Everything a ready sample needs except the state itself.
+            linked = bool(status["contract_version"] == 3
+                          and status["mqtt"] == "connected"
+                          and pendant["playback"]["mqtt"] == "connected"
+                          and pendant["paired"] and pendant["mode"] == "direct")
+            connected = linked and pendant["state"] == "ready"
+            connection = pendant.get("connection")
+            flicker = (linked and pendant["paired"] is True
+                       and pendant["state"] == "offline" and isinstance(connection, dict)
+                       and connection.get("blocked") == "device-unreachable")
         except (OSError, ValueError, TypeError, KeyError, StopIteration) as error:
             connected = False
             # Keep the field labels when a verdict field raised, plus the
@@ -787,21 +815,33 @@ def observe_mqtt():
         if shape != last_shape and len(transitions) < 240:
             transitions.append(dict(t=round(sent - started_us / 1_000_000, 1), **shape))
             last_shape = shape
-        disconnected_after_connect |= ever_connected and not connected
-        ever_connected |= bool(connected)
+        samples.append((round(sent * 1_000_000) - started_us, connected, flicker))
         time.sleep(max(0, min(sent + .5, deadline) - time.monotonic()))
 
     def in_window(row):
         return started_us <= int(row["__MONOTONIC_TIMESTAMP"]) <= started_us + 60_000_000
 
+    def text(row):
+        # journalctl gives a byte list, or null, for a message it cannot show as text.
+        message = row.get("MESSAGE")
+        if isinstance(message, list):
+            return bytes(message).decode("utf-8", "replace")
+        return message if isinstance(message, str) else ""
+
     # Each seed gets its own invocation and monotonic broker-log interval. Old
     # authenticated clients (or a previous seed) cannot satisfy this assertion.
     broker = journal_rows("-u", "mosquitto.service")
-    authenticated = any(in_window(row) and re.search(
+    sign_ins = sum(bool(in_window(row) and re.search(
         r"New client connected from 127\.0\.0\.1:\d+ as \S+ .*u'synthetic'\)",
-        row.get("MESSAGE", "")) for row in broker)
+        text(row))) for row in broker)
+    # Same zero point as the samples: guest monotonic time minus the unit start.
+    renewals = [int(row["__MONOTONIC_TIMESTAMP"]) - started_us for row in broker
+                if in_window(row) and re.search(r"\bReceived SUBSCRIBE from \S+", text(row))]
+    first_ready = next((i for i, sample in enumerate(samples) if sample[1]), len(samples))
+    ever_connected = first_ready < len(samples)
+    stayed = mqtt_stayed_connected(samples, renewals, sign_ins)
     service = journal_rows("_SYSTEMD_INVOCATION_ID=" + properties["InvocationID"])
-    messages = [row.get("MESSAGE", "").lower() for row in service if in_window(row)]
+    messages = [text(row).lower() for row in service if in_window(row)]
     after = unit_properties()
     # Fixed scheduler codes carry no light ID at this pin. Reject every refusal,
     # a stronger check that includes the pendant without guessing attribution.
@@ -811,8 +851,11 @@ def observe_mqtt():
     print(json.dumps(dict(
         status_observed=observed, api_connected=bool(connected),
         pendant_devices="match" if devices_match else "mismatch",
-        disconnected_after_connect=bool(disconnected_after_connect),
-        broker_authenticated=bool(authenticated),
+        disconnected_after_connect=ever_connected and not stayed,
+        # Visible on purpose, so that the frequency of the flicker stays known.
+        accepted_flicker=next((round(at / 1_000_000, 2) for at, ready, _ in samples[first_ready:]
+                               if not ready), None) if stayed else None,
+        broker_authenticated=sign_ins > 0,
         scheduler_refused=any("v3-scheduler-refused" in message for message in messages),
         startup_failed=any("startup failed" in message for message in messages),
         transitions=transitions,
