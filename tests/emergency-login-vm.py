@@ -5,6 +5,7 @@ import re
 MBA, THROWAWAY = "@mba@", "@throwaway@"
 TAILNET, LAN, INTERNET = "100.64.0.5", "192.168.1.50", "203.0.113.5"
 DESTINATION = {TAILNET: "100.64.0.7", LAN: "192.168.1.101", INTERNET: "203.0.113.1"}
+# -n everywhere: ssh must not read the commands of the test driver
 SSH = (
     "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
     "-o NumberOfPasswordPrompts=1 -o ConnectTimeout=10"
@@ -14,7 +15,7 @@ FILE = "/var/emergency-login/password"
 
 def login(source, user, password, method="password", command="sudo -n id -u"):
     code, out = client.execute(
-        f"sshpass -p '{password}' ssh {SSH} -o PubkeyAuthentication=no "
+        f"sshpass -p '{password}' ssh -n {SSH} -o PubkeyAuthentication=no "
         f"-o PreferredAuthentications={method} -b {source} {user}@{DESTINATION[source]} '{command}' 2>&1",
         timeout=40,
     )
@@ -29,7 +30,7 @@ def expect_login(allowed, source, user, password, method="password"):
 def wrong_passwords():
     # At the same time, so that sshd's penalties add up faster than they run out.
     client.succeed(
-        f"for i in $(seq 8); do sshpass -p wrong ssh {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 true & done; wait"
+        f"for i in $(seq 8); do sshpass -p wrong ssh -n {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 true & done; wait"
     )
 
 
@@ -51,13 +52,15 @@ def stamps():
 
 def test_is_over(seconds):
     """Real password back and the logins of the console test closed."""
-    server.wait_until_fails("ls /var/emergency-login/verifier /run/emergency-login-end-sessions | grep .", timeout=seconds)
+    server.wait_until_fails(
+        "test -e /var/emergency-login/verifier || test -e /run/emergency-login-end-sessions", timeout=seconds
+    )
 
 
 def stay_logged_in(password, marker):
     """Leaves a login of sos open in the background, recognisable by its sleep."""
     client.succeed(
-        f"sshpass -p '{password}' ssh {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 "
+        f"sshpass -p '{password}' ssh -n {SSH} -o PubkeyAuthentication=no -b {TAILNET} sos@100.64.0.7 "
         f"'sleep {marker}' >/dev/null 2>&1 & disown"
     )
     server.wait_until_succeeds(f"pgrep -u sos -f 'sleep {marker}'", timeout=20)
@@ -123,12 +126,10 @@ with subtest("only root can read it, and it is nowhere else"):
     server.succeed(f"printf '%s' '{PASSWORD}' > /root/needle")
     server.fail("journalctl -o cat --no-pager | grep -qFf /root/needle")
     # Arguments and environments of all processes while the self-test runs, again and again.
-    sampler = (
-        "for i in $(seq 400); do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; done "
-        "| grep -avF needle > /run/sample & "
-        "while kill -0 $! 2>/dev/null; do systemctl start emergency-login-test; done"
+    server.succeed(
+        "(for i in 1 2 3 4; do systemctl start emergency-login-test; sleep 2; done) & "
+        "while kill -0 $! 2>/dev/null; do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ >> /run/sample 2>/dev/null || true; done"
     )
-    server.succeed(sampler)
     server.succeed("grep -aq SSH_ASKPASS_REQUIRE /run/sample")  # the sample did catch the test at work
     server.fail("grep -aqFf /root/needle /run/sample")
     server.succeed("rm /run/sample")
@@ -151,7 +152,7 @@ with subtest("who may log in by password, from where"):
         for user, password in (("sos", PASSWORD), ("mba", MBA), ("other", MBA)):
             expect_login(False, source, user, password, "keyboard-interactive")
     offered = client.execute(
-        f"ssh {SSH} -o PreferredAuthentications=none -b {INTERNET} sos@{DESTINATION[INTERNET]} 2>&1"
+        f"ssh -n {SSH} -o PreferredAuthentications=none -b {INTERNET} sos@{DESTINATION[INTERNET]} 2>&1"
     )[1]
     assert "Permission denied (publickey)." in offered, offered
     client.succeed("ssh-keygen -q -t ed25519 -N '' -f /root/key")
@@ -160,7 +161,7 @@ with subtest("who may log in by password, from where"):
         f"install -d -o mba /home/mba/.ssh && echo '{key}' > /home/mba/.ssh/authorized_keys "
         "&& chown mba /home/mba/.ssh/authorized_keys"
     )
-    client.succeed(f"ssh {SSH} -i /root/key -b {INTERNET} mba@{DESTINATION[INTERNET]} true")
+    client.succeed(f"ssh -n {SSH} -i /root/key -b {INTERNET} mba@{DESTINATION[INTERNET]} true")
 
 with subtest("the login does not depend on start files or /home"):
     server.succeed(
@@ -226,7 +227,6 @@ with subtest("console test: German layout, aborted with an open root shell"):
     assert works(PASSWORD)
     server.succeed(f"echo '{THROWAWAY}' | emergency-login drill 2")
     server.fail(f"echo '{THROWAWAY}' | emergency-login drill")
-    server.fail("emergency-login console-ok")
     server.fail("emergency-login new-password")
     server.succeed(f"mv {FILE} /root/away")  # going back must not need this file
     server.succeed("systemctl start getty@tty2")
@@ -253,7 +253,7 @@ with subtest("console test: German layout, aborted with an open root shell"):
     server.sleep(2)
     assert screen()[-1].endswith("login:"), screen()
     assert works(PASSWORD) and not works(THROWAWAY)
-    server.succeed(f"mv /root/away {FILE}", "emergency-login drill-end", "emergency-login console-ok")
+    server.succeed(f"mv /root/away {FILE}", "emergency-login drill-end complete")
     assert stamps()[1] > 0
 
 with subtest("no console test while somebody uses the emergency login"):
@@ -265,10 +265,16 @@ with subtest("no console test while somebody uses the emergency login"):
 
 with subtest("two console tests at the same time"):
     start = f"echo '{THROWAWAY}' | emergency-login drill"
-    codes = server.succeed(f"({start}; echo code=$?) & ({start}; echo code=$?) & wait")
+    once = f"({start} && echo code=0 || echo code=$?)"
+    codes = server.succeed(f"{once} & {once} & wait")
     assert sorted(re.findall(r"code=(\d)", codes)) == ["0", "3"], codes
     assert works(THROWAWAY)
     assert "real password back and tested" in server.succeed("emergency-login drill-end")
+    # The caller of a starting test is gone: its end waits for the start and wins.
+    for delay in ("0.4", "0.7", "1", "1.5"):
+        server.succeed(f"(setsid sh -c \"{start}\" >/dev/null 2>&1 &); sleep {delay}; emergency-login drill-end")
+        server.sleep(4)
+        assert shadow() == before, delay
     assert shadow() == before and works(PASSWORD)
 
 with subtest("the end of a test closes its logins, even with a hanging logind, and no later ones"):

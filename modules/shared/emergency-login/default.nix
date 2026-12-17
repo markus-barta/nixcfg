@@ -168,7 +168,7 @@ let
     text = ''
       umask 077
       usage() {
-        echo "usage: emergency-login drill [MINUTES] | drill-end | console-ok | copy-ok | new-password" >&2
+        echo "usage: emergency-login drill [MINUTES] | drill-end [complete] | copy-ok | new-password" >&2
         exit 2
       }
       [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
@@ -211,19 +211,19 @@ let
           printf '${user}:%s\n' "$throwaway" | chpasswd
           echo "throwaway password set, the real one comes back in $minutes minutes at the latest"
           ;;
+        # Waits for a test that is just starting. "complete" records the test.
         drill-end)
+          [[ ''${2:-} =~ ^(complete)?$ ]] || usage
           systemctl start emergency-login-cleanup.service
           no_drill
-          systemctl stop emergency-login-drill-end.timer 2>/dev/null || true
+          # Its timer may stay: without an open test it does nothing, and the next one replaces it.
           systemctl start emergency-login-test.service
-          echo "real password back and tested"
-          ;;
-        # After a complete console test: the real password must be back and working.
-        console-ok)
-          no_drill
-          systemctl start emergency-login-test.service
-          touch ${dir}/console-ok
-          echo "console test recorded"
+          if [ "''${2:-}" = complete ]; then
+            touch ${dir}/console-ok
+            echo "real password back and tested, console test recorded"
+          else
+            echo "real password back and tested"
+          fi
           ;;
         # Compares the copy from 1Password (stdin) with the password of this server, and remembers for
         # which password that was.
@@ -394,10 +394,7 @@ in
         after = [ "emergency-login-restore.service" ];
         path = tools;
         unitConfig = {
-          ConditionPathExists = [
-            "|${verifier}"
-            "|${endSessions}"
-          ];
+          # No condition on the two files: a test that is just starting holds the lock and has none yet.
           StartLimitIntervalSec = 0;
         };
         serviceConfig = {
