@@ -1311,18 +1311,6 @@ in
     symlink = false;
   };
 
-  # Human-enrolled Hetzner project token. This root-only agenix source is never
-  # mounted into pharosd. Dead: the token was revoked on 2026-12-12 (OPS-909) and
-  # its only reader, the Janus importer, is gone (OPS-907). The file and this
-  # declaration go in a separate change.
-  age.secrets.csb1-hetzner-cloud-provider-env = {
-    file = secretPath "csb1-hetzner-cloud-provider-env.age";
-    path = "/run/agenix/csb1-hetzner-cloud-provider-env";
-    owner = "root";
-    group = "root";
-    mode = "0400";
-  };
-
   # PHAROS-344: pharosd runs as 10001:992 and reads this once at start.
   age.secrets.csb1-pharos-operator-token-hash = {
     file = secretPath "csb1-pharos-operator-token-hash.age";
