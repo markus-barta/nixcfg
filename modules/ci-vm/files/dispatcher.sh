@@ -824,6 +824,8 @@ paused_for_input() {
     input_pause_state idle "input pause: Mac idle for ${idle}s; runner available"
     return 1
   fi
+  # Paused even when the state note above could not be written.
+  return 0
 }
 
 now=$(date +%s)

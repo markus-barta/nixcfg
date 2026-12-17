@@ -1752,6 +1752,12 @@ input_pause_contract() {
   : >"$case_dir/calls"
   CI_TEST_IOREG=$(input_idle 5000) CI_TEST_IOREG_EXIT=1 run_tick "$candidate" || return 1
   [[ "$(calls 'control drain')" == 1 && "$(calls 'host-ready')" == 0 ]] || return 1
+  # An unwritable state note does not end the pause.
+  : >"$case_dir/calls"
+  chmod 400 "$CI_VM_STATE_DIR/input-pause"
+  CI_TEST_IOREG=$(input_idle 3) run_tick "$candidate" || return 1
+  chmod 600 "$CI_VM_STATE_DIR/input-pause"
+  [[ "$(calls 'control drain')" == 1 && "$(calls 'host-ready')" == 0 ]] && unchanged || return 1
   # In use while stopped: no boot and no guest call. Idle: normal boot.
   echo stopped >"$case_dir/vm"
   : >"$case_dir/calls"
