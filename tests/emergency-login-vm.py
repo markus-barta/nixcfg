@@ -254,6 +254,11 @@ with subtest("copy in 1Password"):
     assert server.succeed(f"printf '%s' '{PASSWORD}' | emergency-login copy-ok").strip() == "identical"
     assert stamps()[2] > 0
 
+    server.succeed(f"cp -p {FILE} /root/away", f"echo aaa.bbb.ccc.ddd.eee.fff.ggg > {FILE}", "touch -d @1800000000 /var/emergency-login/copy-ok")
+    server.fail("echo aaa.bbb.ccc.ddd.eee.fff.ggg | emergency-login copy-ok")
+    assert stamps()[2] == 1800000000, "a damaged file is never confirmed"
+    server.succeed(f"cp -p /root/away {FILE}")
+
 with subtest("a new password on purpose; a lock by hand stays"):
     server.succeed("usermod -L sos")
     server.fail("systemctl restart emergency-login-password")
@@ -456,8 +461,10 @@ with subtest("the moment of the first switch: the old sshd accepts no password w
 with subtest("rollback in the middle of a console test, even with a hanging logind"):
     open_root_shell(7020)
     server.succeed("systemctl kill -s STOP systemd-logind")
-    code, _ = server.execute("timeout 300 /run/booted-system/specialisation/without/bin/switch-to-configuration test >&2")
-    assert code in (0, 4), code  # 4: done, but logind did not answer
+    code, out = server.execute("timeout 300 /run/booted-system/specialisation/without/bin/switch-to-configuration test 2>&1")
+    # 4: done, but something went wrong. Only the silent logind may be that something.
+    assert code == 0 or (code == 4 and "Unable to list users with logind" in out), (code, out)
+    assert "units failed" not in out and "Failed to" not in out, out
     server.fail("getent passwd sostest", "pgrep -f 'sleep 7020'", "grep '^sos' /etc/shadow")
     server.succeed("systemctl kill -s CONT systemd-logind")
     switch(None)

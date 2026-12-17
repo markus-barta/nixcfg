@@ -94,7 +94,9 @@ for host in ("hsb0", "hsb1", "hsb8", "hsb9", "csb0", "csb1"):
                 allowed = may(user, kind)
                 need(seen["passwordauthentication"] == ("yes" if allowed else "no"), f"{label}: {user} from {address}: password should be {allowed}")
                 # With PAM checking passwords, this is a second way to use them.
-                second = seen["kbdinteractiveauthentication"] == "yes" and side["unixAuth"]
+                keyboard = seen["kbdinteractiveauthentication"] == "yes"
+                need(label == "before" or not keyboard, f"{label}: {user} from {address}: keyboard-interactive must be off")
+                second = keyboard and side["unixAuth"]
                 need(second == (allowed and label == "before"), f"{label}: {user} from {address}: keyboard-interactive takes the password: {second}")
                 need(seen["pubkeyauthentication"] == "yes", f"{label}: {user} from {address}: keys must keep working")
                 need(seen["authenticationmethods"] == "any", f"{label}: one method must be enough")

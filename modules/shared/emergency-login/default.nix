@@ -230,6 +230,9 @@ let
           password=$(cat ${passwordFile})
           copy=$(cat)
           if [ -n "$password" ] && [ "$copy" = "$password" ]; then
+            # A damaged file must not become the confirmed password.
+            systemctl start emergency-login-test.service ||
+              { echo "this server itself does not accept the password in its file" >&2; exit 1; }
             sha256sum < ${passwordFile} > ${dir}/copy-ok
             echo identical
           else
