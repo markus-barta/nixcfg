@@ -10,11 +10,12 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -745,6 +746,177 @@ class OneShotDriver(unittest.TestCase):
                                           dict(configuration="validated"), producer_running=True,
                                           endpoints_after=endpoints)
                 self.assertIn(expected, verdict)
+
+
+READY, FLICKER, OTHER = (True, False), (False, True), (False, False)
+# Recorded run 49878464481, case v2/sky-present: sample at 31.4 s, renewal at 31.44 s.
+RECORDED_RENEWALS = [1.2, 1.3, 11.4, 21.4, 31.44, 41.5, 51.5]
+RECORDED = 62
+
+
+def micros(seconds):
+    return [round(value * 1_000_000) for value in seconds]
+
+
+class MqttStayedConnected(unittest.TestCase):
+    """OPS-1069: exactly one known flicker is accepted, everything else still fails."""
+
+    def verdict(self, changes, renewals=RECORDED_RENEWALS, sign_ins=1, count=120, start=2):
+        samples = [(i * 500_000 + 400_000, *(OTHER if i < start else READY)) for i in range(count)]
+        for index, value in changes.items():
+            samples[index] = (samples[index][0], *value)
+        return support.mqtt_stayed_connected(samples, micros(renewals), sign_ins)
+
+    def test_accepts_no_loss_and_the_recorded_flicker(self):
+        self.assertTrue(self.verdict({}))
+        self.assertTrue(self.verdict({RECORDED: FLICKER}))
+        # A second sign-in alone is no loss; it only rules the exception out.
+        self.assertTrue(self.verdict({}, sign_ins=2))
+
+    def test_one_second_is_the_exact_limit_on_both_sides(self):
+        for renewal, accepted in ((30.4, True), (32.4, True), (30.399999, False), (32.400001, False)):
+            with self.subTest(renewal=renewal):
+                self.assertEqual(self.verdict({RECORDED: FLICKER}, renewals=[renewal]), accepted)
+
+    def test_everything_else_still_fails(self):
+        for name, changes in (
+            ("two in a row", {RECORDED: FLICKER, RECORDED + 1: FLICKER}),
+            ("two single ones", {RECORDED: FLICKER, RECORDED + 20: FLICKER}),
+            ("any other failure", {RECORDED: OTHER}),
+            ("flicker, then another failure", {RECORDED: FLICKER, RECORDED + 1: OTHER}),
+            ("flicker, another failure later", {RECORDED: FLICKER, RECORDED + 30: OTHER}),
+            ("flicker away from a renewal", {RECORDED + 8: FLICKER}),
+            ("flicker in the last sample", {119: FLICKER}),
+            ("lost and not back", {i: OTHER for i in range(60, 120)}),
+            ("never ready", {i: OTHER for i in range(120)}),
+        ):
+            with self.subTest(name):
+                self.assertFalse(self.verdict(changes))
+        self.assertFalse(self.verdict({RECORDED: FLICKER}, renewals=[]))
+        for sign_ins in (0, 2):
+            self.assertFalse(self.verdict({RECORDED: FLICKER}, sign_ins=sign_ins))
+        self.assertFalse(support.mqtt_stayed_connected([], micros(RECORDED_RENEWALS), 1))
+
+    def test_without_a_flicker_the_verdict_is_the_former_one(self):
+        for seed in range(5000):
+            draw = random.Random(seed)
+            samples = [(i * 500_000, *draw.choice((READY,) * 5 + (OTHER,))) for i in range(draw.randint(1, 40))]
+            ever = lost = last = False
+            for _, ready, _ in samples:
+                lost |= ever and not ready
+                ever |= ready
+                last = ready
+            self.assertEqual(support.mqtt_stayed_connected(samples, micros(RECORDED_RENEWALS), 1), last and not lost)
+
+
+class ObserveMqtt(unittest.TestCase):
+    """The whole observer on a fake guest clock, HTTP answer and broker log."""
+
+    STARTED = 1000.0
+
+    def status(self, **changes):
+        pendant = dict(id="pendant", state="ready", paired=True, mode="direct", playback=dict(mqtt="connected"),
+                       connection=dict(blocked=None),
+                       devices=[{"ieee": "0x00124b0000000001"}, {"ieee": "0x00124b0000000002"}])
+        status = dict(contract_version=3, mqtt="connected", lights=[pendant])
+        for key, value in changes.items():
+            (status if key in ("contract_version", "mqtt") else pendant)[key] = value
+        return status
+
+    def observe(self, at, renewal=31.44, extra=(), service=()):
+        """at: index of the 0.5 s sample -> status, HTTP code or exception. Samples start at 0.4 s."""
+        clock = [self.STARTED + .4]
+
+        def answer(url, timeout):
+            index = round((clock[0] - self.STARTED - .4) / .5)
+            what = at.get(index, self.status())
+            if isinstance(what, Exception):
+                raise what
+            code, status = (what, self.status()) if isinstance(what, int) else (200, what)
+            response = MagicMock(status=code, read=Mock(return_value=json.dumps(status).encode()))
+            response.__enter__.return_value = response
+            response.__exit__.return_value = False
+            return response
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        def rows(*selection):
+            if selection[0] != "-u":
+                return [{"__MONOTONIC_TIMESTAMP": str(round((self.STARTED + 5) * 1_000_000)), "MESSAGE": message}
+                        for message in service]
+            def row(seconds, message):
+                return {"__MONOTONIC_TIMESTAMP": str(round((self.STARTED + seconds) * 1_000_000)), "MESSAGE": message}
+            return [row(1, "1: New client connected from 127.0.0.1:5 as auto-A (p5, c1, k60, u'synthetic')."),
+                    row(renewal, "1797447902: Received SUBSCRIBE from auto-A"),
+                    row(45, "1797447902: Sending SUBACK to auto-A"),
+                    *(row(seconds, message) for seconds, message in extra)]
+        properties = dict(ExecMainStartTimestampMonotonic=str(int(self.STARTED * 1_000_000)),
+                          InvocationID="i", NRestarts="0")
+        output = io.StringIO()
+        with patch.object(support, "unit_properties", return_value=properties), \
+                patch.object(support, "journal_rows", side_effect=rows), \
+                patch.object(support.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(support.time, "sleep", side_effect=sleep), \
+                patch.object(support.urllib.request, "build_opener", return_value=Mock(open=answer)), \
+                redirect_stdout(output):
+            support.observe_mqtt()
+        self.result = result = json.loads(output.getvalue())
+        passed = result["api_connected"] is True and result["disconnected_after_connect"] is False
+        return passed, result["accepted_flicker"]
+
+    def offline(self, **changes):
+        return self.status(state="offline", connection=dict(blocked="device-unreachable"), **changes)
+
+    def test_only_the_known_flicker_passes_and_it_is_reported(self):
+        self.assertEqual(self.observe({}), (True, None))
+        self.assertEqual(self.observe({RECORDED: self.offline()}), (True, 31.4))
+        # Offline before the first ready sample is the normal start, not a flicker.
+        self.assertEqual(self.observe({0: self.offline(), 1: self.offline()}), (True, None))
+
+    def test_each_other_field_at_the_same_moment_fails(self):
+        for name, what in (
+            ("mqtt disconnected", self.offline(mqtt="disconnected")),
+            ("playback disconnected", self.offline(playback=dict(mqtt="disconnected"))),
+            ("unpaired", self.offline(paired=False)),
+            ("paired is a word", self.offline(paired="false")),
+            ("wrong mode", self.offline(mode="home-assistant")),
+            ("wrong contract", self.offline(contract_version=2)),
+            ("other state", self.status(state="syncing", connection=dict(blocked="device-unreachable"))),
+            ("other reason", self.status(state="offline", connection=dict(blocked="sync-unknown"))),
+            ("connection is not an object", self.status(state="offline", connection="device-unreachable")),
+            ("playback missing", self.offline(playback=None)),
+            ("HTTP error", 503),
+            ("no answer", OSError("refused")),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.observe({RECORDED: what}), (False, None))
+
+    def test_a_reconnect_in_the_window_rules_the_flicker_out(self):
+        again = (31.3, "1: New client connected from 127.0.0.1:6 as auto-B (p5, c1, k60, u'synthetic').")
+        self.assertEqual(self.observe({RECORDED: self.offline()}, extra=[again]), (False, None))
+
+    def test_unreadable_broker_rows_are_ignored(self):
+        rows = [(50, None), (51, [1, 2, 3])]
+        self.assertEqual(self.observe({RECORDED: self.offline()}, extra=rows), (True, 31.4))
+
+    def test_a_refusal_logged_as_bytes_is_still_seen(self):
+        self.observe({}, service=["all fine", None])
+        self.assertFalse(self.result["scheduler_refused"])
+        self.observe({}, service=[list(b"v3-scheduler-refused \xff")])
+        self.assertTrue(self.result["scheduler_refused"])
+
+    def test_a_renewal_of_an_earlier_run_does_not_count(self):
+        self.assertEqual(self.observe({1: self.offline()}, renewal=-.05), (False, None))
+        self.assertEqual(self.observe({1: self.offline()}, renewal=.05), (True, .9))
+
+    def test_place_and_number_of_flickers_decide(self):
+        self.assertEqual(self.observe({RECORDED: self.offline(), RECORDED + 1: self.offline()}), (False, None))
+        self.assertEqual(self.observe({RECORDED: self.offline(), 20: self.offline()}), (False, None))
+        self.assertEqual(self.observe({119: self.offline()}, renewal=59.9), (False, None))
+        # The renewal time uses the samples' zero point: 1.2 s away is too far.
+        self.assertEqual(self.observe({RECORDED: self.offline()}, renewal=32.6), (False, None))
+        self.assertEqual(self.observe({RECORDED: self.offline()}, renewal=32.3), (True, 31.4))
 
 
 if __name__ == "__main__":
