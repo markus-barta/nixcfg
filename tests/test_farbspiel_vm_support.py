@@ -754,18 +754,29 @@ RECORDED_RENEWALS = [1.2, 1.3, 11.4, 21.4, 31.44, 41.5, 51.5]
 RECORDED = 62
 
 
+def micros(seconds):
+    return [round(value * 1_000_000) for value in seconds]
+
+
 class MqttStayedConnected(unittest.TestCase):
     """OPS-1069: exactly one known flicker is accepted, everything else still fails."""
 
-    def verdict(self, changes, renewals=RECORDED_RENEWALS, count=120, start=2):
-        samples = [(round(i * .5 + .4, 1), *(OTHER if i < start else READY)) for i in range(count)]
+    def verdict(self, changes, renewals=RECORDED_RENEWALS, sign_ins=1, count=120, start=2):
+        samples = [(i * 500_000 + 400_000, *(OTHER if i < start else READY)) for i in range(count)]
         for index, value in changes.items():
             samples[index] = (samples[index][0], *value)
-        return support.mqtt_stayed_connected(samples, renewals)
+        return support.mqtt_stayed_connected(samples, micros(renewals), sign_ins)
 
     def test_accepts_no_loss_and_the_recorded_flicker(self):
         self.assertTrue(self.verdict({}))
         self.assertTrue(self.verdict({RECORDED: FLICKER}))
+        # A second sign-in alone is no loss; it only rules the exception out.
+        self.assertTrue(self.verdict({}, sign_ins=2))
+
+    def test_one_second_is_the_exact_limit_on_both_sides(self):
+        for renewal, accepted in ((30.4, True), (32.4, True), (30.399999, False), (32.400001, False)):
+            with self.subTest(renewal=renewal):
+                self.assertEqual(self.verdict({RECORDED: FLICKER}, renewals=[renewal]), accepted)
 
     def test_everything_else_still_fails(self):
         for name, changes in (
@@ -782,18 +793,20 @@ class MqttStayedConnected(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(self.verdict(changes))
         self.assertFalse(self.verdict({RECORDED: FLICKER}, renewals=[]))
-        self.assertFalse(support.mqtt_stayed_connected([], RECORDED_RENEWALS))
+        for sign_ins in (0, 2):
+            self.assertFalse(self.verdict({RECORDED: FLICKER}, sign_ins=sign_ins))
+        self.assertFalse(support.mqtt_stayed_connected([], micros(RECORDED_RENEWALS), 1))
 
     def test_without_a_flicker_the_verdict_is_the_former_one(self):
         for seed in range(5000):
             draw = random.Random(seed)
-            samples = [(i * .5, *draw.choice((READY,) * 5 + (OTHER,))) for i in range(draw.randint(1, 40))]
+            samples = [(i * 500_000, *draw.choice((READY,) * 5 + (OTHER,))) for i in range(draw.randint(1, 40))]
             ever = lost = last = False
             for _, ready, _ in samples:
                 lost |= ever and not ready
                 ever |= ready
                 last = ready
-            self.assertEqual(support.mqtt_stayed_connected(samples, RECORDED_RENEWALS), last and not lost)
+            self.assertEqual(support.mqtt_stayed_connected(samples, micros(RECORDED_RENEWALS), 1), last and not lost)
 
 
 class ObserveMqtt(unittest.TestCase):
@@ -810,7 +823,7 @@ class ObserveMqtt(unittest.TestCase):
             (status if key in ("contract_version", "mqtt") else pendant)[key] = value
         return status
 
-    def observe(self, at, renewal=31.44):
+    def observe(self, at, renewal=31.44, extra=()):
         """at: index of the 0.5 s sample -> status, HTTP code or exception. Samples start at 0.4 s."""
         clock = [self.STARTED + .4]
 
@@ -832,10 +845,11 @@ class ObserveMqtt(unittest.TestCase):
             if selection[0] != "-u":
                 return []
             def row(seconds, message):
-                return {"__MONOTONIC_TIMESTAMP": str(int((self.STARTED + seconds) * 1_000_000)), "MESSAGE": message}
+                return {"__MONOTONIC_TIMESTAMP": str(round((self.STARTED + seconds) * 1_000_000)), "MESSAGE": message}
             return [row(1, "1: New client connected from 127.0.0.1:5 as auto-A (p5, c1, k60, u'synthetic')."),
                     row(renewal, "1797447902: Received SUBSCRIBE from auto-A"),
-                    row(45, "1797447902: Sending SUBACK to auto-A")]
+                    row(45, "1797447902: Sending SUBACK to auto-A"),
+                    *(row(seconds, message) for seconds, message in extra)]
         properties = dict(ExecMainStartTimestampMonotonic=str(int(self.STARTED * 1_000_000)),
                           InvocationID="i", NRestarts="0")
         output = io.StringIO()
@@ -864,6 +878,7 @@ class ObserveMqtt(unittest.TestCase):
             ("mqtt disconnected", self.offline(mqtt="disconnected")),
             ("playback disconnected", self.offline(playback=dict(mqtt="disconnected"))),
             ("unpaired", self.offline(paired=False)),
+            ("paired is a word", self.offline(paired="false")),
             ("wrong mode", self.offline(mode="home-assistant")),
             ("wrong contract", self.offline(contract_version=2)),
             ("other state", self.status(state="syncing", connection=dict(blocked="device-unreachable"))),
@@ -875,6 +890,14 @@ class ObserveMqtt(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(self.observe({RECORDED: what}), (False, None))
+
+    def test_a_reconnect_in_the_window_rules_the_flicker_out(self):
+        again = (31.3, "1: New client connected from 127.0.0.1:6 as auto-B (p5, c1, k60, u'synthetic').")
+        self.assertEqual(self.observe({RECORDED: self.offline()}, extra=[again]), (False, None))
+
+    def test_unreadable_broker_rows_are_ignored(self):
+        rows = [(50, None), (51, [1, 2, 3])]
+        self.assertEqual(self.observe({RECORDED: self.offline()}, extra=rows), (True, 31.4))
 
     def test_place_and_number_of_flickers_decide(self):
         self.assertEqual(self.observe({RECORDED: self.offline(), RECORDED + 1: self.offline()}), (False, None))
