@@ -242,7 +242,8 @@
     };
     # IB Gateway (paper) — Interactive Brokers API for desks (Joe/Joel/J).
     # Enabled paper IB Gateway on hsb0 (2026-09-09). Default compose up starts it.
-    # Image channel matches Mac IB Gateway 10.45 (stable = 10.45.1j).
+    # Image: upstream stable channel, pinned by tag and digest. IB stops accepting old versions:
+    # since 2026-12-17 10.45.1j cannot log in ("no longer supported" dialog, OPS-1084).
     # Docs: https://github.com/gnzsnz/ib-gateway-docker
     #
     # Paper only: host Tailscale 100.64.0.6:4002 -> container socat 4004 -> internal 4002.
@@ -250,7 +251,7 @@
     # Mac must NOT run Gateway or an SSH -L tunnel; desks connect over Tailscale directly.
     # See hosts/hsb0/docs/IB-GATEWAY.md.
     ib-gateway = {
-      image = "ghcr.io/gnzsnz/ib-gateway:10.45";
+      image = "ghcr.io/gnzsnz/ib-gateway:10.50.1k@sha256:18a1f97aece266ac674a25fd863056c337e399ee61b564bad6c97d933e5dce2f";
       container_name = "ib-gateway";
       restart = "unless-stopped";
       # Cap so Gateway cannot starve AdGuard/DNS on this 8G host.
