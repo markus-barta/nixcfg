@@ -169,7 +169,7 @@ for label, unit, hosts in (("on", csb0["alertsOn"], expected),
     # Nix versions show the attributes in different places.
     source = (built.get("structuredAttrs") or json.loads(built["env"].get("__json", "null")) or built["env"])["text"]
     asked = json.loads(re.search(r'^EMERGENCY_LOGINS = json\.loads\(r"""(.*)"""\)$', source, re.M)[1])
-    if sorted(asked, key=str) != sorted(hosts, key=str):
+    if sorted(asked, key=lambda h: h["name"]) != sorted(hosts, key=lambda h: h["name"]):
         sys.exit(f"T140 csb0 {label}: ops-alerts asks {asked}, it should be {hosts}")
 
 # The directory is named only where it is meant to be.
