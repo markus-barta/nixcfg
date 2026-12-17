@@ -43,7 +43,7 @@ def secret():
 
 
 def shadow():
-    return server.succeed("getent shadow sos")
+    return server.succeed("getent shadow sos | cut -d: -f1,2").strip()
 
 
 def stamps():
