@@ -1332,12 +1332,12 @@ function replayHistory(flat, today, target) {
   return history;
 }
 
-// Private recon snapshots stay outside the repository.
-const reconDir = process.env.PAPER_DESK_TEST_RECON_DIR;
+// Private recon snapshots: git ignores this folder, CI does not have it.
+const reconDir = new URL("./private-recon/", import.meta.url);
 test("recon and full flatten on a doubled paper ledger over loopback", {
-  skip: !reconDir && "set PAPER_DESK_TEST_RECON_DIR to the 2026-12-17 recon snapshot directory",
+  skip: !fs.existsSync(reconDir) && "copy the two 2026-12-17 recon snapshots into private-recon/ next to this file",
 }, async (t) => {
-  const snapshot = (name) => JSON.parse(readFileSync(path.join(reconDir, name), "utf8"));
+  const snapshot = (name) => JSON.parse(readFileSync(new URL(name, reconDir), "utf8"));
   const open = snapshot("amy-recon-jcheck-2146.json");
   const flat = snapshot("amy-recon-clear-2218.json");
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse(flat.observedAt) });
