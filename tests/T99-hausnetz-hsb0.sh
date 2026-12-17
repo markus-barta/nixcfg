@@ -62,6 +62,7 @@ assert s["allowFrom"] == ["127.0.0.1/32", "::1/128", "172.18.0.0/16"]  # HNET-41
 assert s["firewallInterfaces"] == ["br-+", "docker0"]
 assert s["discovery"] == {"openFirewallMdns": True, "openFirewallSsdp": True, "mdnsInterfaces": ["enp2s0f0"], "passive": True}
 assert s["smarthomeFile"] == "/var/lib/hausnetz-smarthome/automations.json"  # HNET-431: Markus 2026-11-02 17:30, one file, nothing wider
+assert s["energy"] == {"enable": True}, s["energy"]  # OPS-1089 (HNET-871): Markus 2026-12-17 11:16
 assert "seed" not in s and "leasesFile" not in s["discovery"] and "extraArgs" not in s and "starlink" not in s
 # HNET-45 (OPS-470): Shelly recovery in heal mode on the USB stick (rtl8192cu, path-based name); credentials only as runtime agenix paths.
 assert s["shellyHeal"] == {"mode": "heal", "interface": "wlp0s26f7u1u3", "addressing": "static", "address": "192.168.33.2/24", "scanInterval": "1m", "wifiSsid": "JHW2211-2.4",
@@ -143,7 +144,7 @@ assert defaults == {'hsb0': {'privateInputHosts': ['hsb0'], 'canEvaluatePrivateI
 fixture = {
     'services': {'hausnetz': {
         'enable': True, 'listen': '0.0.0.0:8377', 'firewallInterfaces': ['br-+', 'docker0'],
-        'seed': None, 'extraArgs': [], 'starlink': True, 'discovery': {
+        'seed': None, 'extraArgs': [], 'starlink': True, 'energy': {'enable': True}, 'discovery': {
             'leasesFile': '/var/lib/AdGuardHome/data/leases.json', 'openFirewallMdns': True, 'mdnsInterfaces': ['enp2s0f0'],
             'openFirewallSsdp': True, 'ssdpPort': 1901, 'ssdpInterfaces': ['enp2s0f0'],
             'passive': True, 'passiveInterfaces': ['enp2s0f0'], 'webCheck': True}},
@@ -157,9 +158,12 @@ fixture = {
             'br-+': {'allowedTCPPorts': [8377]}, 'docker0': {'allowedTCPPorts': [8377]},
             'enp2s0f0': {'allowedUDPPorts': [5353, 1901]}}}},
     'systemd': {'services': {'hausnetz': {'serviceConfig': {
-        'StateDirectory': 'hausnetz', 'ExecStart': '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.18.0.0/16" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--passive" "--passive-interfaces" "enp2s0f0"',
+        'StateDirectory': 'hausnetz', 'ExecStart': '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.18.0.0/16" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--passive" "--passive-interfaces" "enp2s0f0" "--energy" "--energy-reader-socket" "/run/hausnetz-invoice-reader.sock"',
         'RestrictAddressFamilies': ['AF_INET', 'AF_INET6', 'AF_NETLINK', 'AF_PACKET', 'AF_UNIX'],
-        'MemoryMax': '512M', 'CPUQuota': '50%', 'Nice': 10, 'SupplementaryGroups': ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets']}}}},
+        'MemoryMax': '512M', 'CPUQuota': '50%', 'Nice': 10, 'SupplementaryGroups': ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets', 'hausnetz-invoice']}},
+        'hausnetz-invoice-reader@': {'serviceConfig': {'PrivateNetwork': True, 'RestrictAddressFamilies': ['AF_UNIX'], 'DynamicUser': True, 'NoNewPrivileges': True}}},
+        'sockets': {'hausnetz-invoice-reader': {'listenStreams': ['/run/hausnetz-invoice-reader.sock'], 'socketConfig': {
+            'SocketUser': 'root', 'SocketGroup': 'hausnetz-invoice', 'SocketMode': '0660', 'Accept': True, 'MaxConnections': 1}}}},
     'environment': {'etc': {
         'hostdash-nginx.conf': {'source': '/modules/files/hostdash-nginx.conf'},
         'hsb0-home-hausnetz.conf': {'source': '/hosts/hsb0/docker/hsb0-home-hausnetz.conf'},
@@ -203,7 +207,20 @@ for path, value, failed_check in (
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases'], 'leasesCopyGroupOnly'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly'], 'leasesCopyGroupOnly'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome'], 'leasesCopyGroupOnly'),
-    (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets', 'wheel'], 'leasesCopyGroupOnly'),
+    (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets'], 'leasesCopyGroupOnly'),
+    (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets', 'hausnetz-invoice', 'wheel'], 'leasesCopyGroupOnly'),
+    (('services', 'hausnetz', 'energy', 'enable'), False, 'energyEnabled'),
+    (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--energy" "--energy-reader-socket" "/run/other.sock"', 'energyArguments'),
+    (('systemd', 'sockets', 'hausnetz-invoice-reader', 'listenStreams'), ['0.0.0.0:8379'], 'invoiceSocketPrivate'),
+    (('systemd', 'sockets', 'hausnetz-invoice-reader', 'listenStreams'), ['/run/hausnetz-invoice-reader.sock', '0.0.0.0:8379'], 'invoiceSocketPrivate'),
+    (('systemd', 'sockets', 'hausnetz-invoice-reader', 'listenDatagrams'), ['0.0.0.0:8379'], 'invoiceSocketPrivate'),
+    (('systemd', 'sockets', 'hausnetz-invoice-reader', 'socketConfig', 'ListenStream'), '0.0.0.0:8379', 'invoiceSocketPrivate'),
+    (('systemd', 'sockets', 'hausnetz-invoice-reader', 'socketConfig', 'ListenDatagram'), '0.0.0.0:8379', 'invoiceSocketPrivate'),
+    (('systemd', 'sockets', 'hausnetz-invoice-reader', 'socketConfig', 'SocketMode'), '0666', 'invoiceSocketPrivate'),
+    (('systemd', 'sockets', 'hausnetz-invoice-reader', 'socketConfig', 'SocketGroup'), 'users', 'invoiceSocketPrivate'),
+    (('systemd', 'services', 'hausnetz-invoice-reader@', 'serviceConfig', 'PrivateNetwork'), False, 'invoiceReaderIsolated'),
+    (('systemd', 'services', 'hausnetz-invoice-reader@', 'serviceConfig', 'RestrictAddressFamilies'), ['AF_UNIX', 'AF_INET'], 'invoiceReaderIsolated'),
+    (('systemd', 'services', 'hausnetz-invoice-reader@', 'serviceConfig', 'DynamicUser'), False, 'invoiceReaderIsolated'),
     (('services', 'hausnetz', 'discovery', 'passiveInterfaces'), ['enp2s0f0', 'docker0'], 'passiveLanOnly'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--ssdp-port" "1901"', 'passiveArgument'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--ssdp-port" "1901" "--passive" "--passive-interfaces" "enp2s0f0"', 'mqttPresenceArgument'),

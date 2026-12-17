@@ -38,14 +38,42 @@ in
   # HNET-228 (approved 2026-10-17, see the ticket): leases come from AdGuard's DHCP file through the
   # root copy unit; hausnetz itself reads only the copy via its supplementary group.
   leasesFromAdguard = toString cfg.discovery.leasesFile == "/var/lib/AdGuardHome/data/leases.json";
-  # HNET-45 / HNET-431 / OPS-582: only the leases, Shelly, automations and sheets reader groups.
+  # HNET-45 / HNET-431 / OPS-582 / OPS-1089: only the leases, Shelly, automations, sheets and invoice reader groups.
   leasesCopyGroupOnly =
     (unit.SupplementaryGroups or [ ]) == [
       "hausnetz-leases"
       "hausnetz-shelly"
       "hausnetz-smarthome"
       "hausnetz-sheets"
+      "hausnetz-invoice"
     ];
+  # OPS-1089: the invoice reader stays behind a root-owned socket for hausnetz's group, one connection at a
+  # time, and every reader process runs without network.
+  energyEnabled = cfg.energy.enable;
+  energyArguments = lib.hasInfix ''"--energy" "--energy-reader-socket" "/run/hausnetz-invoice-reader.sock"'' unit.ExecStart;
+  invoiceSocketPrivate =
+    let
+      socket = config.systemd.sockets.hausnetz-invoice-reader;
+    in
+    socket.listenStreams == [ "/run/hausnetz-invoice-reader.sock" ]
+    # socketConfig.Listen* (or listenDatagrams) would add a listener next to listenStreams.
+    && (socket.listenDatagrams or [ ]) == [ ]
+    && builtins.all (name: builtins.substring 0 6 name != "Listen") (
+      builtins.attrNames socket.socketConfig
+    )
+    && socket.socketConfig.SocketUser == "root"
+    && socket.socketConfig.SocketGroup == "hausnetz-invoice"
+    && socket.socketConfig.SocketMode == "0660"
+    && socket.socketConfig.Accept
+    && socket.socketConfig.MaxConnections == 1;
+  invoiceReaderIsolated =
+    let
+      reader = config.systemd.services."hausnetz-invoice-reader@".serviceConfig;
+    in
+    reader.PrivateNetwork
+    && reader.RestrictAddressFamilies == [ "AF_UNIX" ]
+    && reader.DynamicUser
+    && reader.NoNewPrivileges;
   noExtraArguments = cfg.extraArgs == [ ];
   noLeasesBind = (unit.BindReadOnlyPaths or [ ]) == [ ];
   durableEmptyState = unit.StateDirectory == "hausnetz";
