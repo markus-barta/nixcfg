@@ -130,13 +130,15 @@ The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
 Before any switch, the operator (never an agent) saves it in 1Password through the
 clipboard, on their own Mac:
 
-1. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
-2. Paste it as the password of the 1Password item (username `admin`) and save.
-3. Copy the saved password back out of 1Password, then `pbpaste | shasum -a 256`.
+1. Pause clipboard history and clipboard sync to other devices.
+2. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
+3. Paste it as the password of the 1Password item (username `admin`) and save.
+4. Clear the clipboard with `pbcopy < /dev/null`. Without this step the next
+   digest could match the old clipboard contents instead of the saved copy.
+5. Reopen the saved item, copy the password out of it, then `pbpaste | shasum -a 256`.
    The digest must equal `ssh mba@hsb0.lan sudo sha256sum /run/ops927-adguard/admin`
    (compare digests only; the file has no trailing newline).
-4. Clear the clipboard with `pbcopy < /dev/null`, and remove the entries from any
-   clipboard history. The password is briefly readable by local apps until then.
+6. Clear the clipboard again and turn history and sync back on.
 
 Agents never print the password. Never copy it to hsb8 or anywhere else.
 If the tmpfs file is lost or removed before that confirmation, the candidate
@@ -149,8 +151,15 @@ decrypt each new file on its host and on csb1 and compare its SHA-256 with the
 printed digest (hsb0's file on hsb0 and csb1, hsb8's on hsb8 and csb1).
 
 OPS installs the two ciphertexts at the root of a nixcfg-secrets checkout,
-commits and pushes them there, then pins that commit in its nixcfg review branch
-with `just secrets-pin`. Each host receives only `/run/agenix/<host>-adguard-users`
+commits and pushes them there on a branch. `just secrets-pin` accepts only a
+revision that is already on nixcfg-secrets `main`, so the review pin is set by
+hand: put the branch revision into `flake.nix`, then run
+`nix flake lock --update-input nixcfg-secrets`. CI and the hosts could fetch such an
+unmerged, pushed revision (2026-12-16); if one reports it as unavailable, merge first.
+After the merge, check out the merge commit in the nixcfg-secrets checkout (the recipe
+pins its HEAD), run `just secrets-pin`, then confirm in `flake.lock` that `rev` is the
+merge commit and `narHash` is unchanged.
+Each host receives only `/run/agenix/<host>-adguard-users`
 (root:root, 0400). Run T105 with the flake-pinned `NIXPKGS_LIB`, T47 and full-host
 evaluations, then obtain review for both PRs (nixcfg-secrets and nixcfg). Merge
 the nixcfg-secrets PR only when the switch slot is booked, re-pin the nixcfg PR
@@ -594,8 +603,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `7ee0a2238d7bf2dec75c0148bf51ce73359e22ff`
-(`v261217073708.0.0`, HNET pin 127, release sequence 198; OPS-1088).
+The private flake input is pinned to `0c545b19537f6748a51735bc22880e3ee2b9e17b`
+(`v261217173219.0.0`, HNET pin 129, release sequence 200; OPS-1104).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the

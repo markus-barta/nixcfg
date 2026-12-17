@@ -390,9 +390,11 @@ for version, sky_present in (("v1", False), ("v1", True), ("v2", False), ("v2", 
 
     def observe_mqtt():
         mqtt.update(json.loads(hsb1like.succeed("python3 /etc/ops890/support.py observe-mqtt")))
-        # OPS-1069: value-free status transitions for diagnosis; verdicts unchanged.
+        # OPS-1069: value-free status transitions for diagnosis, and the one accepted flicker.
         try:
             print("OPS1069-MQTT " + case + " " + json.dumps(mqtt.get("transitions")))
+            if mqtt.get("accepted_flicker") is not None:
+                print("OPS1069-FLICKER-ACCEPTED " + case + " " + json.dumps(mqtt["accepted_flicker"]))
         except Exception:
             pass  # diagnostics must never fail the observation
         require(mqtt.get("status_observed") is True,
@@ -402,7 +404,7 @@ for version, sky_present in (("v1", False), ("v1", True), ("v2", False), ("v2", 
     check(case + "/mqtt-connected", lambda: require(
         mqtt.get("api_connected") is True and mqtt.get("disconnected_after_connect") is False,
         "pendant MQTT did not become ready/connected within 60 s of unit start "
-        "and stay connected after first connection "
+        "and stay connected after first connection (one known flicker allowed, OPS-1069) "
         "(expected mqtt=connected, lights[pendant].playback.mqtt=connected, state=ready)"
     ))
     check(case + "/mqtt-broker-authenticated", lambda: require(

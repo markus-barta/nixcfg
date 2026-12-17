@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/b1841d3dfe75df4e3d55aa9152c59ec4fd785881";
+      url = "github:markus-barta/joedesk/1550507c164ca99a440e2cc4e3533e27b1ec9c5b";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,22 +77,19 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=1b4b87026be88cc7698684e70f4664c47c35f17e";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=132b7adaa8470c6ef631201bbd40d10ea50281f8";
       flake = false;
     };
-    # HNET pin 127: v261217073708.0.0 (sequence 198; hausnetz main 7ee0a223 = merge of release PR #688). Since 126,
-    # visible: updates and clicks on devices are as quick as before 125 (HNET-868), the device panel's "Try again",
-    # strip and phone chart (HNET-858), Discard works on the first press (HNET-857). Production Go changes only in
-    # internal/{history,live}: history.json, its hourly file and baselines.json get their own encoder, same format,
-    # same atomic writes (HNET-867); no new route, outbound call, exec, env, flag or write path. capabilities.json,
-    # go.mod/go.sum and *.nix unchanged. Capability-free per MAC-LEAD's review (OPS-1088). No hsb0 config change
-    # (lights.farbspiel, lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2).
-    # Manual switch by MAC-LEAD under standing approval (Desk 45df1430; OPS-1088). Rollback: previous generation
-    # (pin 126); the floor is pin 114.
+    # HNET pin 129: v261217173219.0.0 (sequence 200; hausnetz main 0c545b19). Since 128, visible: the Inbox and the
+    # device panel say "Should always answer" instead of "canary" and explain what accepting it does (HNET-877). Words
+    # only; no new or changed route. capabilities.json, cmd/, go.mod, go.sum, flake.nix, flake.lock and nix/ are
+    # unchanged against 128, persisted formats too. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
+    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-OPS under standing
+    # approval (Desk 45df1430; OPS-1104). Rollback: previous generation (pin 128); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=7ee0a2238d7bf2dec75c0148bf51ce73359e22ff";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0c545b19537f6748a51735bc22880e3ee2b9e17b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,

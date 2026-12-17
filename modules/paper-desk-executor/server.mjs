@@ -448,6 +448,14 @@ export function createServer(options) {
               observedAt: new Date().toISOString(),
               ...publicFailure(error),
             };
+            if (status === "uncertain" && intent.action === "place") {
+              const bracket = state.intents.get(intent.intentId).brokerPlan?.placedBracket;
+              if (bracket) result.bracket = bracket;
+            }
+            if (status === "uncertain" && intent.action === "flatten") {
+              const placed = state.intents.get(intent.intentId).brokerPlan?.placedClosing;
+              if (Array.isArray(placed) && placed.length) result.flattened = placed;
+            }
             finish(state, intent, status, result);
             ledger.save(state);
             ledger.audit({ event: "intent_finished", intentId: intent.intentId, status, result: intent.action === "recon" ? storedResult(state.intents.get(intent.intentId)) : result });

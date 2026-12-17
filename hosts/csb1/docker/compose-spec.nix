@@ -103,7 +103,7 @@ in
   services = {
     # NIX-422 / OPS-196: public pages required for production OAuth.
     barta-public = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       read_only = true;
       tmpfs = [
@@ -132,7 +132,7 @@ in
     # the private repo markus-barta/barta-iac (cloudflare/<zone>/).
     # Every path serves the page.
     bytepoets-memorial = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       read_only = true;
       tmpfs = [
@@ -167,7 +167,7 @@ in
     # closure. It lives on the host in /var/lib/csb1-docker/jhw22-wp (releases/<id>/ + a relative `current`
     # symlink that nginx follows per request), deployed by copy + atomic symlink swap (RUNBOOK).
     jhw22-wp = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       read_only = true;
       tmpfs = [
@@ -201,7 +201,7 @@ in
     # priority; stopping only hausv-org hands both hosts over without a gap.
     # Unlike jhw22-wp's copy deployments, the approved bytes live in the closure.
     hausv-pause = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       user = "101:101";
       read_only = true;
@@ -1321,7 +1321,9 @@ in
       # migrations run inside `start-from-init` below. v4 switches on web keys:
       # the JWKS is rebuilt (old v2 key no longer published). Rollback =
       # revert this line + restore the pre-switch pg_dump (OPS-618 plan).
-      image = "ghcr.io/zitadel/zitadel:v4.20.4@sha256:2133708c00930ba90e2deb38eddc671fe40a2aaff06fa3a09b99d54f89e34be6";
+      # OPS-1101: v4.20.4 → v4.22.1 (3 critical, 5 high advisories), rehearsed
+      # on a copy of this DB with the way back.
+      image = "ghcr.io/zitadel/zitadel:v4.22.1@sha256:51439038cac3dfeaf866581875ef38152538cc9068f66eed8066581f303cb228";
       container_name = "zitadel";
       restart = "unless-stopped";
       depends_on = {

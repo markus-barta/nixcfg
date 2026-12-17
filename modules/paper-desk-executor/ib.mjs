@@ -354,9 +354,8 @@ function cleanSnapshot(session, symbol) {
   if (!session.state.gateway || session.state.account !== ACCOUNT || blockingErrors(session, symbol).length) throw new Error("broker reconciliation is incomplete or has errors");
 }
 
-function uncertain(error) {
-  // onPlan can publish a ledger body after an earlier broker cancellation.
-  // Preserve that error's identity so callers cannot overwrite the visible plan.
+export function uncertain(error) {
+  // Preserve a published ledger error so callers cannot overwrite the visible plan.
   if (error?.published === true) return error;
   const result = new Error(`broker outcome uncertain; reconcile before retry: ${message(error)}`);
   result.code = "uncertain";
@@ -380,7 +379,7 @@ function before(session, contract, expected, intent, guard) {
   assertSideEffect(intent, guard);
 }
 
-export async function placeProtectiveBracket(session, intent, resolved, guard = {}) {
+export async function placeProtectiveBracket(session, intent, resolved, guard = {}, onPlaced = () => {}) {
   paperGuard();
   const parentId = session.state.nextId;
   const stopId = parentId + 1;
@@ -395,10 +394,16 @@ export async function placeProtectiveBracket(session, intent, resolved, guard = 
     session.api.placeOrder(parentId, resolved.contract, { ...common, action: intent.order.side, orderType: intent.order.entryType === "STP_LMT" ? "STP LMT" : "LMT", lmtPrice: intent.order.limitPrice, ...(intent.order.entryType === "STP_LMT" ? { auxPrice: intent.order.triggerPrice } : {}), transmit: false });
     before(session, resolved.contract, expected, intent, guard);
     session.api.placeOrder(stopId, resolved.contract, { ...common, action: intent.order.side === "BUY" ? "SELL" : "BUY", orderType: "STP", auxPrice: intent.order.stopPrice, parentId, transmit: true });
+    // Only the stop transmits the bracket. Report both IDs before waiting.
+    const bracket = { parentOrderId: parentId, stopOrderId: stopId, clientId: intent.clientId };
+    onPlaced(bracket);
     await session.wait(3_000);
     const statuses = acceptance(session, [parentId, stopId], { quantities: { [parentId]: intent.order.quantity, [stopId]: intent.order.quantity }, symbol: expected.symbol });
-    return { parentOrderId: parentId, stopOrderId: stopId, clientId: intent.clientId, orderRef: intent.orderRef, statuses, errors: [] };
-  } catch (error) { if (sent) throw uncertain(error); throw error; }
+    return { ...bracket, orderRef: intent.orderRef, statuses, errors: [] };
+  } catch (error) {
+    if (sent) throw uncertain(error);
+    throw error;
+  }
 }
 
 export function readPusherExecutions(filePath, now = Date.now(), readFile = readFileSync, { allowIntradayGaps = false } = {}) {
@@ -878,6 +883,7 @@ export async function flattenOwned(options) {
   onPlan({ clientId, orderRef: intent.orderRef || null, closing: owned.map((row) => ({ conId: row.conId, symbol: row.symbol, quantity: Math.abs(row.quantity), side: row.quantity > 0 ? "SELL" : "BUY" })), cancellationTargets: selected.filter((row) => belongsToDesk(row, desk, ownershipClientIds, clientId, attribution) && working(row)).map((row) => ({ orderId: row.orderId, clientId: row.clientId, orderRef: row.orderRef, quantity: row.quantity })) });
   const cancelled = await cancelOwnedOrders(selected, { desk, ownershipClientIds, executorClientId: clientId, intent, guard, connect, history: historyError ? undefined : history, attribution });
   let sideEffects = cancelled.length > 0;
+  let closingSaveError;
   try {
     const confirmation = await connect(reconClientId);
     try {
@@ -903,6 +909,11 @@ export async function flattenOwned(options) {
           sideEffects = true;
           session.api.placeOrder(orderId, resolved.contract, { account: ACCOUNT, action: position.quantity > 0 ? "SELL" : "BUY", totalQuantity: Math.abs(position.quantity), orderType: "MKT", tif: "DAY", outsideRth: false, orderRef: intent.orderRef, transmit: true });
           placed.push({ orderId, symbol: position.symbol, quantity: Math.abs(position.quantity), clientId });
+          // Stops may already be cancelled. Keep closing and retry the full list on each leg.
+          try { onPlan({ placedClosing: [...placed] }); }
+          catch (error) {
+            if (!closingSaveError || (error?.published === true && closingSaveError.published !== true)) closingSaveError = error;
+          }
         }
         await session.wait(4_000);
         statuses.push(...acceptance(session, placed.map((row) => row.orderId), { filledOnly: true, quantities: Object.fromEntries(placed.map((row) => [row.orderId, row.quantity])) }));
@@ -912,8 +923,13 @@ export async function flattenOwned(options) {
         ownershipSnapshot = { account: session.state.account, positions: session.state.positions };
       } finally { session.close(); }
     }
+    if (closingSaveError) throw closingSaveError;
     return { desk, gateway: true, account: ACCOUNT, keepExcluded: KEEP, cancelled, flattened: placed, statuses, errors: [], executions, ownershipExecutions, ownershipSnapshot, ownershipComplete: true };
-  } catch (error) { if (sideEffects) throw uncertain(error); throw error; }
+  } catch (error) {
+    // A later broker failure must not mask a published ledger error.
+    if (sideEffects) throw uncertain(closingSaveError ?? error);
+    throw error;
+  }
 }
 
 export function publicSnapshot(state, { executions = state.executions, ownership = {}, executorClientId, ownClientIds, foreignAlertSince, ownershipComplete = true } = {}) {
