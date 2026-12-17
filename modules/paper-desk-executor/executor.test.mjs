@@ -13,7 +13,7 @@ import { createExecutorAttribution } from "../../hosts/hsb0/docker/joe-board-pus
 import { createServer } from "./server.mjs";
 import { executeIntent } from "./executor.mjs";
 import { deskPositions, flattenOwned, freshMarks, openSession, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
-import { brakeUsage, parseIntent, newYorkDay } from "./policy.mjs";
+import { brakeUsage, digest, parseIntent, newYorkDay } from "./policy.mjs";
 import { runClient } from "./client/paper-intent.mjs";
 import { openLedger } from "./state.mjs";
 import { attributionConfig } from "./attribution.mjs";
@@ -1303,6 +1303,111 @@ function executorHttp(t, h) {
   }
   return { app, request };
 }
+
+function replayRows(fills) {
+  return fills.map(({ contract, execution, attribution, foreignAlertReceipt }) => ({
+    contract, execution: { ...execution, acctNumber: ACCOUNT }, attribution, foreignAlertReceipt,
+  }));
+}
+
+function replayHistory(flat, today, target) {
+  // Repeat whole, flat trading days so scaling history never changes today's lots.
+  const history = replayRows(flat.foreignExecutions);
+  let bytes = Buffer.byteLength(JSON.stringify([...history, ...today]));
+  for (let days = 1; bytes < target; days++) {
+    const date = new Date(Date.now() - days * 86_400_000);
+    const day = date.toISOString().slice(0, 10).replaceAll("-", "");
+    if ([0, 6].includes(date.getUTCDay()) || day === "20261126") continue;
+    const prior = replayRows(flat.executions);
+    for (const { execution } of prior) {
+      execution.time = day + execution.time.slice(8);
+      execution.orderRef = execution.orderRef.replace("|261217|", `|${day.slice(2)}|`);
+      execution.execId = `${day}.${execution.execId}`;
+      execution.orderId += days * 100_000;
+      execution.permId += days * 100_000;
+    }
+    history.push(...prior);
+    bytes += Buffer.byteLength(JSON.stringify(prior));
+  }
+  return history;
+}
+
+// Private recon snapshots: git ignores this folder, CI does not have it.
+const reconDir = new URL("./private-recon/", import.meta.url);
+test("recon and full flatten on a doubled paper ledger over loopback", {
+  skip: !fs.existsSync(reconDir) && "copy the two 2026-12-17 recon snapshots into private-recon/ next to this file",
+}, async (t) => {
+  const snapshot = (name) => JSON.parse(readFileSync(new URL(name, reconDir), "utf8"));
+  const open = snapshot("amy-recon-jcheck-2146.json");
+  const flat = snapshot("amy-recon-clear-2218.json");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(flat.observedAt) });
+  const today = replayRows(open.executions);
+  const closing = replayRows(flat.executions).filter(row => !today.some(prior => prior.execution.execId === row.execution.execId));
+  assert.deepEqual([today.length, closing.length, flat.foreignExecutions.length, open.positions.length], [94, 8, 388, 42]);
+  const target = 2 * 1_747_040;
+  const history = replayHistory(flat, today, target);
+  const positions = open.positions.map(row => ({ ...row, account: ACCOUNT }));
+  let session;
+  const h = harness({
+    history, positions, executions: today, orders: open.openOrders.map(row => ({ ...row, account: ACCOUNT })),
+    coverage: { status: "complete", gaps: [], target: { fromInclusive: "2026-09-01T04:00:00Z", toExclusive: open.observedAt } },
+    resolve: ({ symbol }) => positions.find(row => row.symbol === symbol),
+    onSnapshot: (current) => { session = current; },
+    afterPlace() {
+      const { id, contract, order } = h.broker.placed.at(-1);
+      const fill = closing.find(row => row.contract.conId === contract.conId);
+      assert.equal(order.action, "SELL");
+      assert.equal(order.totalQuantity, fill.execution.shares);
+      session.api.emit(events.execDetails, -1, contract, { ...fill.execution, orderId: id, orderRef: order.orderRef });
+      session.api.emit(events.position, ACCOUNT, contract, 0, 0);
+    },
+  });
+  h.config.ownership = liveOwnership;
+  const { app } = executorHttp(t, h);
+  const state = app.ledger.load();
+  state.executions = [...history, ...today];
+  state.ownershipSnapshot = { account: ACCOUNT, positions, ownershipComplete: true };
+  for (const [id, resolution] of Object.entries(open.resolutions)) {
+    state.intents.set(id, { action: resolution.action, status: "done", finishedAt: resolution.observedAt, resolution });
+  }
+  app.ledger.save(state);
+  const size = app.ledger.usage().ledgerBytes;
+  assert.ok(size >= target && size < target * 1.05);
+  assert.equal(app.ledger.load().executions.length, state.executions.length);
+  t.diagnostic(`${size} bytes, ${state.executions.length} executions`);
+
+  const { port } = await app.listen();
+  const times = {};
+  async function post(action) {
+    const body = JSON.stringify(intent(action, { intentId: `j-replay-${action}` }));
+    const start = performance.now();
+    const response = await fetch(`http://127.0.0.1:${port}/v1/intents`, {
+      method: "POST", headers: { "content-type": "application/json" }, body, redirect: "error",
+    });
+    const result = await response.json();
+    times[action] = performance.now() - start;
+    t.diagnostic(`${action} ${times[action].toFixed(0)} ms, result SHA-256 ${digest(result)}`);
+    assert.equal(response.status, 200);
+    assert.equal(result.status, "ok");
+    assert.equal(result.ownershipComplete, true);
+    return result;
+  }
+  const recon = await post("recon");
+  const quantities = list => list.map(({ conId, position }) => [conId, position]);
+  assert.deepEqual(quantities(recon.positions), quantities(open.positions));
+  assert.deepEqual(recon.deskPositions, open.deskPositions);
+  assert.deepEqual(recon.resolutions, open.resolutions);
+  assert.equal(recon.foreignExecutions.length, 388);
+  const flatten = await post("flatten");
+  assert.equal(flatten.cancelled.length, 8);
+  assert.equal(flatten.flattened.length, 8);
+  assert.deepEqual(flatten.statuses.map(row => row.status), Array(8).fill("Filled"));
+  assert.deepEqual(quantities(session.state.positions), quantities(flat.positions));
+  assert.deepEqual(app.ledger.load().deskPositions, flat.deskPositions);
+  for (const [action, ms] of Object.entries(times)) {
+    assert.ok(ms < 10_000, `${action} exceeded 10 s (${ms.toFixed(0)} ms)`);
+  }
+});
 
 const bracketIds = { parentOrderId: 100, stopOrderId: 101, clientId: 705 };
 
