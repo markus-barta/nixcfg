@@ -1000,8 +1000,8 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    ```
 
    Both files must name the merge commit. A pin ships everything in that
-   revision, so check its diff against the previous pin. Any new pin also changes
-   the store path of the whole input, which hsb1's Farbspiel units reference: the
+   revision, so check its diff against the previous pin. A pin that changes
+   the contents of the input also changes its store path, which hsb1's Farbspiel units reference: the
    next hsb1 switch may restart them even if none of their files changed. Run T47 and T58
    (offline and `--online`, environment in `tests/README.md`) and dry-activate
    csb1 at the exact head. Merge requires CI and the adversarial approval gate.
@@ -1075,7 +1075,7 @@ require Markus's decision and arrange a fresh rotation promptly.
      file is the live value and that all three runtime places hold it. It only
      reports AEON, so also require the line `aeon health: ok`.
 5. Rerun T58 with `--online` and T103 with `--live` against the rollback
-   generation; without these flags both only check the repository.
+   generation; without these flags both run offline checks only.
 
 ### Shared Flow origin (NIX-501)
 
