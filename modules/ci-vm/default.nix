@@ -34,7 +34,10 @@ let
     lib.optionalString (cfg.mode != "on-demand") "export CI_VM_MODE=${cfg.mode}\n"
     + lib.optionalString (
       cfg.aeonBuilderPackage != null
-    ) "export CI_VM_AEON_BUILDER=${cfg.aeonBuilderPackage}/bin/aeon-builder\n";
+    ) "export CI_VM_AEON_BUILDER=${cfg.aeonBuilderPackage}/bin/aeon-builder\n"
+    + lib.optionalString (
+      cfg.pauseUntilInputIdleSeconds != null
+    ) "export CI_VM_INPUT_IDLE_SECONDS=${toString cfg.pauseUntilInputIdleSeconds}\n";
   reposFile = pkgs.writeText "ci-vm-repositories.json" reposJson;
   # The entire upstream installer archive is authenticated before extraction.
   # Runner digest: GitHub release asset digest, actions/runner v2.338.2.
@@ -193,6 +196,16 @@ in
       default = "on-demand";
       description = "On-demand polls GitHub; always-on keeps the runner listening without a host GitHub token.";
     };
+    pauseUntilInputIdleSeconds = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 999999);
+      default = null;
+      example = 1200;
+      description = ''
+        Accept new jobs only after the host had no keyboard, mouse or trackpad
+        input for this many seconds (always-on mode). Queued jobs wait; a job
+        that is already running continues. Null disables the pause.
+      '';
+    };
     aeonBuilderPackage = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
       default =
@@ -277,6 +290,10 @@ in
       {
         assertion = lib.length (lib.unique (map (repo: repo.runnerName) repos)) == lib.length repos;
         message = "ciVm runner names must be unique.";
+      }
+      {
+        assertion = cfg.pauseUntilInputIdleSeconds == null || cfg.mode == "always-on";
+        message = "services.ciVm.pauseUntilInputIdleSeconds requires mode = \"always-on\".";
       }
     ];
     home.packages = [ dispatcher ];

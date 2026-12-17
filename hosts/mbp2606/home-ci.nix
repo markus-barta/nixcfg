@@ -41,6 +41,9 @@
     enable = true;
     mode = "always-on";
     hostName = "mbp2606";
+    # OPS-1082: this is a personal workstation. New CI jobs wait until nobody
+    # has used it for 20 minutes (Markus 2026-12-16).
+    pauseUntilInputIdleSeconds = 1200;
     repositories.hausnetz.repository = "inspr-at/hausnetz";
     # OPS-1025 (HNET-828): hausnetz-browser routes browser-heavy hausnetz jobs
     # here (Markus 2026-12-10). Added live via the runner-labels API on

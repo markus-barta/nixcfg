@@ -24,6 +24,7 @@ COMMANDS = {
     "start": ("colima", "start", "ci",
               "--activate=false", "--ssh-config=false"),
     "qos": QOS_COMMAND,
+    "input-idle": ("ioreg", "-rd1", "-c", "IOHIDSystem"),
     "hostagent": (sys.executable, __file__, "hostagent"),
     "hostagent-state": (sys.executable, __file__, "hostagent-state"),
     "host-ready": ("colima", "--profile", "ci", "ssh", "--", "sudo",
