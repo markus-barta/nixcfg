@@ -1560,14 +1560,29 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    `prepare` changes nothing live. It records whole-file digests and the base
    revision in `/root/app-cred-rotate/` on csb1. `finish` removes that state, so
    record the base revision (`git rev-parse HEAD` of the worktree before
-   `prepare`) on the ticket now: it is the rollback reference. To drop a
-   prepared rotation before the switch, run `abandon`.
+   `prepare`) on the ticket now: it is the rollback reference. `abandon`
+   drops a prepared rotation, but only while the new ciphertext is unmerged
+   (close its PR first). Once it is on nixcfg-secrets main, any later pin ships
+   it: use the rollback procedure, which abandons last.
 
-2. Commit only `csb1-inspr-auth-env.age` and open the nixcfg-secrets PR. Pin
-   it in a nixcfg PR, run T47 and T58 (offline and `--online`, environment in
-   `tests/README.md`), and dry-activate csb1 at the exact head. A pin ships
-   everything in that nixcfg-secrets revision, so check its diff against the
-   current pin first. Merge requires CI and the adversarial approval gate.
+2. Commit only `csb1-inspr-auth-env.age`, open the nixcfg-secrets PR and merge
+   it after review. Then pin that merge on a nixcfg PR branch.
+   `just secrets-pin` pins the HEAD of the checkout named by `NIXCFG_SECRETS`
+   (default: the sibling checkout, not the rotation worktree) and accepts any
+   ancestor of `origin/main`, so select the merge commit explicitly:
+
+   ```bash
+   git -C <worktree> fetch origin
+   git -C <worktree> switch --detach <merge-commit>
+   NIXCFG_SECRETS=<worktree> just secrets-pin
+   grep -o 'nixcfg-secrets?rev=[0-9a-f]*' flake.nix
+   jq -r '.nodes."nixcfg-secrets".locked.rev' flake.lock
+   ```
+
+   Both files must name the merge commit. A pin ships everything in that
+   revision, so check its diff against the previous pin. Run T47 and T58
+   (offline and `--online`, environment in `tests/README.md`) and dry-activate
+   csb1 at the exact head. Merge requires CI and the adversarial approval gate.
 
 3. After merge, use the managed csb1 refresh/switch procedure. The ciphertext
    is a restart trigger for both `inspr-edge-config.service` and
@@ -1617,11 +1632,12 @@ require Markus's decision and arrange a fresh rotation promptly.
 
 1. nixcfg-secrets PR: restore only `csb1-inspr-auth-env.age` from the base
    revision recorded on the ticket. If the file changed again since this
-   rotation, stop: the old ciphertext would also revert those values. Merge it.
-2. nixcfg PR: run `just secrets-pin` so `flake.nix` and `flake.lock` name that
-   merge; restoring the ciphertext alone leaves csb1 on the rotated revision.
-   Pass T47 + CI and the approval gate, then merge. Before switching, confirm
-   that `flake.nix` on main names the restored nixcfg-secrets revision.
+   rotation, stop: the old ciphertext would also revert those values. Merge it
+   after review.
+2. nixcfg PR: pin that merge commit exactly as in rotation step 2, including the
+   check of both files; restoring the ciphertext alone leaves csb1 on the
+   rotated revision. Pass T47 + CI and the approval gate, then merge. Before
+   switching, confirm that both files on main name the restored revision.
 3. Perform the managed csb1 switch. The same restart triggers restore both
    consumer generations. A host generation rollback alone is only a stopgap:
    the next switch from main would bring the rotated value back.
@@ -1631,8 +1647,10 @@ require Markus's decision and arrange a fresh rotation promptly.
    - `prepared`: `abandon`. It first proves that all three runtime places hold
      the live value, then removes the state.
    - `apply-started` or `applied`: `rollback` (verify-only), then `abandon`.
+   - `rolled-back`: `abandon`. Retry it if an earlier attempt failed.
    - no state (`null`, after `finish`): `preflight`. It proves that the restored
-     file is the live value and that all three runtime places hold it.
+     file is the live value and that all three runtime places hold it. It only
+     reports AEON, so also require the line `aeon health: ok`.
 5. Rerun T58 and T103 against the rollback generation.
 
 ### Shared Flow origin (NIX-501)
