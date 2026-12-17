@@ -1312,8 +1312,9 @@ in
   };
 
   # Human-enrolled Hetzner project token. This root-only agenix source is never
-  # mounted into pharosd. OPS-907: its only reader, the Janus importer, is gone;
-  # the provider key and this file retire together in the OPS-902 provider sitting.
+  # mounted into pharosd. Dead: the token was revoked on 2026-12-12 (OPS-909) and
+  # its only reader, the Janus importer, is gone (OPS-907). The file and this
+  # declaration go in a separate change.
   age.secrets.csb1-hetzner-cloud-provider-env = {
     file = secretPath "csb1-hetzner-cloud-provider-env.age";
     path = "/run/agenix/csb1-hetzner-cloud-provider-env";
