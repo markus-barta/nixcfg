@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/3d5448ce41b933767939da410408754896c93ec3";
+      url = "github:markus-barta/joedesk/3cb755c6f25e4ffbb6aebd81f80ccff776f76c12";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,7 +77,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=80f738230c04b5f1990041a0c4e6cc53357a73a6";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=a6aea16a3d35a66e6965efe585f2c65ca3cb225a";
       flake = false;
     };
     # HNET pin 126: v261216180001.0.0 (sequence 197; hausnetz main 7e5338a0 = merge of release PR #684). Since 125,
