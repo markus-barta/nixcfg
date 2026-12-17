@@ -630,12 +630,21 @@ keeps the data in `/var/lib/private/hausnetz/energy` (folders 0700, files 0600).
 The socket `/run/hausnetz-invoice-reader.sock` (`root:hausnetz-invoice`, 0660)
 starts one confined `hausnetz-invoice-reader@` process per PDF, without network.
 There is no new port, outbound connection or credential. The page has no login
-yet (HNET-840), so anyone in the home network can open it.
+yet (HNET-840), so anyone in the home network can open it, and so can the family
+tailnet nodes that the Headscale ACL lets reach `http://100.64.0.6:8378/`
+(OPS-1013).
 Restic covers the folder; only the short-lived `current.json.pending` and
 `.pending` files may vanish during a run, which Restic reports as a warning.
 Never write invoice file names into tickets or logs.
 After the switch: the socket is listening with that owner and mode, hausnetz is
-active, and `curl -s http://hausnetz.lan/api/energy/summary` answers.
+active, and this prints the store's revision (a number; every request needs a
+session header of 32 lowercase hex characters, without it the answer is 403):
+
+```bash
+curl -fsS -H "X-Hausnetz-Energy-Session: $(openssl rand -hex 16)" \
+  http://hausnetz.lan/api/energy/summary | jq -e .revision
+```
+
 Rollback: remove the option and switch; the folder stays. A re-pin below 122
 must remove the option in the same change (older modules lack it).
 

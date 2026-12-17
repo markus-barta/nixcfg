@@ -56,6 +56,11 @@ in
       socket = config.systemd.sockets.hausnetz-invoice-reader;
     in
     socket.listenStreams == [ "/run/hausnetz-invoice-reader.sock" ]
+    # socketConfig.Listen* (or listenDatagrams) would add a listener next to listenStreams.
+    && (socket.listenDatagrams or [ ]) == [ ]
+    && builtins.all (name: builtins.substring 0 6 name != "Listen") (
+      builtins.attrNames socket.socketConfig
+    )
     && socket.socketConfig.SocketUser == "root"
     && socket.socketConfig.SocketGroup == "hausnetz-invoice"
     && socket.socketConfig.SocketMode == "0660"
