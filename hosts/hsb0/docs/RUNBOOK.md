@@ -3111,10 +3111,13 @@ budget on disk, and the background sender retries that published receipt.
 Verify health and Amy's inbox before re-arming again. Do not edit the ledger or
 evidence files.
 
-A post-publication intent-save error also returns HTTP 500 without replacing
-the visible claim or result. Retrying the same intent replays its stored `done`
-result, or returns HTTP 409 `uncertain` if only the claim was published; it never
-re-executes that intent automatically.
+After the executor transmits a `place` bracket, the POST returns HTTP 409
+`uncertain` with the bracket IDs if a later ledger save or final result audit
+fails. Before transmission and for other actions, a post-publication intent-save
+error still returns HTTP 500. The visible claim or result remains authoritative.
+Retrying the same intent replays the stored result or returns HTTP 409
+`uncertain` if only the claim was published. The executor never runs the same
+intent again automatically.
 
 Mailbox recovery alone does not re-arm an exhausted receipt. Capture
 degradation clears by itself only after a successful capture, catch-up and

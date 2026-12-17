@@ -35,7 +35,7 @@ const readState = ledger => ledger.load({ initialize: false, readOnly: true, mig
 const diagnostics = state => ({ resultsCapture: state.resultsCapture, resultsCaptureAlerts: state.resultsCaptureAlerts });
 
 // Only paths minted by temporary() and fixed target names reach the fault reads.
-function storageFaults(t, root, pre, post, target = "ledger.json", { when = () => true, once = false } = {}) {
+function storageFaults(t, root, pre, post, target = "ledger.json", { when = () => true, once = false, code = "EIO" } = {}) {
   const paths = temporaryPaths.get(root);
   if (!paths || !Object.hasOwn(paths, target)) throw new Error("invalid publication fixture target");
   const statePath = paths[target], ledgerPath = paths["ledger.json"], directories = new Set(), files = new Map(), ledgerBodies = [];
@@ -46,7 +46,7 @@ function storageFaults(t, root, pre, post, target = "ledger.json", { when = () =
     try { faultBody = readFileSync(ledgerPath, "utf8"); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
     faultLedgerPublications = ledgerBodies.length;
-    return error = Object.assign(new Error("synthetic-private-value /synthetic/path"), { code: "EIO" });
+    return error = Object.assign(new Error("synthetic-private-value /synthetic/path"), { code });
   };
   const armed = () => enabled && when() && (!once || preErrors + postErrors === 0);
   for (const name of ["renameSync", "linkSync"]) t.mock.method(fs, name, (from, to) => {
@@ -960,6 +960,35 @@ function pendingCancellation(ledger) {
     brokerPlan: { cancellationTargets: [{ clientId: 705, orderId: 999, quantity: 2 }] } });
   ledger.save(state);
 }
+
+test("ENOSPC at the final place result save leaves the acknowledged claim uncertain without resubmission", async t => {
+  const h = realPublicationApp(t, "place"), ledger = h.app.ledger;
+  const faults = storageFaults(t, ledger.root, "writeFileSync", "none", "ledger.json", {
+    code: "ENOSPC", once: true, when: () => h.state?.intents.get(h.value.intentId)?.status === "done",
+  });
+  const first = await request(h.app, "POST", "/v1/intents", h.value);
+  assert.equal(faults.counts.preErrors, 1);
+  assert.equal(faults.error.code, "ENOSPC");
+  assert.equal(faults.error.published, false);
+  assert.equal(first.status, 409);
+  assert.equal(first.body.status, "uncertain");
+  assert.equal(first.body.code, "uncertain");
+  assert.deepEqual(first.body.bracket, { parentOrderId: 100, stopOrderId: 101, clientId: 705 });
+  const disk = JSON.parse(faults.faultBody), row = disk.intents[h.value.intentId];
+  assert.equal(row.status, "claimed");
+  assert.equal(row.result, undefined);
+  assert.deepEqual(row.brokerPlan.placedBracket, first.body.bracket);
+  assert.equal(disk.placements[0].status, "submitted");
+  assert.deepEqual(disk.placements[0].orderIds, [100, 101]);
+  const replay = await request(h.app, "POST", "/v1/intents", h.value);
+  assert.equal(replay.status, 409);
+  assert.equal(replay.body.status, "uncertain");
+  assert.equal(replay.body.idempotentReplay, true);
+  assert.equal(h.executed, 1);
+  assert.equal(h.broker.placed.length, 2);
+  assert.equal(faults.ledgerBodies.length, faults.faultLedgerPublications);
+  assert.equal(readFileSync(ledger.statePath, "utf8"), faults.faultBody);
+});
 
 for (const noAck of [false, true]) test(`place result directory fsync failure reports uncertainty without replacing the result (noAck=${noAck})`, async t => {
   const h = realPublicationApp(t, "place", { noAck }), ledger = h.app.ledger;

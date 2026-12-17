@@ -1406,7 +1406,7 @@ for (const published of [false, true]) {
     const ledger = app.ledger.load();
     const stored = ledger.intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedBracket, bracketIds);
-    const error = logged.mock.calls[0].arguments[0];
+    const error = logged.mock.calls.at(-1).arguments[0];
     if (published) {
       assert.equal(error, fault.error);
       assert.equal(error.published, true);
@@ -1486,7 +1486,7 @@ for (const failure of ["execution sync", "acknowledgement save"]) {
     });
     const response = await request("POST", "/v1/intents", value);
     assert.equal(fault.error.published, true);
-    assert.equal(logged.mock.calls[0].arguments[0], fault.error);
+    assert.equal(logged.mock.calls.at(-1).arguments[0], fault.error);
     assert.equal(JSON.parse(fault.body).placements[0].orderIds, undefined);
     const ledger = app.ledger.load();
     assert.deepEqual(ledger.placements[0].orderIds, [100, 101]);
@@ -1499,6 +1499,33 @@ for (const failure of ["execution sync", "acknowledgement save"]) {
     assert.equal(h.broker.placed.length, 2);
   });
 }
+
+test("a published plan cannot hide failed acknowledgement writes from the log", async t => {
+  const logged = t.mock.method(console, "error", message => {
+    if (typeof message === "string") throw new Error("diagnostic logger failed");
+  });
+  const h = harness(), value = intent();
+  const { app, request } = executorHttp(t, h);
+  const fault = publishedSaveFault(t, app.ledger, () => h.broker.placed.length === 2);
+  const save = app.ledger.save;
+  t.mock.method(app.ledger, "save", state => {
+    if (state.placements[0]?.orderIds) {
+      throw Object.assign(new Error("private write details"), { code: "ENOSPC", errorClass: "ENOSPC", published: false });
+    }
+    save(state);
+  });
+  const response = await request("POST", "/v1/intents", value);
+  assert.equal(response.status, 409);
+  assert.equal(response.result.code, "uncertain");
+  assert.deepEqual(response.result.bracket, bracketIds);
+  assert.equal(readFileSync(app.ledger.statePath, "utf8"), fault.body);
+  assert.equal(logged.mock.calls.at(-1).arguments[0], fault.error);
+  assert.deepEqual(logged.mock.calls.slice(0, -1).map(call => JSON.parse(call.arguments[0])), [
+    { event: "place_save_failed", intentId: value.intentId, stage: "plan", code: "EIO", published: true },
+    { event: "place_save_failed", intentId: value.intentId, stage: "acknowledgement", code: "ENOSPC", published: false },
+    { event: "place_save_failed", intentId: value.intentId, stage: "acknowledgement_retry", code: "ENOSPC", published: false },
+  ]);
+});
 
 test("a failed uncertainty save cannot turn a transmitted place into a rejection", async (t) => {
   t.mock.method(console, "error", () => {});
