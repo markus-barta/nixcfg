@@ -1008,9 +1008,11 @@ test("HALT and expiry races refuse before the first leg and mark a sent first le
     assert.equal(h.broker.placed.length, 0);
     active = false; epoch = Date.now();
     const second = harness({ afterPlace: () => { active = true; epoch += 600000; } });
-    const state = ledger();
-    await assert.rejects(second.run(intent(), state, { getHalt: () => ({ active: race === "halt" && active }), now: () => epoch }), { code: "uncertain" });
+    const state = ledger(), value = intent();
+    state.intents.set(value.intentId, { action: "place", status: "claimed" });
+    await assert.rejects(second.run(value, state, { getHalt: () => ({ active: race === "halt" && active }), now: () => epoch }), { code: "uncertain" });
     assert.equal(second.broker.placed.length, 1); assert.equal(state.placements[0].status, "uncertain");
+    assert.equal(state.intents.get(value.intentId).brokerPlan?.placedBracket, undefined, "the stop was never sent");
   }
 });
 
@@ -1302,18 +1304,125 @@ function executorHttp(t, h) {
   return { app, request };
 }
 
-test("HTTP stores the real executor's uncertain result and GET exposes recon resolution", async (t) => {
+const bracketIds = { parentOrderId: 100, stopOrderId: 101, clientId: 705 };
+
+test("a partially filled place retains both bracket IDs through filled recon for pusher attribution", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const value = intent();
+  const h = harness({ partial: true });
+  h.broker.afterPlace = () => { h.broker.partial = false; }; // Only the entry is partially filled.
+  const { app, request } = executorHttp(t, h);
+  const readLedger = () => JSON.parse(readFileSync(app.ledger.statePath, "utf8"));
+  let atWait;
+  h.broker.wait = async (ms) => {
+    if (ms === 3_000) atWait = readLedger().intents[value.intentId];
+  };
+  const response = await request("POST", "/v1/intents", value);
+  assert.equal(response.status, 409);
+  assert.equal(response.result.status, "uncertain");
+  const stored = readLedger();
+  assert.equal(stored.intents[value.intentId].status, "uncertain");
+  assert.deepEqual(stored.intents[value.intentId].result.bracket, bracketIds);
+  assert.equal(stored.placements[0].orderIds, undefined);
+  assert.equal(atWait.status, "claimed");
+  assert.deepEqual(atWait.brokerPlan.placedBracket, bracketIds);
+
+  const entry = fill({ execId: "entry.1", orderId: 100, orderRef: value.orderRef, shares: 1 });
+  const stop = fill({ execId: "stop.1", orderId: 101, orderRef: value.orderRef, side: "SLD" });
+  const assertAttributed = (ledger) => {
+    const attribution = createExecutorAttribution({ ledger, account: ACCOUNT });
+    for (const row of [entry, stop]) assert.equal(attribution.resolve(row.execution), value.desk);
+  };
+  assertAttributed(stored);
+  h.broker.executions = [entry, fill({ execId: "remaining.1", orderId: 100, orderRef: value.orderRef, shares: 1 })];
+  h.broker.positions = [{ ...contract(), position: 2 }];
+  assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-place-recon" }))).status, 200);
+  const ledger = readLedger();
+  const resolved = ledger.intents[value.intentId];
+  assert.equal(resolved.status, "done");
+  assert.equal(resolved.result.resolution.status, "filled");
+  assert.deepEqual(resolved.result.bracket, bracketIds);
+  assertAttributed(ledger);
+  delete resolved.result.bracket;
+  const withoutIds = createExecutorAttribution({ ledger, account: ACCOUNT });
+  for (const row of [entry, stop]) assert.throws(() => withoutIds.resolve(row.execution), { executorCause: "intent_unmatched" });
+});
+
+test("absent recon releases both bracket IDs for a subsequent successful place", async (t) => {
+  t.mock.method(console, "error", () => {});
   const h = harness({ noAck: true });
   const { app, request } = executorHttp(t, h);
   const value = intent();
   assert.equal((await request("POST", "/v1/intents", value)).result.status, "uncertain");
   const stored = app.ledger.load();
   assert.equal(stored.intents.get(value.intentId).status, "uncertain"); assert.equal(stored.placements[0].status, "uncertain");
+  assert.deepEqual(stored.intents.get(value.intentId).result.bracket, bracketIds);
   h.broker.noAck = false;
   assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-real-http-recon" }))).status, 200);
   const lookup = await request("GET", `/v1/intents/${value.intentId}`);
   assert.equal(lookup.status, 200); assert.equal(lookup.result.resolution.status, "absent");
+  assert.equal(Object.hasOwn(lookup.result, "bracket"), false);
+  assert.deepEqual(app.ledger.load().intents.get(value.intentId).brokerPlan.placedBracket, bracketIds);
+
+  h.broker.placed.length = 0; // Reissue both IDs to a different desk.
+  const next = intent("place", { intentId: "joe-reused-ids", desk: "joe", orderRef: ref("joe") });
+  const response = await request("POST", "/v1/intents", next);
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.result.bracket, {
+    ...bracketIds, orderRef: next.orderRef, errors: [],
+    statuses: [100, 101].map(orderId => ({ orderId, clientId: 705, status: "Submitted", filled: 0, remaining: 2, averageFillPrice: 100 })),
+  });
+  const ledger = JSON.parse(readFileSync(app.ledger.statePath, "utf8"));
+  assert.deepEqual(ledger.placements[1].orderIds, [100, 101]);
+  assert.deepEqual(ledger.intents[next.intentId].result, response.result);
+  const attribution = createExecutorAttribution({ ledger, account: ACCOUNT });
+  for (const orderId of [100, 101]) assert.equal(attribution.resolve({ clientId: 705, orderId }), next.desk);
 });
+
+for (const published of [false, true]) {
+  test(`place transmits and waits despite a bracket save failure (published=${published})`, async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    const value = intent();
+    const h = harness({ noAck: published }); // A missing acknowledgement must not mask a published error.
+    const { app, request } = executorHttp(t, h);
+    let atWait;
+    h.broker.wait = async (ms) => {
+      if (ms === 3_000) atWait = h.broker.placed.map(row => [row.id, row.order.transmit]);
+    };
+    const savingBracket = () => h.broker.placed.length === 2 && !atWait;
+    const fault = publishedSaveFault(t, app.ledger, () => published && savingBracket());
+    const save = app.ledger.save;
+    t.mock.method(app.ledger, "save", (state) => {
+      if (!published && savingBracket()) throw new Error("bracket save failed");
+      save(state);
+    });
+    const response = await request("POST", "/v1/intents", value);
+    assert.deepEqual(atWait, [[100, false], [101, true]]);
+    assert.equal(h.broker.live.size, 0);
+    assert.equal(response.status, published ? 500 : 409);
+    const stored = app.ledger.load().intents.get(value.intentId);
+    assert.deepEqual(stored.brokerPlan.placedBracket, bracketIds);
+    const error = logged.mock.calls[0].arguments[0];
+    if (published) {
+      assert.equal(error, fault.error);
+      assert.equal(error.published, true);
+      assert.equal(stored.status, "claimed");
+      assert.equal(stored.result, undefined);
+    } else {
+      assert.match(error.message, /bracket save failed/);
+      assert.equal(stored.status, "uncertain");
+      assert.deepEqual(stored.result.bracket, bracketIds);
+    }
+
+    h.broker.executions = [fill({ orderId: 100, shares: 1, orderRef: value.orderRef })];
+    h.broker.positions = [{ ...contract(), position: 1 }];
+    assert.equal((await request("POST", "/v1/intents", intent("recon", { intentId: "j-partial-recon" }))).status, 200);
+    const partial = app.ledger.load().intents.get(value.intentId);
+    assert.equal(partial.status, "uncertain");
+    assert.equal(partial.result.resolution.status, "partial");
+    assert.deepEqual(partial.result.bracket, bracketIds);
+  });
+}
 
 test("an unconfirmed flatten retains exact closing IDs through recon for pusher attribution", async (t) => {
   t.mock.method(console, "error", () => {});
@@ -1971,7 +2080,7 @@ for (const action of ["place", "modify-stop", "cancel", "flatten"]) {
     const effects = () => h.broker.placed.length + h.broker.cancelled.length;
     const faults = publishedSaveFault(t, store, () => {
       const disk = JSON.parse(readFileSync(store.statePath));
-      if (phase === "acknowledgement") return effects() > 0;
+      if (phase === "acknowledgement") return action === "place" ? disk.placements.some(row => row.status === "submitted") : effects() > 0;
       if (action === "place") return disk.placements.some(row => row.status === "reserved");
       return !!disk.intents[value.intentId]?.brokerPlan;
     });

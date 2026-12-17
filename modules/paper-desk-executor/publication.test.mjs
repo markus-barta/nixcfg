@@ -1062,7 +1062,8 @@ test("durability manifest: place acknowledgement headroom throw is published wit
       throw error = new Error("synthetic headroom logger failure");
     }
   });
-  h.broker.afterPlace = count => { if (count === 2) h.state.padding = "x".repeat(13 * 1024 * 1024); };
+  // Cross the threshold on acknowledgement, after the transmitted IDs have been saved.
+  h.broker.wait = async ms => { if (ms === 3_000) h.state.padding = "x".repeat(13 * 1024 * 1024); };
   assert.equal((await request(h.app, "POST", "/v1/intents", h.value)).status, 500);
   assert.equal(fired, 1);
   assert.equal(error.published, true);
