@@ -19,7 +19,7 @@ recovery. No secret uses this identity yet; keep its private file on this host.
 ## AdGuard admin rotation (OPS-372)
 
 Desk decision `aafbeaa2` is answered (option 1). OPS runs this procedure under that decision. Keep
-both hosts in one reviewed PR; merge only with all three ciphertexts provisioned,
+both hosts in one reviewed PR; merge only with both users ciphertexts provisioned,
 T105/T47 green, and independent approval recorded. Missing either host's users
 ciphertext fails evaluation on both hosts. Never switch a preparation branch,
 print credentials or verifiers, globally rekey, or rewrite Git history.
@@ -54,83 +54,110 @@ PYBACKUP
 ```
 
 Do not display backup contents: they include runtime verifiers and lease data.
-Keep the previous three encrypted files and their reviewed Git revision for
+Keep the previous encrypted users files and their reviewed Git revision for
 later rotations. Record backup paths and generation references on OPS-372.
 `/var/backups/ops372` holds lease data and the old verifier (root 0700); trash it after the cutover is verified and one clean day has passed, and record that on OPS-372.
 
-### Generate once on hsb0, encrypt three times
+### Generate once on hsb0, two hybrid verifier files
 
-Run the following **only on hsb0**, as one root Python process from the reviewed
-repo root. It creates a new candidate directory under root-only tmpfs, refuses to
-overwrite an earlier attempt, derives recipients from the plain declarations,
-and sends encryption input only through stdin. `markus` means the existing
-Markus key set; no host receives the plaintext. The hsb8 users declaration
-intentionally excludes `gb`. Record that recipient boundary on OPS-372.
+Since OPS-927 (PQC R19) both users files are hybrid-only (`pq.<host>` + `pq.csb1`
+in `secrets-pq.nix`), and the admin password's only durable copy is the operator's
+1Password. The classic operator-only `adguard-admin-password.age` is retired: a new
+value must never be wrapped to the classic (X25519-only) keys again.
+
+Run the following **only on hsb0** as root. It refuses a non-tmpfs `/run`, refuses
+to overwrite an earlier attempt, checks hsb0's own hybrid recipient, sends the
+verifier payloads to `age` only through stdin, proves that hsb0's file decrypts on
+hsb0, and prints only SHA-256 digests of the two payloads. The recipient map is
+evaluated from the reviewed nixcfg-secrets checkout on the workstation:
+`nix eval --json --file secrets-pq.nix --apply 's: { hsb0 = s."hsb0-adguard-users.age".publicKeys; hsb8 = s."hsb8-adguard-users.age".publicKeys; }' > recipients.json`,
+copied to hsb0 as `/tmp/recipients.json`. The hsb8 file intentionally excludes `gb`.
 
 ```bash
-sudo nix-shell -p age 'python3.withPackages (p: [ p.bcrypt ])' --run 'python3 -' <<'PYROTATE'
-import bcrypt, json, os, pathlib, secrets, subprocess, sys
+sudo nix-shell -p 'python3.withPackages (p: [ p.bcrypt ])' --run 'python3 -I - /tmp/recipients.json' <<'PYROTATE'
+# OPS-927 (PQC R19): AdGuard admin, generated once on hsb0, two hybrid verifier files.
+# Adapted from the OPS-372 runbook procedure. Prints only SHA-256 digests of the payloads.
+import bcrypt, hashlib, json, os, pathlib, secrets, subprocess, sys
 os.umask(0o077)
+AGE = '/run/current-system/sw/bin/age'
 try:
     if os.geteuid() != 0:
-        raise ValueError()
-    fs = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', '/run'], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip()
+        raise ValueError('not root')
+    fs = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', '/run'], check=True,
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip()
     if fs != b'tmpfs':
-        raise ValueError()
-    work = pathlib.Path('/run/ops372')
-    work.mkdir(mode=0o700)  # Existing attempt: stop, inspect status, do not overwrite.
-    output = work / 'ciphertexts'
-    output.mkdir(mode=0o700)
+        raise ValueError('/run is not tmpfs')
+    recipients = json.loads(pathlib.Path(sys.argv[1]).read_text())
+    if sorted(recipients) != ['hsb0', 'hsb8']:
+        raise ValueError('recipient map')
+    for rs in recipients.values():
+        if len(rs) != 2 or not all(r.startswith('age1pq1') for r in rs):
+            raise ValueError('recipients are not two hybrid keys')
+    if pathlib.Path('/etc/age/pq-recipient.txt').read_text().strip() not in recipients['hsb0']:
+        raise ValueError('hsb0 recipient differs')
+    work = pathlib.Path('/run/ops927-adguard')
+    work.mkdir(mode=0o700)  # An earlier attempt exists: stop, do not overwrite.
+    out = work / 'ciphertexts'
+    out.mkdir(mode=0o700)
     password = secrets.token_urlsafe(24).encode()
-    verifiers = [bcrypt.hashpw(password, bcrypt.gensalt(rounds=12)).decode() for _ in range(2)]
-    # OPS-846: the rules live in the private nixcfg-secrets input; this host reads it with its
-    # own read-only deploy key (or a copy already in its store).
-    rules = subprocess.run(
-        ['nix', 'eval', '--raw', '--no-update-lock-file', '.#commonArgs.secretsDir'],
-        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    ).stdout.decode() + '/secrets.nix'
-    names = ('adguard-admin-password.age', 'hsb0-adguard-users.age', 'hsb8-adguard-users.age')
-    payloads = [password] + [json.dumps([{'name': 'admin', 'password': value}]).encode() for value in verifiers]
-    for name, payload in zip(names, payloads):
-        recipients = json.loads(subprocess.run(
-            ['nix', 'eval', '--json', '--file', rules, '--apply', 's: s.' + json.dumps(name) + '.publicKeys'],
-            check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        ).stdout)
-        if not recipients:
-            raise ValueError()
-        args = ['age', '--encrypt', '--output', str(output / name)]
-        for recipient in recipients:
-            args.extend(['--recipient', recipient])
+    report = {}
+    for host in ('hsb0', 'hsb8'):
+        verifier = bcrypt.hashpw(password, bcrypt.gensalt(rounds=12)).decode()
+        payload = json.dumps([{'name': 'admin', 'password': verifier}]).encode()
+        name = f'{host}-adguard-users.age'
+        args = [AGE, '--encrypt', '--output', str(out / name)]
+        for r in recipients[host]:
+            args += ['--recipient', r]
         subprocess.run(args, input=payload, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        report[name] = hashlib.sha256(payload).hexdigest()
+    p = subprocess.run([AGE, '-d', '-i', '/run/age-pq/identity.txt', str(out / 'hsb0-adguard-users.age')],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if p.returncode != 0 or hashlib.sha256(p.stdout).hexdigest() != report['hsb0-adguard-users.age']:
+        raise ValueError('hsb0 file does not decrypt here')
     with (work / 'admin').open('xb') as handle:
         handle.write(password)
         os.fchmod(handle.fileno(), 0o400)
-except Exception:
-    sys.exit('Generation failed; do not switch or publish partial candidates.')
-print('3 ciphertexts written')
+    (work / 'sha256.json').write_text(json.dumps(report))
+    for name in report:
+        os.chmod(out / name, 0o644)
+except Exception as e:
+    sys.exit('Generation failed: ' + type(e).__name__ + (': ' + str(e) if isinstance(e, ValueError) else ''))
+print(json.dumps(report))
 PYROTATE
 ```
 
-The only temporary plaintext file is `/run/ops372/admin` (root:root, 0400); it
-stays on hsb0 tmpfs solely for the probe below. Never copy it to hsb8 or a
-workstation. On abort, remove it immediately using the probe's unlink cleanup or root Python
-`Path('/run/ops372/admin').unlink(missing_ok=True)`. Never put plaintext in
-persistent Trash.
-Clean failed candidate directories only through the operator's trash procedure.
-Do not reuse a partial set. Candidate ciphertexts may leave hsb0; credentials,
-verifiers, private keys, and runtime YAML may not.
-Copy ciphertexts off hsb0 with `scp`/`install`/`rsync`, never `cat`.
+The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
+Before any switch, the operator (never an agent) saves it in 1Password through the
+clipboard, on their own Mac:
 
-OPS installs only these three ciphertexts at the root of a nixcfg-secrets
-checkout (OPS-846: the agenix files live in the private repo
-`markus-barta/nixcfg-secrets`), commits and pushes them there, then pins that
-commit in its nixcfg review branch with `just secrets-pin`. Do not declare the Markus-only
-`adguard-admin-password.age` in any host or module. Its plaintext is recoverable
-only by Markus; each host receives only `/run/agenix/<host>-adguard-users`
+1. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
+2. Paste it as the password of the 1Password item (username `admin`) and save.
+3. Copy the saved password back out of 1Password, then `pbpaste | shasum -a 256`.
+   The digest must equal `ssh mba@hsb0.lan sudo sha256sum /run/ops927-adguard/admin`
+   (compare digests only; the file has no trailing newline).
+4. Clear the clipboard with `pbcopy < /dev/null`, and remove the entries from any
+   clipboard history. The password is briefly readable by local apps until then.
+
+Agents never print the password. Never copy it to hsb8 or anywhere else.
+If the tmpfs file is lost or removed before that confirmation, the candidate
+ciphertexts are void: never pin or switch them; generate a new set. On abort,
+remove it with root Python `Path('/run/ops927-adguard/admin').unlink(missing_ok=True)`.
+Never put plaintext in persistent Trash. Clean failed candidate directories only
+through the operator's trash procedure. Do not reuse a partial set.
+Copy the ciphertexts off hsb0 with `install`/`scp`, never `cat`. Before commit,
+decrypt each new file on its host and on csb1 and compare its SHA-256 with the
+printed digest (hsb0's file on hsb0 and csb1, hsb8's on hsb8 and csb1).
+
+OPS installs the two ciphertexts at the root of a nixcfg-secrets checkout,
+commits and pushes them there, then pins that commit in its nixcfg review branch
+with `just secrets-pin`. Each host receives only `/run/agenix/<host>-adguard-users`
 (root:root, 0400). Run T105 with the flake-pinned `NIXPKGS_LIB`, T47 and full-host
-evaluations, then obtain review and merge the one PR. Retain the root tmpfs file
-only until both post-switch probes finish; remove it on any abort or delay and
-arrange Markus's own status-only probe instead.
+evaluations, then obtain review for both PRs (nixcfg-secrets and nixcfg). Merge
+the nixcfg-secrets PR only when the switch slot is booked, re-pin the nixcfg PR
+to that merge commit (same tree, same narHash), then merge it. Retain the root
+tmpfs file only until the operator's 1Password copy is confirmed and both
+post-switch probes finish; remove it on any abort or delay and arrange the
+operator's own status-only probe instead.
 
 ### Switch, verify, remove temporary plaintext
 
@@ -151,7 +178,7 @@ and removes the plaintext in `finally`, including on failure.
 ```bash
 sudo nix-shell -p python3 --run 'python3 -' <<'PYLOGIN'
 import ipaddress, json, pathlib, secrets, subprocess, sys, time, urllib.error, urllib.request
-admin = pathlib.Path('/run/ops372/admin')
+admin = pathlib.Path('/run/ops927-adguard/admin')
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -196,18 +223,21 @@ PYLOGIN
 ```
 
 Record only status codes, health/unit results, and DNS/DHCP pass/fail on OPS-372.
-Markus can later use the encrypted admin password through his own private
-recovery flow; OPS never decrypts the Markus-only file.
+The operator keeps the admin password in 1Password (saved before the switch); no
+repository file holds it.
 
 ### Immediate first-cutover rollback
 
-If the `adguardhome` unit, DNS, or DHCP fails, immediately run
-`nixos-rebuild switch --rollback` in the live root session on the affected host,
-using its IP connection. This restores the previous generation, including its
+If the `adguardhome` unit, DNS, or DHCP fails, immediately roll the affected host
+back to its recorded pre-switch generation in the live root session, using its IP
+connection (hsb0: under the deploy lock, see the locked rollback procedure in the
+hausnetz section; `--rollback` is correct only while the previous generation is
+the recorded one). Coordinate the rollback of the other hosts switched in the
+same rotation. This restores the previous generation, including its
 old compromised verifier, to recover availability. Record that exposure and the
 rollback generation on OPS-372, verify DNS/DHCP recovery, and fix forward with a
 reviewed candidate. Keep the dated YAML/leases backup for controlled recovery;
-never dump it to a terminal. Remove `/run/ops372/admin` immediately on abort.
+never dump it to a terminal. Remove `/run/ops927-adguard/admin` immediately on abort.
 If the unit and DNS/DHCP are healthy and only the login probe fails, stay forward:
 the UI is locked or carries an unknown verifier, which is the safe state.
 Investigate `adguardhome-users-health.service` and `/run/AdGuardHome/admin-locked`,
@@ -216,7 +246,7 @@ If the negative login or the unauthenticated GET returns 2xx, the UI is open, no
 locked: treat it as an incident (stop the UI or roll back) and record it on
 OPS-372; this is never a stay-forward case.
 
-For subsequent rotations, revert all three ciphertexts together to the recorded
+For subsequent rotations, revert both ciphertexts together to the recorded
 known-good revision via PR and CI, then switch both hosts.
 
 ### Runtime failure behaviour
