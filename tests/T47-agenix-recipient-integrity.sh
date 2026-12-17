@@ -196,7 +196,9 @@ expressions = dict(re.findall(r'"([^"]+\.age)"\.publicKeys\s*=\s*([^;]+);', rule
 # Guard against an empty or partial scan (the old ../../secrets pattern matched nothing
 # after OPS-846 #1463): every server must yield at least the declarations it had on
 # 2026-12-17. Lower a number only in the change that retires those declarations.
-WIRED_HOSTS = {"csb0": 15, "csb1": 27, "hsb0": 22, "hsb1": 25, "hsb8": 6, "hsb9": 4}
+# hsb1 has 25; its LaMetric Sky key is optional (OPS-967), so 24 must do.
+WIRED_HOSTS = {"csb0": 15, "csb1": 27, "hsb0": 22, "hsb1": 24, "hsb8": 6, "hsb9": 4}
+unseen = set(WIRED_HOSTS)
 total_referenced = 0
 for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     host = os.path.basename(host_dir.rstrip("/"))
@@ -204,12 +206,14 @@ for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     for path in glob.glob(os.path.join(host_dir, "**", "*.nix"), recursive=True):
         with open(path, encoding="utf-8") as handle:
             referenced |= host_secret_references(handle.read(), present_names)
+    unseen.discard(host)
     expected = WIRED_HOSTS.get(host, 0)
     if len(referenced) < expected:
         failures.append(f"{host}: {len(referenced)} secretPath declarations found, expected at least {expected}; "
                         "a declaration was retired without lowering this number, or the scan pattern drifted")
     total_referenced += len(referenced)
     failures.extend(host_recipient_failures(host, referenced, expressions))
+failures.extend(f"{host}: host directory was not scanned" for host in sorted(unseen))
 
 if failures:
     print(f"T47: {len(failures)} agenix integrity failure(s):", file=sys.stderr)

@@ -613,8 +613,8 @@ removal workflow, which only worked through Janus.
   on OPS-907 have run. That ticket records whether they have, and the archive's
   path and checksum. Do not prune them by hand.
 
-The last nixcfg revision with the Janus procedures is `cf0e462d3`. Janus itself
-lives in `inspr-at/janus` and is the reference for the planned rewrite.
+The Janus procedures are in git history before the OPS-907 merge (for example at
+`cf0e462d3`). Janus itself lives in `inspr-at/janus` and is the reference for the planned rewrite.
 
 ### AEON review GitHub App secrets (OPS-269)
 
@@ -1242,7 +1242,8 @@ test expectations, followed by the same normal switch. It restores legacy
 public paths and disables the native workspace while preserving app state
 and immutable image pins. Keep the previous Nix generation until live proof;
 never downgrade an application or restore its database merely to undo this
-routing change.
+routing change. The same fragment carries the `/paimos` and `pm.barta.cm`
+redirects to Aeon, so they stop too while the selector is off.
 
 ---
 

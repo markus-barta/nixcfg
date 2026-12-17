@@ -18,7 +18,8 @@ fi
 # The host evaluation needs a commit (NIX-348), so this checks HEAD.
 flake_ref="git+file://$REPO_ROOT?rev=$(git -C "$REPO_ROOT" rev-parse HEAD)&shallow=1"
 evaluated=$(mktemp)
-trap 'rm -f "$evaluated"' EXIT
+rendered=$(mktemp)
+trap 'rm -f "$evaluated" "$rendered"' EXIT
 
 # Names and value-free settings only; no secret is read.
 # shellcheck disable=SC2016
@@ -41,6 +42,15 @@ nix eval --json "$flake_ref#nixosConfigurations.csb1.config" --apply '
   }
 ' >"$evaluated"
 
+# Compose's own parser must accept the rendered file (no daemon, no env files).
+python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["compose"]))' "$evaluated" >"$rendered"
+docker compose -f "$rendered" config --no-interpolate --no-env-resolution --no-path-resolution --quiet
+if python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); c["services"]["pharosd"]["restartt"] = "no"; print(json.dumps(c))' \
+  "$rendered" | docker compose -f - config --no-interpolate --no-env-resolution --no-path-resolution --quiet 2>/dev/null; then
+  echo "the Compose parser check accepts an invalid service key" >&2
+  exit 1
+fi
+
 python3 - "$evaluated" <<'PY'
 import copy
 import json
@@ -54,6 +64,9 @@ RETIRED_TARGETS = ("/managed-services", "/run/pharos/providers",
 RETIRED_SETTINGS = ("PHAROS_BEACON_TOKEN_HASH", "PHAROS_JANUS_", "PHAROS_MANAGED_",
                     "PHAROS_HCLOUD_", "PHAROS_PROVISIONING_", "PHAROS_RETIREMENT_",
                     "PHAROS_HOST_REMOVAL_", "PHAROS_REGISTRATION_TOKEN")
+PRODUCT_PAGE = {"traefik.http.routers.inspr-janus." + setting for setting in (
+    "rule=Host(`janus.inspr.at`)", "tls=true", "tls.certresolver=default",
+    "middlewares=cloudflarewarp@file", "service=inspr-sites")}
 
 
 def targets(service):
@@ -88,12 +101,12 @@ def problems(h):
             found.append(f"{name} placeholder digest")
         text = (name + json.dumps(service)).lower()
         if name == "inspr-www":
-            # The product page janus.inspr.at stays; only its own host rule and
-            # router name are allowed, not the rest of the labels.
-            if "host(`janus.inspr.at`)" not in text:
-                found.append("inspr-www lost janus.inspr.at")
+            # The product page janus.inspr.at stays: exactly these router labels,
+            # plus its host in the shared HTTP redirect rule.
+            if {label for label in service["labels"] if "inspr-janus" in label} != PRODUCT_PAGE:
+                found.append("inspr-www product page router")
             text = text.replace("host(`janus.inspr.at`)", "").replace("traefik.http.routers.inspr-janus.", "")
-        for gone in ("janus", "vault.barta.cm", "csb1-hetzner-cloud-provider-env"):
+        for gone in ("janus", "managed-service", "vault.barta.cm", "csb1-hetzner-cloud-provider-env"):
             if gone in text:
                 found.append(f"{name} refers to {gone}")
     found += [f"volume {name}" for name in h["compose"]["volumes"] if "janus" in name.lower()]
@@ -130,6 +143,11 @@ mutants = {
         "environment", []).append("PHAROS_PROVISIONING_EXECUTOR_READY=1"),
     "vault router": lambda h: h["compose"]["services"]["inspr-www"]["labels"].append(
         "traefik.http.routers.x.rule=Host(`vault.barta.cm`)"),
+    "product page router": lambda h: h["compose"]["services"]["inspr-www"].update(labels=[
+        x for x in h["compose"]["services"]["inspr-www"]["labels"] if "inspr-janus" not in x]),
+    "short managed source": lambda h: pharosd(h)["volumes"].append("/run/pharos/managed-service-declarations:/x:ro"),
+    "long managed source": lambda h: pharosd(h)["volumes"].append(
+        {"type": "bind", "source": "/run/pharos/managed-service-declarations", "target": "/x"}),
     "janus label": lambda h: h["compose"]["services"]["inspr-www"]["labels"].append("at.inspr.janus=1"),
     "service": lambda h: h["compose"]["services"].update(janus={"image": "x"}),
     "volume": lambda h: h["compose"]["volumes"].update(janus_data={}),
