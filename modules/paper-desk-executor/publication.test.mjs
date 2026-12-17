@@ -961,6 +961,28 @@ function pendingCancellation(ledger) {
   ledger.save(state);
 }
 
+for (const noAck of [false, true]) test(`place result directory fsync failure reports uncertainty without replacing the result (noAck=${noAck})`, async t => {
+  const h = realPublicationApp(t, "place", { noAck }), ledger = h.app.ledger;
+  const faults = storageFaults(t, ledger.root, "none", "directory-fsync", "ledger.json", {
+    once: true, when: () => !!h.state?.intents.get(h.value.intentId)?.result,
+  });
+  const first = await request(h.app, "POST", "/v1/intents", h.value);
+  assert.equal(faults.counts.postErrors, 1);
+  const row = JSON.parse(faults.faultBody).intents[h.value.intentId];
+  assert.equal(row.status, noAck ? "uncertain" : "done");
+  assert.equal(first.status, 409);
+  assert.equal(first.body.status, "uncertain");
+  assert.equal(first.body.code, "uncertain");
+  assert.deepEqual(first.body.bracket, row.brokerPlan.placedBracket);
+  const replay = await request(h.app, "POST", "/v1/intents", h.value);
+  assert.equal(replay.status, noAck ? 409 : 200);
+  assert.deepEqual(replay.body, { ...row.result, idempotentReplay: true });
+  assert.equal(h.executed, 1);
+  assert.equal(h.broker.placed.length, 2);
+  assert.equal(faults.ledgerBodies.length, faults.faultLedgerPublications);
+  assert.equal(readFileSync(ledger.statePath, "utf8"), faults.faultBody);
+});
+
 for (const action of ["place", "recon"]) test(`durability manifest: ${action} result audit EIO keeps done and replay`, async t => {
   const h = realPublicationApp(t, action), ledger = h.app.ledger;
   if (action === "recon") pendingCancellation(ledger);
@@ -969,7 +991,7 @@ for (const action of ["place", "recon"]) test(`durability manifest: ${action} re
   });
   const first = await request(h.app, "POST", "/v1/intents", h.value);
   assert.equal(faults.counts.preErrors, 1);
-  assert.equal(first.status, 500);
+  assert.equal(first.status, action === "place" ? 409 : 500);
   assert.equal(readFileSync(ledger.statePath, "utf8"), faults.faultBody, "no second ledger rename after result audit failure");
   assert.equal(faults.ledgerBodies.at(-1), faults.faultBody);
   assert.equal(faults.ledgerBodies.length, faults.faultLedgerPublications);
@@ -978,7 +1000,11 @@ for (const action of ["place", "recon"]) test(`durability manifest: ${action} re
   if (action === "recon") {
     assert.equal(disk.intents["earlier-cancel"].resolution.status, "absent");
     assert.deepEqual(disk.intents["earlier-cancel"].resolution, JSON.parse(faults.ledgerBodies.at(-2)).intents["earlier-cancel"].resolution);
-  } else assert.equal(h.broker.placed.length, 2);
+  } else {
+    assert.equal(h.broker.placed.length, 2);
+    assert.equal(first.body.status, "uncertain");
+    assert.deepEqual(first.body.bracket, disk.intents[h.value.intentId].brokerPlan.placedBracket);
+  }
   const renames = faults.ledgerBodies.length;
   const replay = await request(h.app, "POST", "/v1/intents", h.value);
   assert.equal(replay.status, 200);
@@ -1064,7 +1090,7 @@ test("durability manifest: place acknowledgement headroom throw is published wit
   });
   // Cross the threshold on acknowledgement, after the transmitted IDs have been saved.
   h.broker.wait = async ms => { if (ms === 3_000) h.state.padding = "x".repeat(13 * 1024 * 1024); };
-  assert.equal((await request(h.app, "POST", "/v1/intents", h.value)).status, 500);
+  assert.equal((await request(h.app, "POST", "/v1/intents", h.value)).status, 409);
   assert.equal(fired, 1);
   assert.equal(error.published, true);
   assert.equal(readFileSync(ledger.statePath, "utf8"), body);

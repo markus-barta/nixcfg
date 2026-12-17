@@ -1399,7 +1399,10 @@ for (const published of [false, true]) {
     const response = await request("POST", "/v1/intents", value);
     assert.deepEqual(atWait, [[100, false], [101, true]]);
     assert.equal(h.broker.live.size, 0);
-    assert.equal(response.status, published ? 500 : 409);
+    assert.equal(response.status, 409);
+    assert.equal(response.result.status, "uncertain");
+    assert.equal(response.result.code, "uncertain");
+    assert.deepEqual(response.result.bracket, bracketIds);
     const ledger = app.ledger.load();
     const stored = ledger.intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedBracket, bracketIds);
@@ -1415,6 +1418,16 @@ for (const published of [false, true]) {
       assert.equal(stored.status, "uncertain");
       assert.deepEqual(stored.result.bracket, bracketIds);
     }
+    const body = readFileSync(app.ledger.statePath, "utf8");
+    const lookup = await request("GET", `/v1/intents/${value.intentId}`);
+    const replay = await request("POST", "/v1/intents", value);
+    assert.equal(lookup.status, 409);
+    assert.equal(lookup.result.status, "uncertain");
+    assert.equal(replay.status, 409);
+    assert.equal(replay.result.status, "uncertain");
+    assert.equal(replay.result.idempotentReplay, true);
+    assert.equal(h.broker.placed.length, 2);
+    assert.equal(readFileSync(app.ledger.statePath, "utf8"), body);
     return { h, app, request, value, placement: ledger.placements[0] };
   }
 
@@ -1447,6 +1460,43 @@ for (const published of [false, true]) {
     assert.equal(partial.status, "uncertain");
     assert.equal(partial.result.resolution.status, "partial");
     assert.deepEqual(partial.result.bracket, bracketIds);
+  });
+}
+
+for (const failure of ["execution sync", "acknowledgement save"]) {
+  test(`a published plan still saves acknowledged bracket IDs after a failed ${failure}`, async t => {
+    const logged = t.mock.method(console, "error", () => {});
+    const h = harness(), value = intent();
+    const { app, request } = executorHttp(t, h);
+    const fault = publishedSaveFault(t, app.ledger, () => h.broker.placed.length === 2);
+    // Introduce a malformed execution only after both legs were sent.
+    let placingSession;
+    h.broker.onSnapshot = session => { if (session.api.clientId === 705) placingSession = session; };
+    h.broker.afterPlace = count => {
+      if (count === 2 && failure === "execution sync") placingSession.state.executions.push({});
+    };
+    let attempts = 0;
+    const save = app.ledger.save;
+    t.mock.method(app.ledger, "save", state => {
+      if (state.placements[0]?.orderIds) attempts++;
+      if (attempts === 1 && failure === "acknowledgement save") {
+        throw Object.assign(new Error("acknowledgement write failed"), { published: false });
+      }
+      save(state);
+    });
+    const response = await request("POST", "/v1/intents", value);
+    assert.equal(fault.error.published, true);
+    assert.equal(logged.mock.calls[0].arguments[0], fault.error);
+    assert.equal(JSON.parse(fault.body).placements[0].orderIds, undefined);
+    const ledger = app.ledger.load();
+    assert.deepEqual(ledger.placements[0].orderIds, [100, 101]);
+    assert.equal(ledger.placements[0].status, "submitted");
+    assert.equal(attempts, failure === "execution sync" ? 1 : 2);
+    assert.equal(ledger.intents.get(value.intentId).status, "claimed");
+    assert.equal(ledger.intents.get(value.intentId).result, undefined);
+    assert.equal(response.status, 409);
+    assert.deepEqual(response.result.bracket, bracketIds);
+    assert.equal(h.broker.placed.length, 2);
   });
 }
 
@@ -2155,7 +2205,12 @@ for (const action of ["place", "modify-stop", "cancel", "flatten"]) {
     }
     const first = await post();
     assert.equal(faults.fired, 1, "the real intermediate save must hit the directory fault");
-    assert.equal(first.status, 500);
+    if (action === "place" && phase === "acknowledgement") {
+      assert.equal(first.status, 409);
+      assert.equal(first.body.status, "uncertain");
+      assert.equal(first.body.code, "uncertain");
+      assert.deepEqual(first.body.bracket, bracketIds);
+    } else assert.equal(first.status, 500);
     assert.equal(faults.error.code, "EIO", "publication error must retain its type");
     assert.equal(readFileSync(store.statePath, "utf8"), faults.body, "no catch may re-save the published body as failed");
     const disk = JSON.parse(faults.body);

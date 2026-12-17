@@ -319,7 +319,15 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
     saveState(state);
   } catch (error) {
     if (error?.published === true) throw error;
-    if (bracketSaveError?.published === true) throw bracketSaveError;
+    if (bracketSaveError?.published === true) {
+      // The plan is visible, but the acknowledgement isn't. Only advance
+      // the claim with confirmed IDs, never replace it with a failure.
+      if (placement.orderIds) {
+        try { saveState(state); }
+        catch (saveError) { if (saveError?.published === true) throw saveError; }
+      }
+      throw bracketSaveError;
+    }
     const failure = placingSession?.sideEffects && error?.code !== "uncertain" ? uncertain(error) : error;
     placement.status = failure?.code === "uncertain" ? "uncertain" : "rejected";
     placement.error = publicError(failure);

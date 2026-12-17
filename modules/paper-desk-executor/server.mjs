@@ -429,44 +429,48 @@ export function createServer(options) {
             ledger.audit({ event: "intent_finished", intentId: intent.intentId, status: "rejected", result });
             return result;
           }
-          const runner = execute || (await import("./executor.mjs")).executeIntent;
-          let result;
-          try {
-            assertSideEffect(intent, { getHalt: () => activeHalt(ledger.haltBody()) });
-            result = await runner(intent, state, { halt, getHalt: () => activeHalt(ledger.haltBody()), saveState: ledger.save, audit: ledger.audit, alertForeign: options.alertForeign });
-          } catch (error) {
-            // The visible claim/result is authoritative even when its crash
-            // durability is uncertain. Never replace it with an execution failure.
-            if (error?.published === true) throw error;
+          function failureResult(error, { responseOnly = false } = {}) {
+            // Only the transmitting stop sets placedBracket. A later write
+            // error cannot tell the desk that the broker refused the order.
+            const bracket = intent.action === "place" && state.intents.get(intent.intentId).brokerPlan?.placedBracket;
+            if (responseOnly && !bracket) throw error;
             logError(error);
-            const status = error?.code === "uncertain" ? "uncertain" : "rejected";
+            const failure = bracket ? { code: "uncertain" } : error;
+            const status = failure?.code === "uncertain" ? "uncertain" : "rejected";
             const result = {
               status,
               intentId: intent.intentId,
               desk: intent.desk,
               action: intent.action,
               observedAt: new Date().toISOString(),
-              ...publicFailure(error),
+              ...publicFailure(failure),
             };
-            if (status === "uncertain" && intent.action === "place") {
-              const bracket = state.intents.get(intent.intentId).brokerPlan?.placedBracket;
-              if (bracket) result.bracket = bracket;
-            }
+            if (bracket) result.bracket = bracket;
             if (status === "uncertain" && intent.action === "flatten") {
               const placed = state.intents.get(intent.intentId).brokerPlan?.placedClosing;
               if (Array.isArray(placed) && placed.length) result.flattened = placed;
             }
-            finish(state, intent, status, result);
-            ledger.save(state);
-            ledger.audit({ event: "intent_finished", intentId: intent.intentId, status, result: intent.action === "recon" ? storedResult(state.intents.get(intent.intentId)) : result });
             return result;
+          }
+          const runner = execute || (await import("./executor.mjs")).executeIntent;
+          let result;
+          try {
+            assertSideEffect(intent, { getHalt: () => activeHalt(ledger.haltBody()) });
+            result = await runner(intent, state, { halt, getHalt: () => activeHalt(ledger.haltBody()), saveState: ledger.save, audit: ledger.audit, alertForeign: options.alertForeign });
+          } catch (error) {
+            // Never finish over a published claim, even if its durability is uncertain.
+            if (error?.published === true) return failureResult(error, { responseOnly: true });
+            result = failureResult(error);
           }
           const status = result?.status === "ok" ? "done" : (result?.status || "rejected");
           finish(state, intent, status, result);
-          ledger.save(state);
-          // A failed audit reports 500 through the outer handler. The returned
-          // result save is authoritative and must never enter the failure save.
-          ledger.audit({ event: "intent_finished", intentId: intent.intentId, status, result: intent.action === "recon" ? storedResult(state.intents.get(intent.intentId)) : result });
+          try {
+            ledger.save(state);
+            ledger.audit({ event: "intent_finished", intentId: intent.intentId, status, result: intent.action === "recon" ? storedResult(state.intents.get(intent.intentId)) : result });
+          } catch (error) {
+            // A result or audit failure must never trigger another ledger write.
+            return failureResult(error, { responseOnly: true });
+          }
           return result;
         });
         send(response, httpStatus(outcome), outcome);
