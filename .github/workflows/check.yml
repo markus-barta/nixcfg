@@ -447,6 +447,11 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T136-nixcfg-secrets-access.sh
 
+      # Evaluates every host with the emergency login switched on, also those whose turn is still to come.
+      - name: Verify the emergency login on every host (OPS-1090)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p bash openssh python3 --run "bash tests/T140-emergency-login.sh"
+
       - name: Verify no ciphertext or local secrets paths in public nixcfg (OPS-846)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T137-no-ciphertext-in-nixcfg.sh

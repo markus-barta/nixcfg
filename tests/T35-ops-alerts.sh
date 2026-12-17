@@ -20,6 +20,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
 # loud failure rather than a silently skipped suite.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_ops_alerts_smarthome_link.py' -v
+# OPS-1090: the daily emergency login stamps of all six servers.
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
+  discover -s "${repo}/tests" -p 'test_ops_alerts_emergency_login.py' -v
+grep -Fq 'EMERGENCY_LOGINS_JSON' "${csb0mod}"
 for module in "${heartbeat}" "${fleetlib}" "${csb0mod}" "${csb1mod}"; do
   nix-instantiate --parse "${module}" >/dev/null
 done
@@ -43,15 +47,18 @@ python3 "${repo}/tests/lib/secret_declarations.py" "${secrets_dir}" \
   csb0-ops-alerts-env.age pq.csb0 pq.csb1
 grep -Fq 'config.age.secrets.csb0-ops-alerts-env.path' "${csb0mod}"
 
+# One list of the module, so that a name in another list cannot stand in for it.
+list() { sed -n "/^  $1 = \\[/,/^  \\];/p" "${csb0mod}"; }
+
 # All three HA instances must stay watched. Dropping one silently is how a host
 # goes unmonitored -- the exact failure this poller exists to catch.
 for host in hsb1 hsb8 hsb9; do
-  grep -Fq "name = \"${host}\";" "${csb0mod}"
+  list targets | grep -Fq "name = \"${host}\";"
 done
 
 # OPS-107: the two pollers must watch EACH OTHER. A host cannot detect its own
 # death, so neither side may be the only watcher.
-grep -Fq 'name = "csb1";' "${csb0mod}"
+list peers | grep -Fq 'name = "csb1";'
 grep -Fq 'name = "csb0";' "${csb1mod}"
 grep -Fq 'nixcfg.fleetAlerts.heartbeat' "${csb0mod}"
 grep -Fq 'nixcfg.fleetAlerts.heartbeat' "${csb1mod}"

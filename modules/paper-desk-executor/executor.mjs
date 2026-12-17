@@ -144,11 +144,17 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
   if (!Number.isSafeInteger(clientId) || clientId <= 0 || !Number.isSafeInteger(reconClientId) || reconClientId <= 0 || clientId === reconClientId) throw new Error("executor and recon require distinct valid client IDs");
   const saveState = context.saveState || (() => {});
   const attribution = attributionConfig(config);
+  const saveReceipt = intent.action === "place" ? () => savePlacement("receipt") : saveState;
   const syncExecutions = (...collections) => {
     state.executions = keepAttribution(mergeExecutions(...collections), ...collections);
-    reconcileAttribution(state, attribution, { ...context, saveState });
+    reconcileAttribution(state, attribution, { ...context, saveState: saveReceipt });
   };
-  const guard = { getHalt: context.getHalt || (() => context.halt || { active: false }), now: context.now || Date.now };
+  const submission = context.submission || {};
+  const guard = {
+    getHalt: context.getHalt || (() => context.halt || { active: false }),
+    now: context.now || Date.now,
+    onSend() { submission.sent = true; },
+  };
   const ownershipClientIds = config.ownership[intent.desk];
   if (!Array.isArray(ownershipClientIds) || !ownershipClientIds.length) throw new Error("desk has no ownership client IDs");
   const result = (body) => ({ status: "ok", intentId: intent.intentId, desk: intent.desk, action: intent.action, observedAt: new Date().toISOString(), ...body });
@@ -178,10 +184,16 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
       return result({ paperPort: 4002, account: ACCOUNT, modification: outcome.modification });
     } catch (error) {
       if (error?.published === true) throw error;
-      // An unpublished acknowledgement after submission still needs recon.
-      if (change?.status === "submitted") error.code = "uncertain";
-      if (change) { change.status = error.code === "uncertain" ? "uncertain" : "rejected"; change.error = publicError(error); saveState(state); }
-      throw error;
+      const failure = submission.sent && error?.code !== "uncertain" ? uncertain(error) : error;
+      if (change) {
+        change.status = failure.code === "uncertain" ? "uncertain" : "rejected";
+        change.error = publicError(failure);
+        // A second write failure must not strand uncertain history under
+        // a rejected intent that reconciliation would skip.
+        try { saveState(state); }
+        catch (saveError) { throw change.status === "uncertain" ? uncertain(saveError) : saveError; }
+      }
+      throw failure;
     }
   }
 
@@ -292,6 +304,19 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
   state.placements.push(placement);
   rememberFirstOrders(state);
   saveState(state);
+  // Several writes can fail after transmission, but only one error reaches the server.
+  function savePlacement(stage) {
+    try { saveState(state); }
+    catch (error) {
+      try {
+        console.error(JSON.stringify({
+          event: "place_save_failed", intentId: intent.intentId, stage,
+          code: error?.errorClass ?? "unavailable", published: error?.published === true,
+        }));
+      } catch { /* Logging must preserve the original save error. */ }
+      throw error;
+    }
+  }
   let placingSession, placed, bracketSaveError;
   try {
     placingSession = await connect(clientId);
@@ -307,7 +332,7 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
       if (!record) return;
       record.brokerPlan = { placedBracket };
       // Defer this error until we can save both acknowledged order IDs.
-      try { saveState(state); }
+      try { savePlacement("plan"); }
       catch (error) { bracketSaveError = uncertain(error); }
     });
     placement.status = "submitted";
@@ -316,10 +341,18 @@ export async function executeIntent(intent, state, context = {}, runtime = {}) {
     state.deskPositions = historyError ? [] : deskPositions(state.executions, config.ownership, clientId, placingSession.state, attribution);
     state.activeOrders = [...snapshot.openOrders, ...placed.statuses.map((row) => ({ ...row, desk: intent.desk, symbol: intent.order.symbol, orderRef: intent.orderRef, clientId }))];
     state.concurrentObservedAt = new Date().toISOString();
-    saveState(state);
+    savePlacement("acknowledgement");
   } catch (error) {
     if (error?.published === true) throw error;
-    if (bracketSaveError?.published === true) throw bracketSaveError;
+    if (bracketSaveError?.published === true) {
+      // The plan is visible, but the acknowledgement isn't. Only advance
+      // the claim with confirmed IDs, never replace it with a failure.
+      if (placement.orderIds) {
+        try { savePlacement("acknowledgement_retry"); }
+        catch (saveError) { if (saveError?.published === true) throw saveError; }
+      }
+      throw bracketSaveError;
+    }
     const failure = placingSession?.sideEffects && error?.code !== "uncertain" ? uncertain(error) : error;
     placement.status = failure?.code === "uncertain" ? "uncertain" : "rejected";
     placement.error = publicError(failure);

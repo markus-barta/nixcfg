@@ -1399,11 +1399,14 @@ for (const published of [false, true]) {
     const response = await request("POST", "/v1/intents", value);
     assert.deepEqual(atWait, [[100, false], [101, true]]);
     assert.equal(h.broker.live.size, 0);
-    assert.equal(response.status, published ? 500 : 409);
+    assert.equal(response.status, 409);
+    assert.equal(response.result.status, "uncertain");
+    assert.equal(response.result.code, "uncertain");
+    assert.deepEqual(response.result.bracket, bracketIds);
     const ledger = app.ledger.load();
     const stored = ledger.intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedBracket, bracketIds);
-    const error = logged.mock.calls[0].arguments[0];
+    const error = logged.mock.calls.at(-1).arguments[0];
     if (published) {
       assert.equal(error, fault.error);
       assert.equal(error.published, true);
@@ -1415,6 +1418,16 @@ for (const published of [false, true]) {
       assert.equal(stored.status, "uncertain");
       assert.deepEqual(stored.result.bracket, bracketIds);
     }
+    const body = readFileSync(app.ledger.statePath, "utf8");
+    const lookup = await request("GET", `/v1/intents/${value.intentId}`);
+    const replay = await request("POST", "/v1/intents", value);
+    assert.equal(lookup.status, 409);
+    assert.equal(lookup.result.status, "uncertain");
+    assert.equal(replay.status, 409);
+    assert.equal(replay.result.status, "uncertain");
+    assert.equal(replay.result.idempotentReplay, true);
+    assert.equal(h.broker.placed.length, 2);
+    assert.equal(readFileSync(app.ledger.statePath, "utf8"), body);
     return { h, app, request, value, placement: ledger.placements[0] };
   }
 
@@ -1449,6 +1462,81 @@ for (const published of [false, true]) {
     assert.deepEqual(partial.result.bracket, bracketIds);
   });
 }
+
+for (const failure of ["execution sync", "receipt save", "acknowledgement save"]) {
+  test(`a published plan still saves acknowledged bracket IDs after a failed ${failure}`, async t => {
+    const logged = t.mock.method(console, "error", () => {});
+    const h = harness(), value = intent();
+    const { app, request } = executorHttp(t, h);
+    const fault = publishedSaveFault(t, app.ledger, () => h.broker.placed.length === 2);
+    // Introduce a malformed execution or a new foreign receipt only after transmission.
+    let placingSession;
+    h.broker.onSnapshot = session => { if (session.api.clientId === 705) placingSession = session; };
+    h.broker.afterPlace = count => {
+      if (count === 2 && failure === "execution sync") placingSession.state.executions.push({});
+      if (count === 2 && failure === "receipt save") placingSession.state.executions.push(
+        fill({ execId: "foreign.01", clientId: 28, orderRef: "", time: new Date().toISOString() }));
+    };
+    let attempts = 0;
+    const save = app.ledger.save;
+    t.mock.method(app.ledger, "save", state => {
+      if (state.placements[0]?.orderIds) attempts++;
+      if (state.foreignAlerts?.length && failure === "receipt save") {
+        throw Object.assign(new Error("private receipt details"), { errorClass: "ENOSPC", published: false });
+      }
+      if (attempts === 1 && failure === "acknowledgement save") {
+        throw Object.assign(new Error("acknowledgement write failed"), { published: false });
+      }
+      save(state);
+    });
+    const response = await request("POST", "/v1/intents", value);
+    assert.equal(fault.error.published, true);
+    assert.equal(logged.mock.calls.at(-1).arguments[0], fault.error);
+    assert.equal(JSON.parse(fault.body).placements[0].orderIds, undefined);
+    const ledger = app.ledger.load();
+    if (failure === "receipt save") {
+      assert.deepEqual(JSON.parse(logged.mock.calls.at(-2).arguments[0]), {
+        event: "place_save_failed", intentId: value.intentId, stage: "receipt", code: "ENOSPC", published: false,
+      });
+      assert.equal(ledger.foreignAlerts?.length ?? 0, 0);
+    }
+    assert.deepEqual(ledger.placements[0].orderIds, [100, 101]);
+    assert.equal(ledger.placements[0].status, "submitted");
+    assert.equal(attempts, failure === "execution sync" ? 1 : 2);
+    assert.equal(ledger.intents.get(value.intentId).status, "claimed");
+    assert.equal(ledger.intents.get(value.intentId).result, undefined);
+    assert.equal(response.status, 409);
+    assert.deepEqual(response.result.bracket, bracketIds);
+    assert.equal(h.broker.placed.length, 2);
+  });
+}
+
+test("a published plan cannot hide failed acknowledgement writes from the log", async t => {
+  const logged = t.mock.method(console, "error", message => {
+    if (typeof message === "string") throw new Error("diagnostic logger failed");
+  });
+  const h = harness(), value = intent();
+  const { app, request } = executorHttp(t, h);
+  const fault = publishedSaveFault(t, app.ledger, () => h.broker.placed.length === 2);
+  const save = app.ledger.save;
+  t.mock.method(app.ledger, "save", state => {
+    if (state.placements[0]?.orderIds) {
+      throw Object.assign(new Error("private write details"), { code: "ENOSPC", errorClass: "ENOSPC", published: false });
+    }
+    save(state);
+  });
+  const response = await request("POST", "/v1/intents", value);
+  assert.equal(response.status, 409);
+  assert.equal(response.result.code, "uncertain");
+  assert.deepEqual(response.result.bracket, bracketIds);
+  assert.equal(readFileSync(app.ledger.statePath, "utf8"), fault.body);
+  assert.equal(logged.mock.calls.at(-1).arguments[0], fault.error);
+  assert.deepEqual(logged.mock.calls.slice(0, -1).map(call => JSON.parse(call.arguments[0])), [
+    { event: "place_save_failed", intentId: value.intentId, stage: "plan", code: "EIO", published: true },
+    { event: "place_save_failed", intentId: value.intentId, stage: "acknowledgement", code: "ENOSPC", published: false },
+    { event: "place_save_failed", intentId: value.intentId, stage: "acknowledgement_retry", code: "ENOSPC", published: false },
+  ]);
+});
 
 test("a failed uncertainty save cannot turn a transmitted place into a rejection", async (t) => {
   t.mock.method(console, "error", () => {});
@@ -1583,14 +1671,16 @@ for (const faults of [["rename"], ["fsync"], ["rename", "rename"], ["rename", "f
     const placed = [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }, { orderId: 101, symbol: "MSFT", quantity: 3, clientId: 705 }];
     const stored = app.ledger.load().intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedClosing, placed);
+    assert.equal(response.status, 409);
+    assert.equal(response.result.status, "uncertain");
+    assert.equal(response.result.code, "uncertain");
+    assert.deepEqual(response.result.flattened, placed);
     const error = logged.mock.calls[0].arguments[0];
     if (faults.includes("fsync")) {
-      assert.equal(response.status, 500);
       assert.equal(error, published.error);
       assert.equal(error.published, true);
       assert.equal(stored.status, "claimed");
     } else {
-      assert.equal(response.status, 409);
       assert.match(error.message, /rename failed on leg 1/);
       assert.equal(stored.status, "uncertain");
       assert.deepEqual(stored.result.flattened, placed);
@@ -2155,7 +2245,13 @@ for (const action of ["place", "modify-stop", "cancel", "flatten"]) {
     }
     const first = await post();
     assert.equal(faults.fired, 1, "the real intermediate save must hit the directory fault");
-    assert.equal(first.status, 500);
+    if (phase === "acknowledgement") {
+      assert.equal(first.status, 409);
+      assert.equal(first.body.status, "uncertain");
+      assert.equal(first.body.code, "uncertain");
+      if (action === "place") assert.deepEqual(first.body.bracket, bracketIds);
+      if (action === "flatten") assert.equal(first.body.flattened, undefined, "only the cancellation has been sent");
+    } else assert.equal(first.status, 500);
     assert.equal(faults.error.code, "EIO", "publication error must retain its type");
     assert.equal(readFileSync(store.statePath, "utf8"), faults.body, "no catch may re-save the published body as failed");
     const disk = JSON.parse(faults.body);
