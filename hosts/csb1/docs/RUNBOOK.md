@@ -599,16 +599,19 @@ checks each beacon against the host's hash in `pharos_data`. Losing that store,
 or restoring one with old hashes, breaks beacon authentication. Tokens rotate
 through `/var/lib/pharos-beacon-rotation` (PHAROS-358).
 
-OPS-514 stopped Janus on 2026-10-31. OPS-907 removed it from csb1: its Compose
-services and volume declarations, units, users, secrets, custody directories
-and routes, plus the Pharos provisioning and retirement executors and the host
+OPS-514 stopped Janus on 2026-10-31. OPS-907 removed its declarations from csb1:
+Compose services and volumes, units, users, secrets, directory rules and
+application routes, plus the Pharos provisioning and retirement executors and the host
 removal workflow, which only worked through Janus.
 
-- `vault.barta.cm` has no route any more; `flow.inspr.at/janus` is denied at the
-  edge. `janus.inspr.at` is the product site in `inspr-www` and stays.
+- `vault.barta.cm` has no HTTPS router. Port 80 still redirects it to HTTPS
+  through the generic `*.barta.cm` rule, and Traefik then answers 404.
+  `flow.inspr.at/janus` is denied at the edge. `janus.inspr.at` is the product site in `inspr-www` and stays.
 - Pharos `/internal/*` has no approved caller and is denied for everyone.
-- The old data is in a root-only archive under `/var/lib/archive` on csb1; the
-  exact file name and checksum are on OPS-907.
+- A switch deletes no data. The three stopped `janus-*` containers, the Janus
+  volumes and the directories stay until the separate archive and removal steps
+  on OPS-907 have run. That ticket records whether they have, and the archive's
+  path and checksum. Do not prune them by hand.
 
 The last nixcfg revision with the Janus procedures is `cf0e462d3`. Janus itself
 lives in `inspr-at/janus` and is the reference for the planned rewrite.
@@ -1221,13 +1224,15 @@ Deploy through a reviewed nixcfg PR, then `git pull --ff-only origin main`,
 `git submodule update --init doctrine`, and `just switch` on csb1. The managed
 Compose reconciler owns `/run/lock/compose-csb1.lock`; do not hold that lock
 around `just switch`, because its service takes the same lock. Before the
-switch record the previous system generation/source and confirm the four
-OIDC callbacks, tenant membership, DNS target, and protected config. No browser
+switch record the previous system generation/source and confirm the Aithema
+and Pharos OIDC callbacks, tenant membership, DNS target, and protected config. No browser
 or provider success may be inferred from source validation alone.
 
-Verify the public prefixes, actual login/callback behavior, a real Aithema
-provider response, and the existing Paimos/Pharos machine endpoints. Check the
-Aithema/network/config services and Pharos.
+Verify `/aithema` and `/pharos` with their actual login/callback behavior, a
+real Aithema provider response and the Pharos machine endpoints. `/paimos` and
+`pm.barta.cm` must redirect browsers (302) to Aeon and answer API requests with
+410; `/janus` must be denied. Check the Aithema/network/config services and
+Pharos.
 T74 checks the actual activated consumer and disabled-library behavior;
 T48/T71 retain inactive shared-origin adapter fixtures; T80/T81 cover
 routing and the Aithema runtime-config preflight.

@@ -193,24 +193,22 @@ rules_text = open(os.path.join(secrets_dir, "secrets.nix")).read()
 if os.path.exists(os.path.join(secrets_dir, "secrets-pq.nix")):
     rules_text += "\n" + open(os.path.join(secrets_dir, "secrets-pq.nix")).read()
 expressions = dict(re.findall(r'"([^"]+\.age)"\.publicKeys\s*=\s*([^;]+);', rules_text))
-# Guard against a silently empty scan (the old ../../secrets pattern matched nothing
-# after OPS-846 #1463): every server with agenix files must yield declarations.
-WIRED_HOSTS = {"csb0", "csb1", "hsb0", "hsb1", "hsb8", "hsb9"}
-total_referenced = 0
+# Guard against an empty or partial scan (the old ../../secrets pattern matched nothing
+# after OPS-846 #1463): every server must yield at least the declarations it had on
+# 2026-12-17. Lower a number only in the change that retires those declarations.
+WIRED_HOSTS = {"csb0": 15, "csb1": 27, "hsb0": 22, "hsb1": 25, "hsb8": 6, "hsb9": 4}
 for host_dir in sorted(glob.glob(os.path.join(repo, "hosts", "*", ""))):
     host = os.path.basename(host_dir.rstrip("/"))
     referenced: set[str] = set()
     for path in glob.glob(os.path.join(host_dir, "**", "*.nix"), recursive=True):
         with open(path, encoding="utf-8") as handle:
             referenced |= host_secret_references(handle.read(), present_names)
-    if host in WIRED_HOSTS and not referenced:
-        failures.append(f"{host}: no secretPath declarations found; the wiring scan pattern drifted")
-    total_referenced += len(referenced)
+    expected = WIRED_HOSTS.get(host, 0)
+    if len(referenced) < expected:
+        failures.append(f"{host}: {len(referenced)} secretPath declarations found, expected at least {expected}; "
+                        "a declaration was retired without lowering this number, or the scan pattern drifted")
     failures.extend(host_recipient_failures(host, referenced, expressions))
 
-# 99 after the Janus retirement (OPS-907). Lower this only with a counted retirement.
-if total_referenced < 90:
-    failures.append(f"only {total_referenced} host declarations found (expected at least 90); the wiring scan pattern drifted")
 if failures:
     print(f"T47: {len(failures)} agenix integrity failure(s):", file=sys.stderr)
     for failure in failures:

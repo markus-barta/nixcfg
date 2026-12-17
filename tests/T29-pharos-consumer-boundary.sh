@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # T29-pharos-consumer-boundary.sh
 # Description: Pharos on csb1 authenticates beacons locally and nothing on csb1
-# declares Janus any more (OPS-514, OPS-907).
+# declares Janus any more (OPS-514, OPS-907). Checks the evaluated host and its
+# rendered Compose file, so settings from imported modules count too.
 
 set -euo pipefail
 
@@ -10,63 +11,148 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 COMPOSE="$REPO_ROOT/hosts/csb1/docker/compose-spec.nix"
 CSB1_CONFIG="$REPO_ROOT/hosts/csb1/configuration.nix"
 
-# Evaluate the actual consumer without a flake fetch, daemon, env-file
-# resolution or production runtime. Python reads literal backticks in labels.
+if [[ "$REPO_ROOT" =~ [[:space:]#?] ]]; then
+  echo "repository path is not safe for a local Git flake URL" >&2
+  exit 1
+fi
+# The host evaluation needs a commit (NIX-348), so this checks HEAD.
+flake_ref="git+file://$REPO_ROOT?rev=$(git -C "$REPO_ROOT" rev-parse HEAD)&shallow=1"
+evaluated=$(mktemp)
+trap 'rm -f "$evaluated"' EXIT
+
+# Names and value-free settings only; no secret is read.
 # shellcheck disable=SC2016
-nix eval --offline --impure --json --expr "
-  let spec = import $COMPOSE; in {
-    inherit (spec) volumes;
-    services = builtins.mapAttrs (_: s: {
-      env_file = s.env_file or [ ];
-      environment = s.environment or [ ];
-      image = s.image or \"\";
-      labels = s.labels or [ ];
-      volumes = s.volumes or [ ];
-    }) spec.services;
-    inherit (spec.services) pharosd;
+nix eval --json "$flake_ref#nixosConfigurations.csb1.config" --apply '
+  c: {
+    compose = c.nixcfg.composeStack.renderedSpec;
+    guardedDeploy = c.inspr.pharosGuardedDeploy.enable or false;
+    names = {
+      units = builtins.attrNames c.systemd.units;
+      timers = builtins.attrNames c.systemd.timers;
+      etc = builtins.attrNames c.environment.etc;
+      secrets = builtins.attrNames c.age.secrets;
+      secretFiles = map (s: baseNameOf (toString s.file)) (builtins.attrValues c.age.secrets);
+      users = builtins.attrNames c.users.users;
+      groups = builtins.attrNames c.users.groups;
+      activation = builtins.attrNames c.system.activationScripts;
+      tmpfiles = c.systemd.tmpfiles.rules;
+      hosts = builtins.concatLists (builtins.attrValues c.networking.hosts);
+    };
   }
-" | python3 -c '
-import json, sys
+' >"$evaluated"
 
-spec = json.load(sys.stdin)
-p = spec["pharosd"]
-environment = dict(value.split("=", 1) for value in p["environment"])
-assert environment["PHAROS_BEACON_TOKEN_MODE"] == "local"
-assert environment["PHAROS_ALLOW_LOCAL_REGISTER"] == "false"
-assert environment["PHAROS_REQUIRE_BEACON_TOKEN"] == "1"
-assert "PHAROS_NIXCFG_DISPATCH_ENABLED" not in environment
-assert p["user"] == "10001:992", "pharosd must retain its exact non-root runtime identity"
-assert "group_add" not in p
-for prefix in ("PHAROS_BEACON_TOKEN_HASH", "PHAROS_JANUS_", "PHAROS_MANAGED_",
-               "PHAROS_HCLOUD_", "PHAROS_PROVISIONING_", "PHAROS_RETIREMENT_",
-               "PHAROS_HOST_REMOVAL_", "PHAROS_REGISTRATION_TOKEN"):
-    assert not any(key.startswith(prefix) for key in environment), prefix
-assert "pharos_data:/data" in p["volumes"]
-
-services = spec["services"]
-assert not [name for name in services if "janus" in name.lower()]
-assert not [name for name in spec["volumes"] if "janus" in name.lower()]
-for name, service in services.items():
-    # janus.inspr.at is the product page that inspr-www serves; it stays.
-    if name == "inspr-www":
-        assert any("Host(`janus.inspr.at`)" in label for label in service.pop("labels"))
-    text = json.dumps(service).lower()
-    for gone in ("janus", "vault.barta.cm", "csb1-hetzner-cloud-provider-env"):
-        assert gone not in text, f"{name} still refers to {gone}"
-'
-
-python3 - "$CSB1_CONFIG" <<'PY'
-import pathlib
+python3 - "$evaluated" <<'PY'
+import copy
+import json
 import sys
 
-code = "\n".join(
-    line.split(" # ", 1)[0]
-    for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
-    if not line.lstrip().startswith("#")
-).lower()
-for gone in ("janus", "vault.barta.cm", "pharosprovisioningexecutor", "pharosretirementexecutor"):
-    if gone in code:
-        raise SystemExit(f"csb1 configuration still declares {gone}")
+host = json.load(open(sys.argv[1], encoding="utf-8"))
+RETIRED_UNITS = ("pharos-managed-service-declarations", "pharos-provisioning-executor",
+                 "pharos-retirement-executor")
+RETIRED_TARGETS = ("/managed-services", "/run/pharos/providers",
+                   "/run/pharos/beacon-token-hashes", "/run/pharos/managed-setup-")
+RETIRED_SETTINGS = ("PHAROS_BEACON_TOKEN_HASH", "PHAROS_JANUS_", "PHAROS_MANAGED_",
+                    "PHAROS_HCLOUD_", "PHAROS_PROVISIONING_", "PHAROS_RETIREMENT_",
+                    "PHAROS_HOST_REMOVAL_", "PHAROS_REGISTRATION_TOKEN")
+
+
+def targets(service):
+    for mount in service.get("volumes", []):
+        yield mount["target"] if isinstance(mount, dict) else mount.split(":")[1]
+
+
+def problems(h):
+    found = []
+    services = h["compose"]["services"]
+    p = services["pharosd"]
+    environment = dict(value.split("=", 1) for value in p["environment"])
+    for key, value in (("PHAROS_BEACON_TOKEN_MODE", "local"), ("PHAROS_ALLOW_LOCAL_REGISTER", "false"),
+                       ("PHAROS_REQUIRE_BEACON_TOKEN", "1")):
+        if environment.get(key) != value:
+            found.append(f"pharosd {key}")
+    if "PHAROS_NIXCFG_DISPATCH_ENABLED" in environment:
+        found.append("pharosd dispatch")
+    if p.get("user") != "10001:992" or "group_add" in p:
+        found.append("pharosd identity")
+    if "pharos_data:/data" not in p["volumes"]:
+        found.append("pharosd data volume")
+    for target in targets(p):
+        if target.startswith(RETIRED_TARGETS):
+            found.append(f"pharosd mount {target}")
+
+    for name, service in services.items():
+        for prefix in RETIRED_SETTINGS:
+            if any(entry.startswith(prefix) for entry in service.get("environment", [])):
+                found.append(f"{name} setting {prefix}")
+        if "sha256:" + "0" * 64 in service.get("image", ""):
+            found.append(f"{name} placeholder digest")
+        text = (name + json.dumps(service)).lower()
+        if name == "inspr-www":
+            # The product page janus.inspr.at stays; only its own host rule and
+            # router name are allowed, not the rest of the labels.
+            if "host(`janus.inspr.at`)" not in text:
+                found.append("inspr-www lost janus.inspr.at")
+            text = text.replace("host(`janus.inspr.at`)", "").replace("traefik.http.routers.inspr-janus.", "")
+        for gone in ("janus", "vault.barta.cm", "csb1-hetzner-cloud-provider-env"):
+            if gone in text:
+                found.append(f"{name} refers to {gone}")
+    found += [f"volume {name}" for name in h["compose"]["volumes"] if "janus" in name.lower()]
+
+    if h["guardedDeploy"]:
+        found.append("guarded deploy enabled")
+    for kind, names in h["names"].items():
+        for name in names:
+            if any(gone in name.lower() for gone in ("janus", "vault.barta.cm", *RETIRED_UNITS)):
+                found.append(f"{kind} {name}")
+    return found
+
+
+assert problems(host) == [], problems(host)
+
+
+# Each lost boundary must be noticed.
+def mutate(change):
+    h = copy.deepcopy(host)
+    change(h)
+    return problems(h)
+
+
+def pharosd(h):
+    return h["compose"]["services"]["pharosd"]
+
+
+mutants = {
+    "registration": lambda h: pharosd(h)["environment"].append("PHAROS_REGISTRATION_TOKEN=x"),
+    "janus mode": lambda h: pharosd(h).update(environment=[
+        e.replace("MODE=local", "MODE=janus") for e in pharosd(h)["environment"]]),
+    "group": lambda h: pharosd(h).update(group_add=["991"]),
+    "provisioning elsewhere": lambda h: h["compose"]["services"]["traefik"].setdefault(
+        "environment", []).append("PHAROS_PROVISIONING_EXECUTOR_READY=1"),
+    "vault router": lambda h: h["compose"]["services"]["inspr-www"]["labels"].append(
+        "traefik.http.routers.x.rule=Host(`vault.barta.cm`)"),
+    "janus label": lambda h: h["compose"]["services"]["inspr-www"]["labels"].append("at.inspr.janus=1"),
+    "service": lambda h: h["compose"]["services"].update(janus={"image": "x"}),
+    "volume": lambda h: h["compose"]["volumes"].update(janus_data={}),
+    "guarded deploy": lambda h: h.update(guardedDeploy=True),
+    "unit": lambda h: h["names"]["units"].append("janus-managed-canary.service"),
+    "executor timer": lambda h: h["names"]["timers"].append("pharos-retirement-executor"),
+    "publisher": lambda h: h["names"]["units"].append("pharos-managed-service-declarations.service"),
+    "secret": lambda h: h["names"]["secrets"].append("csb1-janus-env"),
+    "hosts entry": lambda h: h["names"]["hosts"].append("vault.barta.cm"),
+}
+for target in RETIRED_TARGETS:
+    mutants[f"short mount {target}"] = lambda h, t=target: pharosd(h)["volumes"].append(f"/x:{t}:ro")
+    mutants[f"long mount {target}"] = lambda h, t=target: pharosd(h)["volumes"].append(
+        {"type": "bind", "source": "/x", "target": t, "read_only": True})
+missed = [name for name, change in mutants.items() if not mutate(change)]
+assert not missed, f"mutants not noticed: {missed}"
+print(f"csb1 evaluated boundary ok, {len(mutants)} mutants noticed")
 PY
+
+value_shaped='AGE-SECRET-KEY|PHAROS_TOKEN=|private_key_base64url|(secret_value|private_key|ciphertext)[[:space:]]*='
+if grep -qE "$value_shaped" "$CSB1_CONFIG" "$COMPOSE"; then
+  echo "csb1 declarations contain a value-shaped literal" >&2
+  exit 1
+fi
 
 echo "ok: Pharos uses local beacon auth; csb1 declares no Janus service, volume, route or secret"
