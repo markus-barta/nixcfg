@@ -1777,14 +1777,16 @@ normally lasts up to 10 s, does not count as a known start, so commands it bring
 are refused as well. After a clock jump of more than 1 s on csb0, Telegram
 commands are refused for 60 s (the web route `/open` is not); after one on hsb1,
 everything from csb0 is refused for 60 s from the next command on, while buttons,
-HomeKit and the local gateway go on. csb0 answers the sender, in most cases with
-the request to send the command again. A known duplicate gets no answer. The list
-of known commands survives a clean restart; after a crash its last 30 s can be
-missing, then the repeat is still dropped, but with an answer. Node-RED on hsb1
-checks the age again before the gate, the door lock and the parking plug (node
-`ops1099-age-check`); it only logs and sends no answer, so nothing may happen
-after "Befehl wird bearbeitet". Both log `[age-guard] dropped …`; csb0 logs
-`[age-guard] polling works` after each start.
+HomeKit and the local gateway go on. A Node-RED restart ends this refusal early.
+csb0 answers the sender, in most cases with the request to send the command again.
+A known duplicate gets no answer. The list of known commands survives a clean
+restart; after a crash its last 30 s can be missing. If Telegram then delivers the
+same message again, it is still dropped, but with an answer; a command somebody
+sends anew is a new message and runs. Node-RED on hsb1 checks the age again before
+the gate, the door lock and the parking plug (node `ops1099-age-check`); it only
+logs and sends no answer, so nothing may happen after "Befehl wird bearbeitet".
+Both log `[age-guard] dropped …`; csb0 logs `[age-guard] polling works` after each
+start.
 
 Recovery by hand: the guard is the second line of defence, the empty queue stays
 the first, because a rolled-back or edited flow can be without the guard. **Never
@@ -1865,7 +1867,8 @@ sudo docker restart csb0-nodered-1
 If the heredoc prints `failure`, do not restart: resolve the failure and rerun
 the drop-and-verify step until it prints `ok`. Minimize the gap before restarting;
 if new commands may have arrived, repeat the drop-and-verify step first. Then
-confirm the bot answers and the watcher reports an empty queue.
+confirm that `/start` brings back the list of commands (a refusal is an answer
+too) and that the watcher reports an empty queue.
 
 ### HAUSV Graceful Stop Budget
 
