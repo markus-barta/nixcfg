@@ -24,7 +24,6 @@ active_paths=(
   pharos-release.json
   hosts/csb0/docker/compose-spec.nix
   hosts/csb1/docker/compose-spec.nix
-  hosts/csb1/docker/janus/managed-service-production/readiness.sh
   hosts/hsb0/docker/compose-spec.nix
   hosts/hsb1/docker/compose-spec.nix
   hosts/hsb8/docker/compose-spec.nix

@@ -410,7 +410,7 @@ docker logs --tail 100 <container>
 
 🔴 There is NO `~/docker/docker-compose.yml` anymore (OPS-127) and there is
 never a reason to `down` the whole csb1 project — that would stop every
-service including Traefik, Janus and the IdP. Reconcile a single service:
+service including Traefik and the IdP. Reconcile a single service:
 
 ```bash
 sudo /nix/store/f5qch8f2b3hch9ar5nvvadxxgnssxz6c-docker-compose-5.3.1/bin/docker-compose \
@@ -591,555 +591,30 @@ heartbeats and unknown or absent service observations. Roll back sending
 beacons before downgrading the receiver. Restore the recorded server image
 and compatible store backup if a server rollback is necessary.
 
-### Janus shutdown and local Pharos beacon auth (OPS-514)
-
-OPS-514 supersedes the OPS-280 runtime state below. Pharos uses
-`PHAROS_BEACON_TOKEN_MODE=local`, requires a bearer token, and explicitly
-disables local registration. It verifies the existing host hash in
-`pharos_data`; it no longer mounts Janus hash/provider projections, managed
-setup credentials or managed-service declarations. OIDC remains configured.
-Pharos 2 removed alerts, nixcfg dispatch and the hsb8 manifest.
-
-The `janus`, `janus-placeholder`, `janus-engine-staged`,
-`janus-managed-transactiond` and `janus-managed-canary` Compose services are
-retained under `janus-retired`. Janus restore, host agent, canary, central seed
-and transaction daemon units are disabled, as are the managed declaration
-publisher and Pharos provisioning/retirement executors and their timers.
-Host removal dispatch and its workflow job are disabled to protect the only
-active copy of beacon hashes. Volumes, custody directories, encrypted files
-and agenix declarations remain available for rollback.
-
-Routing is deliberately unchanged, including the private-source assertions:
-`vault.barta.cm` and `flow.inspr.at/janus` reach an unavailable upstream (502
-after any existing redirects). `janus.inspr.at` remains the separate product
-site served by `inspr-www`. Both app Flow readers remain inactive; the shared
-Flow edge remains active for its other applications.
-
-Before an attended switch, verify there is no active provisioning, removal or
-retirement job, and record a private backup/restore path for `pharos_data`.
-Verify matching hashes exist for csb0, csb1, hsb0, hsb1, hsb8 and hsb9 without
-printing credential values. Losing this store or restoring stale hashes
-breaks beacon authentication; new enrollment and rotation need the separate
-PHAROS-336 lifecycle work.
-
-After the approved deployment, check `docker ps` and explicitly stop any
-remaining Janus containers with `docker stop` using those exact five names
-(select only containers that exist). An inactive Compose profile does not
-stop an existing container; `removeOrphans` remains false. Verify the old
-transactiond/canary units ran their stop commands, every retired unit/timer is
-inactive, and a second normal stack reconciliation leaves Janus stopped.
-Do not remove containers or volumes. Check Pharos readiness, reports from all
-six hosts, 401 for missing/wrong/unknown-host tokens, 410 for registration,
-normal OIDC/alerts, accepted Janus route failures and the working product site.
-
-hsb8 is unchanged. Its action agent authenticates through the local beacon
-hash, but Pharos's Janus action-readiness gate returns false in local mode:
-new Janus-guarded actions are unavailable. Authentication alone does not
-prove guarded delivery works; resolve queued work before cutover.
-
-Rollback is an attended reversal of OPS-514: restore the prior configuration,
-switch csb1, explicitly restart only the previously active retained Janus
-containers/units, and verify projections before returning Pharos to Janus
-mode. Keep the existing data; do not reset the store or re-enrol hosts.
-
-### Janus v1 retirement (OPS-280, historical)
-
-The `janus` service is retained under the `janus-retired` Compose profile with
-`restart = "no"`. Normal boot, switch and weekly reconciliation skip it.
-Its image, volumes, environment and secret mounts remain available for rollback.
-
-`janus-placeholder` serves the repository's `docker/janus-placeholder/` files
-read-only at `10.253.253.6:8080` on `csb1_shared-flow`. The shared routing-edge
-Janus upstream points there, covering the existing `vault.barta.cm` routes
-and `flow.inspr.at/janus`; browser redirects and router priorities remain intact.
-Every public page returns 503 with `Retry-After: 86400`, `Cache-Control: no-store`
-and `X-Robots-Tag: noindex`. `/internal` and `/internal/*`, including their
-`/janus`-prefixed forms after legacy routing, return empty 204 responses so
-the managed host agent stays idle and quiet. Enrollment, token rotation and
-the Hetzner token link show the placeholder while Janus is being rebuilt.
-
-Before switching, check Uptime Kuma on hsb0/csb0 for `vault.barta.cm` monitors
-and pause any. After the reviewed change is merged, switch csb1 and then
-`docker stop janus`; retain the container. Verify the page through both public
-origins, 204 from an authorized private host-agent request, quiet host-agent
-journal, healthy Pharos/transactiond and Janus still stopped after a second
-`compose-csb1` reconcile. Transactiond may restart briefly during the switch.
-Public internal routes retain their existing access denial.
-
-The staged engine, managed pipeline, Pharos environment, data volumes, eight
-csb1 Janus secrets, `janusFlowHost` and `janus.inspr.at` remain unchanged.
-Rollback: revert the OPS-280 change, switch csb1, then `docker start janus`.
-No data restore is needed. The HostDash stopped-container card is a follow-up.
-
-### Janus Staged Engine Smoke
-
-After OPS-514 the staged engine uses the `janus-retired` profile and remains
-outside normal reconciliation and Traefik. The commands below are retained
-manual smoke/rollback tools, not part of the active production pipeline. Its
-non-prod smoke uses the signed digest-pinned engine image, Docker-volume
-non-prod age material, a non-prod metadata overlay, and a permit-bound
-`janusd-use run` launched through the staged compose service; no production secret
-or host SSH key is used.
-The staged image pin in `hosts/csb1/docker/compose-spec.nix` is the source of
-truth; do not duplicate its release or digest here. (`just janus-engine-up`
-uses the rendered /etc closure file since NIX-361; NIX-338 is closed.)
-
-```bash
-cd ~/Code/nixcfg
-just janus-engine-pin-check
-just janus-engine-smoke
-```
-
-Expected evidence:
-
-```text
-value_returned=false output=suppressed permit_consumed=true
-```
-
-`just janus-engine-pin-check` is read-only and also runs in GitHub Actions on a
-daily schedule plus relevant pin/workflow changes (OPS-452). It requires Nix,
-Python 3.9+ and Cosign 3.0.6 (installed by the workflow), plus the existing
-`JANUS_ENGINE_GITHUB_TOKEN` read token for private release metadata.
-
-The checker always uses the repository's `compose-spec.nix` and fixed Janus
-image/release repositories; environment variables cannot override those inputs.
-The placeholder must retain its read-only repository bind, with no additional
-mount shadowing the placeholder directory or its Caddyfile.
-
-The check evaluates only local Compose/Flow metadata, without a NixOS build or
-private flake fetch. It asserts the retired `janus` profile and disabled restart,
-the retired read-only placeholder and retained routing, and the retired isolated
-staged engine. The retained Pharos renderer/retirement tooling references the
-staged pin; its production executors are disabled. Transactiond retains its
-separate pin, environment digest and verified admission
-receipt. Neither pin must track the newest upstream release. For each retained
-pin the check requires its exact published stable release, the actual
-`rust-engine-sbom.spdx.json` release asset, the matching GHCR tag and manifest
-bytes, and a Cosign signature from `rust.yml` at that exact tag with GitHub's
-OIDC issuer. Missing evidence, failed verification and configuration drift fail
-closed; `--quiet` suppresses successful output only.
-
-The former check required a digest in an SBOM asset filename even though the
-retained release workflows publish a fixed filename, then compared the retained
-staged pin with the newest release. Neither condition described the retained
-deployment. This check does not attest live container state or HTTP responses;
-keep the retirement live-verification procedure above and the existing release
-admission/provenance gates. Contract fixtures run with Bash 5 via
-`bash tests/T112-janus-engine-pin-check.sh` in the required check suite.
-
-To keep a staged Rust engine instance running internally after the smoke:
-
-```bash
-just janus-engine-up
-just janus-engine-status
-```
-
-The running container is profile-gated, networkless (`network_mode: none`), not
-on Traefik, and still uses only the non-prod smoke volumes. It is an MCP stdio
-process with a Docker healthcheck, not the public `vault.barta.cm` route. Stop
-it with `just janus-engine-down`.
-
-To prove a local MCP client path into the running staged container:
-
-```bash
-just janus-engine-mcp-smoke
-```
-
-This uses `docker exec -i janus-engine-staged janus-warden` over MCP stdio and
-checks `initialize`, `tools/list`, `health`, and `list_secrets` without exposing
-values or adding a network listener.
-
-To prove the negative side of that boundary:
-
-```bash
-just janus-engine-mcp-negative-smoke
-```
-
-This uses the same local MCP stdio path and verifies that raw resolve/reveal
-tools are not advertised, raw `JANUS_SMOKE` names are denied, caller-supplied
-destination/executor/TTL overrides are denied, and no negative response exposes
-a value or permit id.
-
-To prove the approved-use execution boundary rejects bad permits:
-
-```bash
-just janus-engine-run-negative-smoke
-```
-
-This issues real non-prod permits through Warden, then uses `janusd-use run` to
-verify malformed and unknown permit ids, consumed permit reuse, wrong executor,
-wrong destination, expired permit metadata, and unreviewed command args all
-fail without secret-bearing command output.
-
-To run the current staged engine assurance gate:
-
-```bash
-just janus-engine-assurance
-```
-
-This primes the non-prod smoke state once, keeps `janus-engine-staged` running,
-then runs the current value-free boundary matrix:
-
-| Boundary                        | Evidence                                                                                                           |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Permit-bound positive execution | `janus-engine-smoke` proves one reviewed `request_use` + `janusd-use run` path, suppressed output, consumed permit |
-| Local MCP client path           | `mcp-exec-smoke.sh` proves `initialize`, exact `tools/list`, `health`, and `list_secrets` stay value-free          |
-| MCP default-deny boundary       | `mcp-negative-smoke.sh` proves raw resolve/reveal, raw names, and caller policy overrides are denied               |
-| Approved-use execution boundary | `run-negative-smoke.sh` proves malformed, unknown, reused, wrong-bound, expired, and unreviewed permits fail       |
-
-### Janus Production Role Authorization
-
-The continuously running staged engine and every production Pharos credential
-or lifecycle subprocess use `JANUS_ROLE_AUTHORIZATION_MODE=enforced`.
-Their different scopes have separate private durable registries under
-`/var/lib/janus-role-authorization-csb1/{staged,production}`. NixOS owns the
-directories, binding registries, and value-free audit files at modes
-`0700`/`0600`; do not edit their contents by hand. Each posture keeps role-admin
-decisions in `audit.jsonl` and the potentially long-running Warden sink in
-`warden-audit.jsonl`. The split preserves each hash chain's exclusive writer
-while keeping status and renewal available. One-off non-production renderer
-fixtures remain isolated and explicitly unsafe.
-
-After deploying a release that adds the first-binding bootstrap, initialize an
-empty production registry exactly once:
-
-```bash
-cd ~/Code/nixcfg
-just janus-role-bootstrap
-just janus-role-status
-```
-
-The first command bootstraps each empty scope separately. Each requires the
-explicit one-shot acknowledgement internally, mints a 15-minute
-`unsafe_bootstrap` `security_admin`, switches to a reviewed admin, revokes the
-bootstrap grant, and proves an unbound actor is denied. Production receives
-six reviewed one-year bindings under `NIX-345`; staged receives three. Expected
-terminal evidence is:
-
-```text
-janus_role_bootstrap=ready posture=production source_reference=NIX-345 value_returned=false
-janus_role_bootstrap=ready posture=staged source_reference=NIX-345 value_returned=false
-```
-
-`just janus-role-status` must then show one revoked `unsafe_bootstrap` row in
-each scope, six active production `local_reviewed` rows, and three active staged
-rows. Two reviewed security-admin identities per scope let each renew the other
-without bypassing the self-grant rule. The command is value-free. If bootstrap
-stops after the reviewed security-admin binding was written, do not empty the
-registry or rerun it blindly: use that reviewed admin identity to finish the
-remaining grants, then revoke the bootstrap binding.
-
-Rollback is the reviewed previous engine pin plus the previous explicit
-`unsafe_disabled_dev` production arguments. Keep the role directory intact
-during rollback so evidence and reviewed bindings survive; the old posture
-ignores them. Never remove binding state merely to make authorization pass.
-
-### Pharos Janus Generation Cutover
-
-Deploy a new Janus producer before restarting a Pharos release that consumes a
-new sidecar schema. Janus keeps its complete output private. The production
-renderer validates the immutable generation, copies only that value-free
-generation into the dedicated Pharos projection, and atomically advances the
-projection's `current` pointer. It then proves the projection is readable as
-the exact non-root identity declared by the `pharosd` Compose service. Its
-success output is value-free.
-
-After the reviewed nixcfg change is merged and `just switch` has completed on
-csb1, run the cutover in this order:
-
-```bash
-cd ~/Code/nixcfg
-just janus-engine-pin-check
-cd hosts/csb1/docker
-docker compose pull pharosd pharos-beacon
-cd ../../..
-just janus-pharos-production-seed-projection
-cd hosts/csb1/docker
-docker compose up -d --no-deps --force-recreate pharosd
-cd ../../..
-just janus-pharos-production-render
-cd hosts/csb1/docker
-docker compose ps pharosd pharos-beacon
-curl -fsS http://100.64.0.4:8088/healthz
-```
-
-The render recipe deliberately crosses the root privilege boundary with
-`sudo`: the NixOS-owned identity custody root and its parent remain
-`0700:65532:65532`, so an `mba` shell must not inspect or relax them directly.
-Run the documented `just` recipe from the operator checkout; do not invoke the
-renderer script directly or change the custody-root permissions. A missing
-root and an intact but non-traversable root are reported as distinct failures.
-
-The seed step is the no-downtime migration from the legacy shared-volume mount:
-it copies the already-reviewed current generation into the isolated projection
-without changing the private producer volume. On a new installation with no
-existing generation, run the production render before starting `pharosd`.
-
-Do not recreate `pharosd` if the production render fails. The existing
-consumer projection and running Pharos container remain the rollback boundary.
-If a recreated container fails its health check, restore the previous reviewed
-image pins in Git, merge and pull that rollback, render with the matching Janus
-profile, and recreate the two Pharos services again. Never edit the compose
-file, private Janus output, or projected generation directly on csb1.
-
-### Pharos Hetzner Provider Credential Handoff
-
-Pharos consumes the Hetzner project token only from the isolated external
-volume `janus_pharos_production_provider_out`. The agenix enrollment source is
-root-only and is never mounted into `pharosd`; the reviewed importer extracts
-the one expected key as data, re-encrypts it into the Janus age store, consumes
-one provider-only permit with networking disabled, and restores the rendered
-file to the exact non-root identity declared by `pharosd` with mode `0600`.
-The provider volume and value-free hash projection are mounted independently;
-`pharosd` never mounts Janus's private producer volume.
-
-Enrollment is an attended human step. From the workstation, edit
-`nixcfg-secrets/csb1-hetzner-cloud-provider-env.age` with agenix and enter exactly one
-`PHAROS_HCLOUD_API_TOKEN=...` assignment. Never paste the value into a shell
-argument, agent chat, PPM, Git plaintext, or command output. After the encrypted
-artifact is reviewed and deployed with `just switch`, run on csb1:
-
-```bash
-cd ~/Code/nixcfg
-sudo bash hosts/csb1/docker/janus/pharos-production/import-agenix-hetzner-provider.sh
-cd hosts/csb1/docker
-docker compose up -d --no-deps pharosd
-```
-
-Expected value-free evidence includes `value_returned=false`,
-`hash_format=none`, `mode=600`, and `permits_consumed=true`. The one-time
-`pharosd` recreation installs the isolated nested volume mount; later
-credential re-renders are read per operation and need no restart.
-
-OPS-921 (2026-12-16) retired the executor identity and its agenix secret; the
-steps below need a new identity and Hetzner key registration first.
-
-Managed creation is activated only after the dedicated executor identity is
-deployed root-only, its derived public key exactly matches the
-`pharos-csb1-executor` key selected in the attended Hetzner project, and the
-three reviewed gates agree:
-
-- `inspr.pharosProvisioningExecutor.enable = true`
-- `PHAROS_PROVISIONING_EXECUTOR_READY=1`
-- `PHAROS_HCLOUD_EXECUTE=1`
-
-Deploy the host executor before exposing managed creation in `pharosd`. From a
-clean `main` checkout at the reviewed remote revision on csb1:
-
-```bash
-bash -c '
-set -euo pipefail
-cd ~/Code/nixcfg
-pharos_container_before=$(docker inspect --format "{{.Id}}" pharosd)
-just switch
-pharos_container_after=$(docker inspect --format "{{.Id}}" pharosd)
-if [ "$pharos_container_before" != "$pharos_container_after" ]; then
-  printf "pharosd was unexpectedly recreated during just switch; stop here\n" >&2
-  exit 1
-fi
-systemctl is-enabled pharos-provisioning-executor.timer
-systemctl is-active pharos-provisioning-executor.timer
-sudo systemctl start pharos-provisioning-executor.service
-systemctl show pharos-provisioning-executor.service \
-  --property=ConditionResult --property=Result --property=ExecMainStatus --no-pager
-cd hosts/csb1/docker
-docker compose up -d --no-deps --force-recreate pharosd
-curl --fail --silent --show-error http://127.0.0.1:8088/readyz >/dev/null
-'
-```
-
-The container identity comparison is a mandatory guard: the NixOS switch must
-not recreate `pharosd` before the executor check. Both timer checks must
-succeed and the pre-activation one-shot service must report `Result=success`
-and `ExecMainStatus=0`, with `ConditionResult=yes`, before recreating
-`pharosd`. Because the still-running Pharos instance has managed creation
-disabled, this poll cannot claim paid work; it validates the executor's local
-runtime conditions and safe deferral path. The readiness request must then
-return success. Do not inspect secret files, process environments, or raw
-request output.
-
-Each claimed bootstrap lease lasts two hours. The executor admits only a
-bounded future lease, caps `nixos-anywhere` at 110 minutes, and shortens that
-timeout when necessary so at least five minutes remain for verification and
-result reporting. A lease that cannot preserve this reserve fails closed
-before installation starts; do not extend a lease or replay a pending result
-by hand.
-
-After deployment, open the Pharos Hetzner connection and run **Test
-connection** once. This is an authenticated read-only catalog refresh and must
-show the dedicated executor key, selected firewall, and location as ready.
-Opening the server assistant and reviewing a plan do not mutate the provider.
-Stop before the final create confirmation: the first paid server remains a
-separate attended PHAROS-146 action after its exact server type, location,
-image, and displayed price are reviewed.
-
-If the timer, readiness request, or no-job executor check fails, do not attempt
-server creation. Restore all three gates to their disabled values in one
-reviewed rollback, and restore the corresponding disabled-state assertions in
-T06 and T28 so the rollback remains CI-green. After pulling that rollback on
-csb1, recreate `pharosd` first so `PHAROS_HCLOUD_EXECUTE=0` removes the
-paid-provider capability, verify its readiness, and only then run `just switch`
-to disable the executor timer.
-
-To validate Pharos credential retirement without touching production material:
-
-```bash
-just janus-pharos-retirement-smoke
-```
-
-The smoke uses one retiring host and one active peer in isolated volumes and
-authority state. It must prove a destroyed metadata pre-state, complete
-retirement, idempotent retirement replay, `metadata_detached=true` on the first
-detach and `metadata_detached=false` on replay, a readable metadata file without
-the retired binding, and a real one-host render that retains only the active
-peer. Provider material must remain unchanged, and every result must report
-`value_returned=false` and `provider_deleted=false`.
-
-Production retirement is target-local and derives its disposition from the
-reviewed `retired-hosts.json` entry. The checkout must be clean `main` at the
-reviewed remote revision. Reconcile first; apply only after the corresponding
-host-removal proposal is merged and deployed:
-
-```bash
-just janus-pharos-retirement-reconcile <host>
-just janus-pharos-retirement-apply <host>
-```
-
-Only after apply reports `state=complete`, merge the reviewed contract change
-that removes the host from Secretspec and the active render inventory while
-retaining its value-free managed-env binding, retirement record, and tombstone.
-Then detach the terminal metadata overlay:
-
-```bash
-just janus-pharos-retirement-detach-metadata <host>
-```
-
-Accept `state=complete metadata_detached=true value_returned=false
-provider_deleted=false` on the first detach. A deliberate replay must return
-the same complete/value-free posture with `metadata_detached=false`. Do not run
-retirement apply again after metadata detachment: detach is terminal for that
-host. Render production sidecars next and require the active-host count and
-public generation to exclude the retired host before removing its retained
-managed-env binding in a later reviewed cleanup.
-
-In normal operation, `pharos-retirement-executor.timer` performs the apply on
-csb1 after Pharos observes the reviewed declaration removal. It authenticates
-with csb1's existing machine identity, rejects csb1 as a target, and persists
-only a value-free result for retry if Pharos is temporarily unavailable. Check
-its posture without exposing credentials:
-
-```bash
-systemctl status pharos-retirement-executor.timer
-journalctl -u pharos-retirement-executor.service -n 30 --no-pager
-```
-
-Mutable lifecycle metadata, progress records, and tombstones live in dedicated
-Janus Docker volumes. The encrypted provider artifact is retained. The renderer
-excludes every reviewed retired host, so a later sidecar render cannot silently
-recreate its runtime access.
-
-### Managed-Service Secret CRUD Canary
-
-The first production consumer is deliberately boring: one networkless canary,
-one declared secret slot, and no reveal path. The browser can create, replace,
-or remove the slot. Janus keeps central custody encrypted, delivers a
-host-bound signed envelope, and the root-only host agent recreates only the
-declared Compose service. The canary itself runs as uid `65534` with no
-capabilities and proves that it loaded the current generation by comparing
-hashes in private tmpfs; neither the hash nor the value is displayed in UI or
-operator output.
-
-Before any activation, upgrade, or recovery action:
-
-```bash
-cd ~/Code/nixcfg
-just janus-managed-secret-readiness declarative
-sudo just janus-managed-secret-readiness live
-```
-
-Both modes print stable reason codes and `value_returned=false`. Declarative
-readiness verifies the exact release pins, catalog, declaration fingerprint,
-closed host profile, Nix unit wiring, and container hardening. Live readiness
-also verifies private file metadata, the admitted transaction daemon and Unix
-socket, the active host restore/agent units, the Pharos host-token generation,
-and the healthy canary.
-
-Normal status checks:
-
-```bash
-systemctl status \
-  janus-managed-central-seed.service \
-  janus-managed-transactiond.service \
-  janus-host-secret-restore.service \
-  janus-managed-host-agent.service \
-  janus-managed-canary.service
-docker inspect --format \
-  'name={{.Name}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
-  janus-managed-transactiond janus-managed-canary
-```
-
-Do not inspect environment variables, print `/run/agenix` files, open the host
-ciphertext cache, or copy the runtime file. The UI and readiness command are
-the supported operator surfaces.
-
-#### Janus or Pharos unavailable
-
-An already-running service continues with its installed generation. The host
-cache also permits reboot restore without central Janus, but no create,
-replace, or remove operation may be started or declared successful. Leave the
-cache, runtime file, outbox, and transaction journal untouched. Restore the
-failed control plane, then rerun live readiness; the idempotent workers resume
-the exact recorded phase.
-
-#### Canary health failure
-
-Do not repeatedly recreate the service by hand. A failed create stops without
-claiming success. A failed replacement automatically restores the previous
-encrypted generation and must prove that generation healthy. Check only the
-value-free unit/container states and the Pharos operation reason code. If
-automatic rollback cannot prove health, stop new operations and preserve the
-transaction, host cache, and audit directories for review.
-
-#### Stuck or interrupted operation
-
-Stop new browser submissions. Confirm that the current catalog still contains
-the exact host/service/slot/kind/source entry and that both control planes are
-on the reviewed release. Never delete a `webtx_` journal or synthesize a
-completion result. Restart `janus-managed-transactiond`, then the host agent,
-and rerun live readiness. Startup reconciliation either resumes the exact
-removal or rolls back an interrupted create/replace; an incompatible or stale
-catalog fails closed.
-
-#### Lost or retired host
-
-Disable its agent token, mark the host retired declaratively, increase the
-minimum revocation epoch, and add any known envelope reference to the revoked
-set before deleting provider resources. Rotate every secret that host could
-consume. Keep tombstones and audit evidence. Never reassign the old host ref,
-SSH host key, cache, or agent token to a replacement host.
-
-#### Signing key, Age identity, or agent-token compromise
-
-Stop new operations and disable the host agent. Rotate the affected agenix
-material through the normal reviewed Git flow. For a host-envelope signing-key
-incident, remove the old verification key and raise the revocation epoch. For
-an Age identity incident, generate a new identity/recipient and replace every
-active secret through the UI. For an agent-token incident, rotate the token,
-republish the Pharos Janus hash generation, and recreate Pharos before
-re-enabling the agent. Rerun both readiness modes before resuming.
-
-#### Release rollback and break glass
-
-Rollback is a reviewed Nix generation or Git revert, never an on-host compose
-edit. First confirm there is no nonterminal managed operation. Keep schema-v2
-readers in place while any removal journal or tombstone exists. If a release
-must be rolled back, pin its exact signed digest and matching admission receipt,
-switch NixOS, recreate only `janus`, `pharosd`, and
-`janus-managed-transactiond`, then run live readiness.
-
-Break glass does not enable reveal. Its only supported outcome is restoring the
-last healthy declared generation or leaving the canary stopped. Record the
-reason and exact reviewed revision in PPM before resuming normal operations.
+### Local Pharos beacon auth; Janus removed (OPS-514, OPS-907)
+
+Pharos uses `PHAROS_BEACON_TOKEN_MODE=local`, requires a bearer token and keeps
+local registration off, because registration can overwrite an existing hash. It
+checks each beacon against the host's hash in `pharos_data`. Losing that store,
+or restoring one with old hashes, breaks beacon authentication. Tokens rotate
+through `/var/lib/pharos-beacon-rotation` (PHAROS-358).
+
+OPS-514 stopped Janus on 2026-10-31. OPS-907 removed its declarations from csb1:
+Compose services and volumes, units, users, secrets, directory rules and
+application routes, plus the Pharos provisioning and retirement executors and the host
+removal workflow, which only worked through Janus.
+
+- `vault.barta.cm` has no HTTPS router. Port 80 still redirects it to HTTPS
+  through the generic `*.barta.cm` rule, and Traefik then answers 404.
+  `flow.inspr.at/janus` is denied at the edge. `janus.inspr.at` is the product site in `inspr-www` and stays.
+- Pharos `/internal/*` has no approved caller and is denied for everyone.
+- A switch deletes no data. The three stopped `janus-*` containers, the Janus
+  volumes and the directories stay until the separate archive and removal steps
+  on OPS-907 have run. That ticket records whether they have, and the archive's
+  path and checksum. Do not prune them by hand.
+
+The Janus procedures are in git history before the OPS-907 merge (for example at
+`cf0e462d3`). Janus itself lives in `inspr-at/janus` and is the reference for the planned rewrite.
 
 ### AEON review GitHub App secrets (OPS-269)
 
@@ -1175,7 +650,8 @@ and is unwired. The host switch file was removed. Do not recreate it. The
 procedure below is historical.
 
 The Pharos owner adapter (PHAROS-206) and the Janus dependency reporter
-(JANUS-441) were wired declaratively and landed **inert**.
+(JANUS-441) were wired declaratively and landed **inert**. OPS-907 removed the
+Janus reporter module, so every Janus step below is history.
 
 ### Why this is not just a rebuild
 
@@ -1314,7 +790,7 @@ dashboard. One boolean, `active` in `hosts/csb1/pharos-flow-host.nix`, gates
 both the compose environment and the module wiring. `tests/T71` fails the
 build if the two ever disagree.
 
-Flow navigation and projection grant **no** delivery, provider or Janus
+Flow navigation and projection grant **no** delivery, provider or other
 authority. Classic Paimos delivery was removed in NIX-584; do not rewire it.
 Do not reuse a PHAROS-206 delivery API key. Do not set
 `PHAROS_FLOW_ALLOW_LOOPBACK_ORIGIN` on this host.
@@ -1355,68 +831,6 @@ for the next enable). PR, merge, `just switch` on csb1. Compose then omits
 `PHAROS_FLOW_CONFIG_FILE` and both Flow mounts; pharosd returns to the
 pre-NIX-442 no-op. To abandon a drafted binding without activating, leave
 `active = false` and set `bindings = [ ]`.
-
----
-
-## Janus Flow host (NIX-481 / JANUS-458)
-
-The Janus Flow adapter is declarative and initially inert. The single switch
-and bindings live in `hosts/csb1/janus-flow-host.nix`; `active = false` and an
-empty binding list mean the rendered Compose service has no
-`JANUS_FLOW_CONFIG_FILE`, Flow mounts, credential, or config revision label.
-The Flow adapter settings remain available for rollback; OPS-280 keeps the
-Janus v1 container stopped behind the placeholder described above.
-
-Janus parses and validates a configured Flow document during startup before it
-checks `enabled`. Merely mounting an `enabled=false` document with no binding
-would make the whole envelope fail startup. The inactive contract is absence.
-When active, `janus-flow-host-config.service` publishes the exact
-`inspr.janus.flow-host-config.v1` document atomically as a fresh mode-`0400`
-inode below a mode-`0700` directory owned by the container uid `100`. Compose
-binds that directory read-only, then overlays the dedicated API key as a
-separate read-only inode. A config revision label forces Janus to recreate when
-its startup-cached project authorization changes.
-
-### Activation prerequisites
-
-Activation is a separate reviewed change. Complete every item before changing
-the switch:
-
-1. Record the real Paimos `project_id` and, when supplied by Paimos, its exact
-   `paimos:proj-...` project ref. Do not derive either from a label or
-   organisation.
-2. Record the exact authenticated Janus session subjects authorized for that
-   project. The server compares `principal_refs` directly with the session
-   subject. Use opaque non-email subjects only; never join identities by email.
-3. Mint a dedicated least-privilege Paimos Flow API key. It must be 32-512
-   printable ASCII bytes with no whitespace or trailing newline. Enrol it as a
-   separate agenix secret at `/run/agenix/csb1-janus-flow-api-key`, owned by uid
-   `100`, mode `0400`, link count `1`. Do not reuse a managed-setup, delivery,
-   reporter, or Pharos credential.
-4. If common-origin navigation is being activated, first approve the actual
-   native route, OIDC callbacks, and public base paths. Only then set
-   `paimosBrowserUrl`. This adapter does not set `JANUS_PUBLIC_BASE_PATH`, alter
-   Traefik, or claim common-origin acceptance.
-5. On csb1, inspect metadata only; never print the key:
-
-   ```bash
-   stat -c '%n %u %a %h %s' /run/agenix/csb1-janus-flow-api-key
-   ```
-
-   Expect uid `100`, mode `400`, link count `1`, and size `32` through `512`.
-
-6. Add one reviewed binding and flip `active = true` in
-   `hosts/csb1/janus-flow-host.nix`. Use the normal signed PR, protected checks,
-   native NixOS build, managed switch, and authenticated live proof. Do not run
-   raw Compose commands or hand-edit the host.
-
-### Disable / rollback
-
-Set `active = false`, use the normal review and managed switch path, and verify
-the rendered Janus service again omits the Flow env, mounts, and revision label.
-The unmounted runtime config may remain until reboot but has no process-visible
-effect. Keep JANUS-458 open until the real configured projection, principal
-scope, safe navigation, and chosen common-origin flow are proven live.
 
 ---
 
@@ -1761,7 +1175,7 @@ active, require Markus's decision and arrange a fresh rotation promptly.
 
 `hosts/csb1/shared-flow.nix` is the single active deployment selector for
 `https://flow.inspr.at`. It serves Aithema at `/aithema`, Paimos at `/paimos`,
-Pharos at `/pharos`, and the Janus placeholder at `/janus` (OPS-280).
+and Pharos at `/pharos`. `/janus` is a disabled app and denied (OPS-907).
 `/` opens Aithema. Each running app verifies
 its own Zitadel client/session; shared routing grants no execution authority.
 
@@ -1793,8 +1207,8 @@ provider. The renderer combines the compiler output and legacy compatibility
 routes in `/run/inspr-shared-flow/dynamic.yml`. Keep the separate existing
 `inspr-edge` auth fragment and token untouched. Legacy browser navigation
 moves to the shared origin; existing machine API origins retain prefix-aware
-compatibility and their original TLS names. Private internal paths remain
-restricted to reviewed bridge callers.
+compatibility and their original TLS names. Internal paths are denied to every
+caller.
 
 Pharos must preserve root `/report`, `/agent/*`, health and readiness endpoints
 when its browser runs at `/pharos`: existing tailnet clients bypass Traefik.
@@ -1810,19 +1224,17 @@ Deploy through a reviewed nixcfg PR, then `git pull --ff-only origin main`,
 `git submodule update --init doctrine`, and `just switch` on csb1. The managed
 Compose reconciler owns `/run/lock/compose-csb1.lock`; do not hold that lock
 around `just switch`, because its service takes the same lock. Before the
-switch record the previous system generation/source and confirm the four
-OIDC callbacks, tenant membership, DNS target, and protected config. No browser
+switch record the previous system generation/source and confirm the Aithema
+and Pharos OIDC callbacks, tenant membership, DNS target, and protected config. No browser
 or provider success may be inferred from source validation alone.
 
-Verify all four public prefixes, actual login/callback behavior, a real
-Aithema provider response, and existing Paimos/Pharos/Janus machine endpoints.
-Check Aithema/network/config services, Pharos and the Janus placeholder.
-The retained Janus v1 readiness probe uses `/janus/readyz` and requires
-`ready:true` when restored for rollback; the disabled selector retains the
-image's root-path probe. During OPS-280 retirement, the placeholder returns
-503 on readiness paths; its container healthcheck uses the empty 204 endpoint.
+Verify `/aithema` and `/pharos` with their actual login/callback behavior, a
+real Aithema provider response and the Pharos machine endpoints. `/paimos` and
+`pm.barta.cm` must redirect browsers (302) to Aeon and answer API requests with
+410; `/janus` must be denied. Check the Aithema/network/config services and
+Pharos.
 T74 checks the actual activated consumer and disabled-library behavior;
-T48/T71/T76 retain inactive shared-origin adapter fixtures; T80/T81 cover
+T48/T71 retain inactive shared-origin adapter fixtures; T80/T81 cover
 routing and the Aithema runtime-config preflight.
 
 Rollback is a reviewed `active = false` change with matching production-state
@@ -1830,7 +1242,8 @@ test expectations, followed by the same normal switch. It restores legacy
 public paths and disables the native workspace while preserving app state
 and immutable image pins. Keep the previous Nix generation until live proof;
 never downgrade an application or restore its database merely to undo this
-routing change.
+routing change. The same fragment carries the `/paimos` and `pm.barta.cm`
+redirects to Aeon, so they stop too while the selector is off.
 
 ---
 
@@ -2580,7 +1993,7 @@ journalctl -u docker-image-gc --since -2d --no-pager
 sudo systemctl start docker-image-gc
 ```
 
-🔴 No manual prune of any kind on csb1. Only this GC's age-filtered build-cache prune is allowed. Image/system/volume prunes drop Janus engine images, stopped-container protection or the unmounted Janus volumes that produce Pharos beacon tokens. For disk pressure, run the GC. To keep an otherwise eligible image, have the owning release kit add its digest to keep.d under the compose lock.
+🔴 No manual prune of any kind on csb1. Only this GC's age-filtered build-cache prune is allowed. Image/system/volume prunes drop release images, stopped-container protection or data volumes that no running container mounts (for example `csb1_ppm_data`). For disk pressure, run the GC. To keep an otherwise eligible image, have the owning release kit add its digest to keep.d under the compose lock.
 
 ### View Logs
 

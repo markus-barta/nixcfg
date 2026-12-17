@@ -314,7 +314,7 @@ On a match, the eval matrix selects only the csb0 system toplevel. The
 `joedesk-contracts` job runs the same seven checks on both paths, including
 both T100 suites. The Pharos gate accepts only ten deliberate fleet skips
 alongside successful classification and JoeDesk contracts. The Farbspiel gate
-also checks the skip. Janus and Aeon jobs skip at job level. Formatting and
+also checks the skip. The Aeon pin job skips at job level. Formatting and
 CodeQL remain independent.
 
 ```bash
@@ -449,9 +449,6 @@ Examples:
 - `T71-pharos-flow-host.sh` — csb1 Pharos Flow host config contract (NIX-442)
 - `T74-public-routing-consumer.sh` — published routing-edge pin + active csb1 consumer, Traefik 3.7.20 under allowUnpinnedTraefik (NIX-447, OPS-1077)
 - `T75-csb1-traefik-3713-isolated.sh` — csb1 Traefik 3.7.20 digest pin (OPS-1077; file name kept) + isolated provider/plugin/redirect proof (NIX-448)
-- `T76-janus-flow-host.sh` — csb1 Janus Flow host config contract (NIX-481)
-- `test_janus_flow_private_files.py` — synthetic private-file validation, unchanged-byte inode retention and atomic credential rotation (NIX-574)
-- `janus_flow_mount_ci.py` — hosted-Linux-only nested read-only Docker mounts using a locally built scratch probe; never run this on a production host (NIX-574)
 - `T85-cursor-agent-package.sh` — pinned Cursor CLI package, its consumers, the `update-ai-clis` bump step and manual review reports with short region-path diff headers (NIX-514, NIX-525, NIX-527)
 - `T86-update-cursor-agent-safety.sh` — offline Cursor CLI update lock and unsupported-host safety (NIX-519)
 - `T87-ir-bridge-watch.sh` — hsb1 IR bridge witness wiring + unit/engine tests, and the bridge's send/stale-event/SIGTERM contracts (OPS-223, OPS-224, OPS-225)
@@ -462,34 +459,6 @@ Examples:
 - `T92-headscale-policy.sh` — csb0 headscale 0.29 ACL: stage 1 is allow-all and referenced; stage 2 keeps markus@ and gerhard@ on `*:*` and limits amy@ to tcp 100.64.0.6:8470 (OPS-266)
 - `T84-pi-inspr-kernel.sh` — Pi global AGENTS.md via inspr.agent-kernel (NIX-508)
 - `T95-aeon-review-app.sh` — OPS-269: evaluated AEON review App environment, private mounts, agenix metadata and synthetic atomic credential rotation; Bash 5 and coreutils, no NixOS build or real secret reads
-
-## Janus Flow private-file lifecycle (NIX-574)
-
-Janus Flow activation remains off until the separately provisioned encrypted
-projection credential and `markus ++ csb1` recipient declaration are added and
-reviewed together with the activation change. A missing ciphertext revision
-rejects activation. The root-only agenix generation is copied after the `agenix`
-activation anchor into a root-owned 0700 parent, with the mounted file owned by
-100:101 and mode 0400. Equal bytes preserve the inode; changed ciphertext changes
-the Compose revision and recreates Janus for a new key inode. The publisher
-creates an empty protected child target before the read-only mounts; Janus
-rejects the empty file if its credential overlay is absent.
-
-The publisher admits only the csb1 agenix source, stable credential destination,
-and Janus mount placeholder declared by this deployment. Its CLI refuses other
-paths before file access. Imported tests must explicitly use a helper-created
-`FixtureScope`; traversal, other temporary roots and symlink ancestors are
-refused. The test scope is unavailable through the production CLI.
-
-The CI mount job uses only `A`/`B` fixtures in a new scratch image, with no network,
-real credentials, service access, or production containers. It builds and reads
-only `tests/fixtures/janus-mount-probe` in its checkout, with no probe-path option.
-Local portable tests
-use `PYTHONDONTWRITEBYTECODE=1 python3 tests/test_janus_flow_private_files.py`.
-After approved live activation, verify metadata and a fresh uncached Flow
-projection: Janus can retain a projection until the next ten-minute boundary.
-Rollback disables `hosts/csb1/janus-flow-host.nix`'s `active` selector and uses the
-normal checked switch; it does not remove any existing operator role or secret.
 
 ## Writing Shell Tests
 
