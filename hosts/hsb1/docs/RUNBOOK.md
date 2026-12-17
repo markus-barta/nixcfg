@@ -3678,7 +3678,9 @@ sudo bash ~/Code/nixcfg/hosts/hsb1/tests/T07-kiosk-services.sh
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
 Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
 The password is in 1Password, item **`sos hsb1`**, and on this host only. SSH accepts it from the
-tailnet and this house's LAN, never from the internet. A test by hand or by the timer changes nothing.
+tailnet and this house's LAN, never from the internet.
+
+No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb1`**, on the console only.
 
 **Getting in, in this order**
 
@@ -3693,9 +3695,10 @@ tailnet and this house's LAN, never from the internet. A test by hand or by the 
    No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
 
 3. Screen and keyboard on the machine: **Ctrl+Alt+F2** for a login prompt (the kiosk sits on the first screen, Ctrl+Alt+F1 goes back). Type `sos`, the password, then `sudo sh`.
-4. No prompt, login refused or `sudo` broken: restart and choose an older generation in the boot menu.
-   Generations from before `sos` know only `mba` with its old password (1Password `hsb1`).
-5. Does not boot: NixOS ISO on a USB stick.
+4. `sos` refused: the same with `mba` and its old password (1Password `hsb1`), here on the console.
+5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu.
+   Generations from before `sos` know only `mba`.
+6. Does not boot: NixOS ISO on a USB stick.
 
 **Upkeep**
 
@@ -3707,7 +3710,7 @@ tailnet and this house's LAN, never from the internet. A test by hand or by the 
 | New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                      |
 | Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                         |
 
-Read `/var/emergency-login` only through these commands; never print it. `mba` stays key-only over SSH and for the console.
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Docker Compose Location
 

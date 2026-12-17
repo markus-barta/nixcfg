@@ -125,12 +125,12 @@ with subtest("only root can read it, and it is nowhere else"):
     # Arguments and environments of all processes while the self-test runs, again and again.
     sampler = (
         "for i in $(seq 400); do cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; done "
-        "| grep -vF needle > /run/sample & "
+        "| grep -avF needle > /run/sample & "
         "while kill -0 $! 2>/dev/null; do systemctl start emergency-login-test; done"
     )
     server.succeed(sampler)
-    server.succeed("grep -q SSH_ASKPASS_REQUIRE /run/sample")  # the sample did catch the test at work
-    server.fail("grep -qFf /root/needle /run/sample")
+    server.succeed("grep -aq SSH_ASKPASS_REQUIRE /run/sample")  # the sample did catch the test at work
+    server.fail("grep -aqFf /root/needle /run/sample")
     server.succeed("rm /run/sample")
     found = server.succeed(
         "grep -rlsFf /root/needle / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev --exclude-dir=nix || true"

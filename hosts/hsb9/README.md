@@ -67,7 +67,9 @@ DNS via Cloudflare (`1.1.1.1` / `1.0.0.1`). Live at `192.168.1.200` since
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
 Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
 The password is in 1Password, item **`sos hsb9`**, and on this host only. SSH accepts it from the
-tailnet and this house's LAN, never from the internet. A test by hand or by the timer changes nothing.
+tailnet and this house's LAN, never from the internet.
+
+No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb9 - system login`**, on the console only.
 
 **Getting in, in this order**
 
@@ -82,21 +84,22 @@ tailnet and this house's LAN, never from the internet. A test by hand or by the 
    No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
 
 3. Screen and keyboard on the machine. Type `sos`, the password, then `sudo sh`.
-4. No prompt, login refused or `sudo` broken: restart and choose an older generation in the boot menu.
-   Generations from before `sos` know only `mba` with its old password (1Password `hsb9 - system login`).
-5. Does not boot: NixOS ISO on a USB stick.
+4. `sos` refused: the same with `mba` and its old password (1Password `hsb9 - system login`), here on the console.
+5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu.
+   Generations from before `sos` know only `mba`.
+6. Does not boot: NixOS ISO on a USB stick.
 
 **Upkeep**
 
-| What                       | How                                                                                                                              |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)            |
-| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing                            |
-| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb9` in the private `ops` repo. The host counts as done only after it printed `identical` |
-| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                      |
-| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                         |
+| What                       | How                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                            |
+| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing                                            |
+| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb9=mba@100.64.0.12` in the private `ops` repo. The host counts as done only after it printed `identical` |
+| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                      |
+| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                         |
 
-Read `/var/emergency-login` only through these commands; never print it. `mba` stays key-only over SSH and for the console.
+Read `/var/emergency-login` only through these commands; never print it.
 
 ## HostDash status and caching (OPS-746)
 

@@ -361,7 +361,9 @@ poweroff              # Shut down to safely detach DVD
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
 Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
 The password is in 1Password, item **`sos csb0`**, and on this host only. SSH accepts it from the
-tailnet, never from the internet. A test by hand or by the timer changes nothing.
+tailnet, never from the internet.
+
+No such item, or `sos` refused: `mba` with its old password, 1Password **`csb0 - system login`**, by SSH from the same networks and on the console.
 
 **Getting in, in this order**
 
@@ -378,25 +380,28 @@ tailnet, never from the internet. A test by hand or by the timer changes nothing
    agent on its own; `--help` there is the full procedure. Server id `607878`. By hand:
    <https://www.servercontrolpanel.de/> → server → Screen, type `sos`, then the password. Never use the
    page's paste button, it drops characters. Then `sudo sh`.
-4. No `login:` prompt, login refused or `sudo` broken: reset in the panel and choose an older
-   generation in the boot menu (5 seconds). Generations from before `sos` know only `mba` with its old
-   password (1Password `csb0 - system login`), and they accept it from the whole internet. Go back to a current one soon.
-5. Does not boot, or the older generation refuses too: NixOS ISO as virtual DVD
+4. `sos` refused: the same with `mba` and its old password (1Password `csb0 - system login`), by SSH (step 2) or here.
+5. No `login:` prompt, both refused or `sudo` broken: reset in the panel and choose an older
+   generation in the boot menu (5 seconds). Generations from before `sos` know only `mba`, and they accept
+   its password from the whole internet. Go back to a current one soon.
+6. Does not boot, or the older generation refuses too: NixOS ISO as virtual DVD
    (§ Disaster Recovery above), or `init=/bin/sh` below.
 
 **Upkeep**
 
-| What                        | How                                                                                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Test now                    | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                |
-| Scheduled test              | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing                                |
-| Save the copy in 1Password  | `scripts/emergency-login-1password.sh csb0` in the private `ops` repo. The host counts as done only after it printed `identical`     |
-| New password                | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                          |
-| Console test, every quarter | `scripts/netcup-console.mjs`, see its `--help`. It uses a throwaway password; the real one comes back by itself                      |
-| A console test was cut off  | nothing to do: the real password is back after 20 minutes or after a reboot. At once: `sudo systemctl start emergency-login-restore` |
-| Rollback                    | an older generation removes `sos`; the next switch brings it back with the same password                                             |
+| What                        | How                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                    | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                                                                               |
+| Scheduled test              | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing                                                                                                                                                                                                                                               |
+| Save the copy in 1Password  | `scripts/emergency-login-1password.sh csb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                                                                                    |
+| New password                | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                                                                         |
+| Console test, every quarter | `scripts/netcup-console.mjs`, see its `--help`. It uses a throwaway password; the real one comes back by itself                                                                                                                                                                                                                                     |
+| A console test was cut off  | nothing to do: the real password is back after 20 minutes or after a reboot. At once: `sudo emergency-login drill-end`                                                                                                                                                                                                                              |
+| Alerts about all six hosts  | come from `ops-alerts` here and start with the switch that turns the login on here, the last one of the rollout. Until then somebody reads the stamps of the finished hosts once a day: `nc ADDRESS 9108` (last scheduled test, last console test, last confirmed copy; 0 = never). On its first day csb0 reports itself until its first 09:00 test |
+| Test of the alert           | only after hsb1's first scheduled success and a quiet poll. On hsb1 note the time of `/var/lib/emergency-login/last-ok`, set it back by two days with `sudo touch -d`, wait for the message (two polls), set the noted time again, wait for "cleared"                                                                                               |
+| Rollback                    | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                                                                            |
 
-Read `/var/emergency-login` only through these commands; never print it. `mba` keeps its password for SSH from the same networks and for the console.
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Configuration
 

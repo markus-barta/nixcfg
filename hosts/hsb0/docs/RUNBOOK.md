@@ -2218,7 +2218,9 @@ ssh mba@192.168.1.99 'cat ~/.ssh/authorized_keys'
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
 Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
 The password is in 1Password, item **`sos hsb0`**, and on this host only. SSH accepts it from the
-tailnet and this house's LAN, never from the internet. A test by hand or by the timer changes nothing.
+tailnet and this house's LAN, never from the internet.
+
+No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb0 - system login`**, by SSH from the same networks and on the console.
 
 **Getting in, in this order**
 
@@ -2233,9 +2235,10 @@ tailnet and this house's LAN, never from the internet. A test by hand or by the 
    No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
 
 3. Screen and keyboard on the machine. Type `sos`, the password, then `sudo sh`.
-4. No prompt, login refused or `sudo` broken: restart and choose an older generation in the boot menu.
-   Generations from before `sos` know only `mba` with its old password (1Password `hsb0 - system login`).
-5. Does not boot: NixOS ISO on a USB stick.
+4. `sos` refused: the same with `mba` and its old password (1Password `hsb0 - system login`), by SSH (step 2) or here.
+5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu.
+   Generations from before `sos` know only `mba`.
+6. Does not boot: NixOS ISO on a USB stick.
 
 **Upkeep**
 
@@ -2247,7 +2250,7 @@ tailnet and this house's LAN, never from the internet. A test by hand or by the 
 | New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                      |
 | Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                         |
 
-Read `/var/emergency-login` only through these commands; never print it. `mba` keeps its password for SSH from the same networks and for the console.
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Fallback
 
