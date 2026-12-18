@@ -158,8 +158,10 @@ it falls inside 23:45–01:00 New York time (IB's North America reset, DST-aware
 missing zone data counts as outside); it is the only rejection burst
 (duplicates within five seconds) in the lookback, also counting bursts before
 or after a completed login, with no `Re-login is required` line and no other
-credential or session failure wording; the cycle just before was healthy and logged in, in the same container
-generation, at most 7 minutes before it; the operator-authentication marker
+credential or session failure wording; no line reads as more than one of
+login, prefix and rejection; the cycle just before was healthy (API 4002 and a
+current pusher `gateway:true`) in the same container generation, at most 7
+minutes before it; the operator-authentication marker
 probe succeeded; and this outage has no restart, no pending reservation and no
 operator-clear requirement. The decision note is
 `reset-signature:no-relogin-prefix`. A restart is authorized only by evidence
@@ -176,8 +178,9 @@ lock and before the budget is reserved, the supervisor takes a complete fresh
 observation (container identity and health, gateway log, marker probe, pusher)
 and decides again: unless it decides the very same restart (same generation,
 same rejection), with no authentication line logged while those probes ran,
-and the container identity (ID, PID 1 start ticks) and Docker health read once
-more at the end are unchanged, it halts without consuming the budget. The marker probe searches only directories that
+and a last read of the markers, the gateway log and the container identity
+(ID, PID 1 start ticks) and Docker health shows no change, it halts without
+consuming the budget. The marker probe searches only directories that
 exist (`/opt/ibc` is absent in the current image), continues through all of
 them, and a `find` error fails it while keeping any marker found; a failed probe blocks the reset restart on
 both paths. Inconsistent persisted
