@@ -1782,7 +1782,25 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # defence-in-depth recovery path. Pairs with the hashedPassword above.
   # See INSPR-80 for the longer-term keep-or-remove decision applying to
   # this and the equivalent csb0/csb1/msbp settings.
-  services.openssh.settings.PasswordAuthentication = lib.mkForce true;
+  #
+  # OPS-1090 replaces this: with the emergency login on, passwords work from the tailnet and the
+  # home LAN only.
+  services.openssh.settings.PasswordAuthentication = lib.mkIf (!config.nixcfg.emergencyLogin.enable) (
+    lib.mkForce true
+  );
+
+  # OPS-1090: emergency user `sos` with a password of its own, tested every day.
+  # Off until this host's turn in the rollout; then set enable = true.
+  nixcfg.emergencyLogin = {
+    enable = false;
+    tailnetAddress = "100.64.0.6";
+    lanNetworks = [ "192.168.1.0/24" ];
+    # `mba` keeps its password login here, limited to the same networks.
+    passwordUsers = [
+      "sos"
+      "mba"
+    ];
+  };
 
   # ============================================================================
   # INSPR-73 (2026-05-04) — Declarative SSH inbound trust (NixOS + HM)

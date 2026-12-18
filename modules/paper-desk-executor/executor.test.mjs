@@ -13,7 +13,7 @@ import { createExecutorAttribution } from "../../hosts/hsb0/docker/joe-board-pus
 import { createServer } from "./server.mjs";
 import { executeIntent } from "./executor.mjs";
 import { deskPositions, flattenOwned, freshMarks, openSession, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
-import { brakeUsage, parseIntent, newYorkDay } from "./policy.mjs";
+import { brakeUsage, digest, parseIntent, newYorkDay } from "./policy.mjs";
 import { runClient } from "./client/paper-intent.mjs";
 import { openLedger } from "./state.mjs";
 import { attributionConfig } from "./attribution.mjs";
@@ -1304,6 +1304,111 @@ function executorHttp(t, h) {
   return { app, request };
 }
 
+function replayRows(fills) {
+  return fills.map(({ contract, execution, attribution, foreignAlertReceipt }) => ({
+    contract, execution: { ...execution, acctNumber: ACCOUNT }, attribution, foreignAlertReceipt,
+  }));
+}
+
+function replayHistory(flat, today, target) {
+  // Repeat whole, flat trading days so scaling history never changes today's lots.
+  const history = replayRows(flat.foreignExecutions);
+  let bytes = Buffer.byteLength(JSON.stringify([...history, ...today]));
+  for (let days = 1; bytes < target; days++) {
+    const date = new Date(Date.now() - days * 86_400_000);
+    const day = date.toISOString().slice(0, 10).replaceAll("-", "");
+    if ([0, 6].includes(date.getUTCDay()) || day === "20261126") continue;
+    const prior = replayRows(flat.executions);
+    for (const { execution } of prior) {
+      execution.time = day + execution.time.slice(8);
+      execution.orderRef = execution.orderRef.replace("|261217|", `|${day.slice(2)}|`);
+      execution.execId = `${day}.${execution.execId}`;
+      execution.orderId += days * 100_000;
+      execution.permId += days * 100_000;
+    }
+    history.push(...prior);
+    bytes += Buffer.byteLength(JSON.stringify(prior));
+  }
+  return history;
+}
+
+// Private recon snapshots: git ignores this folder, CI does not have it.
+const reconDir = new URL("./private-recon/", import.meta.url);
+test("recon and full flatten on a doubled paper ledger over loopback", {
+  skip: !fs.existsSync(reconDir) && "copy the two 2026-12-17 recon snapshots into private-recon/ next to this file",
+}, async (t) => {
+  const snapshot = (name) => JSON.parse(readFileSync(new URL(name, reconDir), "utf8"));
+  const open = snapshot("amy-recon-jcheck-2146.json");
+  const flat = snapshot("amy-recon-clear-2218.json");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(flat.observedAt) });
+  const today = replayRows(open.executions);
+  const closing = replayRows(flat.executions).filter(row => !today.some(prior => prior.execution.execId === row.execution.execId));
+  assert.deepEqual([today.length, closing.length, flat.foreignExecutions.length, open.positions.length], [94, 8, 388, 42]);
+  const target = 2 * 1_747_040;
+  const history = replayHistory(flat, today, target);
+  const positions = open.positions.map(row => ({ ...row, account: ACCOUNT }));
+  let session;
+  const h = harness({
+    history, positions, executions: today, orders: open.openOrders.map(row => ({ ...row, account: ACCOUNT })),
+    coverage: { status: "complete", gaps: [], target: { fromInclusive: "2026-09-01T04:00:00Z", toExclusive: open.observedAt } },
+    resolve: ({ symbol }) => positions.find(row => row.symbol === symbol),
+    onSnapshot: (current) => { session = current; },
+    afterPlace() {
+      const { id, contract, order } = h.broker.placed.at(-1);
+      const fill = closing.find(row => row.contract.conId === contract.conId);
+      assert.equal(order.action, "SELL");
+      assert.equal(order.totalQuantity, fill.execution.shares);
+      session.api.emit(events.execDetails, -1, contract, { ...fill.execution, orderId: id, orderRef: order.orderRef });
+      session.api.emit(events.position, ACCOUNT, contract, 0, 0);
+    },
+  });
+  h.config.ownership = liveOwnership;
+  const { app } = executorHttp(t, h);
+  const state = app.ledger.load();
+  state.executions = [...history, ...today];
+  state.ownershipSnapshot = { account: ACCOUNT, positions, ownershipComplete: true };
+  for (const [id, resolution] of Object.entries(open.resolutions)) {
+    state.intents.set(id, { action: resolution.action, status: "done", finishedAt: resolution.observedAt, resolution });
+  }
+  app.ledger.save(state);
+  const size = app.ledger.usage().ledgerBytes;
+  assert.ok(size >= target && size < target * 1.05);
+  assert.equal(app.ledger.load().executions.length, state.executions.length);
+  t.diagnostic(`${size} bytes, ${state.executions.length} executions`);
+
+  const { port } = await app.listen();
+  const times = {};
+  async function post(action) {
+    const body = JSON.stringify(intent(action, { intentId: `j-replay-${action}` }));
+    const start = performance.now();
+    const response = await fetch(`http://127.0.0.1:${port}/v1/intents`, {
+      method: "POST", headers: { "content-type": "application/json" }, body, redirect: "error",
+    });
+    const result = await response.json();
+    times[action] = performance.now() - start;
+    t.diagnostic(`${action} ${times[action].toFixed(0)} ms, result SHA-256 ${digest(result)}`);
+    assert.equal(response.status, 200);
+    assert.equal(result.status, "ok");
+    assert.equal(result.ownershipComplete, true);
+    return result;
+  }
+  const recon = await post("recon");
+  const quantities = list => list.map(({ conId, position }) => [conId, position]);
+  assert.deepEqual(quantities(recon.positions), quantities(open.positions));
+  assert.deepEqual(recon.deskPositions, open.deskPositions);
+  assert.deepEqual(recon.resolutions, open.resolutions);
+  assert.equal(recon.foreignExecutions.length, 388);
+  const flatten = await post("flatten");
+  assert.equal(flatten.cancelled.length, 8);
+  assert.equal(flatten.flattened.length, 8);
+  assert.deepEqual(flatten.statuses.map(row => row.status), Array(8).fill("Filled"));
+  assert.deepEqual(quantities(session.state.positions), quantities(flat.positions));
+  assert.deepEqual(app.ledger.load().deskPositions, flat.deskPositions);
+  for (const [action, ms] of Object.entries(times)) {
+    assert.ok(ms < 10_000, `${action} exceeded 10 s (${ms.toFixed(0)} ms)`);
+  }
+});
+
 const bracketIds = { parentOrderId: 100, stopOrderId: 101, clientId: 705 };
 
 test("a partially filled place retains both bracket IDs through filled recon for pusher attribution", async (t) => {
@@ -1399,11 +1504,14 @@ for (const published of [false, true]) {
     const response = await request("POST", "/v1/intents", value);
     assert.deepEqual(atWait, [[100, false], [101, true]]);
     assert.equal(h.broker.live.size, 0);
-    assert.equal(response.status, published ? 500 : 409);
+    assert.equal(response.status, 409);
+    assert.equal(response.result.status, "uncertain");
+    assert.equal(response.result.code, "uncertain");
+    assert.deepEqual(response.result.bracket, bracketIds);
     const ledger = app.ledger.load();
     const stored = ledger.intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedBracket, bracketIds);
-    const error = logged.mock.calls[0].arguments[0];
+    const error = logged.mock.calls.at(-1).arguments[0];
     if (published) {
       assert.equal(error, fault.error);
       assert.equal(error.published, true);
@@ -1415,6 +1523,16 @@ for (const published of [false, true]) {
       assert.equal(stored.status, "uncertain");
       assert.deepEqual(stored.result.bracket, bracketIds);
     }
+    const body = readFileSync(app.ledger.statePath, "utf8");
+    const lookup = await request("GET", `/v1/intents/${value.intentId}`);
+    const replay = await request("POST", "/v1/intents", value);
+    assert.equal(lookup.status, 409);
+    assert.equal(lookup.result.status, "uncertain");
+    assert.equal(replay.status, 409);
+    assert.equal(replay.result.status, "uncertain");
+    assert.equal(replay.result.idempotentReplay, true);
+    assert.equal(h.broker.placed.length, 2);
+    assert.equal(readFileSync(app.ledger.statePath, "utf8"), body);
     return { h, app, request, value, placement: ledger.placements[0] };
   }
 
@@ -1449,6 +1567,81 @@ for (const published of [false, true]) {
     assert.deepEqual(partial.result.bracket, bracketIds);
   });
 }
+
+for (const failure of ["execution sync", "receipt save", "acknowledgement save"]) {
+  test(`a published plan still saves acknowledged bracket IDs after a failed ${failure}`, async t => {
+    const logged = t.mock.method(console, "error", () => {});
+    const h = harness(), value = intent();
+    const { app, request } = executorHttp(t, h);
+    const fault = publishedSaveFault(t, app.ledger, () => h.broker.placed.length === 2);
+    // Introduce a malformed execution or a new foreign receipt only after transmission.
+    let placingSession;
+    h.broker.onSnapshot = session => { if (session.api.clientId === 705) placingSession = session; };
+    h.broker.afterPlace = count => {
+      if (count === 2 && failure === "execution sync") placingSession.state.executions.push({});
+      if (count === 2 && failure === "receipt save") placingSession.state.executions.push(
+        fill({ execId: "foreign.01", clientId: 28, orderRef: "", time: new Date().toISOString() }));
+    };
+    let attempts = 0;
+    const save = app.ledger.save;
+    t.mock.method(app.ledger, "save", state => {
+      if (state.placements[0]?.orderIds) attempts++;
+      if (state.foreignAlerts?.length && failure === "receipt save") {
+        throw Object.assign(new Error("private receipt details"), { errorClass: "ENOSPC", published: false });
+      }
+      if (attempts === 1 && failure === "acknowledgement save") {
+        throw Object.assign(new Error("acknowledgement write failed"), { published: false });
+      }
+      save(state);
+    });
+    const response = await request("POST", "/v1/intents", value);
+    assert.equal(fault.error.published, true);
+    assert.equal(logged.mock.calls.at(-1).arguments[0], fault.error);
+    assert.equal(JSON.parse(fault.body).placements[0].orderIds, undefined);
+    const ledger = app.ledger.load();
+    if (failure === "receipt save") {
+      assert.deepEqual(JSON.parse(logged.mock.calls.at(-2).arguments[0]), {
+        event: "place_save_failed", intentId: value.intentId, stage: "receipt", code: "ENOSPC", published: false,
+      });
+      assert.equal(ledger.foreignAlerts?.length ?? 0, 0);
+    }
+    assert.deepEqual(ledger.placements[0].orderIds, [100, 101]);
+    assert.equal(ledger.placements[0].status, "submitted");
+    assert.equal(attempts, failure === "execution sync" ? 1 : 2);
+    assert.equal(ledger.intents.get(value.intentId).status, "claimed");
+    assert.equal(ledger.intents.get(value.intentId).result, undefined);
+    assert.equal(response.status, 409);
+    assert.deepEqual(response.result.bracket, bracketIds);
+    assert.equal(h.broker.placed.length, 2);
+  });
+}
+
+test("a published plan cannot hide failed acknowledgement writes from the log", async t => {
+  const logged = t.mock.method(console, "error", message => {
+    if (typeof message === "string") throw new Error("diagnostic logger failed");
+  });
+  const h = harness(), value = intent();
+  const { app, request } = executorHttp(t, h);
+  const fault = publishedSaveFault(t, app.ledger, () => h.broker.placed.length === 2);
+  const save = app.ledger.save;
+  t.mock.method(app.ledger, "save", state => {
+    if (state.placements[0]?.orderIds) {
+      throw Object.assign(new Error("private write details"), { code: "ENOSPC", errorClass: "ENOSPC", published: false });
+    }
+    save(state);
+  });
+  const response = await request("POST", "/v1/intents", value);
+  assert.equal(response.status, 409);
+  assert.equal(response.result.code, "uncertain");
+  assert.deepEqual(response.result.bracket, bracketIds);
+  assert.equal(readFileSync(app.ledger.statePath, "utf8"), fault.body);
+  assert.equal(logged.mock.calls.at(-1).arguments[0], fault.error);
+  assert.deepEqual(logged.mock.calls.slice(0, -1).map(call => JSON.parse(call.arguments[0])), [
+    { event: "place_save_failed", intentId: value.intentId, stage: "plan", code: "EIO", published: true },
+    { event: "place_save_failed", intentId: value.intentId, stage: "acknowledgement", code: "ENOSPC", published: false },
+    { event: "place_save_failed", intentId: value.intentId, stage: "acknowledgement_retry", code: "ENOSPC", published: false },
+  ]);
+});
 
 test("a failed uncertainty save cannot turn a transmitted place into a rejection", async (t) => {
   t.mock.method(console, "error", () => {});
@@ -1583,14 +1776,16 @@ for (const faults of [["rename"], ["fsync"], ["rename", "rename"], ["rename", "f
     const placed = [{ orderId: 100, symbol: "AAPL", quantity: 2, clientId: 705 }, { orderId: 101, symbol: "MSFT", quantity: 3, clientId: 705 }];
     const stored = app.ledger.load().intents.get(value.intentId);
     assert.deepEqual(stored.brokerPlan.placedClosing, placed);
+    assert.equal(response.status, 409);
+    assert.equal(response.result.status, "uncertain");
+    assert.equal(response.result.code, "uncertain");
+    assert.deepEqual(response.result.flattened, placed);
     const error = logged.mock.calls[0].arguments[0];
     if (faults.includes("fsync")) {
-      assert.equal(response.status, 500);
       assert.equal(error, published.error);
       assert.equal(error.published, true);
       assert.equal(stored.status, "claimed");
     } else {
-      assert.equal(response.status, 409);
       assert.match(error.message, /rename failed on leg 1/);
       assert.equal(stored.status, "uncertain");
       assert.deepEqual(stored.result.flattened, placed);
@@ -2155,7 +2350,13 @@ for (const action of ["place", "modify-stop", "cancel", "flatten"]) {
     }
     const first = await post();
     assert.equal(faults.fired, 1, "the real intermediate save must hit the directory fault");
-    assert.equal(first.status, 500);
+    if (phase === "acknowledgement") {
+      assert.equal(first.status, 409);
+      assert.equal(first.body.status, "uncertain");
+      assert.equal(first.body.code, "uncertain");
+      if (action === "place") assert.deepEqual(first.body.bracket, bracketIds);
+      if (action === "flatten") assert.equal(first.body.flattened, undefined, "only the cancellation has been sent");
+    } else assert.equal(first.status, 500);
     assert.equal(faults.error.code, "EIO", "publication error must retain its type");
     assert.equal(readFileSync(store.statePath, "utf8"), faults.body, "no catch may re-save the published body as failed");
     const disk = JSON.parse(faults.body);

@@ -44,11 +44,11 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 31155e9 (housekeeping follow-ups: PIXD-170 #123 the Pixoo recovery dialog names the
-  # right breaker count; PIXD-169 #124 retrying a failed frame-setting save sends it again even at its
-  # old value; PIXD-167 #125 a scene that leaves and comes back is sent to open pages again);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-31155e9@sha256:9c42bc7b27c9d0588c6a698f2c4e34a37ff0d2729de944b7dff8e4ef3f615757";
+  # pixdcon main 56b9c15 (PIXD-187 #130 "smart" fill for every photo frame: faces and eyes are never
+  # cut, composition by the rule of thirds, the whole photo when a group does not fit, a hand-set crop
+  # per photo, a list of photos to look at; fill and fit unchanged; Inkplate and iPad change only when
+  # smart is chosen); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-56b9c15@sha256:ae45a7adb793761f80b8e23689a76ec8b88af28e6ba6827cfc4c3ef3dcb3d79b";
 in
 {
   services = {
@@ -491,7 +491,7 @@ in
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261217205606.0.0@sha256:5a241dbbe84be1f9a600c17c7734986d8f214e614fd9757a6b38639222e7aa91";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;
