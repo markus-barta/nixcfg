@@ -275,14 +275,6 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertIn("prefixless-reset-recovered", decision.notes)
         self.assertEqual(self.restarts, [])
 
-    def test_login_before_first_poll_never_restarts(self):
-        lines = new_log() + [line(REJ + 20, "IBC: Login has completed")]
-        decision = self.cycle(observation(
-            lines, REJ + 60, pusher=pusher(gateway=False, observed_at=REJ + 40),
-        ), healthy_before())
-        self.assertNotEqual(decision.action, sup.ACTION_RESTART)
-        self.assertEqual(self.restarts, [])
-
     def test_recovered_then_aged_out_halts_instead_of_restarting(self):
         state = self.accepted()
         lines = new_log() + [line(REJ + 100, "IBC: Login has completed")]
@@ -341,20 +333,6 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertEqual(decision.action, sup.ACTION_HALT)
         self.assertEqual(self.restarts, [])
 
-    # Round 3, M1: recovery before the first poll is recorded; when it ages out
-    # without API-ready it halts instead of taking the ordinary restart.
-    def test_recovered_before_first_poll_then_aged_out_halts(self):
-        lines = new_log() + [line(REJ + 20, "IBC: Login has completed")]
-        state = healthy_before()
-        for now in (REJ + 60, REJ + 360, REJ + 660, REJ + 960):
-            decision = self.cycle(observation(lines, now, api_listening=False), state)
-            self.assertNotEqual(decision.action, sup.ACTION_RESTART)
-            state = sup.load_supervisor_state(self.config.state_path)
-            self.assertEqual(state.prefixless_reset_at, REJ)
-        aged = self.cycle(observation([], REJ + 1260, api_listening=False), state)
-        self.assertEqual(aged.action, sup.ACTION_HALT)
-        self.assertEqual(self.restarts, [])
-
     # Round 3, M2: an unknown probe while a rejection is recorded halts.
     def test_unknown_probe_with_record_halts(self):
         state = self.accepted()
@@ -372,6 +350,55 @@ class PrefixlessResetTests(unittest.TestCase):
         decision = sup.decide(observation(lines, day + 60, api_listening=False), healthy_before(day), self.config)
         self.assertNotIn("prefixless-reset-recovered", decision.notes)
         self.assertIsNone(decision.persist.prefixless_reset_at)
+
+
+    def main_view(self, current):
+        return sup.decide(current.__class__(**{
+            **current.__dict__, "prefixless_reset_rejected_at": None, "prefixless_reset_recovered_from": None,
+        }), healthy_before(), self.config).action
+
+    # Round 4: without an accepted rejection (no record) a completed login
+    # before the first poll behaves exactly like main.
+    def test_login_before_first_poll_without_record_matches_main(self):
+        lines = new_log() + [line(REJ + 20, "IBC: Login has completed")]
+        current = observation(lines, REJ + 60, pusher=pusher(gateway=False, observed_at=REJ + 40))
+        decision = sup.decide(current, healthy_before(), self.config)
+        self.assertEqual(decision.action, self.main_view(current))
+        self.assertIsNone(decision.persist.prefixless_reset_at)
+
+    # Round 4, M1: after verified recovery the record is gone; a new outage
+    # with the old events still visible takes the ordinary path, like main.
+    def test_new_outage_after_verified_recovery_is_ordinary(self):
+        state = self.accepted()
+        lines = new_log() + [line(REJ + 100, "IBC: Login has completed")]
+        healthy = self.cycle(observation(lines, REJ + 301, pusher=pusher(gateway=True, observed_at=REJ + 290)), state)
+        self.assertEqual(healthy.phase, sup.PHASE_API_READY)
+        state = sup.load_supervisor_state(self.config.state_path)
+        self.assertIsNone(state.prefixless_reset_at)
+        current = observation(lines, REJ + 601, pusher=pusher(gateway=False, observed_at=REJ + 590))
+        decision = sup.decide(current, state, self.config)
+        self.assertNotIn("prefixless-reset-recovered", decision.notes)
+        self.assertNotIn("prefixless-reset-evidence-lost", decision.notes)
+        self.assertIsNone(decision.persist.prefixless_reset_at)
+
+    # Round 4, M2: a failed pusher probe never permits the prefixless restart.
+    def test_failed_pusher_probe_never_restarts(self):
+        self.assertEqual(self.decide(new_log(), pusher_probe_ok=False).action, sup.ACTION_HALT)
+        state = self.accepted()
+        decision = self.cycle(observation(new_log(), REJ + 301, pusher_probe_ok=False), state)
+        self.assertNotEqual(decision.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, [])
+
+    # Round 4, H1: an auth line logged while the probes ran defers the decision.
+    def test_late_auth_event_defers_without_restart(self):
+        state = self.accepted()
+        decision = self.cycle(observation(new_log(), REJ + 301, late_auth_event=True), state)
+        self.assertEqual(decision.action, sup.ACTION_NONE)
+        self.assertIn("late-auth-event", decision.notes)
+        self.assertEqual(self.restarts, [])
+        outside = datetime(2026, 12, 18, 19, 0, tzinfo=timezone.utc).timestamp()
+        late = observation(new_log(outside), outside + 60, api_listening=False, late_auth_event=True)
+        self.assertEqual(sup.decide(late, sup.SupervisorState(), self.config).action, sup.ACTION_NONE)
 
 
 if __name__ == "__main__":
