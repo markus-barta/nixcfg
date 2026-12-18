@@ -646,9 +646,10 @@ def classify_prefixless_reset_rejection(
             bool(RELOGIN_REQUIRED_RE.search(body)),
             bool(LOGIN_REJECTED_RE.search(body)),
         )
-        if sum(matches) > 1:
+        if sum(matches) > 1 or (matches[2] and AUTHENTICATING_RE.search(body)):
             # One line that reads as more than one of login, prefix and
-            # rejection is ambiguous evidence.
+            # rejection, or as an authentication attempt and a rejection, is
+            # ambiguous evidence.
             other_failure = True
             continue
         if matches[0]:

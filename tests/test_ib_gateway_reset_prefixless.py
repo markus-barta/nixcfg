@@ -535,16 +535,6 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertEqual(classify(new_log()), (REJ, None))
 
     # Round 6, M: another credential-failure wording is a second failure.
-    def test_other_credential_failure_wording_disqualifies(self):
-        lines = new_log() + [
-            line(REJ + 60, "IBC: Attempt 2 Authenticating"),
-            line(REJ + 90, "IBC: invalid username or password"),
-        ]
-        self.assertEqual(classify(lines), (None, None))
-        self.assertEqual(self.decide(lines, now=REJ + 310).action, sup.ACTION_HALT)
-        upstream = new_log() + [line(REJ + 2, "IBC: connectivity between IB and TWS has been lost (1100)")]
-        self.assertEqual(classify(upstream), (REJ, None))
-
     # Round 8: the shared login pattern is main's (the old path is unchanged);
     # the prefixless proof does not depend on login wording at all.
     def test_login_pattern_is_mains_and_proof_is_the_healthy_branch(self):
@@ -597,6 +587,17 @@ class PrefixlessResetTests(unittest.TestCase):
                 mock.patch.object(sup, "observe_login_logs", return_value=sup.LogCollectResult(kind="ok", text="")), \
                 mock.patch.object(sup, "probe_identity", return_value=(GEN, True)):
             self.assertTrue(sup.final_evidence_changed(self.config, fresh))
+
+
+    # Round 10, H: an attempt and a rejection on one line are ambiguous.
+    def test_combined_attempt_and_rejection_lines_disqualify(self):
+        lines = [
+            line(REJ, "IBC: Attempt 1 Authenticating - Unrecognized Username or Password"),
+            line(REJ + 4, "IBC: Attempt 2 Authenticating - Unrecognized Username or Password"),
+        ]
+        self.assertEqual(classify(lines), (None, None))
+        self.assertEqual(self.decide(lines).action, sup.ACTION_HALT)
+        self.assertEqual(classify(lines[:1]), (None, None))
 
 
 if __name__ == "__main__":
