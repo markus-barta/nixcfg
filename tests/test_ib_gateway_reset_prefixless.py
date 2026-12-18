@@ -4,6 +4,7 @@ inside the New York reset window, after a healthy cycle in the same generation,
 and with no restart yet in this outage. Discovered by T77; no broker calls.
 """
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
@@ -389,63 +390,82 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertNotEqual(decision.action, sup.ACTION_RESTART)
         self.assertEqual(self.restarts, [])
 
-    # Round 5, H1/H2: right before a reset restart, under the lock, the gateway
-    # log is read again; any new authentication line (or an unreadable log)
-    # halts without consuming the budget.
-    def cycle_with_recheck(self, current, state, answer):
+    # Rounds 5-6: right before a reset restart, under the lock, the supervisor
+    # takes a fresh observation and must decide the very same restart again;
+    # otherwise it halts without consuming the budget.
+    def cycle_with_reobserve(self, current, state, fresh):
         calls = []
 
-        def recheck(config, observed):
-            calls.append(observed.now)
-            return answer
+        def reobserve(config):
+            calls.append(config.container_name)
+            if isinstance(fresh, Exception):
+                raise fresh
+            return fresh
 
         with mock.patch("builtins.print"):
             decision = sup.run_cycle(
                 current, self.config, state, restarter=self.restart,
-                locker=lambda: True, unlocker=lambda _held: None, recheck=recheck,
+                locker=lambda: True, unlocker=lambda _held: None, reobserve=reobserve,
             )[0]
         return decision, calls
 
-    def test_fresh_evidence_before_restart_halts_without_budget(self):
-        state = self.accepted()
-        decision, calls = self.cycle_with_recheck(observation(new_log(), REJ + 300), state, True)
-        self.assertEqual(calls, [REJ + 300])
+    def assert_halted_without_budget(self, decision):
         self.assertEqual(decision.action, sup.ACTION_HALT)
-        self.assertIn("fresh-auth-evidence", decision.notes)
+        self.assertIn(sup.NOTE_CONFIRM_CHANGED, decision.notes)
         self.assertEqual(self.restarts, [])
         saved = sup.load_supervisor_state(self.config.state_path)
         self.assertEqual(saved.restarts_this_outage, 0)
         self.assertTrue(saved.operator_clear_required)
 
-    def test_no_fresh_evidence_restarts_once_and_old_path_is_rechecked_too(self):
+    def test_same_fresh_observation_restarts_once(self):
         state = self.accepted()
-        decision, calls = self.cycle_with_recheck(observation(new_log(), REJ + 300), state, False)
+        current = observation(new_log(), REJ + 300)
+        decision, calls = self.cycle_with_reobserve(current, state, observation(new_log(), REJ + 302))
+        self.assertEqual(calls, ["ib-gateway"])
         self.assertEqual(decision.action, sup.ACTION_RESTART)
         self.assertEqual(self.restarts, ["ib-gateway"])
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.config = cfg(Path(directory.name))
-        decision, calls = self.cycle_with_recheck(observation(old_log(), REJ + 300), healthy_before(), True)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(decision.action, sup.ACTION_HALT)
-        self.assertEqual(self.restarts, ["ib-gateway"])
 
-    def test_fresh_auth_evidence_reads_lines_after_the_stamp_and_fails_closed(self):
-        current = observation(new_log(), REJ + 300)
-        cases = (
-            (sup.LogCollectResult(kind="ok", text="\n".join(new_log())), False),
-            (sup.LogCollectResult(kind="ok", text="\n".join(new_log() + [line(REJ + 300.2, "IBC: Login has completed")])), True),
-            (sup.LogCollectResult(kind="ok", text=line(REJ + 301, "IBC: Unrecognized Username or Password")), True),
-            (sup.LogCollectResult(kind="timeout"), True),
+    def test_changed_fresh_observation_halts_without_budget(self):
+        fresh_cases = {
+            "new generation": observation([], REJ + 302, container_generation="fixture:101", container_started_at=REJ + 290),
+            "late login": observation(new_log() + [line(REJ + 301, "IBC: Login has completed")], REJ + 302),
+            "late rejection": observation(new_log() + [line(REJ + 301, "IBC: Unrecognized Username or Password")], REJ + 302),
+            "late marker": replace(observation(new_log(), REJ + 302), manual_action=sup.MANUAL_FULLAUTH),
+            "marker probe failed": observation(new_log(), REJ + 302, auth_probe_ok=False),
+            "observation failed": RuntimeError("probe"),
+        }
+        for name, fresh in fresh_cases.items():
+            with self.subTest(name=name):
+                directory = tempfile.TemporaryDirectory()
+                self.addCleanup(directory.cleanup)
+                self.config = cfg(Path(directory.name))
+                self.restarts = []
+                state = self.accepted()
+                decision, _calls = self.cycle_with_reobserve(observation(new_log(), REJ + 300), state, fresh)
+                self.assert_halted_without_budget(decision)
+
+    def test_old_prefixed_path_is_confirmed_too(self):
+        decision, calls = self.cycle_with_reobserve(
+            observation(old_log(), REJ + 300), healthy_before(),
+            observation(old_log() + [line(REJ + 301, "IBC: Login has completed")], REJ + 302),
         )
-        for result, expected in cases:
-            with self.subTest(kind=result.kind, text=result.text[-40:]):
-                with mock.patch.object(sup, "observe_login_logs", return_value=result):
-                    self.assertEqual(sup.fresh_auth_evidence(self.config, current), expected)
+        self.assertEqual(len(calls), 1)
+        self.assert_halted_without_budget(decision)
 
-    def test_main_wires_the_recheck(self):
+    def test_main_wires_the_fresh_observation(self):
         import inspect
-        self.assertIn("recheck=fresh_auth_evidence", inspect.getsource(sup.main))
+        self.assertIn("reobserve=observe_runtime", inspect.getsource(sup.main))
+
+    # Round 6, M: another credential-failure wording is a second failure.
+    def test_other_credential_failure_wording_disqualifies(self):
+        lines = new_log() + [
+            line(REJ + 60, "IBC: Attempt 2 Authenticating"),
+            line(REJ + 90, "IBC: invalid username or password"),
+        ]
+        self.assertEqual(classify(lines), (None, None))
+        self.assertEqual(self.decide(lines, now=REJ + 310).action, sup.ACTION_HALT)
+        upstream = new_log() + [line(REJ + 2, "IBC: connectivity between IB and TWS has been lost (1100)")]
+        self.assertEqual(classify(upstream), (REJ, None))
 
     # Round 5, M: a negated TWS line is not a login.
     def test_negated_tws_line_is_not_logged_in(self):

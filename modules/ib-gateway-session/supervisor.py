@@ -101,6 +101,7 @@ RESET_WINDOW_START_MINUTE = 23 * 60 + 45  # 23:45 New York, inclusive
 RESET_WINDOW_END_MINUTE = 60  # 01:00 New York, exclusive
 RESET_PRIOR_HEALTHY_MAX_SEC = 7 * 60  # one 5-minute timer period plus slack
 NOTE_PREFIXLESS_RESET = "reset-signature:no-relogin-prefix"
+NOTE_CONFIRM_CHANGED = "reset-restart-not-confirmed-under-lock"
 DOCKER_TS_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}T[0-9:.+-]+Z)\s+(.*)$",
 )
@@ -154,6 +155,10 @@ AUTH_FAILURE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
+
+# Failure wordings that, besides the exact rejection phrase, make a prefixless
+# candidate a second failure. Upstream/TLS classes are not credential failures.
+PREFIXLESS_DISQUALIFYING_CLASSES = (AUTH_CLASS_INVALID_CREDENTIALS, AUTH_CLASS_SESSION_CONFLICT)
 
 # Bound memory of login observation. Transport flood is scanned and dropped,
 # never stored. Overflow/timeout/failure is unknown — not a restart signal.
@@ -618,6 +623,7 @@ def classify_prefixless_reset_rejection(
     latest = None
     logged_in_after = False
     prefix = False
+    other_failure = False
     lines = filter_logs_to_generation(log_text, started_at).splitlines()
     for line in sorted(lines, key=_log_line_sort_key):
         stamp = _log_line_sort_key(line)
@@ -629,12 +635,17 @@ def classify_prefixless_reset_rejection(
             burst_start = None
         elif RELOGIN_REQUIRED_RE.search(body):
             prefix = True
+        elif not LOGIN_REJECTED_RE.search(body) and any(
+            regex.search(body) for name, regex in AUTH_FAILURE_CLASSES if name in PREFIXLESS_DISQUALIFYING_CLASSES
+        ):
+            # Another credential or session failure wording is a second failure.
+            other_failure = True
         elif LOGIN_REJECTED_RE.search(body):
             if burst_start is None or stamp - burst_start > 5:
                 bursts += 1
                 burst_start = latest = stamp
                 logged_in_after = False
-    if bursts != 1 or prefix or latest is None:
+    if bursts != 1 or prefix or other_failure or latest is None:
         return None, None
     return (None, latest) if logged_in_after else (latest, None)
 
@@ -1674,8 +1685,8 @@ def execute_reserved_restart(
     if not held:
         return "lock_busy", persist
     try:
-        # Under the lock, before any reservation: a reset restart re-reads the
-        # gateway log; new authentication evidence (or an unreadable log) halts.
+        # Under the lock, before any reservation: a reset restart takes a fresh
+        # observation and must decide the very same restart again, else halts.
         if reset_relogin and recheck is not None and recheck():
             return "evidence_changed", persist
         persist.restarts_this_outage += 1
@@ -1689,19 +1700,6 @@ def execute_reserved_restart(
         return "ok", persist
     finally:
         release(held)
-
-
-def fresh_auth_evidence(cfg: Config, obs: Observation) -> bool:
-    """True when an authentication line was logged after the observation stamp,
-    or when the gateway log cannot be read (fails closed). Never log values."""
-    collected = observe_login_logs(cfg, obs.container_started_at, now=time.time())
-    if collected.kind != "ok":
-        return True
-    return any(
-        _log_line_sort_key(line) > obs.now
-        for line in (collected.text or "").splitlines()
-        if line.strip()
-    )
 
 
 def load_supervisor_state(path: str) -> SupervisorState:
@@ -1851,11 +1849,27 @@ def run_cycle(
     locker: Callable[[], object] | None = None,
     unlocker: Callable[[object], None] | None = None,
     notification_senders: dict[str, engine.Sender] | None = None,
-    recheck: Callable[[Config, Observation], bool] | None = None,
+    reobserve: Callable[[Config], Observation] | None = None,
 ) -> tuple[Decision, int]:
     previous = state or SupervisorState()
     decision = decide(obs, previous, cfg)
     persist = decision.persist
+
+    def changed_under_lock() -> bool:
+        """Re-observe everything under the lock; True unless the same reset
+        restart (same generation, same rejection) is decided again."""
+        try:
+            fresh = replace(reobserve(cfg), lock_available=True)
+        except Exception:
+            return True
+        again = decide(fresh, previous, cfg)
+        return not (
+            again.action == ACTION_RESTART
+            and again.reset_relogin_restart
+            and fresh.container_generation == obs.container_generation
+            and fresh.login_rejected_at == obs.login_rejected_at
+            and again.persist.prefixless_reset_at == decision.persist.prefixless_reset_at
+        )
 
     if decision.action == ACTION_RESTART:
         try:
@@ -1867,14 +1881,14 @@ def run_cycle(
                 locker=locker,
                 unlocker=unlocker,
                 reset_relogin=decision.reset_relogin_restart,
-                recheck=(lambda: recheck(cfg, obs)) if recheck is not None else None,
+                recheck=changed_under_lock if reobserve is not None else None,
             )
         except Exception:
             raise
         if outcome == "evidence_changed":
             decision = halt_decision(
-                obs, decision.persist, cfg, decision.notes + ["fresh-auth-evidence"],
-                "new authentication evidence right before the reset restart; operator action required",
+                obs, decision.persist, cfg, decision.notes + [NOTE_CONFIRM_CHANGED],
+                "reset restart not confirmed by a fresh observation under the lock; operator action required",
             )
             persist = decision.persist
         elif outcome == "lock_busy":
@@ -2233,7 +2247,7 @@ def main() -> int:
         consume_operator_clear(cfg.operator_clear_path)
     state = load_supervisor_state(cfg.state_path)
     sender, _blocker = construct_declared_sender(cfg)
-    decision, code = run_cycle(obs, cfg, state, sender=sender, recheck=fresh_auth_evidence)
+    decision, code = run_cycle(obs, cfg, state, sender=sender, reobserve=observe_runtime)
     summary = {
         "phase": decision.phase,
         "action": decision.action,

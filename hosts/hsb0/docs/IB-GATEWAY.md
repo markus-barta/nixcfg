@@ -157,7 +157,8 @@ same path, with the same delay and single restart, only when all of these hold:
 it falls inside 23:45–01:00 New York time (IB's North America reset, DST-aware;
 missing zone data counts as outside); it is the only rejection burst
 (duplicates within five seconds) in the lookback, also counting bursts before
-or after a completed login, with no `Re-login is required` line; the cycle just before was healthy and logged in, in the same container
+or after a completed login, with no `Re-login is required` line and no other
+credential or session failure wording; the cycle just before was healthy and logged in, in the same container
 generation, at most 7 minutes before it; the operator-authentication marker
 probe succeeded; and this outage has no restart, no pending reservation and no
 operator-clear requirement. The decision note is
@@ -171,9 +172,10 @@ accepted rejection waits for API-ready and never restarts; once that evidence
 ages out without API-ready it halts. Without an accepted rejection (no record),
 a completed login behaves exactly as before. A failed pusher probe blocks the
 prefixless path. Right before any reset restart (both paths), under the compose
-lock and before the budget is reserved, the supervisor reads the gateway log
-again: any authentication line logged after the observation, or an unreadable
-log, halts instead of restarting. The marker probe searches only directories that
+lock and before the budget is reserved, the supervisor takes a complete fresh
+observation (container identity and health, gateway log, marker probe, pusher)
+and decides again: unless it decides the very same restart (same generation,
+same rejection), it halts without consuming the budget. The marker probe searches only directories that
 exist (`/opt/ibc` is absent in the current image), continues through all of
 them, and a `find` error fails it while keeping any marker found; a failed probe blocks the reset restart on
 both paths. Inconsistent persisted
