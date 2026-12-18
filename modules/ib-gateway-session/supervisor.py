@@ -656,6 +656,10 @@ def classify_prefixless_reset_rejection(
             burst_start = None
         elif matches[1]:
             prefix = True
+        elif not matches[2] and AUTHENTICATING_RE.search(body):
+            # A new authentication attempt ends the burst: a rejection after
+            # it is a second failure, however close in time.
+            burst_start = None
         elif matches[2]:
             if burst_start is None or stamp - burst_start > 5:
                 bursts += 1
@@ -1769,6 +1773,10 @@ def final_evidence_changed(cfg: Config, fresh: Observation) -> bool:
     if collected.kind != "ok":
         return True
     if any(_log_line_sort_key(line) > fresh.now for line in (collected.text or "").splitlines() if line.strip()):
+        return True
+    # The final log must still show the same rejection and signature.
+    _reset, rejected_at, _recovered = classify_reset_relogin(collected.text, fresh.container_started_at, fresh.now)
+    if rejected_at != fresh.login_rejected_at:
         return True
     generation, healthy = probe_identity(cfg)
     return generation != fresh.container_generation or healthy is not True

@@ -579,5 +579,25 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertEqual(classify(upstream), (REJ, None))
 
 
+    # Round 9, H1: an authentication attempt between two rejections makes the
+    # second one a separate failure, even within five seconds.
+    def test_attempt_between_rejections_disqualifies(self):
+        lines = [
+            line(REJ, "IBC: Unrecognized Username or Password"),
+            line(REJ + 1, "IBC: Attempt 2 Authenticating"),
+            line(REJ + 4, "IBC: Unrecognized Username or Password"),
+        ]
+        self.assertEqual(classify(lines), (None, None))
+        self.assertEqual(self.decide(lines).action, sup.ACTION_HALT)
+
+    # Round 9, M: the final log read must show the same rejection again.
+    def test_final_log_must_confirm_the_rejection(self):
+        fresh = observation(new_log(), REJ + 302)
+        with mock.patch.object(sup, "probe_markers", return_value=([], True)), \
+                mock.patch.object(sup, "observe_login_logs", return_value=sup.LogCollectResult(kind="ok", text="")), \
+                mock.patch.object(sup, "probe_identity", return_value=(GEN, True)):
+            self.assertTrue(sup.final_evidence_changed(self.config, fresh))
+
+
 if __name__ == "__main__":
     unittest.main()
