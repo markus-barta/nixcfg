@@ -103,3 +103,6 @@ __pycache__/
 /secrets/
 # OPS-846: encrypted runbooks live in the private nixcfg-secrets repo (runbook-secrets/<host>.age)
 hosts/*/runbook-secrets.age
+
+# Private paper-desk recon snapshots for the replay test (JOED-214); this repository is public
+modules/paper-desk-executor/private-recon/
