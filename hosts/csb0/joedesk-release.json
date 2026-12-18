@@ -37,12 +37,12 @@
     },
     "v2": {
       "board": {
-        "rev": "5100bbf1c4d9571426eeb9cd9baeb815ee305b0a",
+        "rev": "27ed6957b816fae0690416de4497406472453efc",
         "version_scheme": "inspr-calver-3",
-        "version": "261218113405.0.0",
-        "release_sequence": 72,
+        "version": "261218154345.0.0",
+        "release_sequence": 73,
         "tag": null,
-        "image": "csb0-joe-board:source-5100bbf1c4d9571426eeb9cd9baeb815ee305b0a",
+        "image": "csb0-joe-board:source-27ed6957b816fae0690416de4497406472453efc",
         "data_schema": "v2",
         "public_health": true
       },
