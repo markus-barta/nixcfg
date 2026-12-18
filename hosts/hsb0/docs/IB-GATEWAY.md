@@ -157,11 +157,17 @@ same path, with the same delay and single restart, only when all of these hold:
 it falls inside 23:45–01:00 New York time (IB's North America reset, DST-aware;
 missing zone data counts as outside); it is one rejection burst (duplicates
 within five seconds) with no `Re-login is required` since the last completed
-login; the previous persisted state shows a healthy cycle in the same container
-generation at most 15 minutes before it; and this outage has no restart, no
-pending reservation and no operator-clear requirement. The decision note is
-`reset-signature:no-relogin-prefix`. Any other rejection without the prefix
-never restarts.
+login; the previous persisted state shows a healthy, logged-in cycle in the
+same container generation at most 7 minutes before it; the operator-authentication
+marker probe succeeded; and this outage has no restart, no pending reservation
+and no operator-clear requirement. The decision note is
+`reset-signature:no-relogin-prefix`. Once accepted, the rejection is kept in
+the persisted state (`prefixless_reset_at`, with its generation) until a healthy
+session, a halt or a new generation clears it, so it cannot fade out of the
+20-minute log lookback into an ordinary restart path. A completed login after
+it counts as recovery and never restarts. A failed marker probe blocks the reset
+restart on both paths. Any other rejection without the prefix never restarts.
+Every halt starts the outage clock, so its page follows the 600-second gate.
 
 Recovery requires a current-generation completed login, API 4002 listening
 and the existing recent pusher `gateway:true` confirmation. A rejected cold

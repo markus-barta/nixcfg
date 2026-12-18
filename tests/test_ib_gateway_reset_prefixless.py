@@ -10,11 +10,12 @@ import tempfile
 import unittest
 from unittest import mock
 
-from test_ib_gateway_session_supervisor import cfg, obs, sup
+from test_ib_gateway_session_supervisor import cfg, obs, pusher, sup
 
 # 2026-12-18 05:19:16Z = 00:19:16 New York (EST): the first live 10.50.1k reset.
 REJ = datetime(2026, 12, 18, 5, 19, 16, tzinfo=timezone.utc).timestamp()
 GEN = "fixture:100"
+START = REJ - 20 * 3600
 
 
 def line(stamp, body):
@@ -36,7 +37,8 @@ def old_log(rejected_at=REJ):
 def healthy_before(rejected_at=REJ, **overrides):
     values = dict(
         phase=sup.PHASE_API_READY, login_state=sup.LOGIN_LOGGED_IN,
-        login_generation=GEN, last_healthy_at=rejected_at - 290,
+        login_generation=GEN, healthy_logged_in_generation=GEN,
+        last_healthy_at=rejected_at - 290,
     )
     values.update(overrides)
     return sup.SupervisorState(**values)
@@ -55,7 +57,7 @@ def observation(lines, now, **overrides):
     reset, rejected, recovered = sup.classify_reset_relogin(
         collected.text, values["container_started_at"], values["now"],
     )
-    prefixless = sup.classify_prefixless_reset_rejection(
+    prefixless, prefixless_recovered = sup.classify_prefixless_reset_rejection(
         collected.text, values["container_started_at"], values["now"],
     )
     return obs(
@@ -63,7 +65,12 @@ def observation(lines, now, **overrides):
         auth_failure_class=collected.auth_failure_class,
         reset_relogin_rejected_at=reset, login_rejected_at=rejected,
         reset_relogin_recovered=recovered, prefixless_reset_rejected_at=prefixless,
+        prefixless_reset_recovered=prefixless_recovered,
     )
+
+
+def classify(lines, now=REJ + 300):
+    return sup.classify_prefixless_reset_rejection("\n".join(lines), START, now)
 
 
 class PrefixlessResetTests(unittest.TestCase):
@@ -116,7 +123,8 @@ class PrefixlessResetTests(unittest.TestCase):
         decision = self.decide(old_log())
         self.assertEqual(decision.action, sup.ACTION_RESTART)
         self.assertNotIn(sup.NOTE_PREFIXLESS_RESET, decision.notes)
-        self.assertIsNone(sup.classify_prefixless_reset_rejection("\n".join(old_log()), None, REJ + 300))
+        self.assertEqual(classify(old_log()), (None, False))
+        self.assertEqual(classify(new_log()), (REJ, False))
 
     # 3. Outside the reset window it stays a halt; edges are New York time, DST-aware.
     def test_outside_window_halts(self):
@@ -162,8 +170,9 @@ class PrefixlessResetTests(unittest.TestCase):
             sup.SupervisorState(),
             healthy_before(last_healthy_at=None),
             healthy_before(last_healthy_at=REJ - sup.RESET_PRIOR_HEALTHY_MAX_SEC - 1),
+            healthy_before(healthy_logged_in_generation=None),
+            healthy_before(healthy_logged_in_generation="fixture:099"),
             healthy_before(last_healthy_at=REJ + 1),
-            healthy_before(login_generation="fixture:099"),
             healthy_before(restarts_this_outage=1),
             healthy_before(operator_clear_required=True),
             healthy_before(reset_relogin_restart_pending=True),
@@ -185,16 +194,88 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertNotEqual(self.decide(new_log(), container_healthy=False).action, sup.ACTION_RESTART)
 
     def test_completed_login_clears_and_prefix_disqualifies(self):
-        text = "\n".join(new_log() + [line(REJ + 30, "IBC: Login has completed")])
-        self.assertIsNone(sup.classify_prefixless_reset_rejection(text, None, REJ + 300))
-        text = "\n".join([line(REJ - 600, "IBC: Re-login is required")] + new_log())
-        self.assertIsNone(sup.classify_prefixless_reset_rejection(text, None, REJ + 300))
+        self.assertEqual(classify(new_log() + [line(REJ + 30, "IBC: Login has completed")]), (None, True))
+        self.assertEqual(classify([line(REJ - 600, "IBC: Re-login is required")] + new_log()), (None, False))
+        self.assertEqual(classify([line(REJ - 900, "IBC: Login has completed")] + new_log()), (REJ, False))
         self.assertEqual(self.decide([line(REJ - 600, "IBC: Re-login is required")] + new_log()).action, sup.ACTION_HALT)
 
     def test_missing_zone_data_fails_closed(self):
         with mock.patch("zoneinfo.ZoneInfo", side_effect=KeyError("America/New_York")):
             self.assertFalse(sup.in_nightly_reset_window(REJ))
             self.assertEqual(self.decide(new_log()).action, sup.ACTION_HALT)
+
+
+    # Review round 1, H1: health of an earlier generation never authorizes a restart.
+    def test_previous_generation_health_does_not_count(self):
+        state = healthy_before(healthy_logged_in_generation="fixture:099", login_generation=GEN)
+        self.assertEqual(self.decide(new_log(), state=state).action, sup.ACTION_HALT)
+
+    # H2: an accepted rejection stays outstanding after it leaves the lookback;
+    # an unhealthy container is never restarted by another branch.
+    def test_aged_out_rejection_stays_durable_and_unhealthy_never_restarts(self):
+        state = healthy_before()
+        for now in (REJ + 1, REJ + 301, REJ + 601, REJ + 901):
+            decision = self.cycle(observation(
+                new_log(), now, container_healthy=False, api_listening=False,
+            ), state)
+            self.assertNotEqual(decision.action, sup.ACTION_RESTART)
+            state = sup.load_supervisor_state(self.config.state_path)
+            self.assertEqual(state.prefixless_reset_at, REJ)
+        aged = self.cycle(observation([], REJ + 1201, container_healthy=False, api_listening=False), state)
+        self.assertNotEqual(aged.action, sup.ACTION_RESTART)
+        self.assertIn("prefixless-reset-durable", aged.notes)
+        self.assertEqual(self.restarts, [])
+        # Healthy again but logs aged out: still the one reserved restart path.
+        state = sup.load_supervisor_state(self.config.state_path)
+        later = self.cycle(observation([], REJ + 1500), state)
+        self.assertEqual(later.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, ["ib-gateway"])
+
+    # M1: a completed login during the delay is recovery, never a restart.
+    def test_login_during_delay_waits_for_ready_instead_of_restarting(self):
+        self.cycle(observation(new_log(), REJ + 1), healthy_before())
+        state = sup.load_supervisor_state(self.config.state_path)
+        lines = new_log() + [line(REJ + 295, "IBC: Login has completed")]
+        decision = self.cycle(observation(
+            lines, REJ + 301, pusher=pusher(gateway=False, observed_at=REJ + 200),
+        ), state)
+        self.assertNotEqual(decision.action, sup.ACTION_RESTART)
+        self.assertIn("prefixless-reset-recovered", decision.notes)
+        self.assertEqual(self.restarts, [])
+
+    # M2: the healthy cycle must have been logged in, and recent.
+    def test_prefix_before_lookback_cannot_be_hidden_by_a_stale_healthy_cycle(self):
+        stale = healthy_before(last_healthy_at=REJ - 720)
+        self.assertEqual(self.decide(new_log(), state=stale).action, sup.ACTION_HALT)
+        logged_out = healthy_before(healthy_logged_in_generation=None, login_state=sup.LOGIN_LOGGED_OUT)
+        self.assertEqual(self.decide(new_log(), state=logged_out).action, sup.ACTION_HALT)
+
+    # M3: a halt starts the outage clock so the page is not postponed.
+    def test_halt_starts_outage_clock(self):
+        lines = new_log() + [line(REJ + 20, "Unrecognized Username or Password")]
+        decision = self.decide(lines, now=REJ + 60)
+        self.assertEqual(decision.action, sup.ACTION_HALT)
+        self.assertEqual(decision.persist.unhealthy_since, REJ + 60)
+
+    # M4: a failed operator-authentication probe never permits a restart.
+    def test_failed_auth_probe_never_restarts(self):
+        self.assertEqual(self.decide(new_log(), auth_probe_ok=False).action, sup.ACTION_HALT)
+        self.cycle(observation(new_log(), REJ + 1), healthy_before())
+        state = sup.load_supervisor_state(self.config.state_path)
+        decision = self.cycle(observation(new_log(), REJ + 300, auth_probe_ok=False), state)
+        self.assertNotEqual(decision.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, [])
+
+    def test_state_round_trip_keeps_new_fields(self):
+        state = healthy_before(prefixless_reset_at=REJ, prefixless_reset_generation=GEN)
+        again = sup.SupervisorState.from_dict(state.to_dict())
+        self.assertEqual(again.healthy_logged_in_generation, GEN)
+        self.assertEqual((again.prefixless_reset_at, again.prefixless_reset_generation), (REJ, GEN))
+        legacy = state.to_dict()
+        for key in ("healthy_logged_in_generation", "prefixless_reset_at", "prefixless_reset_generation"):
+            legacy.pop(key)
+        self.assertIsNone(sup.SupervisorState.from_dict(legacy).healthy_logged_in_generation)
+        self.assertEqual(self.decide(new_log(), state=sup.SupervisorState.from_dict(legacy)).action, sup.ACTION_HALT)
 
 
 if __name__ == "__main__":
