@@ -1447,6 +1447,9 @@ jobs:
         # refresh the lock file.
         run: nix eval --no-update-lock-file .#nixosConfigurations.${{ matrix.host }}.config.system.build.toplevel.drvPath
 
+      - name: Verify that no secret is readable by every account (OPS-1106)
+        run: bash tests/T141-secret-file-modes.sh ${{ matrix.host }}
+
       - name: Verify csb1 HAUSV runner retirement and preservation (OPS-678)
         if: matrix.host == 'csb1'
         run: bash tests/T123-csb1-hausv-runner.sh

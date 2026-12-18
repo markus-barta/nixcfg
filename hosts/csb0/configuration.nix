@@ -515,9 +515,10 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   age.secrets.joe-board-push-token = {
     file = secretPath "joe-board-push-token.age";
     path = "/run/agenix/joe-board-push-token";
-    owner = "root";
+    # Read only by the joe-board container's user node, uid 1000 (OPS-1106).
+    owner = "1000";
     group = "root";
-    mode = "0444";
+    mode = "0400";
   };
 
   system.activationScripts.joe-board = ''

@@ -61,7 +61,9 @@ Gateway capability used by separately authorized paper clients.
 Password secret: `nixcfg-secrets/hsb0-ib-gateway-password.age` (decryptable by Markus +
 hsb0). Body must be the **raw paper password only** (no `KEY=`, no quotes,
 preferably no trailing newline). Login identity: see the private PPM runbook `host-hsb0`.
-Volume mount + `TWS_PASSWORD_FILE` are active.
+Volume mount + `TWS_PASSWORD_FILE` are active. The file belongs to uid 1000, the
+container's user, with mode 0400 (OPS-1106). A running container keeps the file it
+was started with, so a change of owner or mode reaches it only at its next start.
 
 The required root-owned (0400) agenix env file `hsb0-ib-desk-env` supplies
 `IB_DESK_ACCOUNT` to the executor, pusher and official reader, and `TWS_USERID`
