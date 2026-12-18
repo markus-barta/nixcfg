@@ -149,7 +149,19 @@ five minutes after the rejection (`resetReloginRestartDelaySec`, bounded to
 180–900 seconds), preserves startup grace and operator-authentication guards,
 then reserves the existing one-restart outage budget before cold-restarting
 only `ib-gateway` through the managed compose lock. No separate restart path
-or additional budget is used. A rejection without the prefix never restarts.
+or additional budget is used.
+
+IB Gateway 10.50.1k logs the nightly-reset rejection without the prefix (first
+seen 2026-12-18 00:19 New York, OPS-915). Such a prefixless rejection takes the
+same path, with the same delay and single restart, only when all of these hold:
+it falls inside 23:45–01:00 New York time (IB's North America reset, DST-aware;
+missing zone data counts as outside); it is one rejection burst (duplicates
+within five seconds) with no `Re-login is required` since the last completed
+login; the previous persisted state shows a healthy cycle in the same container
+generation at most 15 minutes before it; and this outage has no restart, no
+pending reservation and no operator-clear requirement. The decision note is
+`reset-signature:no-relogin-prefix`. Any other rejection without the prefix
+never restarts.
 
 Recovery requires a current-generation completed login, API 4002 listening
 and the existing recent pusher `gateway:true` confirmation. A rejected cold

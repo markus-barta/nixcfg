@@ -88,6 +88,16 @@ TWOFA_RE = re.compile(
 RELOGIN_REQUIRED_RE = re.compile(r"\bRe-login is required\b", re.IGNORECASE)
 LOGIN_REJECTED_RE = re.compile(r"\bUnrecognized Username or Password\b", re.IGNORECASE)
 AUTH_CLASS_RESET_RELOGIN_REJECTED = "reset_relogin_rejected"
+# OPS-465 / OPS-915: IB Gateway 10.50.1k logs the nightly-reset rejection
+# without "Re-login is required". Such a prefixless rejection counts as a reset
+# rejection only inside IB's North America reset window (New York time, so DST
+# is handled), only after a healthy cycle in the same generation shortly before,
+# and only with no restart yet in this outage. Outside these limits it halts.
+RESET_WINDOW_ZONE = "America/New_York"
+RESET_WINDOW_START_MINUTE = 23 * 60 + 45  # 23:45 New York, inclusive
+RESET_WINDOW_END_MINUTE = 60  # 01:00 New York, exclusive
+RESET_PRIOR_HEALTHY_MAX_SEC = 15 * 60
+NOTE_PREFIXLESS_RESET = "reset-signature:no-relogin-prefix"
 DOCKER_TS_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}T[0-9:.+-]+Z)\s+(.*)$",
 )
@@ -226,6 +236,7 @@ class Observation:
     reset_relogin_rejected_at: float | None = None
     login_rejected_at: float | None = None
     reset_relogin_recovered: bool = False
+    prefixless_reset_rejected_at: float | None = None
 
 
 @dataclass
@@ -557,6 +568,69 @@ def classify_reset_relogin(
                 reset_rejected_at = None
             required_at = None
     return reset_rejected_at, rejected_at, recovered
+
+
+def classify_prefixless_reset_rejection(
+    log_text: str, started_at: float | None, now: float,
+) -> float | None:
+    """Return the first rejection of a single prefixless burst, never log values.
+
+    A completed login clears the candidate. Duplicate lines within five seconds
+    of the first rejection belong to the same burst. A later rejection, or any
+    "Re-login is required" line since the last completed login, disqualifies it
+    (the prefixed form belongs to classify_reset_relogin alone).
+    """
+    first = None
+    disqualified = False
+    lines = filter_logs_to_generation(log_text, started_at).splitlines()
+    for line in sorted(lines, key=_log_line_sort_key):
+        stamp = _log_line_sort_key(line)
+        if stamp > now:
+            continue
+        body = log_line_body(line)
+        if LOGGED_IN_RE.search(body):
+            first = None
+            disqualified = False
+        elif RELOGIN_REQUIRED_RE.search(body):
+            disqualified = True
+        elif LOGIN_REJECTED_RE.search(body):
+            if stamp <= 0:
+                disqualified = True
+            elif first is None:
+                first = stamp
+            elif stamp - first > 5:
+                disqualified = True
+    return None if disqualified else first
+
+
+def in_nightly_reset_window(stamp: float) -> bool:
+    """True inside 23:45-01:00 New York time. Fails closed (False)."""
+    try:
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        local = datetime.fromtimestamp(stamp, timezone.utc).astimezone(ZoneInfo(RESET_WINDOW_ZONE))
+    except (ImportError, KeyError, ValueError, OSError, OverflowError):
+        return False
+    minute = local.hour * 60 + local.minute
+    return minute >= RESET_WINDOW_START_MINUTE or minute < RESET_WINDOW_END_MINUTE
+
+
+def prefixless_reset_eligible(obs: "Observation", state: "SupervisorState") -> bool:
+    stamp = obs.prefixless_reset_rejected_at
+    return (
+        stamp is not None
+        and stamp == obs.login_rejected_at
+        and not state.corrupt
+        and not state.reset_relogin_restart_pending
+        and not state.operator_clear_required
+        and state.restarts_this_outage == 0
+        and obs.container_generation is not None
+        and state.login_generation == obs.container_generation
+        and state.last_healthy_at is not None
+        and 0 <= stamp - state.last_healthy_at <= RESET_PRIOR_HEALTHY_MAX_SEC
+        and in_nightly_reset_window(stamp)
+    )
 
 
 def docker_since_stamp(started_at: float) -> str:
@@ -1123,10 +1197,16 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
         )
 
     if effective.login_rejected_at is not None and effective.reset_relogin_rejected_at is None:
-        return halt_decision(
-            effective, persist, cfg, notes,
-            "paper login rejected without reset re-login signature; operator action required",
-        )
+        # The incoming state proves the healthy cycle before the rejection; an
+        # operator clear discards that history, so it never qualifies.
+        if not obs.operator_clear and prefixless_reset_eligible(effective, state):
+            effective = replace(effective, reset_relogin_rejected_at=effective.login_rejected_at)
+            notes.append(NOTE_PREFIXLESS_RESET)
+        else:
+            return halt_decision(
+                effective, persist, cfg, notes,
+                "paper login rejected without reset re-login signature; operator action required",
+            )
 
     recovery_verified = not persist.reset_relogin_restart_pending or (
         cold_generation and login == LOGIN_LOGGED_IN
@@ -1967,6 +2047,7 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
     login_state, manual, twofa = classify_login(login_logs, file_names)
     auth_failure_class = log_obs.auth_failure_class
     reset_rejected_at, rejected_at, reset_recovered = classify_reset_relogin(login_logs, started_at, stamp)
+    prefixless_rejected_at = classify_prefixless_reset_rejection(login_logs, started_at, stamp)
     pusher_logs = docker_command(
         cfg, ["logs", "--timestamps", "--since", "20m", "--tail", "80", cfg.pusher_container]
     )
@@ -2002,6 +2083,7 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
         reset_relogin_rejected_at=reset_rejected_at,
         login_rejected_at=rejected_at,
         reset_relogin_recovered=reset_recovered,
+        prefixless_reset_rejected_at=prefixless_rejected_at,
     )
 
 
