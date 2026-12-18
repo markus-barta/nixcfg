@@ -78,7 +78,7 @@ AUTHENTICATING_RE = re.compile(
 )
 LOGGED_OUT_RE = re.compile(r"LOGGED_OUT|Logged out|not logged in", re.IGNORECASE)
 LOGGED_IN_RE = re.compile(
-    r"Login has completed|Login completed|Logged in successfully|IBC:\s*TWS(?:(?!\bnot\b).)*\blogged in",
+    r"Login has completed|Login completed|Logged in successfully|IBC:\s*TWS.*logged in",
     re.IGNORECASE,
 )
 TWOFA_RE = re.compile(
@@ -91,8 +91,7 @@ AUTH_CLASS_RESET_RELOGIN_REJECTED = "reset_relogin_rejected"
 # OPS-465 / OPS-915: IB Gateway 10.50.1k logs the nightly-reset rejection
 # without "Re-login is required". Such a prefixless rejection counts as a reset
 # rejection only inside IB's North America reset window (New York time, so DST
-# is handled), only after a healthy, logged-in cycle in the same generation
-# shortly before, and only with no restart yet in this outage. A restart is
+# is handled), only after a healthy cycle in the same generation shortly before, and only with no restart yet in this outage. A restart is
 # authorized only by evidence visible in the same cycle; the persisted record of
 # an accepted rejection can only force a halt when that evidence is lost or
 # changes, never authorize a restart. Otherwise it halts, as before.
@@ -271,7 +270,7 @@ class SupervisorState:
     login_state: str | None = None
     login_generation: str | None = None
     reset_relogin_restart_pending: bool = False
-    healthy_logged_in_generation: str | None = None
+    last_healthy_generation: str | None = None
     prefixless_reset_at: float | None = None
     prefixless_reset_generation: str | None = None
     corrupt: bool = False
@@ -291,7 +290,7 @@ class SupervisorState:
             "login_state": self.login_state,
             "login_generation": self.login_generation,
             "reset_relogin_restart_pending": self.reset_relogin_restart_pending,
-            "healthy_logged_in_generation": self.healthy_logged_in_generation,
+            "last_healthy_generation": self.last_healthy_generation,
             "prefixless_reset_at": self.prefixless_reset_at,
             "prefixless_reset_generation": self.prefixless_reset_generation,
         }
@@ -322,7 +321,7 @@ class SupervisorState:
                 or not in_nightly_reset_window(float(record))
             ):
                 return corrupt_halt_state()
-        healthy_generation = raw.get("healthy_logged_in_generation")
+        healthy_generation = raw.get("last_healthy_generation")
         if healthy_generation is not None and _opt_generation(healthy_generation) is None:
             return corrupt_halt_state()
         return cls(
@@ -339,7 +338,7 @@ class SupervisorState:
             login_state=raw.get("login_state") if isinstance(raw.get("login_state"), str) else None,
             login_generation=_opt_generation(raw.get("login_generation")),
             reset_relogin_restart_pending=pending,
-            healthy_logged_in_generation=_opt_generation(raw.get("healthy_logged_in_generation")),
+            last_healthy_generation=_opt_generation(raw.get("last_healthy_generation")),
             prefixless_reset_at=_opt_float(raw.get("prefixless_reset_at")),
             prefixless_reset_generation=_opt_generation(raw.get("prefixless_reset_generation")),
         )
@@ -642,12 +641,22 @@ def classify_prefixless_reset_rejection(
             regex.search(rest) for name, regex in AUTH_FAILURE_CLASSES if name in PREFIXLESS_DISQUALIFYING_CLASSES
         ):
             other_failure = True
-        if LOGGED_IN_RE.search(body):
+        matches = (
+            bool(LOGGED_IN_RE.search(body)),
+            bool(RELOGIN_REQUIRED_RE.search(body)),
+            bool(LOGIN_REJECTED_RE.search(body)),
+        )
+        if sum(matches) > 1:
+            # One line that reads as more than one of login, prefix and
+            # rejection is ambiguous evidence.
+            other_failure = True
+            continue
+        if matches[0]:
             logged_in_after = latest is not None
             burst_start = None
-        elif RELOGIN_REQUIRED_RE.search(body):
+        elif matches[1]:
             prefix = True
-        elif LOGIN_REJECTED_RE.search(body):
+        elif matches[2]:
             if burst_start is None or stamp - burst_start > 5:
                 bursts += 1
                 burst_start = latest = stamp
@@ -691,7 +700,7 @@ def prefixless_reset_eligible(obs: "Observation", state: "SupervisorState") -> b
         and not state.reset_relogin_restart_pending
         and not state.operator_clear_required
         and state.restarts_this_outage == 0
-        and state.healthy_logged_in_generation == obs.container_generation
+        and state.last_healthy_generation == obs.container_generation
         and state.last_healthy_at is not None
         and 0 <= stamp - state.last_healthy_at <= RESET_PRIOR_HEALTHY_MAX_SEC
         and in_nightly_reset_window(stamp)
@@ -1326,9 +1335,9 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
         persist.unhealthy_since = None
         persist.authenticating_since = None
         persist.last_healthy_at = effective.now
-        persist.healthy_logged_in_generation = (
-            effective.container_generation if login == LOGIN_LOGGED_IN else None
-        )
+        # The healthy branch itself is the proof (API 4002 + a current pusher
+        # gateway:true publish); no login wording is involved.
+        persist.last_healthy_generation = effective.container_generation
         persist.prefixless_reset_at = None
         persist.prefixless_reset_generation = None
         persist.reset_relogin_restart_pending = False
@@ -1709,6 +1718,26 @@ def execute_reserved_restart(
         release(held)
 
 
+def probe_markers(cfg: Config) -> tuple[list[str], bool]:
+    """(marker file names, probe ok). Searches only existing directories,
+    continues through all of them; a find error fails the probe but keeps
+    any marker found. Never file contents."""
+    files = docker_command(
+        cfg,
+        [
+            "exec",
+            cfg.container_name,
+            "sh",
+            "-c",
+            "rc=0; for d in /home/ibgateway /opt/ibc /tmp; do [ -d \"$d\" ] || continue; "
+            "find \"$d\" -maxdepth 3 \\( -iname '*fullauthrequired*' -o -iname '*autorestart*' "
+            "-o -iname '*twofa*' -o -iname '*2fa*' \\) -print 2>/dev/null || rc=3; done; exit $rc",
+        ],
+    )
+    names = [line.strip().rsplit("/", 1)[-1] for line in (files.stdout or "").splitlines() if line.strip()]
+    return names, files.kind == "ok"
+
+
 def probe_identity(cfg: Config) -> tuple[str | None, bool | None]:
     """(generation, docker-healthy) right now; (None, None) when unreadable."""
     ps = docker_command(
@@ -1724,6 +1753,25 @@ def probe_identity(cfg: Config) -> tuple[str | None, bool | None]:
     if ticks is None:
         return None, None
     return format_container_generation(container_id, ticks), "(healthy)" in status.lower()
+
+
+def final_evidence_changed(cfg: Config, fresh: Observation) -> bool:
+    """Read right before the Docker call: True when any marker appeared or the
+    marker probe failed, when an authentication line was logged after the
+    fresh observation, or when the container identity or health changed."""
+    names, ok = probe_markers(cfg)
+    if not ok:
+        return True
+    _login, manual, twofa = classify_login("", names)
+    if manual or twofa:
+        return True
+    collected = observe_login_logs(cfg, fresh.container_started_at, now=time.time())
+    if collected.kind != "ok":
+        return True
+    if any(_log_line_sort_key(line) > fresh.now for line in (collected.text or "").splitlines() if line.strip()):
+        return True
+    generation, healthy = probe_identity(cfg)
+    return generation != fresh.container_generation or healthy is not True
 
 
 def load_supervisor_state(path: str) -> SupervisorState:
@@ -1874,7 +1922,7 @@ def run_cycle(
     unlocker: Callable[[object], None] | None = None,
     notification_senders: dict[str, engine.Sender] | None = None,
     reobserve: Callable[[Config], Observation] | None = None,
-    identity: Callable[[Config], tuple[str | None, bool | None]] | None = None,
+    final: Callable[[Config, Observation], bool] | None = None,
 ) -> tuple[Decision, int]:
     previous = state or SupervisorState()
     decision = decide(obs, previous, cfg)
@@ -1899,13 +1947,11 @@ def run_cycle(
         # Anything logged while the fresh probes ran contradicts the decision.
         if fresh.auth_events_after_stamp:
             return True
-        # Last: the container must still be the same healthy generation.
-        if identity is not None:
+        # Last, closest to the Docker call: markers, gateway log, identity.
+        if final is not None:
             try:
-                generation, healthy = identity(cfg)
+                return bool(final(cfg, fresh))
             except Exception:
-                return True
-            if generation != fresh.container_generation or healthy is not True:
                 return True
         return False
 
@@ -2206,25 +2252,7 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
             container_generation=generation,
         )
     login_logs = log_obs.text
-    files = docker_command(
-        cfg,
-        [
-            "exec",
-            cfg.container_name,
-            "sh",
-            "-c",
-            # Only directories that exist; a find error on one of them fails
-            # the probe (auth_probe_ok False) instead of reading as "no marker".
-            "rc=0; for d in /home/ibgateway /opt/ibc /tmp; do [ -d \"$d\" ] || continue; "
-            "find \"$d\" -maxdepth 3 \\( -iname '*fullauthrequired*' -o -iname '*autorestart*' "
-            "-o -iname '*twofa*' -o -iname '*2fa*' \\) -print 2>/dev/null || rc=3; done; exit $rc",
-        ],
-    )
-    # Keep any marker found before a failure; the failure itself only clears
-    # auth_probe_ok, it never hides positive evidence.
-    file_names = [
-        line.strip().rsplit("/", 1)[-1] for line in (files.stdout or "").splitlines() if line.strip()
-    ]
+    file_names, auth_probe_ok = probe_markers(cfg)
     login_state, manual, twofa = classify_login(login_logs, file_names)
     auth_failure_class = log_obs.auth_failure_class
     reset_rejected_at, rejected_at, reset_recovered = classify_reset_relogin(login_logs, started_at, stamp)
@@ -2269,7 +2297,7 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
         reset_relogin_recovered=reset_recovered,
         prefixless_reset_rejected_at=prefixless_rejected_at,
         prefixless_reset_recovered_from=prefixless_recovered_from,
-        auth_probe_ok=files.kind == "ok",
+        auth_probe_ok=auth_probe_ok,
         pusher_probe_ok=pusher_logs.kind == "ok",
         auth_events_after_stamp=auth_events_after_stamp,
     )
@@ -2290,7 +2318,7 @@ def main() -> int:
     state = load_supervisor_state(cfg.state_path)
     sender, _blocker = construct_declared_sender(cfg)
     decision, code = run_cycle(
-        obs, cfg, state, sender=sender, reobserve=observe_runtime, identity=probe_identity,
+        obs, cfg, state, sender=sender, reobserve=observe_runtime, final=final_evidence_changed,
     )
     summary = {
         "phase": decision.phase,

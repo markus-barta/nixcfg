@@ -38,7 +38,7 @@ def old_log(rejected_at=REJ):
 def healthy_before(rejected_at=REJ, **overrides):
     values = dict(
         phase=sup.PHASE_API_READY, login_state=sup.LOGIN_LOGGED_IN,
-        login_generation=GEN, healthy_logged_in_generation=GEN,
+        login_generation=GEN, last_healthy_generation=GEN,
         last_healthy_at=rejected_at - 290,
     )
     values.update(overrides)
@@ -171,8 +171,8 @@ class PrefixlessResetTests(unittest.TestCase):
             sup.SupervisorState(),
             healthy_before(last_healthy_at=None),
             healthy_before(last_healthy_at=REJ - sup.RESET_PRIOR_HEALTHY_MAX_SEC - 1),
-            healthy_before(healthy_logged_in_generation=None),
-            healthy_before(healthy_logged_in_generation="fixture:099"),
+            healthy_before(last_healthy_generation=None),
+            healthy_before(last_healthy_generation="fixture:099"),
             healthy_before(last_healthy_at=REJ + 1),
             healthy_before(restarts_this_outage=1),
             healthy_before(operator_clear_required=True),
@@ -210,7 +210,7 @@ class PrefixlessResetTests(unittest.TestCase):
 
     # Review round 1, H1: health of an earlier generation never authorizes a restart.
     def test_previous_generation_health_does_not_count(self):
-        state = healthy_before(healthy_logged_in_generation="fixture:099", login_generation=GEN)
+        state = healthy_before(last_healthy_generation="fixture:099", login_generation=GEN)
         self.assertEqual(self.decide(new_log(), state=state).action, sup.ACTION_HALT)
 
     # H2 (rounds 1-2): an accepted rejection that leaves the lookback, or whose
@@ -261,7 +261,7 @@ class PrefixlessResetTests(unittest.TestCase):
             with self.subTest(record=record, generation=generation):
                 raw = dict(base, prefixless_reset_at=record, prefixless_reset_generation=generation)
                 self.assertTrue(sup.SupervisorState.from_dict(raw).corrupt)
-        self.assertTrue(sup.SupervisorState.from_dict(dict(base, healthy_logged_in_generation=7)).corrupt)
+        self.assertTrue(sup.SupervisorState.from_dict(dict(base, last_healthy_generation=7)).corrupt)
         self.assertFalse(sup.SupervisorState.from_dict(dict(base, prefixless_reset_at=REJ, prefixless_reset_generation=GEN)).corrupt)
 
     # M1: a completed login during the delay is recovery, never a restart.
@@ -289,7 +289,7 @@ class PrefixlessResetTests(unittest.TestCase):
     def test_prefix_before_lookback_cannot_be_hidden_by_a_stale_healthy_cycle(self):
         stale = healthy_before(last_healthy_at=REJ - 720)
         self.assertEqual(self.decide(new_log(), state=stale).action, sup.ACTION_HALT)
-        logged_out = healthy_before(healthy_logged_in_generation=None, login_state=sup.LOGIN_LOGGED_OUT)
+        logged_out = healthy_before(last_healthy_generation=None, login_state=sup.LOGIN_LOGGED_OUT)
         for phase in (sup.PHASE_UPSTREAM_UNAVAILABLE, sup.PHASE_UNKNOWN, sup.PHASE_AUTHENTICATING):
             self.assertEqual(self.decide(new_log(), state=healthy_before(phase=phase)).action, sup.ACTION_HALT)
         self.assertEqual(self.decide(new_log(), state=logged_out).action, sup.ACTION_HALT)
@@ -313,12 +313,12 @@ class PrefixlessResetTests(unittest.TestCase):
     def test_state_round_trip_keeps_new_fields(self):
         state = healthy_before(prefixless_reset_at=REJ, prefixless_reset_generation=GEN)
         again = sup.SupervisorState.from_dict(state.to_dict())
-        self.assertEqual(again.healthy_logged_in_generation, GEN)
+        self.assertEqual(again.last_healthy_generation, GEN)
         self.assertEqual((again.prefixless_reset_at, again.prefixless_reset_generation), (REJ, GEN))
         legacy = state.to_dict()
-        for key in ("healthy_logged_in_generation", "prefixless_reset_at", "prefixless_reset_generation"):
+        for key in ("last_healthy_generation", "prefixless_reset_at", "prefixless_reset_generation"):
             legacy.pop(key)
-        self.assertIsNone(sup.SupervisorState.from_dict(legacy).healthy_logged_in_generation)
+        self.assertIsNone(sup.SupervisorState.from_dict(legacy).last_healthy_generation)
         self.assertEqual(self.decide(new_log(), state=sup.SupervisorState.from_dict(legacy)).action, sup.ACTION_HALT)
 
 
@@ -393,7 +393,7 @@ class PrefixlessResetTests(unittest.TestCase):
     # Rounds 5-6: right before a reset restart, under the lock, the supervisor
     # takes a fresh observation and must decide the very same restart again;
     # otherwise it halts without consuming the budget.
-    def cycle_with_reobserve(self, current, state, fresh, identity=None):
+    def cycle_with_reobserve(self, current, state, fresh, final=None):
         calls = []
 
         def reobserve(config):
@@ -406,7 +406,7 @@ class PrefixlessResetTests(unittest.TestCase):
             decision = sup.run_cycle(
                 current, self.config, state, restarter=self.restart,
                 locker=lambda: True, unlocker=lambda _held: None, reobserve=reobserve,
-                identity=identity,
+                final=final,
             )[0]
         return decision, calls
 
@@ -457,7 +457,7 @@ class PrefixlessResetTests(unittest.TestCase):
         import inspect
         source = inspect.getsource(sup.main)
         self.assertIn("reobserve=observe_runtime", source)
-        self.assertIn("identity=probe_identity", source)
+        self.assertIn("final=final_evidence_changed", source)
 
     # Round 7, H1: an auth line logged while the locked probes ran halts.
     def test_auth_line_during_locked_probes_halts(self):
@@ -466,13 +466,11 @@ class PrefixlessResetTests(unittest.TestCase):
         decision, _calls = self.cycle_with_reobserve(observation(new_log(), REJ + 300), state, fresh)
         self.assert_halted_without_budget(decision)
 
-    # Round 7, H2: the container identity is re-read last; any change halts.
-    def test_identity_is_revalidated_last(self):
+    # Rounds 7-8: markers, gateway log and identity are read last; any change halts.
+    def test_final_checks_gate_the_restart(self):
         for name, answer, expect_restart in (
-            ("same", (GEN, True), True),
-            ("new generation", ("fixture:101", True), False),
-            ("unhealthy", (GEN, False), False),
-            ("unreadable", (None, None), False),
+            ("unchanged", False, True),
+            ("changed", True, False),
             ("raises", RuntimeError("ps"), False),
         ):
             with self.subTest(name=name):
@@ -482,18 +480,38 @@ class PrefixlessResetTests(unittest.TestCase):
                 self.restarts = []
                 state = self.accepted()
 
-                def identity(_config, answer=answer):
+                def final(_config, _fresh, answer=answer):
                     if isinstance(answer, Exception):
                         raise answer
                     return answer
 
                 decision, _calls = self.cycle_with_reobserve(
-                    observation(new_log(), REJ + 300), state, observation(new_log(), REJ + 302), identity,
+                    observation(new_log(), REJ + 300), state, observation(new_log(), REJ + 302), final,
                 )
                 if expect_restart:
                     self.assertEqual(decision.action, sup.ACTION_RESTART)
                 else:
                     self.assert_halted_without_budget(decision)
+
+    def test_final_evidence_changed_reads_markers_log_and_identity(self):
+        fresh = observation(new_log(), REJ + 302)
+        ok_logs = sup.LogCollectResult(kind="ok", text="\n".join(new_log()))
+        cases = (
+            ("all unchanged", ([], True), ok_logs, (GEN, True), False),
+            ("marker probe failed", ([], False), ok_logs, (GEN, True), True),
+            ("marker found", (["fullauthrequired"], True), ok_logs, (GEN, True), True),
+            ("2fa marker", (["twofa.flag"], True), ok_logs, (GEN, True), True),
+            ("late log line", ([], True), sup.LogCollectResult(kind="ok", text=line(REJ + 302.4, "IBC: Login has completed")), (GEN, True), True),
+            ("log unreadable", ([], True), sup.LogCollectResult(kind="timeout"), (GEN, True), True),
+            ("new generation", ([], True), ok_logs, ("fixture:101", True), True),
+            ("unhealthy", ([], True), ok_logs, (GEN, False), True),
+        )
+        for name, markers, logs, ident, expected in cases:
+            with self.subTest(name=name):
+                with mock.patch.object(sup, "probe_markers", return_value=markers), \
+                        mock.patch.object(sup, "observe_login_logs", return_value=logs), \
+                        mock.patch.object(sup, "probe_identity", return_value=ident):
+                    self.assertEqual(sup.final_evidence_changed(self.config, fresh), expected)
 
     def test_probe_identity_reads_ps_and_proc1(self):
         from test_ib_gateway_session_supervisor import fake_proc1_stat
@@ -527,11 +545,38 @@ class PrefixlessResetTests(unittest.TestCase):
         upstream = new_log() + [line(REJ + 2, "IBC: connectivity between IB and TWS has been lost (1100)")]
         self.assertEqual(classify(upstream), (REJ, None))
 
-    # Round 5, M: a negated TWS line is not a login.
-    def test_negated_tws_line_is_not_logged_in(self):
-        self.assertFalse(sup.LOGGED_IN_RE.search("IBC: TWS is not logged in"))
-        self.assertTrue(sup.LOGGED_IN_RE.search("IBC: TWS is logged in"))
-        self.assertTrue(sup.LOGGED_IN_RE.search("IBC: Login has completed"))
+    # Round 8: the shared login pattern is main's (the old path is unchanged);
+    # the prefixless proof does not depend on login wording at all.
+    def test_login_pattern_is_mains_and_proof_is_the_healthy_branch(self):
+        self.assertEqual(
+            sup.LOGGED_IN_RE.pattern,
+            r"Login has completed|Login completed|Logged in successfully|IBC:\s*TWS.*logged in",
+        )
+        decision = sup.decide(
+            observation([], REJ - 290, pusher=pusher(gateway=True, observed_at=REJ - 300)),
+            sup.SupervisorState(login_generation=GEN), self.config,
+        )
+        self.assertEqual(decision.phase, sup.PHASE_API_READY)
+        self.assertEqual(decision.persist.last_healthy_generation, GEN)
+
+    # Round 8, M: a line that reads as more than one of login, prefix and
+    # rejection is ambiguous and disqualifies.
+    def test_ambiguous_lines_disqualify(self):
+        lines = [line(REJ - 170, "IBC: Login has completed - Re-login is required")] + new_log()
+        self.assertEqual(classify(lines), (None, None))
+        lines = new_log() + [line(REJ + 30, "IBC: Login has completed - Unrecognized Username or Password")]
+        self.assertEqual(classify(lines), (None, None))
+
+    # Round 6, M: another credential-failure wording is a second failure.
+    def test_other_credential_failure_wording_disqualifies(self):
+        lines = new_log() + [
+            line(REJ + 60, "IBC: Attempt 2 Authenticating"),
+            line(REJ + 90, "IBC: invalid username or password"),
+        ]
+        self.assertEqual(classify(lines), (None, None))
+        self.assertEqual(self.decide(lines, now=REJ + 310).action, sup.ACTION_HALT)
+        upstream = new_log() + [line(REJ + 2, "IBC: connectivity between IB and TWS has been lost (1100)")]
+        self.assertEqual(classify(upstream), (REJ, None))
 
 
 if __name__ == "__main__":
