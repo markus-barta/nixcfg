@@ -258,7 +258,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261215205745.0.0-cli@sha256:8d0561fc668dc12b0aae9f2fafd75a76c213cdcd80079664a6c355c407fee1fd"; # release 164 Strong Shield (AEON-2855), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261217071020.0.0-cli@sha256:e570cad6bb50ddc7c27aeec69288084ba50cfa2ae32f04e7dba032305d8b5f42"; # release 165 Tinted Triode (AEON-2859), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
