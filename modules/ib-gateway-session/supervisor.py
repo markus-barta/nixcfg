@@ -78,7 +78,7 @@ AUTHENTICATING_RE = re.compile(
 )
 LOGGED_OUT_RE = re.compile(r"LOGGED_OUT|Logged out|not logged in", re.IGNORECASE)
 LOGGED_IN_RE = re.compile(
-    r"Login has completed|Login completed|Logged in successfully|IBC:\s*TWS.*logged in",
+    r"Login has completed|Login completed|Logged in successfully|IBC:\s*TWS(?:(?!\bnot\b).)*\blogged in",
     re.IGNORECASE,
 )
 TWOFA_RE = re.compile(
@@ -245,9 +245,6 @@ class Observation:
     auth_probe_ok: bool = True
     # False when the pusher log probe failed (pusher is then None).
     pusher_probe_ok: bool = True
-    # A login, rejection or re-login line logged after the observation stamp,
-    # while the probes ran: the decision waits for the next cycle.
-    late_auth_event: bool = False
 
 
 @dataclass
@@ -1251,17 +1248,6 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
                 "accepted reset rejection can no longer be confirmed; operator action required",
             )
 
-    if effective.late_auth_event and not probes_unknown(effective):
-        persist.phase = PHASE_UNKNOWN
-        return Decision(
-            phase=PHASE_UNKNOWN,
-            action=ACTION_NONE,
-            reason="authentication event logged during the probes; deciding on the next cycle",
-            alert_problem=None,
-            persist=persist,
-            alert_status=persist.last_alert_status,
-            notes=notes + ["late-auth-event"],
-        )
     if probes_unknown(effective):
         persist.phase = PHASE_UNKNOWN
         return Decision(
@@ -1674,6 +1660,7 @@ def execute_reserved_restart(
     unlocker: Callable[[object], None] | None = None,
     dir_sync: Callable[[str], None] | None = None,
     reset_relogin: bool = False,
+    recheck: Callable[[], bool] | None = None,
 ) -> tuple[str, SupervisorState]:
     """Hold the managed lock, reserve+fsync file and parent dir, THEN touch Docker.
 
@@ -1687,6 +1674,10 @@ def execute_reserved_restart(
     if not held:
         return "lock_busy", persist
     try:
+        # Under the lock, before any reservation: a reset restart re-reads the
+        # gateway log; new authentication evidence (or an unreadable log) halts.
+        if reset_relogin and recheck is not None and recheck():
+            return "evidence_changed", persist
         persist.restarts_this_outage += 1
         persist.last_restart_at = now
         if reset_relogin:
@@ -1698,6 +1689,19 @@ def execute_reserved_restart(
         return "ok", persist
     finally:
         release(held)
+
+
+def fresh_auth_evidence(cfg: Config, obs: Observation) -> bool:
+    """True when an authentication line was logged after the observation stamp,
+    or when the gateway log cannot be read (fails closed). Never log values."""
+    collected = observe_login_logs(cfg, obs.container_started_at, now=time.time())
+    if collected.kind != "ok":
+        return True
+    return any(
+        _log_line_sort_key(line) > obs.now
+        for line in (collected.text or "").splitlines()
+        if line.strip()
+    )
 
 
 def load_supervisor_state(path: str) -> SupervisorState:
@@ -1847,6 +1851,7 @@ def run_cycle(
     locker: Callable[[], object] | None = None,
     unlocker: Callable[[object], None] | None = None,
     notification_senders: dict[str, engine.Sender] | None = None,
+    recheck: Callable[[Config, Observation], bool] | None = None,
 ) -> tuple[Decision, int]:
     previous = state or SupervisorState()
     decision = decide(obs, previous, cfg)
@@ -1862,10 +1867,17 @@ def run_cycle(
                 locker=locker,
                 unlocker=unlocker,
                 reset_relogin=decision.reset_relogin_restart,
+                recheck=(lambda: recheck(cfg, obs)) if recheck is not None else None,
             )
         except Exception:
             raise
-        if outcome == "lock_busy":
+        if outcome == "evidence_changed":
+            decision = halt_decision(
+                obs, decision.persist, cfg, decision.notes + ["fresh-auth-evidence"],
+                "new authentication evidence right before the reset restart; operator action required",
+            )
+            persist = decision.persist
+        elif outcome == "lock_busy":
             persist = decision.persist
             decision = Decision(
                 phase=decision.phase,
@@ -2165,15 +2177,6 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
     auth_failure_class = log_obs.auth_failure_class
     reset_rejected_at, rejected_at, reset_recovered = classify_reset_relogin(login_logs, started_at, stamp)
     prefixless_rejected_at, prefixless_recovered_from = classify_prefixless_reset_rejection(login_logs, started_at, stamp)
-    late_auth_event = any(
-        _log_line_sort_key(line) > stamp
-        and bool(
-            LOGGED_IN_RE.search(log_line_body(line))
-            or RELOGIN_REQUIRED_RE.search(log_line_body(line))
-            or LOGIN_REJECTED_RE.search(log_line_body(line))
-        )
-        for line in filter_logs_to_generation(login_logs, started_at).splitlines()
-    )
     pusher_logs = docker_command(
         cfg, ["logs", "--timestamps", "--since", "20m", "--tail", "80", cfg.pusher_container]
     )
@@ -2213,7 +2216,6 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
         prefixless_reset_recovered_from=prefixless_recovered_from,
         auth_probe_ok=files.kind == "ok",
         pusher_probe_ok=pusher_logs.kind == "ok",
-        late_auth_event=late_auth_event,
     )
 
 
@@ -2231,7 +2233,7 @@ def main() -> int:
         consume_operator_clear(cfg.operator_clear_path)
     state = load_supervisor_state(cfg.state_path)
     sender, _blocker = construct_declared_sender(cfg)
-    decision, code = run_cycle(obs, cfg, state, sender=sender)
+    decision, code = run_cycle(obs, cfg, state, sender=sender, recheck=fresh_auth_evidence)
     summary = {
         "phase": decision.phase,
         "action": decision.action,

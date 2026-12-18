@@ -389,16 +389,69 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertNotEqual(decision.action, sup.ACTION_RESTART)
         self.assertEqual(self.restarts, [])
 
-    # Round 4, H1: an auth line logged while the probes ran defers the decision.
-    def test_late_auth_event_defers_without_restart(self):
+    # Round 5, H1/H2: right before a reset restart, under the lock, the gateway
+    # log is read again; any new authentication line (or an unreadable log)
+    # halts without consuming the budget.
+    def cycle_with_recheck(self, current, state, answer):
+        calls = []
+
+        def recheck(config, observed):
+            calls.append(observed.now)
+            return answer
+
+        with mock.patch("builtins.print"):
+            decision = sup.run_cycle(
+                current, self.config, state, restarter=self.restart,
+                locker=lambda: True, unlocker=lambda _held: None, recheck=recheck,
+            )[0]
+        return decision, calls
+
+    def test_fresh_evidence_before_restart_halts_without_budget(self):
         state = self.accepted()
-        decision = self.cycle(observation(new_log(), REJ + 301, late_auth_event=True), state)
-        self.assertEqual(decision.action, sup.ACTION_NONE)
-        self.assertIn("late-auth-event", decision.notes)
+        decision, calls = self.cycle_with_recheck(observation(new_log(), REJ + 300), state, True)
+        self.assertEqual(calls, [REJ + 300])
+        self.assertEqual(decision.action, sup.ACTION_HALT)
+        self.assertIn("fresh-auth-evidence", decision.notes)
         self.assertEqual(self.restarts, [])
-        outside = datetime(2026, 12, 18, 19, 0, tzinfo=timezone.utc).timestamp()
-        late = observation(new_log(outside), outside + 60, api_listening=False, late_auth_event=True)
-        self.assertEqual(sup.decide(late, sup.SupervisorState(), self.config).action, sup.ACTION_NONE)
+        saved = sup.load_supervisor_state(self.config.state_path)
+        self.assertEqual(saved.restarts_this_outage, 0)
+        self.assertTrue(saved.operator_clear_required)
+
+    def test_no_fresh_evidence_restarts_once_and_old_path_is_rechecked_too(self):
+        state = self.accepted()
+        decision, calls = self.cycle_with_recheck(observation(new_log(), REJ + 300), state, False)
+        self.assertEqual(decision.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, ["ib-gateway"])
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.config = cfg(Path(directory.name))
+        decision, calls = self.cycle_with_recheck(observation(old_log(), REJ + 300), healthy_before(), True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(decision.action, sup.ACTION_HALT)
+        self.assertEqual(self.restarts, ["ib-gateway"])
+
+    def test_fresh_auth_evidence_reads_lines_after_the_stamp_and_fails_closed(self):
+        current = observation(new_log(), REJ + 300)
+        cases = (
+            (sup.LogCollectResult(kind="ok", text="\n".join(new_log())), False),
+            (sup.LogCollectResult(kind="ok", text="\n".join(new_log() + [line(REJ + 300.2, "IBC: Login has completed")])), True),
+            (sup.LogCollectResult(kind="ok", text=line(REJ + 301, "IBC: Unrecognized Username or Password")), True),
+            (sup.LogCollectResult(kind="timeout"), True),
+        )
+        for result, expected in cases:
+            with self.subTest(kind=result.kind, text=result.text[-40:]):
+                with mock.patch.object(sup, "observe_login_logs", return_value=result):
+                    self.assertEqual(sup.fresh_auth_evidence(self.config, current), expected)
+
+    def test_main_wires_the_recheck(self):
+        import inspect
+        self.assertIn("recheck=fresh_auth_evidence", inspect.getsource(sup.main))
+
+    # Round 5, M: a negated TWS line is not a login.
+    def test_negated_tws_line_is_not_logged_in(self):
+        self.assertFalse(sup.LOGGED_IN_RE.search("IBC: TWS is not logged in"))
+        self.assertTrue(sup.LOGGED_IN_RE.search("IBC: TWS is logged in"))
+        self.assertTrue(sup.LOGGED_IN_RE.search("IBC: Login has completed"))
 
 
 if __name__ == "__main__":

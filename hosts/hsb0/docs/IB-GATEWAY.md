@@ -170,8 +170,10 @@ generation, an unknown probe, a stopped container). A completed login after the
 accepted rejection waits for API-ready and never restarts; once that evidence
 ages out without API-ready it halts. Without an accepted rejection (no record),
 a completed login behaves exactly as before. A failed pusher probe blocks the
-prefixless path. An authentication line logged while the probes ran defers the
-decision to the next cycle. The marker probe searches only directories that
+prefixless path. Right before any reset restart (both paths), under the compose
+lock and before the budget is reserved, the supervisor reads the gateway log
+again: any authentication line logged after the observation, or an unreadable
+log, halts instead of restarting. The marker probe searches only directories that
 exist (`/opt/ibc` is absent in the current image), continues through all of
 them, and a `find` error fails it while keeping any marker found; a failed probe blocks the reset restart on
 both paths. Inconsistent persisted
