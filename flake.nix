@@ -80,16 +80,15 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=0ef69f6f362596d5dba0e1f61d1c38bbb923a911";
       flake = false;
     };
-    # HNET pin 131: v261218104759.0.0 (sequence 202; hausnetz main 3b7a5929). Since 130: one large "Type and picture"
-    # dialog with search by other words (HNET-874 A), and the server side of AI device pictures through OpenRouter
-    # (HNET-875 part A), which stays off: the module adds hausnetz.pictures.enable (default false) and keyFile (default
-    # null), and hsb0 sets neither in this pin, so no hsb0 option changes. Go code, web code and module options change;
-    # no route or capability change for existing features. Manual switch by MAC-OPS under standing approval (Desk
-    # 45df1430; OPS-1111). Rollback: previous generation 518 (pin 130); the floor is pin 114.
+    # HNET pin 132: v261218160405.0.0 (sequence 203; hausnetz main 9a8f5773). Since 131: Sheets get a Copy link that
+    # builds the link from the Tailscale address and says it works in the family tailnet only; on phones it stays in the
+    # title row (HNET-883). The host sets services.hausnetz.shareOrigin = "http://100.64.0.6:8378" in this pin; the
+    # option is new and defaults to null. No other host option changes. Manual switch by MAC-OPS under standing approval
+    # (Desk 45df1430; OPS-1112). Rollback: previous generation (pin 131); a re-pin below 132 must remove shareOrigin.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3b7a5929a3a716dcc8475ed63b23fddae54b529d";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9a8f57737aec8277a60917d4d4006f6a1c42bfd4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,

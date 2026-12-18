@@ -267,6 +267,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # OPS-582 / HNET-469: static HTML sheets; publish HTML first, sheets.json last by atomic rename.
     # Writers join hausnetz-sheets and publish 0640 files.
     sheetsDir = "/var/lib/hausnetz-sheets";
+    # OPS-1112 / HNET-883 (pin 132; capability review by MAC-LEAD 2026-12-18): Sheets "Copy link" builds the
+    # link from this tailnet address, so it works in the family tailnet only. Rollback: remove this line;
+    # a re-pin below 132 must remove it too (older modules lack the option).
+    shareOrigin = "http://100.64.0.6:8378";
     # OPS-1089 / HNET-871 (pin 127; Markus 2026-12-17 11:16, new capability; see the ticket): a private energy
     # store in hausnetz's own state directory, and the invoice reader: a root-owned socket (group
     # hausnetz-invoice) that starts one confined process per PDF, without network. No new port, outbound
