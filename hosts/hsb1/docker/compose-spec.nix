@@ -44,11 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 56b9c15 (PIXD-187 #130 "smart" fill for every photo frame: faces and eyes are never
-  # cut, composition by the rule of thirds, the whole photo when a group does not fit, a hand-set crop
-  # per photo, a list of photos to look at; fill and fit unchanged; Inkplate and iPad change only when
-  # smart is chosen); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-56b9c15@sha256:ae45a7adb793761f80b8e23689a76ec8b88af28e6ba6827cfc4c3ef3dcb3d79b";
+  # pixdcon main 0ba86c1 (PIXD-188 #132 album sources "iCloud (legacy)" and "iCloud (2026ff)": Apple's
+  # new shared-album links work, the frames keep their photos until the new album is loaded; plus
+  # PIXD-187 smart fill); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-0ba86c1@sha256:eeee1b5b33f9ef2f4ecd40fc2de2596e2ac8b1c94a6941c98eef6c34e1b507e9";
 in
 {
   services = {
