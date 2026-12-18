@@ -1779,10 +1779,11 @@ commands are refused for 60 s (the web route `/open` is not); after one on hsb1,
 everything from csb0 is refused for 60 s from the next command on, while buttons,
 HomeKit and the local gateway go on. A Node-RED restart ends this refusal early.
 csb0 answers the sender, in most cases with the request to send the command again.
-A known duplicate gets no answer. The list of known commands survives a clean
-restart; after a crash its last 30 s can be missing. If Telegram then delivers the
-same message again, it is still dropped, but with an answer; a command somebody
-sends anew is a new message and runs. Node-RED on hsb1 checks the age again before
+A known duplicate gets no answer. The list of known commands (kept for 10 minutes)
+survives a clean restart; after a crash its last 30 s can be missing. If Telegram
+then delivers the same message again, it is still dropped, but with an answer; a
+command somebody sends anew is a new message and may run again, after both checks,
+even if the first one already ran. Node-RED on hsb1 checks the age again before
 the gate, the door lock and the parking plug (node `ops1099-age-check`); it only
 logs and sends no answer, so nothing may happen after "Befehl wird bearbeitet".
 Both log `[age-guard] dropped …`; csb0 logs `[age-guard] polling works` after each
@@ -1867,8 +1868,8 @@ sudo docker restart csb0-nodered-1
 If the heredoc prints `failure`, do not restart: resolve the failure and rerun
 the drop-and-verify step until it prints `ok`. Minimize the gap before restarting;
 if new commands may have arrived, repeat the drop-and-verify step first. Then
-confirm that `/start` brings back the list of commands (a refusal is an answer
-too) and that the watcher reports an empty queue.
+confirm that `/start` brings back the list of commands; if it is refused, send
+it again after a minute. Also confirm that the watcher reports an empty queue.
 
 ### HAUSV Graceful Stop Budget
 
