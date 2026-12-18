@@ -92,9 +92,10 @@ AUTH_CLASS_RESET_RELOGIN_REJECTED = "reset_relogin_rejected"
 # without "Re-login is required". Such a prefixless rejection counts as a reset
 # rejection only inside IB's North America reset window (New York time, so DST
 # is handled), only after a healthy, logged-in cycle in the same generation
-# shortly before, and only with no restart yet in this outage. Once accepted it
-# is kept durably until recovery, the reserved restart, a halt or a new
-# generation, so it cannot fade out of the log lookback. Otherwise it halts.
+# shortly before, and only with no restart yet in this outage. A restart is
+# authorized only by evidence visible in the same cycle; the persisted record of
+# an accepted rejection can only force a halt when that evidence is lost or
+# changes, never authorize a restart. Otherwise it halts, as before.
 RESET_WINDOW_ZONE = "America/New_York"
 RESET_WINDOW_START_MINUTE = 23 * 60 + 45  # 23:45 New York, inclusive
 RESET_WINDOW_END_MINUTE = 60  # 01:00 New York, exclusive
@@ -298,6 +299,20 @@ class SupervisorState:
         ):
             return corrupt_halt_state()
         if pending and (restarts == 0 or _opt_float(raw.get("last_restart_at")) is None):
+            return corrupt_halt_state()
+        record = raw.get("prefixless_reset_at")
+        record_generation = raw.get("prefixless_reset_generation")
+        if record is not None or record_generation is not None:
+            # Both or neither; a record is a finite in-window stamp with a generation.
+            if (
+                type(record) not in (int, float)
+                or not math.isfinite(record)
+                or _opt_generation(record_generation) is None
+                or not in_nightly_reset_window(float(record))
+            ):
+                return corrupt_halt_state()
+        healthy_generation = raw.get("healthy_logged_in_generation")
+        if healthy_generation is not None and _opt_generation(healthy_generation) is None:
             return corrupt_halt_state()
         return cls(
             phase=str(raw.get("phase") or PHASE_SLOWSTARTING),
@@ -639,15 +654,18 @@ def prefixless_reset_eligible(obs: "Observation", state: "SupervisorState") -> b
     stamp = obs.prefixless_reset_rejected_at
     if stamp is None or stamp != obs.login_rejected_at or obs.container_generation is None:
         return False
-    if state.prefixless_reset_at is not None:
-        # Accepted on an earlier cycle: only that same rejection stays accepted;
-        # the reset branch then applies the budget, 2FA and health guards.
-        return (
+    if state.prefixless_reset_at is None:
+        # First acceptance: the cycle just before must itself have been healthy.
+        proof_cycle_ok = state.phase == PHASE_API_READY
+    else:
+        # Later cycles: only the very same accepted rejection, same generation.
+        proof_cycle_ok = (
             state.prefixless_reset_at == stamp
             and state.prefixless_reset_generation == obs.container_generation
         )
     return (
-        obs.auth_probe_ok
+        proof_cycle_ok
+        and obs.auth_probe_ok
         and not state.corrupt
         and not state.reset_relogin_restart_pending
         and not state.operator_clear_required
@@ -1205,6 +1223,33 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
             notes=notes + ["probe-unknown"],
         )
 
+    record = state.prefixless_reset_at
+    if record is not None and not obs.operator_clear and not persist.reset_relogin_restart_pending:
+        same_generation = (
+            state.prefixless_reset_generation is not None
+            and effective.container_generation == state.prefixless_reset_generation
+        )
+        still_visible = (
+            same_generation
+            and effective.prefixless_reset_rejected_at == record
+            and effective.login_rejected_at == record
+            and effective.reset_relogin_rejected_at is None
+        )
+        recovered = (
+            same_generation
+            and effective.login_rejected_at is None
+            and (obs.prefixless_reset_recovered or session_healthy(effective, cfg))
+        )
+        if effective.container_running is False or not (still_visible or recovered):
+            # The record never authorizes a restart: lost, changed or
+            # unconfirmable evidence (aged out, new rejection, other signature,
+            # unknown or new generation, container down) halts.
+            notes.append("prefixless-reset-evidence-lost")
+            return halt_decision(
+                effective, persist, cfg, notes,
+                "accepted reset rejection can no longer be confirmed; operator action required",
+            )
+
     cold_generation = (
         persist.reset_relogin_restart_pending
         and effective.container_generation is not None
@@ -1236,22 +1281,13 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
                 "paper login rejected without reset re-login signature; operator action required",
             )
     elif (
-        not obs.operator_clear
+        obs.prefixless_reset_recovered
         and effective.reset_relogin_rejected_at is None
-        and state.prefixless_reset_at is not None
-        and effective.container_generation is not None
-        and state.prefixless_reset_generation == effective.container_generation
+        and not session_healthy(effective, cfg)
     ):
-        # An accepted prefixless rejection no longer visible in the lookback:
-        # a completed login or a healthy session means recovery (never a
-        # restart); otherwise it stays outstanding, durably.
-        if obs.prefixless_reset_recovered or login == LOGIN_LOGGED_IN or session_healthy(effective, cfg):
-            effective = replace(effective, reset_relogin_recovered=True)
-            notes.append("prefixless-reset-recovered")
-        else:
-            effective = replace(effective, reset_relogin_rejected_at=state.prefixless_reset_at)
-            notes.append(NOTE_PREFIXLESS_RESET)
-            notes.append("prefixless-reset-durable")
+        # A completed login after a rejection: wait for API-ready, never restart.
+        effective = replace(effective, reset_relogin_recovered=True)
+        notes.append("prefixless-reset-recovered")
 
     recovery_verified = not persist.reset_relogin_restart_pending or (
         cold_generation and login == LOGIN_LOGGED_IN
@@ -1959,6 +1995,7 @@ def docker_command(cfg: Config, args: list[str], timeout: int = 15) -> DockerRes
 
 def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
     stamp = now if now is not None else time.time()
+    started_mono = time.monotonic()
     ps = docker_command(
         cfg,
         [
@@ -2096,16 +2133,24 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
             cfg.container_name,
             "sh",
             "-c",
-            "find /home/ibgateway /opt/ibc /tmp -maxdepth 3 "
-            "\\( -iname '*fullauthrequired*' -o -iname '*autorestart*' -o -iname '*twofa*' \\) "
-            "2>/dev/null | sed 's|.*/||'",
+            # Only directories that exist; a find error on one of them fails
+            # the probe (auth_probe_ok False) instead of reading as "no marker".
+            "for d in /home/ibgateway /opt/ibc /tmp; do [ -d \"$d\" ] || continue; "
+            "find \"$d\" -maxdepth 3 \\( -iname '*fullauthrequired*' -o -iname '*autorestart*' "
+            "-o -iname '*twofa*' -o -iname '*2fa*' \\) -print 2>/dev/null || exit 3; done",
         ],
     )
-    file_names = [line.strip() for line in (files.stdout or "").splitlines() if line.strip()] if files.kind == "ok" else []
+    file_names = (
+        [line.strip().rsplit("/", 1)[-1] for line in (files.stdout or "").splitlines() if line.strip()]
+        if files.kind == "ok" else []
+    )
     login_state, manual, twofa = classify_login(login_logs, file_names)
     auth_failure_class = log_obs.auth_failure_class
-    reset_rejected_at, rejected_at, reset_recovered = classify_reset_relogin(login_logs, started_at, stamp)
-    prefixless_rejected_at, prefixless_recovered = classify_prefixless_reset_rejection(login_logs, started_at, stamp)
+    # Classify every event collected by now (a line logged while the probes ran
+    # must still disqualify or recover), not only those before the start stamp.
+    cutoff = stamp + (time.monotonic() - started_mono) + 1.0
+    reset_rejected_at, rejected_at, reset_recovered = classify_reset_relogin(login_logs, started_at, cutoff)
+    prefixless_rejected_at, prefixless_recovered = classify_prefixless_reset_rejection(login_logs, started_at, cutoff)
     pusher_logs = docker_command(
         cfg, ["logs", "--timestamps", "--since", "20m", "--tail", "80", cfg.pusher_container]
     )

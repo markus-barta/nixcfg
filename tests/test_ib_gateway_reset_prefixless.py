@@ -210,26 +210,56 @@ class PrefixlessResetTests(unittest.TestCase):
         state = healthy_before(healthy_logged_in_generation="fixture:099", login_generation=GEN)
         self.assertEqual(self.decide(new_log(), state=state).action, sup.ACTION_HALT)
 
-    # H2: an accepted rejection stays outstanding after it leaves the lookback;
-    # an unhealthy container is never restarted by another branch.
-    def test_aged_out_rejection_stays_durable_and_unhealthy_never_restarts(self):
-        state = healthy_before()
-        for now in (REJ + 1, REJ + 301, REJ + 601, REJ + 901):
-            decision = self.cycle(observation(
-                new_log(), now, container_healthy=False, api_listening=False,
-            ), state)
-            self.assertNotEqual(decision.action, sup.ACTION_RESTART)
-            state = sup.load_supervisor_state(self.config.state_path)
-            self.assertEqual(state.prefixless_reset_at, REJ)
-        aged = self.cycle(observation([], REJ + 1201, container_healthy=False, api_listening=False), state)
-        self.assertNotEqual(aged.action, sup.ACTION_RESTART)
-        self.assertIn("prefixless-reset-durable", aged.notes)
-        self.assertEqual(self.restarts, [])
-        # Healthy again but logs aged out: still the one reserved restart path.
+    # H2 (rounds 1-2): an accepted rejection that leaves the lookback, or whose
+    # generation cannot be read, or whose container is stopped, halts: the
+    # persisted record never authorizes a restart by any branch.
+    def accepted(self):
+        self.cycle(observation(new_log(), REJ + 1), healthy_before())
         state = sup.load_supervisor_state(self.config.state_path)
-        later = self.cycle(observation([], REJ + 1500), state)
-        self.assertEqual(later.action, sup.ACTION_RESTART)
-        self.assertEqual(self.restarts, ["ib-gateway"])
+        self.assertEqual((state.prefixless_reset_at, state.prefixless_reset_generation), (REJ, GEN))
+        return state
+
+    def test_aged_out_rejection_halts_and_never_restarts(self):
+        state = self.accepted()
+        for now in (REJ + 301, REJ + 601):
+            self.cycle(observation(new_log(), now, container_healthy=False, api_listening=False), state)
+            state = sup.load_supervisor_state(self.config.state_path)
+        aged = self.cycle(observation([], REJ + 1201, container_healthy=False, api_listening=False), state)
+        self.assertEqual(aged.action, sup.ACTION_HALT)
+        self.assertIn("prefixless-reset-evidence-lost", aged.notes)
+        later = self.cycle(observation([], REJ + 1500), sup.load_supervisor_state(self.config.state_path))
+        self.assertNotEqual(later.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, [])
+
+    def test_unknown_generation_or_stopped_container_with_record_halts(self):
+        state = self.accepted()
+        for overrides in (
+            dict(container_generation=None, api_listening=False),
+            dict(container_running=False, container_healthy=False, api_listening=False),
+            dict(container_generation="fixture:101", api_listening=False),
+        ):
+            with self.subTest(**{k: str(v) for k, v in overrides.items()}):
+                decision = sup.decide(observation(new_log(), REJ + 301, **overrides), state, self.config)
+                self.assertEqual(decision.action, sup.ACTION_HALT)
+
+    # Round 2, H1: a second rejection (here with the old prefix) while one is
+    # outstanding halts instead of starting a new reset path.
+    def test_second_prefixed_rejection_while_outstanding_halts(self):
+        state = self.accepted()
+        later = REJ + 1300
+        lines = [line(later - 60, "IBC: Re-login is required"), line(later, "IBC: Unrecognized Username or Password")]
+        decision = sup.decide(observation(lines, later + 300), state, self.config)
+        self.assertEqual(decision.action, sup.ACTION_HALT)
+
+    # Round 2, M (corrupt record): inconsistent persisted evidence halts as corrupt.
+    def test_corrupt_or_inconsistent_record_is_corrupt_state(self):
+        base = healthy_before().to_dict()
+        for record, generation in (("x", GEN), (REJ, None), (None, GEN), (REJ - 12 * 3600, GEN), (float("nan"), GEN)):
+            with self.subTest(record=record, generation=generation):
+                raw = dict(base, prefixless_reset_at=record, prefixless_reset_generation=generation)
+                self.assertTrue(sup.SupervisorState.from_dict(raw).corrupt)
+        self.assertTrue(sup.SupervisorState.from_dict(dict(base, healthy_logged_in_generation=7)).corrupt)
+        self.assertFalse(sup.SupervisorState.from_dict(dict(base, prefixless_reset_at=REJ, prefixless_reset_generation=GEN)).corrupt)
 
     # M1: a completed login during the delay is recovery, never a restart.
     def test_login_during_delay_waits_for_ready_instead_of_restarting(self):
@@ -243,11 +273,30 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertIn("prefixless-reset-recovered", decision.notes)
         self.assertEqual(self.restarts, [])
 
+    def test_login_before_first_poll_never_restarts(self):
+        lines = new_log() + [line(REJ + 20, "IBC: Login has completed")]
+        decision = self.cycle(observation(
+            lines, REJ + 60, pusher=pusher(gateway=False, observed_at=REJ + 40),
+        ), healthy_before())
+        self.assertNotEqual(decision.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, [])
+
+    def test_recovered_then_aged_out_halts_instead_of_restarting(self):
+        state = self.accepted()
+        lines = new_log() + [line(REJ + 100, "IBC: Login has completed")]
+        self.cycle(observation(lines, REJ + 301, pusher=pusher(gateway=False, observed_at=REJ + 200)), state)
+        state = sup.load_supervisor_state(self.config.state_path)
+        aged = self.cycle(observation([], REJ + 1500, api_listening=False), state)
+        self.assertNotEqual(aged.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, [])
+
     # M2: the healthy cycle must have been logged in, and recent.
     def test_prefix_before_lookback_cannot_be_hidden_by_a_stale_healthy_cycle(self):
         stale = healthy_before(last_healthy_at=REJ - 720)
         self.assertEqual(self.decide(new_log(), state=stale).action, sup.ACTION_HALT)
         logged_out = healthy_before(healthy_logged_in_generation=None, login_state=sup.LOGIN_LOGGED_OUT)
+        for phase in (sup.PHASE_UPSTREAM_UNAVAILABLE, sup.PHASE_UNKNOWN, sup.PHASE_AUTHENTICATING):
+            self.assertEqual(self.decide(new_log(), state=healthy_before(phase=phase)).action, sup.ACTION_HALT)
         self.assertEqual(self.decide(new_log(), state=logged_out).action, sup.ACTION_HALT)
 
     # M3: a halt starts the outage clock so the page is not postponed.
