@@ -44,10 +44,11 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main fd76be6 (PIXD-173 #127 new photo frame type OpenPaper L: a six-colour e-paper frame
-  # that fetches one picture URL with Basic auth; Inkplate and iPad unchanged; PIXD-172 #126 a Sonnen
-  # battery outage logs one warning); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-fd76be6@sha256:9419a0358c9fb54f2553ca853ba35b7d7e7b85e6f9dad4b3ec0a044285a71031";
+  # pixdcon main 544da8e (OpenPaper photo frame: PIXD-183 #128 colours without blotches, contour
+  # lines or fringes; PIXD-184 #129 picture turned as the frame hangs, "fit" shows the whole photo,
+  # optional "only photos of the frame's shape", Choose a photo works again); Inkplate and iPad
+  # unchanged; multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-544da8e@sha256:cd3cc27dd49057603f8b11d219225b7dfc44eee6c0306ef240146443d477f8a8";
 in
 {
   services = {
