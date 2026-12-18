@@ -160,9 +160,7 @@ copy the address). `*.ts.barta.cm` names are dead — see the MagicDNS note abov
    ┌─────────┐           ┌─────────┐
    │  csb0   │           │  csb1   │
    │ (Smart) │           │ (Apps)  │
-   └────┬────┘           └─────────┘
-        │
-        └── Manages backups for BOTH csb0 + csb1
+   └─────────┘           └─────────┘
 ```
 
 ### Key Relationships
@@ -171,7 +169,6 @@ copy the address). `*.ts.barta.cm` names are dead — see the MagicDNS note abov
 | -------------------------- | ------------------------------------------- |
 | hsb0 → all home hosts      | DNS resolution fails, DHCP renewals fail    |
 | hsb0 NCPS → all home hosts | Slower rebuilds (WAN speed), no LAN caching |
-| csb0 backup → csb0 + csb1  | Cleanup jobs only run on csb0               |
 
 ---
 

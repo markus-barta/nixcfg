@@ -143,4 +143,85 @@ run_check_wrapper 0 71 >/dev/null 2>&1
 jq -e '.state == "healthy" and .last_check_state == "passed"' "$status_file" >/dev/null
 [[ "$(sed -n '1p' "$args_file")" == "check" ]]
 
+# OPS-1100: csb0 and csb1 each clean up and check their own repository.
+for host in csb0 csb1; do
+  for code in 0 9; do
+    failed_status=0
+    output=$(RESTIC_BIN="$fake_restic" SSMTP_BIN="$fake_ssmtp" ARGS_FILE="$args_file" MAIL_FILE="$tmp_dir/mail" \
+      RESTIC_TEST_EXIT="$code" RESTIC_CLEANUP_KEEP_DAILY=7 RESTIC_CLEANUP_KEEP_WEEKLY=5 \
+      RESTIC_CLEANUP_KEEP_MONTHLY=12 RESTIC_CLEANUP_KEEP_YEARLY=3 \
+      sh "$repo_root/hosts/$host/docker/restic-cron/hetzner/run_cleanup.sh") || failed_status=$?
+    [[ "$failed_status" == "$code" ]]
+    [[ "$output" == "Starting $host repository cleanup."* ]]
+  done
+  [[ "$(sed -n '1p' "$args_file")" == "forget" ]]
+  grep -Fxq -- '--prune' "$args_file"
+  for option in '--keep-last 12' '--keep-daily 7' '--keep-weekly 5' '--keep-monthly 12' '--keep-yearly 3'; do
+    grep -Fq -- "$option" <(paste -sd' ' "$args_file")
+  done
+done
+# NIX-584: the classic Paimos freeze stays (csb1 is checked last above).
+grep -Fq -- '--keep-tag classic-final' <(paste -sd' ' "$args_file")
+
+# csb1's image has no jq: run its real backup wrapper for the status file, then its check.
+csb1_dir="$repo_root/hosts/csb1/docker/restic-cron/hetzner"
+run_csb1() {
+  RESTIC_BIN="$fake_restic" SSMTP_BIN="$fake_ssmtp" JQ_BIN=false ARGS_FILE="$args_file" MAIL_FILE="$tmp_dir/mail" \
+    RESTIC_TEST_EXIT="$2" PHAROS_BACKUP_STATUS_FILE="$status_file" sh "$csb1_dir/$1" >/dev/null 2>&1
+}
+state() { jq -r '.state + ": " + .summary' "$status_file"; }
+good='healthy: last backup succeeded'
+bad='failed: repository check failed'
+run_csb1 run_backup.sh 0
+before=$(jq -S . "$status_file")
+run_csb1 run_check.sh 0
+[[ "$(jq -S . "$status_file")" == "$before" ]]
+grep -Fxq -- '--read-data' "$args_file"
+# The report follows with the next backup and stays until a check passes.
+for _ in 1 2; do
+  for _ in 1 2; do
+    failed_status=0
+    run_csb1 run_check.sh 31 || failed_status=$?
+    [[ "$failed_status" == 31 ]]
+    run_csb1 run_backup.sh 0
+    [[ "$(state)" == "$bad" ]]
+    jq -e '.last_attempt_state == "succeeded" and .last_success_at > 0' "$status_file" >/dev/null
+  done
+  run_csb1 run_check.sh 0
+  run_csb1 run_backup.sh 0
+  [[ "$(state)" == "$good" ]]
+done
+# A failed or partial backup keeps its own report, whatever the checks around it say.
+for code in 3 12; do
+  for check in 0 31; do
+    run_csb1 run_check.sh "$check" || true
+    run_csb1 run_backup.sh "$code" || true
+    own=$(state)
+    [[ "$own" != "$good" && "$own" != "$bad" ]]
+    run_csb1 run_check.sh "$check" || true
+    [[ "$(state)" == "$own" ]]
+  done
+done
+run_csb1 run_check.sh 0
+run_csb1 run_backup.sh 0
+# The mark cannot be written: restic's own result still counts and is mailed.
+run_csb1 run_backup.sh 0
+mkdir "$tmp_dir/repository-check-failed"
+: >"$tmp_dir/mail"
+failed_status=0
+MAIL_TO=a@example.invalid run_csb1 run_check.sh 31 || failed_status=$?
+[[ "$failed_status" == 31 ]]
+grep -Fq 'exit status 31' "$tmp_dir/mail"
+failed_status=0
+run_csb1 run_check.sh 0 || failed_status=$?
+[[ "$failed_status" == 70 ]]
+rmdir "$tmp_dir/repository-check-failed"
+# What went wrong is in the container log, without file contents.
+for job in run_check.sh run_cleanup.sh; do
+  output=$(RESTIC_BIN="$fake_restic" SSMTP_BIN="$fake_ssmtp" ARGS_FILE="$args_file" MAIL_FILE="$tmp_dir/mail" RESTIC_TEST_EXIT=1 \
+    RESTIC_CLEANUP_KEEP_DAILY=7 RESTIC_CLEANUP_KEEP_WEEKLY=5 RESTIC_CLEANUP_KEEP_MONTHLY=12 RESTIC_CLEANUP_KEEP_YEARLY=3 \
+    sh "$csb1_dir/$job") || true
+  grep -Fxq 'Fatal: upload failed' <<<"$output"
+done
+
 echo "csb0_restic_wrapper=passed"
