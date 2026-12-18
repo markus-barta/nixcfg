@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/1550507c164ca99a440e2cc4e3533e27b1ec9c5b";
+      url = "github:markus-barta/joedesk/7f8cdf166a733c5177bca97eee896cae9dafa0c2";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,19 +77,18 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=132b7adaa8470c6ef631201bbd40d10ea50281f8";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=0ef69f6f362596d5dba0e1f61d1c38bbb923a911";
       flake = false;
     };
-    # HNET pin 129: v261217173219.0.0 (sequence 200; hausnetz main 0c545b19). Since 128, visible: the Inbox and the
-    # device panel say "Should always answer" instead of "canary" and explain what accepting it does (HNET-877). Words
-    # only; no new or changed route. capabilities.json, cmd/, go.mod, go.sum, flake.nix, flake.lock and nix/ are
-    # unchanged against 128, persisted formats too. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and
-    # allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-OPS under standing
-    # approval (Desk 45df1430; OPS-1104). Rollback: previous generation (pin 128); the floor is pin 114.
+    # HNET pin 130: v261217205538.0.0 (sequence 201; hausnetz main 86557d17). Since 129, visible: in the detailed Inbox,
+    # devices that are off start folded into one line (HNET-878). Web code only; no Go code, route, capability, flake,
+    # nix/ or module change against 129. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts
+    # as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-OPS under standing approval (Desk
+    # 45df1430; OPS-1108). Rollback: previous generation (pin 129); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0c545b19537f6748a51735bc22880e3ee2b9e17b";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=86557d174d31f1db3a4fe7f205be86edc3c3e3bd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
