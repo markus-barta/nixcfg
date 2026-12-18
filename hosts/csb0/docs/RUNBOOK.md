@@ -4,7 +4,7 @@
 
 **Host**: csb0 (cs0.barta.cm / 89.58.63.96)  
 **Role**: Smart Home Hub & IoT Automation Platform  
-**Criticality**: HIGH - Smart home + backup manager for BOTH csb0 and csb1  
+**Criticality**: HIGH - Smart home  
 **Provider**: Netcup VPS (New Server 2026-01-10)
 
 ---
@@ -53,7 +53,6 @@ ssh mba@89.58.63.96 -p 2222
 ║ ⚠️ CRITICAL SERVICES                                       ║
 ║ • Node-RED → Garage door control for family/neighbors!     ║
 ║ • Telegram bot → Smart home notifications & control        ║
-║ • Backup cleanup → Manages BOTH csb0 and csb1!             ║
 ╠════════════════════════════════════════════════════════════╣
 ║ 🚨 IF DOWN                                                 ║
 ║ 1. SSH check: ssh mba@cs0.barta.cm -p 2222                 ║
@@ -497,13 +496,11 @@ TOKEN=$(curl -s 'https://servercontrolpanel.de/realms/scp/protocol/openid-connec
 
 ## Backup System
 
-### 🚨 CRITICAL: csb0 is the Cleanup Manager
+### Own repository
 
-**⚠️ csb0 manages cleanup for BOTH csb0 and csb1 backups!**
-
-- Both servers backup to the same Hetzner repository
-- csb0 runs cleanup at 03:15 AM daily
-- csb1's cleanup script exits early and defers to csb0
+- csb0 has its own Storage Box account, SSH key, password and repository (OPS-1100).
+- csb0 cleans up and checks only its own repository.
+- Older snapshots: PPM runbook `host-csb0` (project OPS).
 
 ### Schedule
 

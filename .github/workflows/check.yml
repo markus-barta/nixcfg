@@ -460,6 +460,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T138-no-iac-in-nixcfg.sh
 
+      - name: Verify own backup access per server (OPS-1100)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T142-own-backup-access.sh
+
       - name: Verify current-system Attic push contract (NIX-24)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T65-attic-current-system.sh

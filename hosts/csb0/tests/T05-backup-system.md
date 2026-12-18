@@ -2,7 +2,7 @@
 
 Test restic backup to Hetzner StorageBox.
 
-> ⚠️ **CRITICAL**: csb0 manages backups for BOTH csb0 AND csb1!
+> csb0 has its own repository (OPS-1100).
 
 ## Host Information
 
@@ -81,6 +81,4 @@ docker exec csb0-restic-cron-hetzner-1 restic stats
 
 ## Notes
 
-- csb0 runs cleanup for BOTH servers at 03:15
-- csb1's cleanup script defers to csb0
-- Both backup to same Hetzner repository
+- csb0 cleans up its own repository at 03:15

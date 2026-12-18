@@ -376,8 +376,8 @@ in
         # cold pre-upgrade tarballs have no other copy.
         "/var/lib/joe-board:/backup/var/lib/joe-board:ro"
         "/var/lib/csb0-docker:/backup/var/lib/csb0-docker:ro"
-        # Use SSH key from agenix
-        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
+        # OPS-1100: own key, account and repository
+        "/run/agenix/csb0-restic-ssh-key:/root/.ssh/id_rsa:ro"
         # Recovered known_hosts
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         # BIND MOUNTS: Local scripts override container defaults
@@ -388,15 +388,16 @@ in
         "/var/lib/csb0-docker/pharos-backup-status:/pharos-backup-status"
       ];
       environment = {
-        RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:/";
+        RESTIC_REPOSITORY = "sftp:u387549-sub5@u387549.your-storagebox.de:/";
         # MAIL_SUBJECT removed (OPS-139): reporting is the Pharos status file
         # below; the mail path is retired on cloud hosts.
+        MAIL_TO = ""; # overrides the env file, csb0 has no mail relay
         CRON_BACKUP_EXPRESSION = "30 1 * * *";
         PHAROS_BACKUP_STATUS_FILE = "/pharos-backup-status/restic-cron-hetzner.json";
       };
       env_file = [
         # Load RESTIC_PASSWORD from agenix
-        "/run/agenix/restic-hetzner-env"
+        "/run/agenix/csb0-restic-env"
       ];
       labels = [
         (import ../../../lib/restic-bind-label.nix ./. volumes)

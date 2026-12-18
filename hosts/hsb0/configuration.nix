@@ -1367,14 +1367,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     owner = "root";
   };
 
-  # Restic Hetzner secrets (shared sub1)
-  age.secrets.restic-hetzner-env = {
-    file = secretPath "restic-hetzner-env.age";
-    mode = "444";
+  # Restic Hetzner secrets (own account, OPS-1100)
+  age.secrets.hsb0-restic-env = {
+    file = secretPath "hsb0-restic-env.age"; # default 0400 root, Compose runs as root
   };
 
-  age.secrets.restic-hetzner-ssh-key = {
-    file = secretPath "restic-hetzner-ssh-key.age";
+  age.secrets.hsb0-restic-ssh-key = {
+    file = secretPath "hsb0-restic-ssh-key.age";
     # No explicit mode — agenix default 0400 (csb0's proven-working state).
     # The 2026-02-13 mode="444" made OpenSSH REFUSE the key inside the restic
     # container ("bad permissions") — private keys must not be world-readable.

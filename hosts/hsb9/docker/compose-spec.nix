@@ -146,7 +146,7 @@ in
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
-    # OPS-53/1057: Hetzner /hsb9, Pharos status only (OPS-137).
+    # OPS-53/1057: Hetzner, own account, Pharos status only (OPS-137).
     # Keep read-only backup roots in sync with hetzner/run_backup.sh.
     restic-cron-hetzner = rec {
       build = "./restic-cron";
@@ -161,7 +161,8 @@ in
         "/var/lib:/backup/var/lib:ro"
         "/home:/backup/home:ro"
         "/root:/backup/root:ro"
-        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
+        # OPS-1100: own key, account and repository
+        "/run/agenix/hsb9-restic-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_backup.sh:ro"
         "./restic-cron/hetzner/run_check.sh:/usr/local/bin/run_check.sh:ro"
@@ -170,17 +171,17 @@ in
         "/var/lib/hsb9-docker/pharos-backup-status:/pharos-backup-status"
       ];
       environment = {
-        RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:23/hsb9";
+        RESTIC_REPOSITORY = "sftp:u387549-sub3@u387549.your-storagebox.de:/";
         CRON_BACKUP_EXPRESSION = "0 3 * * *";
         PHAROS_BACKUP_STATUS_FILE = "/pharos-backup-status/restic-cron-hetzner.json";
         # OPS-661: family servers report via the Pharos status file only (OPS-137), no mail.
-        # The shared restic-hetzner-env sets MAIL_TO for the mail-reporting hosts; blank it here
+        # hsb9-restic-env sets MAIL_TO; blank it here
         # (compose environment overrides env_file) so the scripts skip their ssmtp attempt
         # instead of failing on "Cannot open smtp:25" (no relay on this host by design).
         MAIL_TO = "";
       };
       env_file = [
-        "/run/agenix/restic-hetzner-env"
+        "/run/agenix/hsb9-restic-env"
       ];
       labels = [
         (import ../../../lib/restic-bind-label.nix ./. volumes)

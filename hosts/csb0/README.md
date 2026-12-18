@@ -33,7 +33,7 @@
 | **Node-RED** | home.barta.cm    | 🔴 Smart home automation stops    |
 | **MQTT**     | -                | 🔴 IoT devices disconnect + csb1! |
 | **Telegram** | -                | 🔴 Garage door control BROKEN     |
-| **Backup**   | -                | 🔴 BOTH servers lose backups      |
+| **Backup**   | -                | 🔴 csb0 has no new backups        |
 | HostDash     | cs0.barta.cm     | Zitadel-gated service dashboard   |
 | Traefik      | cs0.barta.cm/api | SSL/routing                       |
 | Headscale    | hs.barta.cm      | VPN control server (mesh network) |
@@ -89,7 +89,7 @@ hosts/csb0/
 | Traefik      | cs0.barta.cm/api | Reverse proxy & SSL             |
 | Headscale    | hs.barta.cm      | Self-hosted Tailscale VPN       |
 | Cypress      | -                | Solar data scraping             |
-| Restic       | -                | Backup (BOTH servers!)          |
+| Restic       | -                | Backup (own repository)         |
 
 All services run via Docker Compose with Traefik handling SSL.
 
@@ -301,7 +301,7 @@ Fixed after DHCP analysis. See `docs/MIGRATION-PLAN-HOKAGE.md` for details.
 | --------------- | ------ | ---------------------- |
 | Hetzner Storage | restic | Docker volumes, config |
 
-⚠️ **This server manages backups for BOTH csb0 AND csb1!**
+csb0 backs up, cleans up and checks its own repository (OPS-1100).
 
 See `secrets/runbook-secrets.md` for credentials and restore procedures.
 
