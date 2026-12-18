@@ -65,6 +65,7 @@ in
   # ════════════════════════════════════════════════════════════════════════════
   imports = [
     ./shared/ssh-fleet-nixos.nix # Fleet SSH config (NixOS system-level)
+    ./shared/emergency-login # OPS-1090: user `sos`, password login from tailnet and home LAN only
     ./shared/markus-login-nixos.nix # Additive markus login; mba remains primary
     ./shared/nix-store-health.nix # OPS-102: catch a wedged Nix store before a deploy does
     ./shared/static-id-gate.nix # NIX-354: refuse to ship two names on one uid/gid

@@ -130,13 +130,15 @@ The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
 Before any switch, the operator (never an agent) saves it in 1Password through the
 clipboard, on their own Mac:
 
-1. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
-2. Paste it as the password of the 1Password item (username `admin`) and save.
-3. Copy the saved password back out of 1Password, then `pbpaste | shasum -a 256`.
+1. Pause clipboard history and clipboard sync to other devices.
+2. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
+3. Paste it as the password of the 1Password item (username `admin`) and save.
+4. Clear the clipboard with `pbcopy < /dev/null`. Without this step the next
+   digest could match the old clipboard contents instead of the saved copy.
+5. Reopen the saved item, copy the password out of it, then `pbpaste | shasum -a 256`.
    The digest must equal `ssh mba@hsb0.lan sudo sha256sum /run/ops927-adguard/admin`
    (compare digests only; the file has no trailing newline).
-4. Clear the clipboard with `pbcopy < /dev/null`, and remove the entries from any
-   clipboard history. The password is briefly readable by local apps until then.
+6. Clear the clipboard again and turn history and sync back on.
 
 Agents never print the password. Never copy it to hsb8 or anywhere else.
 If the tmpfs file is lost or removed before that confirmation, the candidate
@@ -149,8 +151,15 @@ decrypt each new file on its host and on csb1 and compare its SHA-256 with the
 printed digest (hsb0's file on hsb0 and csb1, hsb8's on hsb8 and csb1).
 
 OPS installs the two ciphertexts at the root of a nixcfg-secrets checkout,
-commits and pushes them there, then pins that commit in its nixcfg review branch
-with `just secrets-pin`. Each host receives only `/run/agenix/<host>-adguard-users`
+commits and pushes them there on a branch. `just secrets-pin` accepts only a
+revision that is already on nixcfg-secrets `main`, so the review pin is set by
+hand: put the branch revision into `flake.nix`, then run
+`nix flake lock --update-input nixcfg-secrets`. CI and the hosts could fetch such an
+unmerged, pushed revision (2026-12-16); if one reports it as unavailable, merge first.
+After the merge, check out the merge commit in the nixcfg-secrets checkout (the recipe
+pins its HEAD), run `just secrets-pin`, then confirm in `flake.lock` that `rev` is the
+merge commit and `narHash` is unchanged.
+Each host receives only `/run/agenix/<host>-adguard-users`
 (root:root, 0400). Run T105 with the flake-pinned `NIXPKGS_LIB`, T47 and full-host
 evaluations, then obtain review for both PRs (nixcfg-secrets and nixcfg). Merge
 the nixcfg-secrets PR only when the switch slot is booked, re-pin the nixcfg PR
@@ -412,11 +421,44 @@ grep "location =" ~/nixcfg/hosts/hsb8/configuration.nix
 
 ## Emergency Recovery
 
-### If SSH Fails
+### Emergency login `sos` (OPS-1090)
 
-1. Physical access to Mac mini required
-2. Connect keyboard and monitor
-3. Login as `gb` (preferred primary user) or `mba` (if needed for admin tasks)
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos hsb8`**, and on this host only. SSH accepts it from the
+tailnet and this house's LAN, never from the internet.
+
+No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb8 - system login`**, on the console only.
+
+**Getting in, in this order**
+
+1. Key login as usual: `ssh mba@100.64.0.3`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -o PreferredAuthentications=password sos@100.64.0.3   # tailnet
+   ssh -o PreferredAuthentications=password sos@192.168.1.100   # in the house
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
+
+3. Screen and keyboard on the machine. Type `sos`, the password, then `sudo sh`. The household user `gb` can log in there as well.
+4. `sos` refused: the same with `mba` and its old password (1Password `hsb8 - system login`), here on the console.
+5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu.
+   Generations from before `sos` know only `mba`.
+6. Does not boot: NixOS ISO on a USB stick.
+
+**Upkeep**
+
+| What                       | How                                                                                                                                                                                                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                       |
+| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.3 9108`, the first number is the last success (`date -d @NUMBER`) |
+| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb8=mba@100.64.0.3` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                             |
+| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                 |
+| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                    |
+
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Restore from Generation
 

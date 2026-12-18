@@ -968,11 +968,16 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
 
    ```bash
    scripts/app-cred-rotate.sh --app edge-token preflight --secrets-repo <worktree>
-   scripts/app-cred-rotate.sh --app edge-token prepare --secrets-repo <worktree>
    ```
 
    `preflight` only reports AEON, so continue only if it prints
-   `aeon health: ok`. `prepare` changes nothing live. It records whole-file digests and the base
+   `aeon health: ok`:
+
+   ```bash
+   scripts/app-cred-rotate.sh --app edge-token prepare --secrets-repo <worktree>
+   ```
+
+   `prepare` changes nothing live. It records whole-file digests and the base
    revision in `/root/app-cred-rotate/` on csb1. `finish` removes that state, so
    record the base revision (`git rev-parse HEAD` of the worktree before
    `prepare`) on the ticket now: it is the rollback reference. `abandon`
@@ -995,7 +1000,9 @@ digests and fixed status words. Set `PQ_SSH_CSB1` as its header describes.
    ```
 
    Both files must name the merge commit. A pin ships everything in that
-   revision, so check its diff against the previous pin. Run T47 and T58
+   revision, so check its diff against the previous pin. A pin that changes
+   the contents of the input also changes its store path, which hsb1's Farbspiel units reference: the
+   next hsb1 switch may restart them even if none of their files changed. Run T47 and T58
    (offline and `--online`, environment in `tests/README.md`) and dry-activate
    csb1 at the exact head. Merge requires CI and the adversarial approval gate.
 
@@ -1067,7 +1074,8 @@ require Markus's decision and arrange a fresh rotation promptly.
    - no state (`null`, after `finish`): `preflight`. It proves that the restored
      file is the live value and that all three runtime places hold it. It only
      reports AEON, so also require the line `aeon health: ok`.
-5. Rerun T58 and T103 against the rollback generation.
+5. Rerun T58 with `--online` and T103 with `--live` against the rollback
+   generation; without these flags both run offline checks only.
 
 ### Shared Flow origin (NIX-501)
 
@@ -1147,17 +1155,50 @@ redirects to Aeon, so they stop too while the selector is off.
 
 ## Emergency Recovery
 
-### Access Priority
+### Emergency login `sos` (OPS-1090)
 
-1. **Primary**: SSH with key (`~/.ssh/id_rsa`)
-2. **Backup**: SSH with mba password (see 1Password: "csb0 csb1 recovery")
-3. **Emergency**: Netcup VNC console + mba password
-4. **Recovery**: Netcup control panel access (with 2FA)
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos csb1`**, and on this host only. SSH accepts it from the
+tailnet, never from the internet.
 
-### Recovery Password
+No such item, or `sos` refused: `mba` with its old password, 1Password **`csb1 - system login`**, by SSH from the same networks and on the console.
 
-The `mba` user has a `hashedPassword` set in `configuration.nix` for emergency
-VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
+**Getting in, in this order**
+
+1. Key login as usual: `ssh -p 2222 mba@152.53.64.166`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -p 2222 -o PreferredAuthentications=password sos@100.64.0.4
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
+
+3. Netcup console. `scripts/netcup-console.mjs` in the private `ops` repo types for you, also for an
+   agent on its own; `--help` there is the full procedure. Server id `646294`. By hand:
+   <https://www.servercontrolpanel.de/> → server → Screen, type `sos`, then the password. Never use the
+   page's paste button, it drops characters. Then `sudo sh`.
+4. `sos` refused: the same with `mba` and its old password (1Password `csb1 - system login`), by SSH (step 2) or here.
+5. No `login:` prompt, both refused or `sudo` broken: reset in the panel and choose an older
+   generation in the boot menu (5 seconds). Generations from before `sos` know only `mba`, and they accept
+   its password from the whole internet. Go back to a current one soon.
+6. Does not boot, or the older generation refuses too: NixOS ISO as virtual DVD
+   (hosts/csb0/docs/RUNBOOK.md § Disaster Recovery, with this server), or `init=/bin/sh` below.
+
+**Upkeep**
+
+| What                        | How                                                                                                                                                                                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                    | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                       |
+| Scheduled test              | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.4 9108`, the first number is the last success (`date -d @NUMBER`) |
+| Save the copy in 1Password  | `scripts/emergency-login-1password.sh csb1` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                            |
+| New password                | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                 |
+| Console test, every quarter | `scripts/netcup-console.mjs`, see its `--help`. It uses the account `sostest` with a throwaway password; `sos` is not touched                                                                                                                                                               |
+| A console test was cut off  | nothing to do: `sostest` is locked after 20 minutes or a reboot. At once: `sudo emergency-login drill-end`                                                                                                                                                                                  |
+| Rollback                    | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                    |
+
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Configuration
 
@@ -1171,15 +1212,10 @@ Gateway: `152.53.64.1` | DNS: `8.8.8.8`, `8.8.4.4`
 **Recovery:** Had to boot with `init=/bin/sh`, manually bring up `ens3` with `ip addr add` and `ip link set`, and then start `sshd -o UsePAM=no` to regain access and fix the configuration.
 **Fix:** Always define static networking declaratively for servers (`networking.interfaces.ens3...`) and set a `hashedPassword` for the `mba` user for VNC console recovery.
 
-### If SSH Fails
-
-1. Login to Netcup SCP (https://www.servercontrolpanel.de/SCP)
-2. Navigate to server, open VNC console
-3. Login as `mba` with recovery password (see 1Password)
-
 ### VNC Console Recovery (Netcup)
 
-⚠️ **Netcup VNC has German keyboard layout issues!**
+⚠️ **Netcup VNC has German keyboard layout issues!** (With `scripts/netcup-console.mjs` in `ops` all
+characters work, because it sends physical keys.)
 
 **Keys that WORK:**
 
@@ -1193,7 +1229,7 @@ Gateway: `152.53.64.1` | DNS: `8.8.8.8`, `8.8.4.4`
 - Hyphen `-` (critical for commands!)
 - Backslash `\`, Colon `:`, Pipe `|`
 
-**If login prompt works** → Use mba password from 1Password
+**If login prompt works** → § Emergency login `sos` above
 
 **If login broken** → Use `init=/bin/sh` recovery:
 

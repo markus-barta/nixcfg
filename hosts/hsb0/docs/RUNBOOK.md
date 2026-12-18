@@ -130,13 +130,15 @@ The only plaintext file is `/run/ops927-adguard/admin` (root:root, 0400, tmpfs).
 Before any switch, the operator (never an agent) saves it in 1Password through the
 clipboard, on their own Mac:
 
-1. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
-2. Paste it as the password of the 1Password item (username `admin`) and save.
-3. Copy the saved password back out of 1Password, then `pbpaste | shasum -a 256`.
+1. Pause clipboard history and clipboard sync to other devices.
+2. `ssh mba@hsb0.lan sudo cat /run/ops927-adguard/admin | pbcopy`
+3. Paste it as the password of the 1Password item (username `admin`) and save.
+4. Clear the clipboard with `pbcopy < /dev/null`. Without this step the next
+   digest could match the old clipboard contents instead of the saved copy.
+5. Reopen the saved item, copy the password out of it, then `pbpaste | shasum -a 256`.
    The digest must equal `ssh mba@hsb0.lan sudo sha256sum /run/ops927-adguard/admin`
    (compare digests only; the file has no trailing newline).
-4. Clear the clipboard with `pbcopy < /dev/null`, and remove the entries from any
-   clipboard history. The password is briefly readable by local apps until then.
+6. Clear the clipboard again and turn history and sync back on.
 
 Agents never print the password. Never copy it to hsb8 or anywhere else.
 If the tmpfs file is lost or removed before that confirmation, the candidate
@@ -149,8 +151,15 @@ decrypt each new file on its host and on csb1 and compare its SHA-256 with the
 printed digest (hsb0's file on hsb0 and csb1, hsb8's on hsb8 and csb1).
 
 OPS installs the two ciphertexts at the root of a nixcfg-secrets checkout,
-commits and pushes them there, then pins that commit in its nixcfg review branch
-with `just secrets-pin`. Each host receives only `/run/agenix/<host>-adguard-users`
+commits and pushes them there on a branch. `just secrets-pin` accepts only a
+revision that is already on nixcfg-secrets `main`, so the review pin is set by
+hand: put the branch revision into `flake.nix`, then run
+`nix flake lock --update-input nixcfg-secrets`. CI and the hosts could fetch such an
+unmerged, pushed revision (2026-12-16); if one reports it as unavailable, merge first.
+After the merge, check out the merge commit in the nixcfg-secrets checkout (the recipe
+pins its HEAD), run `just secrets-pin`, then confirm in `flake.lock` that `rev` is the
+merge commit and `narHash` is unchanged.
+Each host receives only `/run/agenix/<host>-adguard-users`
 (root:root, 0400). Run T105 with the flake-pinned `NIXPKGS_LIB`, T47 and full-host
 evaluations, then obtain review for both PRs (nixcfg-secrets and nixcfg). Merge
 the nixcfg-secrets PR only when the switch slot is booked, re-pin the nixcfg PR
@@ -594,8 +603,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `7ee0a2238d7bf2dec75c0148bf51ce73359e22ff`
-(`v261217073708.0.0`, HNET pin 127, release sequence 198; OPS-1088).
+The private flake input is pinned to `86557d174d31f1db3a4fe7f205be86edc3c3e3bd`
+(`v261217205538.0.0`, HNET pin 130, release sequence 201; OPS-1108).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
@@ -2213,11 +2222,44 @@ ssh mba@192.168.1.99 'cat ~/.ssh/authorized_keys'
 
 ## Emergency Recovery
 
-### If SSH Fails
+### Emergency login `sos` (OPS-1090)
 
-1. Physical access to Mac mini required
-2. Connect keyboard and monitor
-3. Login as `mba` or `root`
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos hsb0`**, and on this host only. SSH accepts it from the
+tailnet and this house's LAN, never from the internet.
+
+No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb0 - system login`**, by SSH from the same networks and on the console.
+
+**Getting in, in this order**
+
+1. Key login as usual: `ssh mba@100.64.0.6`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -o PreferredAuthentications=password sos@100.64.0.6   # tailnet
+   ssh -o PreferredAuthentications=password sos@192.168.1.99   # in the house
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
+
+3. Screen and keyboard on the machine. Type `sos`, the password, then `sudo sh`.
+4. `sos` refused: the same with `mba` and its old password (1Password `hsb0 - system login`), by SSH (step 2) or here.
+5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu.
+   Generations from before `sos` know only `mba`.
+6. Does not boot: NixOS ISO on a USB stick.
+
+**Upkeep**
+
+| What                       | How                                                                                                                                                                                                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                       |
+| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.6 9108`, the first number is the last success (`date -d @NUMBER`) |
+| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                            |
+| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                 |
+| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                    |
+
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Fallback
 
@@ -3111,10 +3153,21 @@ budget on disk, and the background sender retries that published receipt.
 Verify health and Amy's inbox before re-arming again. Do not edit the ledger or
 evidence files.
 
-A post-publication intent-save error also returns HTTP 500 without replacing
-the visible claim or result. Retrying the same intent replays its stored `done`
-result, or returns HTTP 409 `uncertain` if only the claim was published; it never
-re-executes that intent automatically.
+Once the executor transmits a `place` bracket or attempts to send a `flatten`,
+`cancel` or amend-stop (`modify-stop`) request to the broker, the POST returns
+HTTP 409 `uncertain` if a later ledger save or final result audit fails.
+The response includes the bracket IDs for `place` or the closing order IDs
+for `flatten` when available.
+Before a send, a post-publication intent-save error still returns HTTP 500.
+
+`GET /v1/intents/<intentId>` reports the stored claim or result.
+Check GET first; 404 means nothing was stored and a retry will run.
+Retrying a stored intent replays its result or returns HTTP 409 `uncertain`
+if only the claim was published.
+
+On stderr, `place_save_failed` records the intent ID, error class, publication
+flag and stage (`plan`, `receipt` for foreign alerts, `acknowledgement` or
+`acknowledgement_retry`).
 
 Mailbox recovery alone does not re-arm an exhausted receipt. Capture
 degradation clears by itself only after a successful capture, catch-up and

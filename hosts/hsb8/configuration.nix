@@ -640,6 +640,14 @@ in
   users.users.mba.initialHashedPassword = lib.mkForce null;
   users.users.mba.hashedPasswordFile = config.age.secrets.hsb8-recovery-password.path;
 
+  # OPS-1090: emergency user `sos` with a password of its own, tested every day.
+  # Off until this host's turn in the rollout; then set enable = true.
+  nixcfg.emergencyLogin = {
+    enable = false;
+    tailnetAddress = "100.64.0.3";
+    lanNetworks = [ "192.168.1.0/24" ]; # the parents' house
+  };
+
   # Docker stack (NIX-230): migrating from gb-user-owned
   # the retired /home/gb/docker/docker-compose.yml (now gone) to the managed
   # hosts/hsb8/docker/docker-compose.yml (homeassistant, mosquitto,

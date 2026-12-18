@@ -355,17 +355,52 @@ poweroff              # Shut down to safely detach DVD
 
 ## Emergency Recovery
 
-### Access Priority
+### Emergency login `sos` (OPS-1090)
 
-1. **Primary**: SSH with key (`~/.ssh/id_rsa`)
-2. **Backup**: SSH with mba password (see 1Password: "csb0 csb1 recovery")
-3. **Emergency**: Netcup VNC console + mba password
-4. **Recovery**: Netcup control panel access (with 2FA)
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos csb0`**, and on this host only. SSH accepts it from the
+tailnet, never from the internet.
 
-### Recovery Password
+No such item, or `sos` refused: `mba` with its old password, 1Password **`csb0 - system login`**, by SSH from the same networks and on the console.
 
-The `mba` user has a `hashedPassword` set in `configuration.nix` for emergency
-VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
+**Getting in, in this order**
+
+1. Key login as usual: `ssh -p 2222 mba@89.58.63.96`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -p 2222 -o PreferredAuthentications=password sos@100.64.0.8
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@152.53.64.166:2222`. The password stays on your device.
+
+3. Netcup console. `scripts/netcup-console.mjs` in the private `ops` repo types for you, also for an
+   agent on its own; `--help` there is the full procedure. Server id `607878`. By hand:
+   <https://www.servercontrolpanel.de/> → server → Screen, type `sos`, then the password. Never use the
+   page's paste button, it drops characters. Then `sudo sh`.
+4. `sos` refused: the same with `mba` and its old password (1Password `csb0 - system login`), by SSH (step 2) or here.
+5. No `login:` prompt, both refused or `sudo` broken: reset in the panel and choose an older
+   generation in the boot menu (5 seconds). Generations from before `sos` know only `mba`, and they accept
+   its password from the whole internet. Go back to a current one soon.
+6. Does not boot, or the older generation refuses too: NixOS ISO as virtual DVD
+   (§ Disaster Recovery above), or `init=/bin/sh` below.
+
+**Upkeep**
+
+| What                        | How                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                    | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Scheduled test              | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.8 9108`, the first number is the last success (`date -d @NUMBER`)                                                                                                                                                                                                                                                                                        |
+| Save the copy in 1Password  | `scripts/emergency-login-1password.sh csb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| New password                | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Console test, every quarter | `scripts/netcup-console.mjs`, see its `--help`. It uses the account `sostest` with a throwaway password; `sos` is not touched                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A console test was cut off  | nothing to do: `sostest` is locked after 20 minutes or a reboot. At once: `sudo emergency-login drill-end`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Alerts about all six hosts  | come from `ops-alerts` here and start with the switch that turns the login on here, the last one of the rollout. Until then somebody reads the stamps of the finished hosts once a day: `nc ADDRESS 9108` (last scheduled test, last console test, last confirmed copy; 0 = never). On its first day csb0 reports itself until its first 09:00 test. At 11:00 after the first 09:00 (the same day, if the switch was before 09:00) check that this test passed (`nc 100.64.0.8 9108`) and the message was cleared: while it is open, a missed first run would stay silent |
+| Test of the alert           | only after hsb1's first scheduled success and a quiet poll. On hsb1 note the time of `/var/lib/emergency-login/last-ok`, set it back by two days with `sudo touch -d`, wait for the message (two polls), set the noted time again, wait for "cleared"                                                                                                                                                                                                                                                                                                                     |
+| Rollback                    | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Configuration
 
@@ -397,15 +432,10 @@ VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
 **VNC Recovery Note:** The Netcup VNC console has severe keyboard mapping issues. Colons `:`, hyphens `-`, and pipes `|` often cannot be typed.
 **Fix:** Always verify gateway via DHCP (`journalctl` or `ip route`) before applying static IP config.
 
-### If SSH Fails
-
-1. Login to Netcup SCP (<https://www.servercontrolpanel.de/SCP>)
-2. Navigate to server, open VNC console
-3. Login as `mba` with recovery password (see 1Password)
-
 ### VNC Console Recovery (Netcup)
 
-⚠️ **Netcup VNC has German keyboard layout issues!**
+⚠️ **Netcup VNC has German keyboard layout issues!** (With `scripts/netcup-console.mjs` in `ops` all
+characters work, because it sends physical keys.)
 
 **Keys that WORK:**
 
@@ -419,7 +449,7 @@ VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
 - Hyphen `-` (critical for commands!)
 - Backslash `\`, Colon `:`, Pipe `|`
 
-**If login prompt works** → Use mba password from 1Password
+**If login prompt works** → § Emergency login `sos` above
 
 **If login broken** → Use `init=/bin/sh` recovery:
 
@@ -857,8 +887,12 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main 1550507c164ca99a440e2cc4e3533e27b1ec9c5b
-(JoeDesk release-coordinate PR #256, published by its merge to main, release 67 / continuous merge: Show each desk’s latest paper trades and after-fee outcomes (#254).; contracts unchanged from release 66); supersedes
+active v2 source is main 7f8cdf166a733c5177bca97eee896cae9dafa0c2
+(JoeDesk release-coordinate PR #267, published by its merge to main, release 71 / continuous merge: Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264).; contracts unchanged from release 70); supersedes
+d9ec3f7 / 261218031828.0.0 / sequence 70, live 2026-12-18 06:54 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #263, release 70 / continuous merge: Compare today’s closed paper trades with the week on each desk (#261).; contracts unchanged from release 69),
+6f65926 / 261217222823.0.0 / sequence 69, live 2026-12-18 02:30 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #260, release 69 / continuous merge: Show elapsed time and gaps in Desk sparklines (#259).; contracts unchanged from release 68),
+33f9cb2 / 261217172825.0.0 / sequence 68, live 2026-12-17 23:26 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #258, release 68 / continuous merge: Show what happened and what to check next on each paper desk (#257).; contracts unchanged from release 67),
+1550507 / 261217135658.0.0 / sequence 67, live 2026-12-17 17:37 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #256, release 67 / continuous merge: Show each desk’s latest paper trades and after-fee outcomes (#254).; contracts unchanged from release 66),
 b1841d3 / 261217102040.0.0 / sequence 66, live 2026-12-17 13:44 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #255, release 66 / continuous merge: Explain incomplete desk totals and surface rollback and Account History failures (#251). Speed up browser CI with CPU-limited parallel groups and exact DOM reuse (#253). Speed up package tests, OCI builds and release-set verification (#252).; contracts unchanged from release 65),
 3cb755c / 261217032824.0.0 / sequence 65, live 2026-12-17 06:33 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #250, release 65 / continuous merge: Withhold incomplete desk totals and correct feed ages and Account History headers (#249).; contracts unchanged from release 64),
 3d5448c / 261216172247.0.0 / sequence 64, live 2026-12-16 20:26 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #248, release 64 / continuous merge: r64: UX polish (Tick r63 L1 + remaining P-items) (#247).; contracts unchanged from release 63),
@@ -896,23 +930,23 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 695ee422278d133a58e6f0836ea208453b4d5771,
-`inspr-calver-3` / 261217135658.0.0 / sequence 67. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-The release set comes from JoeDesk main CI run `50076193132` attempt 1 (package, browser and docker validation; reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 2fb325fa71c61091ac9829fd6d8b8cc53b9bd65d,
+`inspr-calver-3` / 261218074104.0.0 / sequence 71. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `50259894621` attempt 1 (package, browser and docker validation; reproducible identical);
 `release-set.json` SHA256 is
-`60fd7c3d55f28e0abf2e427c487199b15925c229ae3ed270c9dae562b983612a`.
-Its source closure SHA256 is `287b7feffd70cff5edecbe3dd99f25fa1bb65fb702f173d98953ac1f7911674c`.
-Image `csb0-joe-board:source-1550507c164ca99a440e2cc4e3533e27b1ec9c5b`
-has digest `sha256:01315b7b7611998351ca46e61e0ec92be6daa3823c32178ba13f243b4c95e664`.
+`9ba1b28cd7ce4c835b74309f6a8a80246db77d03acc24c1837e8627955a75b6d`.
+Its source closure SHA256 is `25896da6afd2a7c249b4075a42140d0a5aa15cc3c5dad85e7ea1e5e0208916f1`.
+Image `csb0-joe-board:source-7f8cdf166a733c5177bca97eee896cae9dafa0c2`
+has digest `sha256:430a64601ecb16796ab6ae28cf25f9952c1f8effb22bb5c163a04643cd36599e`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-rollback target is `csb0-joe-board:source-b1841d3dfe75df4e3d55aa9152c59ec4fd785881` (sequence 66, image digest
-`sha256:c6a405efed839147461d4cd0b54034a115d33282cb98b51b5a5b206237dfe8a0`). Release 66 went live on csb0 at 2026-12-17 13:44 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
+rollback target is `csb0-joe-board:source-d9ec3f785fa990e9c7c4dc9bb1f46fdce5189412` (sequence 70, image digest
+`sha256:bbf30fe872ea9eea7ecf016f94a744d2f92f392908e8f5fe34b358f4269866d8`). Release 70 went live on csb0 at 2026-12-18 06:54 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
 db621bf stays the v1 rollback.
-The published release-67 contracts manifest revision 12 has set SHA256
+The published release-71 contracts manifest revision 12 has set SHA256
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`;
 published `release/contracts.json` SHA256 is
 `d3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f`.
-Both hashes are unchanged from releases 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
+Both hashes are unchanged from releases 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored

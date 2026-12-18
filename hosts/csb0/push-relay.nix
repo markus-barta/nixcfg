@@ -17,9 +17,9 @@ let
   # file, and an absent APNs ciphertext must disable the relay, not break evaluation.
   enabled = builtins.pathExists "${secretsDir}/csb0-push-relay-apns-key.age";
   ciphertext = secretPath "csb0-push-relay-apns-key.age";
-  # Public Apple identifiers (verified 2026-11-10); the assertion rejects malformed values.
+  # Public Apple identifiers (key T7MWZG28T9 created 2026-12-18, OPS-914; team verified 2026-11-10); the assertion rejects malformed values.
   appleIdentifiers = {
-    apnsKeyId = "8666MJ2TST";
+    apnsKeyId = "T7MWZG28T9";
     appAttestAppIdPrefix = "P66J39QV6V";
   };
   hasRegistryToken = config.age.secrets ? "csb1-inspr-site-ghcr-pull";
