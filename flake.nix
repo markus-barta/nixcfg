@@ -80,15 +80,14 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=0ef69f6f362596d5dba0e1f61d1c38bbb923a911";
       flake = false;
     };
-    # HNET pin 132: v261218160405.0.0 (sequence 203; hausnetz main 9a8f5773). Since 131: Sheets get a Copy link that
-    # builds the link from the Tailscale address and says it works in the family tailnet only; on phones it stays in the
-    # title row (HNET-883). The host sets services.hausnetz.shareOrigin = "http://100.64.0.6:8378" in this pin; the
-    # option is new and defaults to null. No other host option changes. Manual switch by MAC-OPS under standing approval
-    # (Desk 45df1430; OPS-1112). Rollback: previous generation (pin 131); a re-pin below 132 must remove shareOrigin.
+    # HNET pin 133: v261218185537.0.0 (sequence 204; hausnetz main 771725f2). Since 132: a downloads sheet can have
+    # files beside it, served from the same hausnetz origin (HNET-884); the host capability note names the sheet file
+    # route. No hsb0 option changes; shareOrigin stays as in 132. Manual switch by MAC-OPS under standing approval (Desk
+    # 45df1430; OPS-1113). Rollback: previous generation (pin 132).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9a8f57737aec8277a60917d4d4006f6a1c42bfd4";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=771725f262afdcf3f414bb0c14453658ced6f8e4";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,

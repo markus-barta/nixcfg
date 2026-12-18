@@ -290,7 +290,7 @@ for location in (app, archive):
         assert directive in location, directive
 # OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
-pin = '9a8f57737aec8277a60917d4d4006f6a1c42bfd4'  # HNET pin 132 (v261218160405.0.0); repo in inspr-at
+pin = '771725f262afdcf3f414bb0c14453658ced6f8e4'  # HNET pin 133 (v261218185537.0.0); repo in inspr-at
 assert f'git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}' in Path('flake.nix').read_text()
 lock = json.loads(Path('flake.lock').read_text())
 assert lock['nodes'][lock['root']]['inputs']['hausnetz'] == 'hausnetz'
@@ -299,9 +299,9 @@ assert node['inputs'] == {'nixpkgs': ['nixpkgs']}
 for source in ('locked', 'original'):
     assert node[source]['type'] == 'git' and node[source]['rev'] == pin
     assert node[source]['url'] == 'ssh://git@github.com/inspr-at/hausnetz'
-assert node['locked']['narHash'] == 'sha256-/HVelgBtkqr8fHzhsioEJ4IZd62a5NUD8q8AS5DyWds='
-assert node['locked']['lastModified'] == 1797615961
-assert node['locked']['revCount'] == 3144  # git rev-list --count of the pin (pin 131: 3131 + 13)
+assert node['locked']['narHash'] == 'sha256-qa11l663qSwnGjXgkb0C3RoqinhNV/MojkH+HdGbphs='
+assert node['locked']['lastModified'] == 1797624702
+assert node['locked']['revCount'] == 3151  # git rev-list --count of the pin (pin 132: 3144 + 7)
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
