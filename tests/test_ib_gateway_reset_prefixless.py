@@ -57,7 +57,7 @@ def observation(lines, now, **overrides):
     reset, rejected, recovered = sup.classify_reset_relogin(
         collected.text, values["container_started_at"], values["now"],
     )
-    prefixless, prefixless_recovered = sup.classify_prefixless_reset_rejection(
+    prefixless, prefixless_recovered_from = sup.classify_prefixless_reset_rejection(
         collected.text, values["container_started_at"], values["now"],
     )
     return obs(
@@ -65,7 +65,7 @@ def observation(lines, now, **overrides):
         auth_failure_class=collected.auth_failure_class,
         reset_relogin_rejected_at=reset, login_rejected_at=rejected,
         reset_relogin_recovered=recovered, prefixless_reset_rejected_at=prefixless,
-        prefixless_reset_recovered=prefixless_recovered,
+        prefixless_reset_recovered_from=prefixless_recovered_from,
     )
 
 
@@ -123,8 +123,8 @@ class PrefixlessResetTests(unittest.TestCase):
         decision = self.decide(old_log())
         self.assertEqual(decision.action, sup.ACTION_RESTART)
         self.assertNotIn(sup.NOTE_PREFIXLESS_RESET, decision.notes)
-        self.assertEqual(classify(old_log()), (None, False))
-        self.assertEqual(classify(new_log()), (REJ, False))
+        self.assertEqual(classify(old_log()), (None, None))
+        self.assertEqual(classify(new_log()), (REJ, None))
 
     # 3. Outside the reset window it stays a halt; edges are New York time, DST-aware.
     def test_outside_window_halts(self):
@@ -194,9 +194,11 @@ class PrefixlessResetTests(unittest.TestCase):
         self.assertNotEqual(self.decide(new_log(), container_healthy=False).action, sup.ACTION_RESTART)
 
     def test_completed_login_clears_and_prefix_disqualifies(self):
-        self.assertEqual(classify(new_log() + [line(REJ + 30, "IBC: Login has completed")]), (None, True))
-        self.assertEqual(classify([line(REJ - 600, "IBC: Re-login is required")] + new_log()), (None, False))
-        self.assertEqual(classify([line(REJ - 900, "IBC: Login has completed")] + new_log()), (REJ, False))
+        self.assertEqual(classify(new_log() + [line(REJ + 30, "IBC: Login has completed")]), (None, REJ))
+        self.assertEqual(classify([line(REJ - 600, "IBC: Re-login is required")] + new_log()), (None, None))
+        self.assertEqual(classify([line(REJ - 900, "IBC: Login has completed")] + new_log()), (REJ, None))
+        # A prefix and a completed login without any rejection is not a recovery.
+        self.assertEqual(classify([line(REJ, "IBC: Re-login is required"), line(REJ + 20, "IBC: Login has completed")]), (None, None))
         self.assertEqual(self.decide([line(REJ - 600, "IBC: Re-login is required")] + new_log()).action, sup.ACTION_HALT)
 
     def test_missing_zone_data_fails_closed(self):
@@ -325,6 +327,51 @@ class PrefixlessResetTests(unittest.TestCase):
             legacy.pop(key)
         self.assertIsNone(sup.SupervisorState.from_dict(legacy).healthy_logged_in_generation)
         self.assertEqual(self.decide(new_log(), state=sup.SupervisorState.from_dict(legacy)).action, sup.ACTION_HALT)
+
+
+    # Round 3, H1: a second rejection after a completed login without API-ready
+    # disqualifies the path (main halts too).
+    def test_second_rejection_after_unverified_login_halts(self):
+        lines = new_log() + [
+            line(REJ + 20, "IBC: Login has completed"),
+            line(REJ + 50, "IBC: Unrecognized Username or Password"),
+        ]
+        self.assertEqual(classify(lines, REJ + 60), (None, None))
+        decision = self.cycle(observation(lines, REJ + 60, api_listening=False), healthy_before())
+        self.assertEqual(decision.action, sup.ACTION_HALT)
+        self.assertEqual(self.restarts, [])
+
+    # Round 3, M1: recovery before the first poll is recorded; when it ages out
+    # without API-ready it halts instead of taking the ordinary restart.
+    def test_recovered_before_first_poll_then_aged_out_halts(self):
+        lines = new_log() + [line(REJ + 20, "IBC: Login has completed")]
+        state = healthy_before()
+        for now in (REJ + 60, REJ + 360, REJ + 660, REJ + 960):
+            decision = self.cycle(observation(lines, now, api_listening=False), state)
+            self.assertNotEqual(decision.action, sup.ACTION_RESTART)
+            state = sup.load_supervisor_state(self.config.state_path)
+            self.assertEqual(state.prefixless_reset_at, REJ)
+        aged = self.cycle(observation([], REJ + 1260, api_listening=False), state)
+        self.assertEqual(aged.action, sup.ACTION_HALT)
+        self.assertEqual(self.restarts, [])
+
+    # Round 3, M2: an unknown probe while a rejection is recorded halts.
+    def test_unknown_probe_with_record_halts(self):
+        state = self.accepted()
+        unknown = self.cycle(observation(new_log(), REJ + 301, probe_unknown=True, probe_reason="listen table timeout"), state)
+        self.assertEqual(unknown.action, sup.ACTION_HALT)
+        again = self.cycle(observation(new_log(), REJ + 601), sup.load_supervisor_state(self.config.state_path))
+        self.assertNotEqual(again.action, sup.ACTION_RESTART)
+        self.assertEqual(self.restarts, [])
+
+    # Round 3, M3: outside the reset window a completed login changes nothing
+    # versus main (no recovered wait, no record).
+    def test_recovered_branch_only_inside_the_window(self):
+        day = datetime(2026, 12, 18, 19, 0, tzinfo=timezone.utc).timestamp()  # 14:00 New York
+        lines = new_log(day) + [line(day + 20, "IBC: Login has completed")]
+        decision = sup.decide(observation(lines, day + 60, api_listening=False), healthy_before(day), self.config)
+        self.assertNotIn("prefixless-reset-recovered", decision.notes)
+        self.assertIsNone(decision.persist.prefixless_reset_at)
 
 
 if __name__ == "__main__":
