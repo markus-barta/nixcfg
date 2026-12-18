@@ -175,7 +175,9 @@ prefixless path. Right before any reset restart (both paths), under the compose
 lock and before the budget is reserved, the supervisor takes a complete fresh
 observation (container identity and health, gateway log, marker probe, pusher)
 and decides again: unless it decides the very same restart (same generation,
-same rejection), it halts without consuming the budget. The marker probe searches only directories that
+same rejection), with no authentication line logged while those probes ran,
+and the container identity (ID, PID 1 start ticks) and Docker health read once
+more at the end are unchanged, it halts without consuming the budget. The marker probe searches only directories that
 exist (`/opt/ibc` is absent in the current image), continues through all of
 them, and a `find` error fails it while keeping any marker found; a failed probe blocks the reset restart on
 both paths. Inconsistent persisted

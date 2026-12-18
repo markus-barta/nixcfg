@@ -250,6 +250,10 @@ class Observation:
     auth_probe_ok: bool = True
     # False when the pusher log probe failed (pusher is then None).
     pusher_probe_ok: bool = True
+    # An authentication line was collected with a stamp after this
+    # observation's stamp (logged while the probes ran). Used only by the
+    # locked confirmation before a reset restart.
+    auth_events_after_stamp: bool = False
 
 
 @dataclass
@@ -630,16 +634,19 @@ def classify_prefixless_reset_rejection(
         if stamp > now:
             continue
         body = log_line_body(line)
+        # Another credential or session failure wording anywhere on a line,
+        # apart from the exact rejection phrase, is a second failure; checked
+        # independently of the login and rejection matches below.
+        rest = LOGIN_REJECTED_RE.sub(" ", body)
+        if any(
+            regex.search(rest) for name, regex in AUTH_FAILURE_CLASSES if name in PREFIXLESS_DISQUALIFYING_CLASSES
+        ):
+            other_failure = True
         if LOGGED_IN_RE.search(body):
             logged_in_after = latest is not None
             burst_start = None
         elif RELOGIN_REQUIRED_RE.search(body):
             prefix = True
-        elif not LOGIN_REJECTED_RE.search(body) and any(
-            regex.search(body) for name, regex in AUTH_FAILURE_CLASSES if name in PREFIXLESS_DISQUALIFYING_CLASSES
-        ):
-            # Another credential or session failure wording is a second failure.
-            other_failure = True
         elif LOGIN_REJECTED_RE.search(body):
             if burst_start is None or stamp - burst_start > 5:
                 bursts += 1
@@ -1702,6 +1709,23 @@ def execute_reserved_restart(
         release(held)
 
 
+def probe_identity(cfg: Config) -> tuple[str | None, bool | None]:
+    """(generation, docker-healthy) right now; (None, None) when unreadable."""
+    ps = docker_command(
+        cfg, ["ps", "-a", "--filter", f"name=^{cfg.container_name}$", "--format", "{{.ID}}\t{{.Status}}"],
+    )
+    if ps.kind != "ok":
+        return None, None
+    container_id, status = parse_docker_ps_id_status(ps.stdout)
+    if not container_id or not status.lower().startswith("up"):
+        return None, None
+    identity = docker_command(cfg, ["exec", cfg.container_name, "sh", "-c", "cat /proc/1/stat"])
+    ticks = parse_proc1_startticks(identity.stdout) if identity.kind == "ok" else None
+    if ticks is None:
+        return None, None
+    return format_container_generation(container_id, ticks), "(healthy)" in status.lower()
+
+
 def load_supervisor_state(path: str) -> SupervisorState:
     destination = Path(path)
     if not destination.exists():
@@ -1850,6 +1874,7 @@ def run_cycle(
     unlocker: Callable[[object], None] | None = None,
     notification_senders: dict[str, engine.Sender] | None = None,
     reobserve: Callable[[Config], Observation] | None = None,
+    identity: Callable[[Config], tuple[str | None, bool | None]] | None = None,
 ) -> tuple[Decision, int]:
     previous = state or SupervisorState()
     decision = decide(obs, previous, cfg)
@@ -1863,13 +1888,26 @@ def run_cycle(
         except Exception:
             return True
         again = decide(fresh, previous, cfg)
-        return not (
+        if not (
             again.action == ACTION_RESTART
             and again.reset_relogin_restart
             and fresh.container_generation == obs.container_generation
             and fresh.login_rejected_at == obs.login_rejected_at
             and again.persist.prefixless_reset_at == decision.persist.prefixless_reset_at
-        )
+        ):
+            return True
+        # Anything logged while the fresh probes ran contradicts the decision.
+        if fresh.auth_events_after_stamp:
+            return True
+        # Last: the container must still be the same healthy generation.
+        if identity is not None:
+            try:
+                generation, healthy = identity(cfg)
+            except Exception:
+                return True
+            if generation != fresh.container_generation or healthy is not True:
+                return True
+        return False
 
     if decision.action == ACTION_RESTART:
         try:
@@ -2191,6 +2229,9 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
     auth_failure_class = log_obs.auth_failure_class
     reset_rejected_at, rejected_at, reset_recovered = classify_reset_relogin(login_logs, started_at, stamp)
     prefixless_rejected_at, prefixless_recovered_from = classify_prefixless_reset_rejection(login_logs, started_at, stamp)
+    auth_events_after_stamp = any(
+        _log_line_sort_key(line) > stamp for line in (login_logs or "").splitlines() if line.strip()
+    )
     pusher_logs = docker_command(
         cfg, ["logs", "--timestamps", "--since", "20m", "--tail", "80", cfg.pusher_container]
     )
@@ -2230,6 +2271,7 @@ def observe_runtime(cfg: Config, now: float | None = None) -> Observation:
         prefixless_reset_recovered_from=prefixless_recovered_from,
         auth_probe_ok=files.kind == "ok",
         pusher_probe_ok=pusher_logs.kind == "ok",
+        auth_events_after_stamp=auth_events_after_stamp,
     )
 
 
@@ -2247,7 +2289,9 @@ def main() -> int:
         consume_operator_clear(cfg.operator_clear_path)
     state = load_supervisor_state(cfg.state_path)
     sender, _blocker = construct_declared_sender(cfg)
-    decision, code = run_cycle(obs, cfg, state, sender=sender, reobserve=observe_runtime)
+    decision, code = run_cycle(
+        obs, cfg, state, sender=sender, reobserve=observe_runtime, identity=probe_identity,
+    )
     summary = {
         "phase": decision.phase,
         "action": decision.action,

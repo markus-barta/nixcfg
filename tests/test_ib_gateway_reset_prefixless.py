@@ -393,7 +393,7 @@ class PrefixlessResetTests(unittest.TestCase):
     # Rounds 5-6: right before a reset restart, under the lock, the supervisor
     # takes a fresh observation and must decide the very same restart again;
     # otherwise it halts without consuming the budget.
-    def cycle_with_reobserve(self, current, state, fresh):
+    def cycle_with_reobserve(self, current, state, fresh, identity=None):
         calls = []
 
         def reobserve(config):
@@ -406,6 +406,7 @@ class PrefixlessResetTests(unittest.TestCase):
             decision = sup.run_cycle(
                 current, self.config, state, restarter=self.restart,
                 locker=lambda: True, unlocker=lambda _held: None, reobserve=reobserve,
+                identity=identity,
             )[0]
         return decision, calls
 
@@ -454,7 +455,66 @@ class PrefixlessResetTests(unittest.TestCase):
 
     def test_main_wires_the_fresh_observation(self):
         import inspect
-        self.assertIn("reobserve=observe_runtime", inspect.getsource(sup.main))
+        source = inspect.getsource(sup.main)
+        self.assertIn("reobserve=observe_runtime", source)
+        self.assertIn("identity=probe_identity", source)
+
+    # Round 7, H1: an auth line logged while the locked probes ran halts.
+    def test_auth_line_during_locked_probes_halts(self):
+        state = self.accepted()
+        fresh = replace(observation(new_log(), REJ + 302), auth_events_after_stamp=True)
+        decision, _calls = self.cycle_with_reobserve(observation(new_log(), REJ + 300), state, fresh)
+        self.assert_halted_without_budget(decision)
+
+    # Round 7, H2: the container identity is re-read last; any change halts.
+    def test_identity_is_revalidated_last(self):
+        for name, answer, expect_restart in (
+            ("same", (GEN, True), True),
+            ("new generation", ("fixture:101", True), False),
+            ("unhealthy", (GEN, False), False),
+            ("unreadable", (None, None), False),
+            ("raises", RuntimeError("ps"), False),
+        ):
+            with self.subTest(name=name):
+                directory = tempfile.TemporaryDirectory()
+                self.addCleanup(directory.cleanup)
+                self.config = cfg(Path(directory.name))
+                self.restarts = []
+                state = self.accepted()
+
+                def identity(_config, answer=answer):
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+
+                decision, _calls = self.cycle_with_reobserve(
+                    observation(new_log(), REJ + 300), state, observation(new_log(), REJ + 302), identity,
+                )
+                if expect_restart:
+                    self.assertEqual(decision.action, sup.ACTION_RESTART)
+                else:
+                    self.assert_halted_without_budget(decision)
+
+    def test_probe_identity_reads_ps_and_proc1(self):
+        from test_ib_gateway_session_supervisor import fake_proc1_stat
+        results = {
+            "ps": sup.DockerResult(kind="ok", stdout="abc123\tUp 20 hours (healthy)\n"),
+            "exec": sup.DockerResult(kind="ok", stdout=fake_proc1_stat(424242)),
+        }
+        with mock.patch.object(sup, "docker_command", side_effect=lambda _c, argv: results[argv[0]]):
+            self.assertEqual(sup.probe_identity(self.config), (sup.format_container_generation("abc123", 424242), True))
+        results["ps"] = sup.DockerResult(kind="timeout")
+        with mock.patch.object(sup, "docker_command", side_effect=lambda _c, argv: results[argv[0]]):
+            self.assertEqual(sup.probe_identity(self.config), (None, None))
+
+    # Round 7, M: disqualifying wording is checked independently of the login
+    # and rejection patterns.
+    def test_overlapping_patterns_still_disqualify(self):
+        conflict = [line(REJ - 20, "IBC: TWS is already logged in from another computer")] + new_log()
+        self.assertEqual(classify(conflict), (None, None))
+        combined = [line(REJ, "IBC: Unrecognized Username or Password - session conflict")]
+        self.assertEqual(classify(combined), (None, None))
+        self.assertEqual(classify(new_log()), (REJ, None))
 
     # Round 6, M: another credential-failure wording is a second failure.
     def test_other_credential_failure_wording_disqualifies(self):
