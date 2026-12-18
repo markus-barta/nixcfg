@@ -80,15 +80,16 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=0ef69f6f362596d5dba0e1f61d1c38bbb923a911";
       flake = false;
     };
-    # HNET pin 130: v261217205538.0.0 (sequence 201; hausnetz main 86557d17). Since 129, visible: in the detailed Inbox,
-    # devices that are off start folded into one line (HNET-878). Web code only; no Go code, route, capability, flake,
-    # nix/ or module change against 129. No hsb0 config change (lights.farbspiel, lights.farbspielLabel and allowedHosts
-    # as before; hostCheck = enforce since HNET-735 step 2). Manual switch by MAC-OPS under standing approval (Desk
-    # 45df1430; OPS-1108). Rollback: previous generation (pin 129); the floor is pin 114.
+    # HNET pin 131: v261218104759.0.0 (sequence 202; hausnetz main 3b7a5929). Since 130: one large "Type and picture"
+    # dialog with search by other words (HNET-874 A), and the server side of AI device pictures through OpenRouter
+    # (HNET-875 part A), which stays off: the module adds hausnetz.pictures.enable (default false) and keyFile (default
+    # null), and hsb0 sets neither in this pin, so no hsb0 option changes. Go code, web code and module options change;
+    # no route or capability change for existing features. Manual switch by MAC-OPS under standing approval (Desk
+    # 45df1430; OPS-1111). Rollback: previous generation 518 (pin 130); the floor is pin 114.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=86557d174d31f1db3a4fe7f205be86edc3c3e3bd";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3b7a5929a3a716dcc8475ed63b23fddae54b529d";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
