@@ -44,11 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 31155e9 (housekeeping follow-ups: PIXD-170 #123 the Pixoo recovery dialog names the
-  # right breaker count; PIXD-169 #124 retrying a failed frame-setting save sends it again even at its
-  # old value; PIXD-167 #125 a scene that leaves and comes back is sent to open pages again);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-31155e9@sha256:9c42bc7b27c9d0588c6a698f2c4e34a37ff0d2729de944b7dff8e4ef3f615757";
+  # pixdcon main fd76be6 (PIXD-173 #127 new photo frame type OpenPaper L: a six-colour e-paper frame
+  # that fetches one picture URL with Basic auth; Inkplate and iPad unchanged; PIXD-172 #126 a Sonnen
+  # battery outage logs one warning); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-fd76be6@sha256:9419a0358c9fb54f2553ca853ba35b7d7e7b85e6f9dad4b3ec0a044285a71031";
 in
 {
   services = {
