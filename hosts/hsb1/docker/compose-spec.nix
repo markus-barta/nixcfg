@@ -44,11 +44,11 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 544da8e (OpenPaper photo frame: PIXD-183 #128 colours without blotches, contour
-  # lines or fringes; PIXD-184 #129 picture turned as the frame hangs, "fit" shows the whole photo,
-  # optional "only photos of the frame's shape", Choose a photo works again); Inkplate and iPad
-  # unchanged; multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-544da8e@sha256:cd3cc27dd49057603f8b11d219225b7dfc44eee6c0306ef240146443d477f8a8";
+  # pixdcon main 56b9c15 (PIXD-187 #130 "smart" fill for every photo frame: faces and eyes are never
+  # cut, composition by the rule of thirds, the whole photo when a group does not fit, a hand-set crop
+  # per photo, a list of photos to look at; fill and fit unchanged; Inkplate and iPad change only when
+  # smart is chosen); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-56b9c15@sha256:ae45a7adb793761f80b8e23689a76ec8b88af28e6ba6827cfc4c3ef3dcb3d79b";
 in
 {
   services = {
