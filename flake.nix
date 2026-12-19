@@ -77,7 +77,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=0ef69f6f362596d5dba0e1f61d1c38bbb923a911";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=db8da2fd40c44f7893f7f09839a8ade682e6c8ed";
       flake = false;
     };
     # HNET pin 133: v261218185537.0.0 (sequence 204; hausnetz main 771725f2). Since 132: a downloads sheet can have
