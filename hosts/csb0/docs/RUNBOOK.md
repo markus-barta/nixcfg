@@ -887,8 +887,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The rollback board is db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main 6cab98869cd0c9f8b9f272cc89887244c10142ae
-(JoeDesk release-coordinate PR #298, published by its merge to main, release 75 / integration #294: r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291).; contracts unchanged from release 74); supersedes
+active v2 source is main 36b33b17099ed5d8803e9b2f1cce16b1fd6ccfaf
+(JoeDesk release-coordinate PR #309, published by its merge to main, release 76 / continuous merge: Speed up P6 browser checks and preserve all 18 screenshots (r82-a) (#295). r80-a: Reduce repeated work in the signed-out browser gate (#296). r83-a: Speed up synthetic preview capture in CI (#299). Rank desks by euro change in the visible History window (r81-b) (#292). r83-b · Summarize feed and broker readiness in Settings (#293). Results: show Long vs Short in Trade profile (r84-a) (#297). r87-a · Speed up the P5 Settings browser gate (#304). r86 · Retain paper history without age pruning, isolate desk faults and import historical observations (#303). Account · Show distance from the visible window high (r85-a) (#300). Desk: Show the largest symbol’s share and oldest open position (r84-b) (#301).; contracts unchanged from release 75); supersedes
+6cab988 / 261219032050.0.0 / sequence 75, live 2026-12-19 09:35 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #298, release 75 / integration #294: r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291).; contracts unchanged from release 74),
 6612282 / 261218211634.0.0 / sequence 74, live 2026-12-19 01:25 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #289, release 74 / integration #283: Cut CI preview time by 39.5% locally with parallel proxy and actor captures (#275). Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (#276). r78-b · Speed up the P5 Settings browser gate (#284). Show best and worst days in the visible Account window (#277). History: summarize daily moves in the visible window (#278). Results: summarize active trading days in Trade profile (r76-b) (#279). r77-b · Show paper desk check-ins and runtime status in Settings (#280). Desk: Show unrealized P&L movers for open paper positions (#281).; contracts unchanged from release 73),
 27ed695 / 261218154345.0.0 / sequence 73, live 2026-12-18 19:27 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #282, release 73 / integration #274: Cut signed-out PR browser time by 16.5% with a third browser slot (#273). Show maximum drawdown and recovery for the visible History window (#265). Show a Trade profile for the selected Results period and desks (#268). Show open paper exposure and concentration in Desk positions (#270). Show feed and broker freshness in Settings (#271).; contracts unchanged from release 72),
 5100bbf / 261218113405.0.0 / sequence 72, live 2026-12-18 15:10 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #272, release 72 / continuous merge: Stabilize the History pinch check and speed up functional PNG captures (#266). Show highs, lows and the biggest drop in the visible Account window (#269).; contracts unchanged from release 71),
@@ -934,23 +935,23 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 4eeb50ca66a0153d31889cc5e5e07159b0beb3d2,
-`inspr-calver-3` / 261219032050.0.0 / sequence 75. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-The release set comes from JoeDesk main CI run `50442615256` attempt 1 (package, browser and docker validation; reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree d4bc103aa909b94b426cf7d0a6afde8bd681381f,
+`inspr-calver-3` / 261219092917.0.0 / sequence 76. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `50475558570` attempt 1 (package, browser and docker validation; reproducible identical);
 `release-set.json` SHA256 is
-`6dc61d8b65ab7851e7f96d5873e8b68554d115b32aa6d01554777e9682b81ae2`.
-Its source closure SHA256 is `af52e329045ddc986f2c2f4a8020cd4f38f9c348641fbebbfdd60e59436e0994`.
-Image `csb0-joe-board:source-6cab98869cd0c9f8b9f272cc89887244c10142ae`
-has digest `sha256:77a2cc5bfa40d4b92671fb1f4a7457398f79adfea9f066f96e227fe7669523b9`.
+`61c98f3d7ea05fa0b7913bd0898bf87af2032ac45bc64e2af80b52cb2ee7af27`.
+Its source closure SHA256 is `f3a76c74efaa9426c7d2db8d402609e98008d46123beeba6f1007d3e9e56262e`.
+Image `csb0-joe-board:source-36b33b17099ed5d8803e9b2f1cce16b1fd6ccfaf`
+has digest `sha256:07da5464bc8f0e9c45a274e11eb144a992d7bbfd59ec42331f08910e1aad1614`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-rollback target is `csb0-joe-board:source-6612282f773400853e06b27904d76d9715bd8dcf` (sequence 74, image digest
-`sha256:ef8045070a7830896ba31019a6d8ac31d8c05ab6514f5e7cbda64b3f7504734e`). Release 74 went live on csb0 at 2026-12-19 01:25 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
+rollback target is `csb0-joe-board:source-6cab98869cd0c9f8b9f272cc89887244c10142ae` (sequence 75, image digest
+`sha256:77a2cc5bfa40d4b92671fb1f4a7457398f79adfea9f066f96e227fe7669523b9`). Release 75 went live on csb0 at 2026-12-19 09:35 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
 db621bf stays the v1 rollback.
-The published release-75 contracts manifest revision 12 has set SHA256
+The published release-76 contracts manifest revision 12 has set SHA256
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`;
 published `release/contracts.json` SHA256 is
 `d3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f`.
-Both hashes are unchanged from releases 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
+Both hashes are unchanged from releases 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored
