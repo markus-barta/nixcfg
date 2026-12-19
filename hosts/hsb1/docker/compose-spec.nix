@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 84e3fc2 (PIXD-186 #134 frames UI: photo chooser as a thumbnail grid, frame action
-  # panel regrouped; on top of PIXD-185 OpenPaper test mode); multi-arch image built by CI; updated
-  # only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-84e3fc2@sha256:77d2ce95284d39b11bec6a65b77f97a920aa2b417bb703d1dded895303df4c93";
+  # pixdcon main 0625030 (PIXD-186 #134 frames UI: photo chooser as a thumbnail grid, frame action
+  # panel regrouped; #135 test-mode and chooser follow-ups; on top of PIXD-185 OpenPaper test mode);
+  # multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-0625030@sha256:a869f9cfaac505863fd1898b562cd2da5321cf5d6b330708cab4c9a2c0aeef62";
 in
 {
   services = {
