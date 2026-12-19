@@ -67,6 +67,7 @@ function send(response, status, body) {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(payload),
     "cache-control": "no-store",
+    ...(status === 429 && Number.isInteger(body?.retry_after_s) ? { "retry-after": String(body.retry_after_s) } : {}),
   });
   response.end(payload);
 }
@@ -246,6 +247,9 @@ export function createServer(options) {
       }),
     ]);
     body.gatewayReachable = reachable;
+    // Read-only counters: bars cache hits/misses/coalesced and the shared
+    // historical-request budget with per-desk use.
+    body.marketData = marketData.stats();
     return body;
   }
 
