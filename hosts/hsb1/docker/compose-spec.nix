@@ -86,6 +86,9 @@ in
       container_name = "pixdcon2-edge";
       network_mode = "host";
       restart = "unless-stopped";
+      # OPS-1119: PIXD-190 dither renders peak ~300 MB each; cap the container so a
+      # runaway hits only pixdcon, not hsb1's global OOM killer (INSPR-461).
+      mem_limit = "2g";
       environment = [
         "TZ=Europe/Vienna"
         "MQTT_PORT=1883"
