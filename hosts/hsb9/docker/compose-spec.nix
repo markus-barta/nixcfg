@@ -87,7 +87,7 @@ in
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261218163842.0.0@sha256:423bb8e02fbf661e2fdc14ff72edf4b7459b2bd9fbc24e011b654bdc766aeffa";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261219051601.0.0@sha256:f5607bf369c9f369f7731f167aac5f8b8597e2a1940319c579f49cb67dd326b3";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;
