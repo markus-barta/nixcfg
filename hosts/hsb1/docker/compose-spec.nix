@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 0ba86c1 (PIXD-188 #132 album sources "iCloud (legacy)" and "iCloud (2026ff)": Apple's
-  # new shared-album links work, the frames keep their photos until the new album is loaded; plus
-  # PIXD-187 smart fill); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-0ba86c1@sha256:eeee1b5b33f9ef2f4ecd40fc2de2596e2ac8b1c94a6941c98eef6c34e1b507e9";
+  # pixdcon main f464a5f (PIXD-185 #133 OpenPaper test mode: 60 s polling while trying photos and
+  # dithers in the web UI, ends after 15 min idle or on battery; on top of PIXD-188 album sources);
+  # multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-f464a5f@sha256:3f41b3314f71b1f7147ed42147a35adcf5dc362071ec2033e2f663d91387bbbd";
 in
 {
   services = {
