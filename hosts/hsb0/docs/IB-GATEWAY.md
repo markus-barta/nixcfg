@@ -417,10 +417,10 @@ cancel outcome uncertain and requires reconciliation before retry.
 KEEP, never sell, flatten, or close: **SXR8** (1401 shares) and **TSLA**
 (1 share). Brakes: EUR 25 per name and EUR 1000 notional stay global. Daily
 risk, new orders and concurrent names are per desk. Stage-0 defaults, used by
-j3, j4, joel and any desk without an override, are EUR 50, 2 new names and 3
-concurrent names, with a fleet ceiling of EUR 50 and 6 concurrent names. hsb0
-raises j, j2, j5 and joe to EUR 300, 25 new names and 10 concurrent names, and
-raises the fleet ceiling to EUR 1350 (`4 * 300 + 3 * 50`) and 40 concurrent names.
+any desk without an override, are EUR 50, 2 new names and 3 concurrent names,
+with a fleet ceiling of EUR 50 and 6 concurrent names. hsb0 raises every desk
+(j, j2, j3, j4, j5, joe, joel) to EUR 300, 25 new names and 10 concurrent names,
+and raises the fleet ceiling to EUR 2400 and 70 concurrent names.
 Rows with no desk count only against the fleet ceiling. New-entry stop at least
 0.5% from entry (trigger for STP-LMT); modify-stop at least 0.5% from the fresh
 mark except exact proven non-marketable breakeven; USD COMMON or ADR only, a
