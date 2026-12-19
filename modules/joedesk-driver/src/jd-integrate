@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# JD_JOEDESK_DIR, JD_GH and JD_TMP_ROOT select the clone, gh and scratch parent.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+usage() {
+  echo 'Usage: jd-integrate [--dry-run [--base SHA] [--print-diff]] PR...'
+  echo 'Merge the given green JoeDesk heads in order and reseal once. --base replays historical PRs.'
+}
+options "$@"
+((${#args[@]})) || stop "give at least one PR number"
+repo=$APP clone=$JOE
+base_for "$clone" "$repo"
+seq=$(git -C "$JOE" show "$base:release.json" | jq -er '.release_sequence + 1')
+branch=work/joed-r$seq-integration
+prepare_branch
+heads=() labels='' details='' all_merged=true any_merged=false
+for n in "${args[@]}"; do
+  [[ $n =~ ^[1-9][0-9]*$ ]] || stop "expected PR numbers"
+  data=$(pr "$repo" "$n")
+  head=$(jq -r .headRefOid <<<"$data")
+  [[ " ${heads[*]} " != *" $head "* ]] || stop "duplicate PR head"
+  object "$clone" "$head"
+  heads+=("$head")
+  labels+="${labels:+, }#$n"
+  details+="- $(jq -r .url <<<"$data") at $head"$'\n'
+  state=$(jq -r .state <<<"$data")
+  if [[ $state != MERGED ]]; then all_merged=false; else any_merged=true; fi
+  log "#$n $state $head ($(checks "$repo" "$data"))"
+  if [[ $state != MERGED ]]; then
+    [[ $state == OPEN && $(jq .isDraft <<<"$data") == false && $(checks "$repo" "$data") == green ]] ||
+      stop "#$n must be open, ready and green at $head"
+  fi
+done
+if $any_merged && ! $all_merged; then stop "mixed open and merged PRs"; fi
+if [[ -n $remote ]]; then
+  [[ $(git -C "$JOE" show -s --format=%P "$remote^") == "$base ${heads[*]}" ||
+    ($all_merged == true && $(git -C "$JOE" show -s --format=%P "$remote^") == *" ${heads[*]}") ]] ||
+    stop "existing integration has different inputs"
+  # PR paths vary by feature. Ordered parent SHAs are the identity here.
+  # shellcheck disable=SC2119
+  reuse
+fi
+if ! $replay && $all_merged; then
+  # The release number may already have advanced since the original run.
+  merged=$(git -C "$JOE" log --first-parent --format='%H' --grep='^Merge pull request .*work/joed-r[0-9]*-integration$' -1 "$base")
+  [[ -n $merged && $(git -C "$JOE" show -s --format=%P "$merged^2^") == *" ${heads[*]}" ]] ||
+    stop "inputs already merged outside latest integration"
+  git -C "$JOE" show -s --format=%s "$merged" | sed -E "s|^Merge pull request #([0-9]+).*|https://github.com/$repo/pull/\\1|"
+  exit 0
+fi
+tempdir
+worktree "$clone" "$base"
+for head in "${heads[@]}"; do
+  if git merge-base --is-ancestor "$head" "$base"; then stop "worker $head already merged"; fi
+  git diff --quiet "$base...$head" -- release.json release/preparation.json release/contracts.json contracts/ ||
+    stop "coordinate or contracts changed in $head"
+done
+git -c rerere.enabled=false merge --no-ff --no-commit "${heads[@]}" >&2 || stop "integration merge conflict"
+commit "Merge approved features for release-$seq integration"
+[[ $(git show -s --format=%P HEAD) == "$base ${heads[*]}" ]] || stop "unexpected integration parents"
+reseal
+git diff --quiet -- . ':!release/closure.json' ':!scripts/check-release.mjs' || stop "unexpected reseal files"
+commit "Reseal closure for release-$seq integration ($labels)" --allow-empty
+quick_checks
+check npm run test:contracts
+check npm run test:ui &
+ui=$!
+check node scripts/run-server-contract.mjs &
+server=$!
+wait_checks "$ui" "$server"
+if ! $dry; then
+  for i in "${!args[@]}"; do
+    data=$(pr "$repo" "${args[i]}")
+    [[ $(jq -r .headRefOid <<<"$data") == "${heads[i]}" && $(jq -r .state <<<"$data") == OPEN &&
+      $(checks "$repo" "$data") == green ]] || stop "worker #${args[i]} changed"
+  done
+fi
+title="Release-$seq integration: $labels + closure reseal"
+body="Base $base. Merge parents in order
+$details
+One closure reseal. Package, contracts, UI and server checks passed."
+publish
