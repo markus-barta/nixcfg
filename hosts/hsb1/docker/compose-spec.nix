@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main ed0e868 (PIXD-192 #137: one claim model per render key, focus, cache question,
-  # sample retry, comparison cells; on top of PIXD-190 #136 looks, research methods, render cache
-  # and frame UI); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-ed0e868@sha256:f6fb66f47cb600ae09620afbdaa0923755fad857727212688503f07fdc581757";
+  # pixdcon main 784366f (PIXD-191 #138 AAA polish over every screen, picture changes sent vs waiting;
+  # PIXD-193 pause/resume for OpenPaper and Inkplate, frame look vs a photo's own look, Natural uses
+  # Feedback); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-784366f@sha256:37b79f34bbc88a84914060ea64e244f098ec032dc89b6c3e45b0c2ebc679fe31";
 in
 {
   services = {
