@@ -1000,6 +1000,14 @@ in
     mode = "0400";
     owner = "mba";
   };
+  # OPS-1123 / FUNK-152: master key for funkeykid's AI-account vault. Never rotate without
+  # re-encrypting /data/.vault/ai-accounts.json; without it the vault stays locked.
+  age.secrets.hsb1-funkeykid-vault-env = {
+    file = secretPath "hsb1-funkeykid-vault-env.age";
+    path = "/run/agenix/hsb1-funkeykid-vault-env";
+    mode = "0400";
+    owner = "mba";
+  };
   age.secrets.hsb1-opusweb-env = {
     file = secretPath "hsb1-opusweb-env.age";
     path = "/run/agenix/hsb1-opusweb-env";

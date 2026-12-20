@@ -132,6 +132,7 @@ in
       env_file = [
         "/run/agenix/hsb1-smarthome-env" # MQTT credentials
         "/run/agenix/hsb1-funkeykid-api-env" # ELEVENLABS_API_KEY + OPENROUTER_API_KEY
+        "/run/agenix/hsb1-funkeykid-vault-env" # FUNKEYKID_VAULT_KEY, vault master key (OPS-1123, FUNK-152)
       ];
       volumes = [
         "/home/mba/docker/mounts/funkeykid:/data" # one directory: atomic settings.json (rename), archive/ persists (FUNK-67, OPS-701)
