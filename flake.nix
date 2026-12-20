@@ -80,14 +80,14 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=40ef3677d46bfe94a9053c3dc0cc5aefc9a27b74";
       flake = false;
     };
-    # HNET pin 134: v261219081440.0.0 (sequence 205; hausnetz main bcafd4cc). Since 133: pictures carry their type in
-    # Sheets (HNET-874 B step 1). Web only (web/src ts/css, README, release metadata); no hsb0 option, listener,
-    # outbound route or persisted-format change. Manual switch by MAC-OPS under standing approval (Desk 45df1430;
-    # OPS-1118). Rollback: previous generation (pin 133).
+    # HNET pin 135: v261220133935.0.0 (sequence 206; hausnetz main d905c18a). Since 134: own pictures per device
+    # type (HNET-874 step 2, PR #708). internal/server, icons and backup change; no new capability, option, listener,
+    # outbound host or write path (capabilities.json unchanged). Manual switch by MAC-OPS under standing approval (Desk
+    # 45df1430; OPS-1124). Rollback: previous generation (pin 134; r134 reads r135 data).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=bcafd4cc0c8db7bce230b1f9d9bf83383993338f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d905c18a6807d7c38f0039ff738f1692e009acb0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
