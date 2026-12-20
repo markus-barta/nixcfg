@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 784366f (PIXD-191 #138 AAA polish over every screen, picture changes sent vs waiting;
-  # PIXD-193 pause/resume for OpenPaper and Inkplate, frame look vs a photo's own look, Natural uses
-  # Feedback); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-784366f@sha256:37b79f34bbc88a84914060ea64e244f098ec032dc89b6c3e45b0c2ebc679fe31";
+  # pixdcon main 1e27b08 (PIXD-194 #139 OpenPaper captions: Classic, Tiny 3x5 or Small 5x7 pixel
+  # letters with no edge, a shadow or a ring; default Tiny with a ring); multi-arch image built by CI;
+  # updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-1e27b08@sha256:dead4a348bfac9b29b4dcdc0b8b416fd4052f2cdfafd2b39230784ca8762caed";
 in
 {
   services = {
