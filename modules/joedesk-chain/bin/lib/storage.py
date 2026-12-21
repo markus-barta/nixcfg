@@ -5,6 +5,7 @@ import fcntl
 import os
 import pwd
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -12,9 +13,10 @@ import sys
 
 HOME = "/var/lib/joedesk-chain"
 DATASET = "zroot/joedesk-chain"
+DRIVER = os.path.join(os.path.dirname(os.path.dirname(__file__)), "jd-chain-run")
 ZFS = "@zfs@"
 GIB = 1024**3
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def mount_id(fd):
@@ -126,7 +128,10 @@ def sweep(home):
 
 def zfs_list(properties, target):
     return subprocess.check_output(
-        [ZFS, "list", "-Hp", "-o", properties, target], encoding="ascii"
+        [ZFS, "list", "-Hp", "-o", properties, target],
+        encoding="ascii",
+        close_fds=True,
+        pass_fds=(),
     ).removesuffix("\n")
 
 
@@ -171,13 +176,37 @@ def maintain(*, reserve_bytes):
 
 
 def run(release):
-    # WorkingDirectory= would also apply to the pre-start hooks, before jobs
-    # exists. Enter it under the same lock and retain the lock across exec.
-    driver = os.path.join(os.path.dirname(os.path.dirname(__file__)), "jd-chain-run")
+    child = None
+    pending = []
+
+    def forward(signum, _frame):
+        if child is None:
+            # A stop can arrive while Popen is still creating the session.
+            pending.append(signum)
+        elif child.returncode is None:
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass  # The group exited while we were waiting.
+
+    # Only the supervisor holds the lock. An inherited directory descriptor
+    # would expose service state even inside the builder's mount namespace.
     with locked_dataset() as home, directory("jobs", home) as jobs:
         os.fchdir(jobs)
-        os.set_inheritable(home, True)
-        os.execl(driver, driver, release)
+        previous = {}
+        try:
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                previous[sig] = signal.signal(sig, forward)
+            with subprocess.Popen(
+                [DRIVER, release], close_fds=True, pass_fds=(), start_new_session=True
+            ) as child:
+                for sig in pending:
+                    forward(sig, None)
+                status = child.wait()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+    return status if status >= 0 else 128 - status
 
 
 if __name__ == "__main__":
@@ -189,7 +218,7 @@ if __name__ == "__main__":
         elif len(sys.argv) == 3 and sys.argv[1] == "prepare" and sys.argv[2].isdecimal():
             maintain(reserve_bytes=int(sys.argv[2]))
         elif len(sys.argv) == 3 and sys.argv[1] == "run" and re.fullmatch(r"[1-9][0-9]*", sys.argv[2]):
-            run(sys.argv[2])
+            sys.exit(run(sys.argv[2]))
         else:
             sys.exit("Expected init, prepare <reserve-bytes>, run <release> or cleanup")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

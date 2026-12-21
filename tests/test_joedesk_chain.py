@@ -1,13 +1,17 @@
 """Exercise the chain's filesystem boundaries without provisioning a host."""
 
-from contextlib import chdir
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import stat
+import subprocess
+import sys
 import tempfile
+from textwrap import dedent
 from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
@@ -125,27 +129,90 @@ class StorageTests(unittest.TestCase):
                 storage.maintain(reserve_bytes=None)
         self.assertTrue(self.scratch.exists())
 
-    def test_driver_enters_jobs_and_keeps_lock_against_competing_hooks(self):
+    def start_driver(self, body):
+        # Isolate the supervisor's signal handlers and cwd from the test runner.
+        driver = self.home / "jd-chain-run"
+        driver.write_text(f"#!{sys.executable} -I\n" + dedent(body))
+        driver.chmod(0o700)
+        bootstrap = dedent("""
+            import os, storage, sys
+            storage.HOME = sys.argv[1]
+            storage.DRIVER = os.path.join(storage.HOME, "jd-chain-run")
+            storage.verify_mount = lambda fd: None
+            sys.exit(storage.run("70"))
+        """)
+        supervisor = subprocess.Popen(
+            [sys.executable, "-EB", "-c", bootstrap, str(self.home)],
+            cwd=Path(storage.__file__).parent,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.enterContext(supervisor)
+        self.addCleanup(supervisor.kill)
+        return supervisor
+
+    def driver_line(self, supervisor):
+        self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0], "driver timed out")
+        return supervisor.stdout.readline().strip()
+
+    def test_driver_enters_jobs_without_inheriting_the_dataset_lock(self):
         self.seed_state()
-
-        def driver(path, name, release):
-            self.assertEqual(Path(path).name, "jd-chain-run")
-            self.assertEqual((name, release, Path.cwd()), (path, "70", self.outside))
-            for reserve in (0, None):
-                with self.assertRaises(BlockingIOError):
-                    storage.maintain(reserve_bytes=reserve)
-            self.assertTrue(self.scratch.exists())
-
-        with (
-            chdir(self.home),
-            patch.object(os, "set_inheritable", wraps=os.set_inheritable) as inherit,
-            patch.object(os, "execl", side_effect=driver) as execute,
-        ):
-            storage.run("70")
-            inherit.assert_called_once()
-            execute.assert_called_once()
+        supervisor = self.start_driver("""
+            import json, os, sys
+            targets = []
+            for name in os.listdir("/proc/self/fd"):
+                try:
+                    targets.append(os.readlink("/proc/self/fd/" + name))
+                except FileNotFoundError:
+                    pass  # listdir's own descriptor has already closed.
+            print(json.dumps([os.getcwd(), sys.argv[1:], targets]), flush=True)
+            input()
+            sys.exit(75)
+        """)
+        cwd, args, targets = json.loads(self.driver_line(supervisor))
+        self.assertEqual((Path(cwd), args), (self.outside, ["70"]))
+        self.assertNotIn(str(self.home), targets)
+        self.assertNotIn(str(self.outside), targets)
+        for reserve in (0, None):
+            with self.assertRaises(BlockingIOError):
+                storage.maintain(reserve_bytes=reserve)
+        self.assertTrue(self.scratch.exists())
+        supervisor.communicate("\n", timeout=5)
+        self.assertEqual(supervisor.returncode, 75)
         storage.maintain(reserve_bytes=None)
         self.assertFalse(self.scratch.exists())
+
+    def test_driver_signal_exit_status(self):
+        self.seed_state()
+        supervisor = self.start_driver("""
+            import signal
+            signal.raise_signal(signal.SIGTERM)
+        """)
+        self.assertEqual(supervisor.wait(timeout=5), 128 + signal.SIGTERM)
+
+    def test_supervisor_forwards_stop_and_keeps_lock_until_driver_exits(self):
+        self.seed_state()
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                supervisor = self.start_driver("""
+                    import os, signal
+                    signals = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
+                    signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+                    assert os.getsid(0) == os.getpid()
+                    print("ready", flush=True)
+                    print(signal.sigtimedwait(signals, 5).si_signo, flush=True)
+                    input()
+                """)
+                self.assertEqual(self.driver_line(supervisor), "ready")
+                supervisor.send_signal(sig)
+                self.assertEqual(int(self.driver_line(supervisor)), sig)
+                with self.assertRaises(BlockingIOError):
+                    storage.maintain(reserve_bytes=None)
+                supervisor.communicate("\n", timeout=5)
+                self.assertEqual(supervisor.returncode, 0)
+                with storage.locked_dataset() as home:
+                    self.assertFalse(os.get_inheritable(home))
 
     @patch.object(storage, "check_pool")
     @patch.object(os, "fstatvfs")
@@ -188,11 +255,12 @@ class StorageTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, "including reserve"):
                         storage.check_pool(reserve)
+                options = dict(encoding="ascii", close_fds=True, pass_fds=())
                 self.assertEqual(
                     query.call_args_list,
                     [
-                        call(command + ["name,quota,used", storage.HOME], encoding="ascii"),
-                        call(command + ["available", "zroot"], encoding="ascii"),
+                        call(command + ["name,quota,used", storage.HOME], **options),
+                        call(command + ["available", "zroot"], **options),
                     ],
                 )
 
