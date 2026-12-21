@@ -47,6 +47,10 @@ pkgs.testers.runNixOSTest {
       services.hostdash.status = {
         enable = true;
         host = "lab";
+        units = [
+          "docker.service"
+          "systemd-tmpfiles-clean.service"
+        ];
       };
       # Only the test starts a status run.
       systemd.timers.hostdash-status.wantedBy = lib.mkForce [ ];

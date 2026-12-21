@@ -52,6 +52,16 @@ with subtest("a host without exporter has no unit, user or directory"):
     machine.fail("id hostdash-export")
     machine.fail(f"test -e {DIRECTORY}")
 
+with subtest("unit types and job results from the real systemctl (OPS-772)"):
+    machine.succeed("systemctl start systemd-tmpfiles-clean.service", "systemctl start hostdash-status.service")
+    status = json.loads(machine.succeed("cat /var/lib/hostdash-status/status.json"))
+    assert status["units"]["docker.service"]["type"] == "notify", status
+    finished = status["units"]["systemd-tmpfiles-clean.service"]
+    assert (finished["type"], finished["active"]) == ("oneshot", "inactive"), status
+    job = status["jobs"].pop("systemd-tmpfiles-clean.service")
+    assert job["ok"] is True and 0 <= status["generated"] - job["last"] < 300, status
+    assert status["jobs"] == {}, status
+
 with subtest("without the fix a start before tmpfiles fails as on 2026-12-16"):
     switch("early-before-fix")  # reports the failed unit
     assert machine.succeed("cat /run/first-start").split() == ["absent", "226"]

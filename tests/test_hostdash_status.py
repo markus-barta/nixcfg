@@ -17,6 +17,23 @@ STUBS = {
         printf "%s\\n" "${MQTT_PASS-}" >>"$LAB/argv"
         while [ $# -gt 0 ]; do case "$1" in -o) options=$(cat "$2") ;; esac; shift; done
         [ "$options" = "$(cat "$LAB/expected")" ] && echo '{"health":"OK"}'""",
+    # Property values as systemctl 262 prints them.
+    "systemctl": """unit=${@: -1}; property=$1
+        [ "$1" != show ] || { shift; while [ "$1" != -P ]; do style=$1; shift; done; property=$2; }
+        case $property,$unit in
+        is-active,daemon.service | is-active,watch.timer) echo active ;;
+        is-active,failed.service) echo failed; exit 3 ;;
+        is-active,*) echo inactive; exit 3 ;;
+        is-enabled,*) echo enabled ;;
+        Type,daemon.service) echo notify ;;
+        Type,*.service) echo oneshot ;;
+        Result,failed.service) echo exit-code ;;
+        Result,*) echo success ;;
+        ExecMainExitTimestamp,finished.service | ExecMainExitTimestamp,failed.service)
+            [ "$style" = --timestamp=unix ] && echo @1786200000 || echo "Sat 2026-08-08 16:00:00 CEST" ;;
+        ExecMainExitTimestamp,*) echo ;;
+        *) echo "unexpected systemctl $*" >&2; exit 1 ;;
+        esac""",
 }
 
 
@@ -53,6 +70,24 @@ class StatusTest(unittest.TestCase):
         self.assertIn("home/lab/babycam/health", arguments)
         self.assertNotIn(PASSWORD, arguments)
         self.assertEqual(status["extras"], {"babycam": {"health": "OK"}})
+
+    def test_services_carry_their_type_and_oneshots_their_last_result(self):
+        status = self.generate()
+
+        def unit(active, **more):
+            return {"running": active == "active", "active": active, "enabled": "enabled", **more}
+
+        self.assertEqual(status["units"], {
+            "daemon.service": unit("active", type="notify"),
+            "finished.service": unit("inactive", type="oneshot"),
+            "failed.service": unit("failed", type="oneshot"),
+            "never.service": unit("inactive", type="oneshot"),
+            "watch.timer": unit("active"),
+        })
+        self.assertEqual(status["jobs"], {
+            "finished.service": {"ok": True, "last": 1786200000},
+            "failed.service": {"ok": False, "last": 1786200000},
+        })
 
 
 if __name__ == "__main__":

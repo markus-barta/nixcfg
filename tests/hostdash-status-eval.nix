@@ -18,6 +18,13 @@ let
         config.services.hostdash.status = {
           enable = true;
           host = "lab";
+          units = [
+            "daemon.service"
+            "finished.service"
+            "failed.service"
+            "never.service"
+            "watch.timer"
+          ];
           mqttEnvFile = envFile;
           mqttExtras.babycam = "home/lab/babycam/health";
         };

@@ -140,13 +140,30 @@ let
 
       # --- systemd units ------------------------------------------------------
       units_json="{}"
+      jobs_json="{}"
       for u in ${lib.concatStringsSep " " cfg.units}; do
         active="$(systemctl is-active "$u" 2>/dev/null || true)"
         enabled="$(systemctl is-enabled "$u" 2>/dev/null || true)"
+        # OPS-772: with the type and the last result the board can tell a oneshot that has
+        # finished from a daemon that is down. Only services have a type.
+        type=""
+        if [[ "$u" == *.service ]]; then
+          type="$(systemctl show -P Type "$u" 2>/dev/null || true)"
+        fi
         units_json="$(jq -c \
-          --arg u "$u" --arg a "''${active:-unknown}" --arg e "''${enabled:-unknown}" \
-          '. + {($u): {running: ($a == "active" or $a == "activating"), active: $a, enabled: $e}}' \
+          --arg u "$u" --arg a "''${active:-unknown}" --arg e "''${enabled:-unknown}" --arg t "$type" \
+          '. + {($u): ({running: ($a == "active" or $a == "activating"), active: $a, enabled: $e}
+            + (if $t == "" then {} else {type: $t} end))}' \
           <<<"$units_json")"
+        if [ "$type" = oneshot ]; then
+          # Empty during a run and before the first one since boot: then there is no result.
+          last="$(systemctl show --timestamp=unix -P ExecMainExitTimestamp "$u" 2>/dev/null || true)"
+          if [[ "$last" == @* ]]; then
+            result="$(systemctl show -P Result "$u" 2>/dev/null || true)"
+            jobs_json="$(jq -c --arg u "$u" --arg r "$result" --argjson last "''${last#@}" \
+              '. + {($u): {ok: ($r == "success"), last: $last}}' <<<"$jobs_json")"
+          fi
+        fi
       done
 
       # --- extras: retained MQTT topics ---------------------------------------
@@ -180,6 +197,7 @@ let
       jq -n \
         --argjson containers "$containers" \
         --argjson units "$units_json" \
+        --argjson jobs "$jobs_json" \
         --argjson extras "$extras" \
         --argjson http "$http_json" \
         --arg host "${cfg.host}" \
@@ -192,7 +210,8 @@ let
            containers: $containers,
            units: $units,
            extras: $extras
-         } + (if ($http | length) > 0 then { http: $http } else { } end))' > "$TMP"
+         } + (if ($jobs | length) > 0 then { jobs: $jobs } else { } end)
+           + (if ($http | length) > 0 then { http: $http } else { } end))' > "$TMP"
 
       # Atomic swap — nginx must never serve a half-written file.
       chmod 0644 "$TMP"
