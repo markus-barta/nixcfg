@@ -130,6 +130,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ../../modules/ib-gateway-session # HOSTD-58 — paper Gateway session supervisor
     ../../modules/paper-desk-executor # OPS-266 — tailnet paper desk executor
     ../../modules/joe-results-producer # JOED-39 — paper-only Results producer
+    ../../modules/joedesk-watcher # JOED-149 — unauthenticated JoeDesk/nixcfg state watcher
     ../../modules/agent-mailbox # OPS-272 — Amy/OPS tailnet text mailbox
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
@@ -442,6 +443,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
 
   # OPS-272 — caller identity comes from the tailnet source address.
   nixcfg.agentMailbox.enable = true;
+
+  # JOED-149 — opsMailboxUrl stays null until OPS enables the mailbox route.
+  nixcfg.joedeskWatcher.enable = true;
 
   # OPS-116 — the container stack, rendered from Nix into the closure.
   #
