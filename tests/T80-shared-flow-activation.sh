@@ -293,6 +293,8 @@ if grep -Fq '10.253.253.4' "$compose"; then
   exit 1
 fi
 grep -Fq 'privateBind "/run/inspr-shared-flow/dynamic.yml" "/etc/traefik/dynamic/inspr-shared-flow.yml"' "$compose"
-grep -Fq 'image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042"' "$compose"
+# The expected image comes from the fleet release manifest, so a release never needs an edit here.
+pharos_image=$(jq -er '.reference | select(test("^ghcr\\.io/inspr-at/pharos/pharosd:[0-9]{12}\\.[0-9]+\\.[0-9]+@sha256:[0-9a-f]{64}$"))' "$repo_root/pharos-release.json")
+grep -Fq "image = \"$pharos_image\"" "$compose"
 
 printf 'shared_flow_activation=passed active=true runtime_proof_required=true\n'
