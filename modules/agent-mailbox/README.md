@@ -157,9 +157,16 @@ fails, the watcher exits with status 2 and an `mbx:` error. Receipts older than
 30 days are pruned at startup and hourly; unread messages can be announced again after
 receipt expiry. Pulled hsb0 files share those receipts, so `mbx list ops`
 does not cause the watch to announce a pushed message again.
-Watching archives nothing. Existing OPS read/list/wait still pull and explicitly
-ack after writing local files. Node/curl are needed for push; Python 3 is still
-needed for send/pull and terminal sanitisation.
+Watching archives nothing. Push requires Node/curl. Send, pull and terminal
+sanitisation require Python 3.
+
+`mbx list ops`, `mbx read ops` and `mbx wait ops` pull hsb0 mail into `to-ops/`
+by default. A first body line matching `^For: ([a-z0-9-]{1,32})$` routes only
+to an existing, user-owned `to-<name>/` directory (no symlinks). Routing preserves
+the untrusted body and `To: ops`, adding `Routed-From: ops (hsb0 For:)`.
+The client acknowledges each message only after a successful local write.
+After a successful hsb0 POST, `mbx send amy` also saves a local `to-amy/` copy
+for waiters. The `-f` sender applies only to that copy.
 
 OPS installs **after review**, from the repository checkout (these commands
 are documentation, not part of the builder's edit-only work):
