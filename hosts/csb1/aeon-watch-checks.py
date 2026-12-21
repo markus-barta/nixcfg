@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """OPS-307: API error-rate and public DB/auth-path witness on csb1.
 
+OPS-316 adds GitHub webhook deliveries: failed answers and exhausted retries.
+
 Only aggregate counts and Aeon's privacy-safe route patterns enter alerts or
 state. Raw log lines, response bodies and fake Authorization headers never do.
 The shared engine confirms two bad runs and, for this poller, two clean runs.
@@ -11,6 +13,7 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import re
 import secrets
 import ssl
 import subprocess
@@ -33,6 +36,13 @@ WATCH_INTERVAL_SECONDS = int("@WATCH_INTERVAL_SECONDS@")
 RESTART_WINDOW_SECONDS = 600
 RESTART_STARTS_THRESHOLD = 3
 NO_REQUEST_SECONDS = 600
+WEBHOOK = ("POST", "/api/github/webhook")
+# OPS-316: release 131 failed ~100 deliveries per 10 min (~90 %) all night. A
+# release restart takes ~21 s: 4 deliveries at that rate, 14 at the busiest rate
+# seen, where they are 4 % of the window. Numbers and limits: RUNBOOK.
+WEBHOOK_WINDOW_SECONDS = 600
+WEBHOOK_FAILURES_THRESHOLD = 10
+WEBHOOK_FAILURE_PERCENT = 25
 DOCKER_TIMEOUT = 5
 PROBE_TIMEOUT = 5
 PROBE_COUNT = 3
@@ -74,7 +84,7 @@ def traffic_problems(logs: str) -> list[Problem]:
     total = 0
     failing: Counter[str] = Counter()
     for method, route, status in request_lines(logs):
-        if not route.startswith("/api/") or (method, route) == ("POST", "/api/github/webhook"):
+        if not route.startswith("/api/") or (method, route) == WEBHOOK:
             continue
         if (method, route) == ("GET", "/api/health") or (
             (method, route) == ("GET", "/api/me") and status == 401
@@ -91,6 +101,36 @@ def traffic_problems(logs: str) -> list[Problem]:
         "aeon:traffic",
         f"aeon.barta.cm: {errors}/{total} API requests 5xx in {WATCH_INTERVAL_SECONDS} s (top: {top})",
     )]
+
+
+def webhook_counts(logs: str) -> Counter[str]:
+    """Count answered, failed and given-up GitHub deliveries, with their failing steps."""
+    counts: Counter[str] = Counter()
+    for method, route, status in request_lines(logs):
+        # 4xx are refusals of the request itself; on this public route anybody
+        # can cause them, so they must not dilute the failure rate.
+        if (method, route) == WEBHOOK and (status < 300 or status >= 500):
+            counts["ok" if status < 300 else "failed"] += 1
+    for line in logs.splitlines():
+        try:
+            entry = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("msg") == "request failed" and entry.get("route") == " ".join(WEBHOOK):
+            kind = "failed"
+        elif entry.get("msg") == "GitHub webhook delivery gave up":
+            kind = "gave_up"
+            counts[kind] += 1
+        else:
+            continue
+        # Aeon logs only fixed step names; anything else stays out of the alert.
+        step = entry.get("step")
+        if not isinstance(step, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", step):
+            step = "unknown"
+        counts[f"{kind}:{step}"] += 1
+    return counts
 
 
 def docker_command(args: list[str]) -> subprocess.CompletedProcess:
@@ -222,6 +262,61 @@ def check_request_log(logs: str, now: float, started_at: float, reachable: bool)
     return []
 
 
+def validate_webhook_state(state: dict) -> None:
+    if not isinstance(state["samples"], list) or not isinstance(state["active"], list):
+        raise ValueError("invalid webhook state")
+    for sample in state["samples"]:
+        if not valid_timestamp(sample["at"]) or not all(
+            type(count) is int and count > 0 for count in sample["counts"].values()
+        ):
+            raise ValueError("invalid webhook sample")
+
+
+def running_release() -> str:
+    try:
+        image = docker_command(["ps", "--filter", "name=^aeon$", "--format", "{{.Image}}"]).stdout
+    except (OSError, subprocess.SubprocessError):
+        image = ""
+    release = re.search(r":(\d+\.\d+\.\d+)", image)
+    return release[1] if release else "unknown"
+
+
+def check_webhook(logs: str, now: float) -> list[Problem]:
+    """Page when GitHub deliveries keep failing or running out of retries (OPS-316)."""
+    path = Path(STATE_PATH).with_name("webhook.json")
+    state = read_watch_state(path, {"samples": [], "active": []}, validate_webhook_state)
+    samples = [sample for sample in state["samples"] if 0 <= now - sample["at"] < WEBHOOK_WINDOW_SECONDS]
+    if counts := webhook_counts(logs):
+        samples.append({"at": now, "counts": counts})
+    total: Counter[str] = Counter()
+    for sample in samples:
+        total.update(sample["counts"])
+
+    failed, answered, gave_up = total["failed"], total["failed"] + total["ok"], total["gave_up"]
+    found = {}
+    # Once found, a problem does not need the floor any more: a quiet hour with
+    # few or no deliveries is no recovery, only deliveries that succeed are.
+    if failed * 100 >= answered * WEBHOOK_FAILURE_PERCENT and (
+        failed >= WEBHOOK_FAILURES_THRESHOLD or "failed" in state["active"]
+    ):
+        found["failed"] = f"{failed}/{answered} deliveries answered 5xx"
+    if gave_up >= WEBHOOK_FAILURES_THRESHOLD or (gave_up and "gave_up" in state["active"]):
+        found["gave_up"] = f"{gave_up} deliveries ran out of retries"
+    engine.atomic_write_state(str(path), {"samples": samples, "active": sorted(found)})
+    if not found:
+        return []
+    release = running_release()
+    problems = []
+    for kind, text in found.items():
+        steps = Counter({key.partition(":")[2]: n for key, n in total.items() if key.startswith(f"{kind}:")})
+        top = ", ".join(f"{step} {count}" for step, count in steps.most_common(3)) or "none logged"
+        problems.append(Problem(
+            f"aeon:webhook:{kind}",
+            f"aeon.barta.cm: {' '.join(WEBHOOK)}: {text} in 10 min (steps: {top}; release {release})",
+        ))
+    return problems
+
+
 def check_traffic(now: float, started_at: float, reachable: bool) -> list[Problem]:
     window_start = now - WATCH_INTERVAL_SECONDS
     since = datetime.fromtimestamp(window_start, timezone.utc).isoformat()
@@ -234,10 +329,14 @@ def check_traffic(now: float, started_at: float, reachable: bool) -> list[Proble
         return [Problem(
             "aeon:traffic",
             f"aeon.barta.cm: container/logs unreadable ({type(error).__name__})",
-        )]
+        )] + check_webhook("", now)
     # Docker preserves the container's two output streams; slog uses stderr.
     output = logs.stdout + "\n" + logs.stderr
-    return traffic_problems(output) + check_request_log(output, now, started_at, reachable)
+    return (
+        traffic_problems(output)
+        + check_request_log(output, now, started_at, reachable)
+        + check_webhook(output, now)
+    )
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -308,6 +407,7 @@ def collect() -> list[Problem]:
         problems += check_traffic(now, started_at, reachable)
     else:
         check_request_log("", now, now, False)
+        problems += check_webhook("", now)
     return problems + probe_problems
 
 

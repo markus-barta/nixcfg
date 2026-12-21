@@ -1605,7 +1605,7 @@ Intentional baseline advisories go into `SUPPRESSED_HEALTH` in the shared
 `modules/shared/fleet-alerts/tailnet-watch-checks.py` (also used by hsb1,
 OPS-185) with a comment and a pinned test; the baseline on 2026-08-21 was empty.
 
-### Aeon API Watch (aeon-watch, OPS-307)
+### Aeon API Watch (aeon-watch, OPS-307, OPS-316)
 
 `aeon-watch.timer` checks every 30 seconds, starting 120 seconds after boot.
 Each run captures its start time once, then reads
@@ -1615,7 +1615,7 @@ as the timer. Probe duration cannot shift these windows and count one short burs
 in two checks. It pages after two consecutive bad checks and clears after two clean
 checks: at least 3 API 5xx in a 30-second window, at least 10 total API requests
 and at least a 10% error rate. These thresholds apply to each window separately.
-Exclude `POST /api/github/webhook`, `GET /api/health` (all statuses), and
+Exclude `POST /api/github/webhook` (checked separately, below), `GET /api/health` (all statuses), and
 `GET /api/me` with status 401 from both counts so probes cannot supply the floor
 or dilute the rate. **The public probes are the primary signal; the 5xx-rate
 check arms only with real API traffic meeting the 10-request floor.** A stopped
@@ -1641,6 +1641,35 @@ from the previous observation timestamp, conservatively excluding any that
 could be older than the window. A stopped
 container is a problem on that run. Longer maintenance requires stopping the timer.
 
+**GitHub webhook deliveries (OPS-316)** have their own check, because GitHub does
+not retry them by itself. It reads the same 30-second log windows, keeps only
+counts for 10 minutes in `/var/lib/aeon-watch/webhook.json`, and pages with the
+same two-run confirmation, naming the route, the failing steps and the release:
+
+- **Failed answers:** at least 10 deliveries answered 5xx in 10 minutes, and at
+  least 25% of the 2xx and 5xx answers. 4xx answers do not count.
+- **Exhausted retries:** at least 10 `GitHub webhook delivery gave up` lines in 10
+  minutes. This also covers deliveries GitHub saw as accepted (release 130, as far
+  as known). After an internal error the 12 attempts take about 6 hours, so this page
+  comes late.
+
+Why these numbers: release 131 failed about 600 deliveries per hour (100 per 10
+minutes, about 90%) all night; that pages about 4 minutes after it starts. A
+release restart takes about 21 seconds (release 132). That is 4 deliveries at the
+same rate, below the 10. At the busiest rate measured (2,400 per hour, AEON-1781)
+it is 14, but only 4% of the window. At a steady rate, all deliveries must fail for
+2.5 minutes to page.
+Not paged: a smaller share that keeps failing (AEON-1774: 13–15%, unless 10 give
+up within 10 minutes), and a total failure below about 60 deliveries per hour.
+
+The alert ends only when deliveries succeed again (exhausted retries: when none
+occurred for 10 minutes); a quiet night is not reported as recovery. GitHub keeps
+deliveries for redelivery for about 3 days. For the failed steps:
+
+```bash
+ssh csb1 "docker logs --since 15m aeon 2>&1 | grep -E 'POST /api/github/webhook|delivery gave up' | grep -E '\"step\"'"
+```
+
 The watcher's requests guarantee regular request lines. If the container is
 running and `/api/health` returns HTTP 200 with `db = "ok"`, but no request line
 parses for 10 consecutive reachable minutes, report
@@ -1652,7 +1681,7 @@ window resets this observation period; probe outages are reported by the probe
 check. At least one successful health probe is required to consider a window
 reachable. A new container resets the observation period; stopped time and
 unreadable-log windows do not count toward blindness. Corrupt or unreadable
-request-log, container or alert state resets that file and logs one value-free
+request-log, container, webhook or alert state resets that file and logs one value-free
 diagnostic; raw state and exception messages are never printed. Decode
 Docker output as UTF-8 with replacement so isolated invalid bytes do not blind
 the entire window.
