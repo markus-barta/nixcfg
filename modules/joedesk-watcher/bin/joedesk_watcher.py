@@ -1,4 +1,9 @@
-"""One anonymous JoeDesk GitHub poll. Only the optional local mailbox can receive a POST."""
+"""One anonymous JoeDesk GitHub poll. Only the optional local mailbox can receive a POST.
+
+Accepted limits (best effort):
+- Reruns of finished main runs older than 24 h are not tracked.
+- A pagination shift occurring alongside an HTTP 304 response is a known best-effort limit.
+"""
 
 import base64
 from collections import deque
@@ -9,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import sys
 import tempfile
@@ -42,6 +48,8 @@ MAX_BACKOFF = 3600
 DEFAULT_INTERVAL = 3600
 TIMEOUT = 15
 POLL_TIMEOUT = 75  # GitHub plus one mailbox TIMEOUT leaves 30s of the unit's 2m default.
+HARD_TIMEOUT = 100  # Wall-clock cap: interrupts a slowly dripping response before systemd's 120s.
+INTEGRITY_KEY = "state_sha256"
 HTTP_ERRORS = (OSError, ValueError, urllib.request.http.client.HTTPException)
 
 
@@ -64,6 +72,21 @@ def encode(value):
 
 def digest(value):
     return hashlib.sha256(encode(value)).hexdigest()
+
+
+def seal(state):
+    """Encode state with one SHA-256 over its whole canonical content."""
+    body = {k: v for k, v in state.items() if k != INTEGRITY_KEY}
+    return encode(dict(body, **{INTEGRITY_KEY: hashlib.sha256(encode(body)).hexdigest()}))
+
+
+def unseal(state):
+    if not isinstance(state, dict):
+        raise ValueError("invalid state")
+    expected = state.pop(INTEGRITY_KEY, None)
+    if not isinstance(expected, str) or hashlib.sha256(encode(state)).hexdigest() != expected:
+        raise ValueError("state integrity mismatch")
+    return state
 
 
 def read_json(stream, limit):
@@ -260,15 +283,15 @@ def unpack(value):
 def serialize(state):
     # Hundreds of different PR heads can require hundreds of conditional
     # caches. Compact those first, independently of the delivery journal.
-    data = encode(state)
+    data = seal(state)
     if len(data) > MAX_STATE and "endpoints" in state:
         compact = dict(state, endpoints=pack(state["endpoints"]))
-        data = encode(compact)
+        data = seal(compact)
         if len(data) > MAX_STATE:
             compact["observed_items"] = pack(state["observed_items"])
             for name in ("delivered", "attempts"):
                 compact[name] = {k: dict(v, items=pack(v["items"])) for k, v in state[name].items()}
-            data = encode(compact)
+            data = seal(compact)
     if len(data) > MAX_STATE:
         raise ValueError("state too large")
     return data
@@ -279,7 +302,9 @@ def load_state(path):
                  attempts={}, last_attempt={}, failures={}, older_runs={})
     try:
         with path.open("rb") as stream:
-            state = read_json(stream, MAX_STATE)
+            # A missing, invalid or mismatched whole-state hash is treated
+            # like a corrupt file: fresh baseline, nothing is sent.
+            state = unseal(read_json(stream, MAX_STATE))
         # A legacy last_notified_digest could be log-only. Re-fetch its
         # single-page caches, which also lack workflow attempt numbers.
         if "last_notified_digest" in state and "observed_digest" not in state:
@@ -345,7 +370,7 @@ def load_state(path):
         return empty
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         log("invalid_state")
-        return empty
+        return dict(empty, fresh_baseline=True)
 
 
 def clean_temps(directory):
@@ -405,6 +430,10 @@ class StopPolling(Exception):
     """The shared quota, request count or time budget is exhausted."""
 
 
+class HardTimeout(StopPolling):
+    """The wall-clock alarm interrupted a slow or stalled request."""
+
+
 class Poller:
     def __init__(self, state, *, monotonic=None):
         self.state = state
@@ -416,6 +445,24 @@ class Poller:
         self.deadline = self.monotonic() + POLL_TIMEOUT
         self.remaining = MAX_REQUESTS
         self.error = None
+        self.expired = False
+
+    def bounded_refresh(self, limit=None):
+        # The deadline is only checked between requests; the alarm also
+        # interrupts a response that drips in slower than the socket timeout.
+        limit = HARD_TIMEOUT if limit is None else limit
+
+        def expire(signum, frame):
+            self.expired = True
+            raise HardTimeout
+
+        previous = signal.signal(signal.SIGALRM, expire)
+        signal.setitimer(signal.ITIMER_REAL, limit)
+        try:
+            return self.refresh()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
 
     def defer(self, key, status, headers, code=None):
         # Only a shared rate limit pauses other repositories and endpoints.
@@ -433,7 +480,7 @@ class Poller:
 
     def get(self, url, cached=None):
         time_left = self.deadline - self.monotonic()
-        if time_left <= 0 or not self.remaining or self.state.get("retry_at", 0) > self.now:
+        if self.expired or time_left <= 0 or not self.remaining or self.state.get("retry_at", 0) > self.now:
             raise StopPolling
         self.remaining -= 1
         response = open_page(url, cached, timeout=min(TIMEOUT, time_left))
@@ -782,7 +829,8 @@ def notify(state, state_file, mailbox, recipient, ticket, interval, observed, ch
 
 
 def poll(state, state_file, mailbox, recipient, ticket, interval):
-    error = Poller(state).refresh()
+    corrupt = state.pop("fresh_baseline", False)
+    error = Poller(state).bounded_refresh()
     # Even when GitHub stops us early, completed snapshots can still notify.
     observed = relevant_state(state)
     items = {key: digest(row)[:32] for key, row in observed.items()}
@@ -805,7 +853,7 @@ def poll(state, state_file, mailbox, recipient, ticket, interval):
     if first and error and not items:
         return error
     state.update(observed_digest=digest(items), observed_items=items)
-    if first and not pulls:
+    if corrupt or (first and not pulls):
         return error or dict(status="baseline")
     if mailbox:
         event = notify(state, state_file, mailbox, recipient, ticket, interval, observed, changed, counts)

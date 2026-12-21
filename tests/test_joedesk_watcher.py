@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import signal
 from pathlib import Path
 import tempfile
 import time
@@ -374,7 +375,7 @@ class Watcher(unittest.TestCase):
         legacy = saved.pop("attempts")[DEST]
         legacy.pop("items")
         saved["pending_delivery"] = dict(legacy, attempted_at=saved.pop("last_attempt")[DEST])
-        self.path.write_bytes(watcher.encode(saved))
+        self.path.write_bytes(watcher.seal(saved))
         self.responses.clear()
         with patch.dict(os.environ, {"JD_WATCHER_MAILBOX_TO": "ops"}):
             self.tick("changed")
@@ -494,7 +495,7 @@ class Watcher(unittest.TestCase):
                     entry["query"] = "&page=3"
                 else:
                     page[field] = dict(etag='"wrong"', next=True, total=17, ids=[42], digest="a" * 64)[field]
-                self.path.write_bytes(watcher.encode(state))
+                self.path.write_bytes(watcher.seal(state))
                 self.responses = {r.full_url: (304, {}) for r in self.gets}
                 del self.responses[second]
                 if field == "query":
@@ -514,7 +515,7 @@ class Watcher(unittest.TestCase):
         self.tick("changed")
         saved = self.state()
         saved["endpoints"]["joedesk/pulls"]["pages"][0]["snapshot"][0]["number"] = 2
-        self.path.write_bytes(watcher.encode(saved))
+        self.path.write_bytes(watcher.seal(saved))
         self.responses[PULLS] = (502, {})
         self.tick("fetch_failed")
         self.assertEqual(self.state()["delivered"], saved["delivered"])
@@ -598,7 +599,7 @@ class Watcher(unittest.TestCase):
         self.tick("incomplete")
         damaged = self.state()
         damaged["endpoints"] = "invalid"
-        self.path.write_bytes(watcher.encode(damaged))
+        self.path.write_bytes(watcher.seal(damaged))
         recovered = watcher.load_state(self.path)
         self.assertEqual(recovered["endpoints"], {})
         self.assertEqual(recovered["delivered"], saved["delivered"])
@@ -716,7 +717,7 @@ class Watcher(unittest.TestCase):
 
     def test_legacy_log_digest_is_not_proof_of_delivery(self):
         self.pages[PULLS] = [pr()]
-        self.path.write_text(json.dumps({"endpoints": {}, "last_notified_digest": "a" * 64}))
+        self.path.write_bytes(watcher.seal({"endpoints": {}, "last_notified_digest": "a" * 64}))
         self.tick("changed")
         self.assertNotIn("last_notified_digest", self.state())
         self.assertEqual(len(self.posts), 1)
@@ -1053,7 +1054,7 @@ class Watcher(unittest.TestCase):
         self.cached()
         for deadline in (9999999999, self.now + 6 * 3600 + 100, -1, True, "bad"):
             with self.subTest(deadline=deadline):
-                self.path.write_text(json.dumps(dict(saved, retry_at=deadline)))
+                self.path.write_bytes(watcher.seal(dict(saved, retry_at=deadline)))
                 self.tick("unchanged")
                 self.assertEqual(self.state(), saved)
         self.assertEqual(len(self.posts), 1)
@@ -1108,6 +1109,60 @@ class Watcher(unittest.TestCase):
                     self.tick("invalid_config", exit_code=1)
         self.assertFalse(self.path.exists())
         self.assertEqual(self.gets + self.posts, [])
+
+    def test_devops3_a_tampered_or_unsealed_state_rebaselines_without_post(self):
+        self.pages[PULLS] = [pr()]
+        self.tick("changed")
+        self.assertEqual(len(self.posts), 1)
+        sealed = self.state()
+        self.assertRegex(sealed[watcher.INTEGRITY_KEY], r"^[a-f0-9]{64}$")
+        self.pages[PULLS] = [pr(title="Changed")]
+        tampered = dict(sealed, observed_items={"joedesk/pulls/1": "0" * 32})
+        missing = {k: v for k, v in sealed.items() if k != watcher.INTEGRITY_KEY}
+        for bad in (watcher.encode(tampered), watcher.encode(missing),
+                    watcher.encode(dict(sealed, **{watcher.INTEGRITY_KEY: "zz"}))):
+            self.path.write_bytes(bad)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(watcher.main(state_file=self.path), 0)
+            lines = [json.loads(line)["status"] for line in output.getvalue().splitlines()]
+            self.assertEqual(lines, ["invalid_state", "baseline"])
+            self.assertEqual(len(self.posts), 1)
+            saved = self.state()
+            self.assertEqual(saved[watcher.INTEGRITY_KEY], watcher.digest(
+                {k: v for k, v in saved.items() if k != watcher.INTEGRITY_KEY}))
+            self.assertNotIn("fresh_baseline", saved)
+            self.assertFalse(saved["delivered"])
+        # Receipts were discarded with the damaged file, so the next poll
+        # resynchronizes once, like a fresh install, and then stays quiet.
+        self.tick("changed")
+        self.assertEqual(len(self.posts), 2)
+        self.tick("unchanged")
+        self.assertEqual(len(self.posts), 2)
+
+    def test_devops3_b_hard_alarm_interrupts_dripping_request_saves_and_exits_0(self):
+        self.tick("baseline")
+        self.pages[PULLS] = [pr()]
+        real = self.transport
+
+        def stall(handler, connection, request, **kwargs):
+            if request.full_url == NIX_PULLS:
+                time.sleep(5)  # Far beyond the alarm; only SIGALRM can end it.
+            return real(connection, request, **kwargs)
+
+        original = watcher.Poller.bounded_refresh
+        with patch.object(urllib.request.AbstractHTTPHandler, "do_open", stall), patch.object(
+            watcher.Poller, "bounded_refresh", lambda self: original(self, 0.3)
+        ):
+            started = time.monotonic()
+            event = self.tick("changed")
+            self.assertLess(time.monotonic() - started, 3)
+        self.assertTrue(event["incomplete"])
+        self.assertEqual(len(self.posts), 1)
+        self.assertNotEqual(self.gets[-1].full_url, NIX_PULLS)
+        saved = self.state()
+        self.assertIn("joedesk/pulls/1", saved["observed_items"])
+        self.assertIn("nixcfg/pulls", saved["failures"])
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
 
     def test_atomic_private_bounded_state_and_recovery(self):
         invalid_cache = {
