@@ -46,6 +46,65 @@ chain_gh() {
   timeout -k 10 90 "${JD_GH:?}" "$@"
 }
 
+# Strict mode is ineffective without a required check. Enforce it for all
+# actors, including admins, and reject any PR bypass allowances.
+classic_strict() {
+  local data
+  data=$(chain_gh api "repos/$1/branches/main/protection") || return 1
+  jq -es '
+    def named: type=="string" and test("\\S");
+    def no_bypass: .==null or (type=="object" and all(.[]; .==[]));
+    length==1 and (.[0] |
+      .enforce_admins.enabled==true and
+      (.required_pull_request_reviews.bypass_pull_request_allowances | no_bypass) and
+      (.required_status_checks | .strict==true and
+        ((.contexts|type=="array" and any(.[]; named)) or
+         (.checks|type=="array" and any(.[]; .context|named)))))' <<<"$data" >/dev/null
+}
+
+# /rules/branches returns only active rules, including inherited rules, but
+# omits bypass actors. Verify the actual ruleset that supplied the strict rule.
+# A missing (redacted) bypass list is not proof of an empty list.
+strict_ruleset() {
+  local repo=$1 id=$2 data
+  data=$(chain_gh api "repos/$repo/rulesets/$id") || return 1
+  jq -es --arg id "$id" '
+    length==1 and (.[0] | (.id|tostring)==$id and .target=="branch" and
+      .enforcement=="active" and .bypass_actors==[] and (.rules|type=="array") and
+      any(.rules[]; .type=="required_status_checks" and
+        .parameters.strict_required_status_checks_policy==true and
+        (.parameters.required_status_checks|type=="array" and
+          any(.[]; .context|type=="string" and test("\\S")))))' \
+    <<<"$data" >/dev/null
+}
+
+main_policy() {
+  local repo=$1 data ids id
+  # Require protection for everyone, regardless of the PAT owner's role.
+  data=$(chain_gh api "repos/$repo/branches/main") &&
+    jq -es 'length==1 and (.[0] | .name=="main" and .protected==true and
+      .protection.enabled==true and .protection.required_status_checks.enforcement_level=="everyone")' \
+      <<<"$data" >/dev/null || return 1
+
+  # Never fall back to classic protection on a failed or partial rules read.
+  # A merge queue on ANY page disqualifies even a strictly protected branch.
+  data=$(chain_gh api "repos/$repo/rules/branches/main" --paginate --slurp) || return 1
+  ids=$(jq -ers '
+    select(length==1) | .[0] |
+    select(type=="array" and length>0 and all(.[]; type=="array")) |
+    select(all(.[][]; (.type|type=="string" and length>0) and .type!="merge_queue")) |
+    [.[][] | select(.type=="required_status_checks" and
+      .parameters.strict_required_status_checks_policy==true and
+      (.parameters.required_status_checks|type=="array" and
+        any(.[]; .context|type=="string" and test("\\S")))) |
+      .ruleset_id | select(type=="number" and .>0 and .==floor)] | unique | join("\n")
+  ' <<<"$data") || return 1
+  while read -r id; do
+    if [[ -n $id ]] && strict_ruleset "$repo" "$id"; then return 0; fi
+  done <<<"$ids"
+  classic_strict "$repo"
+}
+
 # A private repo can return 404 for an under-scoped token. Verify the
 # authenticated user and Actions read access in BOTH repos before any write.
 preflight() {
@@ -53,6 +112,22 @@ preflight() {
   data=$(chain_gh api user) &&
     jq -es 'length==1 and (.[0].login|type=="string" and length>0)' <<<"$data" >/dev/null || return 1
   for repo in "$@"; do
+    main_policy "$repo" || {
+      echo "Cannot verify strict, queue-free main protection for $repo" >&2
+      return 1
+    }
+    # Classic protection can also enable a queue independently of rulesets.
+    # Check before either PR exists, then use isMergeQueueEnabled on the PR.
+    # shellcheck disable=SC2016 # GraphQL variables.
+    data=$(chain_gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -f query='
+      query($owner:String!, $name:String!) {
+        repository(owner:$owner, name:$name) {
+          nameWithOwner mergeCommitAllowed mergeQueue(branch:"main") { id }
+        }
+      }') &&
+      jq -es --arg repo "$repo" 'length==1 and (.[0] | .errors==null and (.data.repository |
+        .nameWithOwner==$repo and .mergeCommitAllowed==true and
+        has("mergeQueue") and .mergeQueue==null))' <<<"$data" >/dev/null || return 1
     data=$(chain_gh api "repos/$repo/actions/runs?per_page=1") &&
       jq -es 'length==1 and (.[0].workflow_runs|type=="array") and
         (.[0].total_count|type=="number" and .>=0)' <<<"$data" >/dev/null || return 1
@@ -154,22 +229,51 @@ wait_release_pr() {
   wait_pr relpr 4 "$@"
 }
 
-# --match-head-commit cannot lock main or prove what an earlier merge did.
-# Read the actual object from this repository. %P includes *all* parents in
-# order, and %H rules out a tag that peels to a different commit.
+# gh pr view does not expose the queue fields. Check them together with the
+# current PR identity, including queues enabled through classic protection.
+direct_merge_ready() {
+  local repo=$1 pr=$2 base=$3 head=$4 data
+  # shellcheck disable=SC2016 # GraphQL variables, passed separately below.
+  data=$(chain_gh api graphql -f owner="${repo%/*}" -f name="${repo#*/}" -F number="$pr" -f query='
+    query($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name) {
+        pullRequest(number:$number) {
+          number state isDraft isCrossRepository baseRefName baseRefOid headRefOid
+          mergeStateStatus mergeable autoMergeRequest { enabledAt }
+          isMergeQueueEnabled isInMergeQueue mergeQueueEntry { id }
+        }
+      }
+    }') || return 1
+  jq -es --arg pr "$pr" --arg base "$base" --arg head "$head" '
+    length==1 and (.[0] | .errors==null and (.data.repository.pullRequest |
+      (.number|tostring)==$pr and .state=="OPEN" and .isDraft==false and
+      .isCrossRepository==false and .baseRefName=="main" and .baseRefOid==$base and
+      .headRefOid==$head and .mergeStateStatus=="CLEAN" and .mergeable=="MERGEABLE" and
+      .isMergeQueueEnabled==false and .isInMergeQueue==false and
+      has("mergeQueueEntry") and .mergeQueueEntry==null and
+      has("autoMergeRequest") and .autoMergeRequest==null))' <<<"$data" >/dev/null
+}
+
+# The synchronous PUT matches the verified head but cannot lock main. Check
+# the live ref last and rely on strict status checks for the remaining race.
+# Unlike gh pr merge this endpoint cannot enqueue or enable auto-merge.
 merge_verified() {
-  local repo=$1 clone=$2 pr=$3 base=$4 head=$5 data sha tree actual
+  local repo=$1 clone=$2 pr=$3 base=$4 head=$5 data sha
   verify_origin "$clone" "$repo" || return 1
-  chain_gh pr merge "$pr" -R "$repo" --merge --match-head-commit "$head" >&2 || return 1
+  main_policy "$repo" && direct_merge_ready "$repo" "$pr" "$base" "$head" || return 1
+  data=$(chain_gh api "repos/$repo/git/ref/heads/main") &&
+    jq -es --arg base "$base" 'length==1 and (.[0] | .ref=="refs/heads/main" and
+      .object.type=="commit" and .object.sha==$base)' <<<"$data" >/dev/null || return 1
+  # OPS can withdraw approval during any of the network reads above.
+  if [[ $repo == markus-barta/nixcfg ]]; then ops_approved "${6:?}" || return 8; fi
+  data=$(chain_gh api --method PUT "repos/$repo/pulls/$pr/merge" -f sha="$head" -f merge_method=merge) || return 1
+  sha=$(jq -ers 'select(length==1) | .[0] | select(.merged==true) |
+    .sha | select(type=="string" and length==40 and test("^[0-9a-f]{40}$"))' <<<"$data") || return 1
   data=$(chain_gh pr view "$pr" -R "$repo" --json number,state,mergeCommit) || return 1
-  sha=$(jq -ers --arg pr "$pr" '
-    select(length==1) | .[0] | select((.number|tostring)==$pr and .state=="MERGED") |
-    .mergeCommit.oid | select(type=="string" and length==40 and test("^[0-9a-f]{40}$"))
-  ' <<<"$data") || return 1
+  jq -es --arg pr "$pr" --arg sha "$sha" 'length==1 and (.[0] |
+    (.number|tostring)==$pr and .state=="MERGED" and .mergeCommit.oid==$sha)' <<<"$data" >/dev/null || return 1
   fetch_commit "$clone" "$sha" >&2 || return 1
-  tree=$(git --no-replace-objects -C "$clone" rev-parse --verify "$head^{tree}") || return 1
-  actual=$(git --no-replace-objects -C "$clone" show -s --format='%H %P %T' "$sha") || return 1
-  [[ $actual == "$sha $base $head $tree" ]] || {
+  verify_merge_tree "$clone" "$sha" "$base" "$head" || {
     echo "Unexpected merge parents or tree for $repo #$pr at $sha" >&2
     return 1
   }

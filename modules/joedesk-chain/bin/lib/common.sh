@@ -465,7 +465,7 @@ build_step() (
     --chdir "$PWD" --clearenv \
     --setenv PATH "$PATH" --setenv HOME /tmp --setenv TZ "$TZ" --setenv TZDIR "$TZDIR" \
     --setenv npm_config_offline true --setenv GIT_CONFIG_NOSYSTEM 1 --setenv GIT_OPTIONAL_LOCKS 0 \
-    --setenv NIX_PATH "$NIX_PATH" --setenv NIX_REMOTE 'local?root=/tmp/nix-test' \
+    --setenv NIX_REMOTE 'local?root=/tmp/nix-test' \
     --setenv NIX_CONFIG 'experimental-features = nix-command flakes' \
     -- "$@" </dev/null >&2
 )

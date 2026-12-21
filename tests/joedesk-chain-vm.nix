@@ -29,6 +29,8 @@ let
       [[ $(readlink /proc/self/ns/net) != "$2" ]]
       [[ $(git rev-parse --is-inside-work-tree) == true && ! -w .git ]]
       [[ $npm_config_offline == true && $NIX_REMOTE == local?root=/tmp/nix-test ]]
+      [[ ! -v NIX_PATH ]]
+      [[ $(nix eval --offline --json --expr "1 + 1") == 2 ]]
       npm install --prefix test --offline --ignore-scripts --no-save --no-audit --no-fund "$3"
       node -e "require(\"./test/node_modules/yaml\").parse(\"paper: true\")"
     ' probe "$(readlink /proc/self/ns/pid)" "$(readlink /proc/self/ns/net)" "$JD_YAML_TARBALL"
@@ -59,7 +61,7 @@ pkgs.testers.runNixOSTest {
         "| install -m 0640 -g joedesk-chain /dev/stdin /etc/joedesk-chain/r70.json"
     )
     machine.fail("systemctl start jd-chain@70.service")
-    machine.succeed("journalctl -u jd-chain@70.service | grep -F 'GitHub authentication or Actions read preflight failed'")
+    machine.succeed("journalctl -u jd-chain@70.service | grep -F 'GitHub authentication, main protection or Actions read preflight failed'")
     machine.succeed("test -f /var/lib/joedesk-chain/jobs/sandbox-passed")
     machine.succeed("test ! -e /var/lib/joedesk-chain/jobs/r70-chain.status")
     machine.succeed("test -z \"$(ls -A /var/lib/joedesk-chain/tmp)\"")

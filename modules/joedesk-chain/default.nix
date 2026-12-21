@@ -3,13 +3,23 @@
 # 1. Enable nixcfg.joedeskChain for the dedicated joedesk-chain user and group.
 #    flake.lock's nixpkgs node (gh 2.101.0) and root input nixpkgs_7 (gh 2.105.0)
 #    both support gh api (including --paginate --slurp), gh pr list, gh pr view,
-#    gh pr create, gh pr merge --match-head-commit and gh run download.
+#    gh pr create and gh run download. Only the synchronous REST merge endpoint
+#    is used, with the verified head SHA. It cannot put a PR in a merge queue.
 #    These cover all chain operations. ghPackage remains overridable.
 # 2. Set githubTokenFile to the runtime agenix path of the two-repo PAT
 #    described below. Keep the source root-only. LoadCredential makes github-token
 #    readable by all orchestration processes in the service, including the gh
 #    wrapper and HTTPS Git helper. Only sandboxed build/test processes are cut
-#    off. Two-repo PAT scoping and GitHub branch protections remain mandatory.
+#    off. On BOTH repositories protect main, require at least one status check
+#    and require branches to be up to date before merging. Enforce for admins
+#    with no bypass for the service identity. Disable merge queues and leave
+#    auto-merge off on the two PRs. Preflight and both merges check the policy.
+#    Classic protection needs Administration (read) on both repositories for
+#    GET /repos/{owner}/{repo}/branches/main/protection. Alternatively, Metadata
+#    (read) allows GET .../rules/branches/main and GET .../rulesets/{id}, but
+#    GitHub can hide bypass_actors from users without ruleset write access.
+#    A strict active ruleset suffices only with an explicitly empty bypass list.
+#    If hidden, use classic protection. Do not grant the service ruleset write.
 # 3. As joedesk-chain, provision full (non-shallow, unfiltered) HTTPS clones
 #    under /var/lib/joedesk-chain/repos/{joedesk,nixcfg}. Each origin must be
 #    https://github.com/markus-barta/<repo> (optional .git suffix), identical
@@ -96,7 +106,9 @@ in
       description = ''
         Runtime path for a fine-grained PAT restricted to markus-barta/joedesk
         and markus-barta/nixcfg. Contents (read/write), Pull requests (read/write),
-        Actions (read-only) and Metadata (read-only). No Actions or Workflows write.
+        Actions (read-only), Metadata (read-only) and Administration (read-only)
+        for classic branch protection unless a strict ruleset with no bypass
+        is fully visible. No Actions, Workflows or Administration write.
         With null the unit is installed but every fresh start fails closed.
       '';
     };
@@ -120,7 +132,8 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
-        Approved unauthenticated OPS message endpoint. The local mailbox admits
+        Plain unauthenticated HTTP(S) endpoint with a host, optional port and
+        optional path. No userinfo, query or fragment. The local mailbox admits
         only external tailnet peers. Null records OPS_SWITCH_MANUAL without a
         request. Future authentication must use a separate runtime LoadCredential,
         never the URL, argv or unit environment.
@@ -131,8 +144,12 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.opsMailboxUrl == null || !lib.hasInfix "@" cfg.opsMailboxUrl;
-        message = "nixcfg.joedeskChain.opsMailboxUrl must not contain @ or embedded credentials.";
+        assertion =
+          cfg.opsMailboxUrl == null
+          ||
+            builtins.match "https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]{1,5})?(/[a-zA-Z0-9._~/-]*)?" cfg.opsMailboxUrl
+            != null;
+        message = "nixcfg.joedeskChain.opsMailboxUrl must be a plain HTTP(S) URL without userinfo, query or fragment.";
       }
       {
         assertion =
@@ -192,7 +209,6 @@ in
         JD_STATE_DIR = "${home}/state";
         JD_TMP_ROOT = "${home}/tmp";
         JD_OPS_MAILBOX_URL = if cfg.opsMailboxUrl == null then "" else cfg.opsMailboxUrl;
-        NIX_PATH = "nixpkgs=${pkgs.path}";
         GIT_CONFIG_GLOBAL = "/dev/null";
         GIT_CONFIG_NOSYSTEM = "1";
         GIT_ALLOW_PROTOCOL = "https";

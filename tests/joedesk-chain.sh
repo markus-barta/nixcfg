@@ -22,7 +22,7 @@ tree_for() {
   printf '100644 blob %s\trelease.json\n' "$blob" | git mktree
 }
 base_tree=$(tree_for old)
-good_tree=$(tree_for '{"version":"261220120000.0.0"}')
+good_tree=$(tree_for '{"version":"261220120000.0.0","release_sequence":70}')
 bad_tree=$(tree_for changed)
 base=$(git commit-tree "$base_tree" -m base)
 other=$(git commit-tree "$base_tree" -m unrelated)
@@ -36,7 +36,8 @@ git read-tree -m -u HEAD
 git remote add origin https://github.com/markus-barta/joedesk.git
 # shellcheck source=modules/joedesk-chain/bin/lib/common.sh
 source "$bin/lib/common.sh"
-TZ=UTC TZDIR=/tz NIX_PATH=nixpkgs=/pkg JD_YAML_TARBALL=/nix/store/yaml.tgz
+TZ=UTC TZDIR=/tz JD_YAML_TARBALL=/nix/store/yaml.tgz
+unset NIX_PATH
 (
   clone=$JOE repo=$APP branch=work/joed-r70-release existing=42
   main_sha() { echo "$base"; }
@@ -91,7 +92,7 @@ TZ=UTC TZDIR=/tz NIX_PATH=nixpkgs=/pkg JD_YAML_TARBALL=/nix/store/yaml.tgz
     grep -Fxq -- "$arg" "$tmp/args"
   done
   grep -Fq -- '--proc /proc --tmpfs /run' <<<"$(paste -sd ' ' "$tmp/args")"
-  if grep -Eq 'CREDENTIALS_DIRECTORY|GH_TOKEN|GITHUB_TOKEN|JD_GH|JD_GIT_CREDENTIAL_HELPER|/run/credentials|--share-net|--prefer-offline' "$tmp/args"; then exit 1; fi
+  if grep -Eq 'NIX_PATH|CREDENTIALS_DIRECTORY|GH_TOKEN|GITHUB_TOKEN|JD_GH|JD_GIT_CREDENTIAL_HELPER|/run/credentials|--share-net|--prefer-offline' "$tmp/args"; then exit 1; fi
 )
 
 # The release merge objects exist only at the fixture origin until fetched.
@@ -100,7 +101,7 @@ git update-ref refs/heads/wrong "$wrong"
 git update-ref refs/heads/unrelated "$other"
 git clone -q --bare . "$tmp/app.git"
 cd "$tmp/app.git"
-release_merge=$(git commit-tree "$good_tree" -p "$base" -p "$good" -m release)
+release_merge=$(git commit-tree "$good_tree" -p "$base" -p "$good" -m 'New release coordinate (sequence 70: 261220120000.0.0) (#42)')
 advanced=$(git commit-tree "$good_tree" -p "$wrong" -p "$good" -m advanced)
 extra=$(git commit-tree "$good_tree" -p "$base" -p "$good" -p "$other" -m extra)
 export release_merge advanced extra
@@ -187,11 +188,12 @@ TIMEOUT
 cat >runner/jd-release <<'RELEASE'
 #!/usr/bin/env bash
 echo build >>trace
+touch built
 printf 'https://github.com/markus-barta/joedesk/pull/42\t%s\t%s\n' "$good" "$base"
 RELEASE
 cat >runner/jd-pin <<'PIN'
 #!/usr/bin/env bash
-[[ $1 == 261220120000.0.0 && $JD_EXPECT_SOURCE == "$release_merge" ]] || exit 1
+[[ $1 == 261220120000.0.0 && $JD_EXPECT_SOURCE == "$release_merge" && $JD_EXPECT_RELEASE_PR == 42 ]] || exit 1
 echo pin >>trace
 printf 'https://github.com/markus-barta/nixcfg/pull/43\t%s\t%s\n' "$pin_head" "$pin_base"
 PIN
@@ -201,7 +203,7 @@ if [[ $3 == --approval ]]; then
   [[ $4 == 70 ]] || exit 1
   echo approval >>trace
   if [[ $scenario == hold ]]; then exit 75; fi
-  if [[ $scenario == revoke && -f polled ]]; then exit 75; fi
+  if [[ $scenario == revoke && -f main_checked ]]; then exit 75; fi
 else
   printf '69\n%s\nPaper trades\n' "$base"
 fi
@@ -209,12 +211,88 @@ PYTHON
 cat >gh <<'GITHUB'
 #!/usr/bin/env bash
 set -euo pipefail
-echo "$*" >>trace
+echo "${*//$'\n'/ }" >>trace
 app=markus-barta/joedesk cfg=markus-barta/nixcfg
+merged_sha() {
+  case $1-$scenario in
+    42-advanced) echo "$advanced" ;;
+    42-extra) echo "$extra" ;;
+    42-already) echo "$other" ;;
+    42-*) echo "$release_merge" ;;
+    43-bad_tree) echo "$bad_pin" ;;
+    43-other_head) echo "$replaced_pin" ;;
+    43-*) echo "$pin_merge" ;;
+    *) exit 1 ;;
+  esac
+}
 case "$1 $2" in
 "api user")
   [[ $scenario != auth ]] || exit 1
   echo '{"login":"markus-barta"}' ;;
+"api repos/$app/branches/main"|"api repos/$cfg/branches/main")
+  jq -n --arg mode "$scenario" '{name:"main",protected:($mode!="unprotected"),
+    protection:{enabled:true,required_status_checks:{enforcement_level:(if $mode=="non_admins" then "non_admins" else "everyone" end)}}}' ;;
+"api repos/"*"/rules/branches/main")
+  [[ $3 == --paginate && $4 == --slurp ]]
+  if [[ $scenario == rules_error ]]; then echo '[[]]'; exit 1; fi
+  if [[ $scenario == malformed_rules ]]; then echo '[[{}]]'; exit 0; fi
+  if [[ $scenario == queue || ($scenario == late_queue && -f polled) ]]; then
+    echo '[[],[{"type":"merge_queue"}]]'
+  elif [[ $2 == "repos/$cfg/"* ]]; then
+    echo '[[{"type":"required_status_checks","ruleset_id":19,"parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[{"context":"build"}]}}]]'
+  else echo '[[]]'; fi ;;
+"api repos/$app/branches/main/protection")
+  if [[ $scenario == unreadable ]]; then exit 1; fi
+  mode=$scenario
+  if [[ $scenario == late_loose && -f built ]]; then mode=loose; fi
+  jq -n --arg mode "$mode" '
+    {enforce_admins:{enabled:($mode!="admin_exempt")},
+     required_pull_request_reviews:{bypass_pull_request_allowances:{teams:[],apps:[],users:(if $mode=="bypass" then [{}] else [] end)}},
+     required_status_checks:{strict:($mode!="loose"),contexts:(if $mode=="empty_checks" then [] else ["build"] end)}}' ;;
+"api repos/$cfg/branches/main/protection") exit 1 ;;
+"api repos/$cfg/rulesets/19")
+  jq -n --arg mode "$scenario" '
+    {id:19,target:"branch",enforcement:"active",bypass_actors:[],
+     rules:[{type:"required_status_checks",parameters:{strict_required_status_checks_policy:true,required_status_checks:[{context:"build"}]}}]} |
+    if $mode=="redacted" then del(.bypass_actors)
+    elif $mode=="ruleset_bypass" then .bypass_actors=[{actor_type:"User"}]
+    elif $mode=="ruleset_loose" then .rules[0].parameters.strict_required_status_checks_policy=false
+    elif $mode=="ruleset_empty" then .rules[0].parameters.required_status_checks=[]
+    elif $mode=="inactive" then .enforcement="evaluate"
+    else . end' ;;
+"api graphql")
+  if [[ $8 == query=* ]]; then
+    [[ $8 == *'mergeQueue(branch:"main")'* ]]
+    jq -n --arg repo "markus-barta/${6#name=}" --arg mode "$scenario" '
+      {data:{repository:{nameWithOwner:$repo,mergeCommitAllowed:true,mergeQueue:
+        (if $mode=="classic_queue" and $repo=="markus-barta/nixcfg" then {id:"queue"} else null end)}}}'
+    exit 0
+  fi
+  [[ $4 == owner=markus-barta && $6 == name=* && $8 == number=* ]]
+  for field in autoMergeRequest isInMergeQueue isMergeQueueEnabled mergeQueueEntry mergeStateStatus mergeable; do
+    [[ ${10} == *"$field"* ]]
+  done
+  number=${8#number=} sha=$good mode=$scenario
+  if [[ $number == 43 ]]; then sha=$pin_head base=$pin_base
+  elif [[ $mode == pin_auto ]]; then mode=success; fi
+  jq -n --argjson n "$number" --arg head "$sha" --arg base "$base" --arg mode "$mode" '
+    {number:$n,state:"OPEN",isDraft:false,isCrossRepository:false,baseRefName:"main",
+     headRefOid:$head,baseRefOid:$base,mergeStateStatus:"CLEAN",mergeable:"MERGEABLE",
+     isMergeQueueEnabled:($mode=="queue_enabled"),isInMergeQueue:($mode=="queued"),
+     mergeQueueEntry:null,autoMergeRequest:null} |
+    if $mode=="pin_auto" then .autoMergeRequest={enabledAt:"now"}
+    elif $mode=="entry" then .mergeQueueEntry={id:"queued"}
+    elif $mode=="missing_queue" then del(.isInMergeQueue)
+    elif $mode=="missing_auto" then del(.autoMergeRequest)
+    else . end | {data:{repository:{pullRequest:.}}} |
+    if $mode=="partial" then .errors=[{message:"partial response"}] else . end' ;;
+"api repos/"*"/git/ref/heads/main")
+  if [[ $2 == "repos/$cfg/"* ]]; then
+    touch main_checked
+    base=$pin_base
+    if [[ $scenario == pin_advance ]]; then base=$wrong; fi
+  elif [[ $scenario == rel_advance ]]; then base=$wrong; fi
+  jq -n --arg sha "$base" '{ref:"refs/heads/main",object:{type:"commit",sha:$sha}}' ;;
 "api repos/"*"/actions/runs?per_page=1")
   [[ $2 != "repos/markus-barta/$scenario/actions/runs?per_page=1" ]] || exit 1
   echo '{"total_count":0,"workflow_runs":[]}' ;;
@@ -225,16 +303,10 @@ case "$1 $2" in
     run_number:1,run_attempt:1,id:1,status:"completed",conclusion:"success"}]}' ;;
 "pr view")
   if [[ $7 == number,state,mergeCommit ]]; then
-    state=MERGED sha=$release_merge
-    if [[ $3 == 43 ]]; then sha=$pin_merge; fi
+    state=MERGED sha=$(merged_sha "$3")
     case $3-$scenario in
       42-open) state=OPEN ;;
       42-short) sha=${sha:0:39} ;;
-      42-advanced) sha=$advanced ;;
-      42-extra) sha=$extra ;;
-      42-already) sha=$other ;;
-      43-bad_tree) sha=$bad_pin ;;
-      43-other_head) sha=$replaced_pin ;;
     esac
     jq -n --argjson number "$3" --arg state "$state" --arg sha "$sha" \
       '{number:$number,state:$state,mergeCommit:{oid:$sha}}'
@@ -277,33 +349,44 @@ case "$1 $2" in
       "Pharos fleet release compatibility","🔎️ Eval flake (csb0)","🔎️ Eval flake — all hosts"] end) |
     {total_count:length,jobs:map({name:.,run_id:$id,head_sha:(if $id==1 then $app else $cfg end),
       status:"completed",conclusion:(if $mode=="skipped" and $id==3 then "skipped" else "success" end)})}' ;;
-"pr merge")
-  [[ $6 == --merge && $7 == --match-head-commit ]]
-  [[ ($3 == 42 && $8 == "$good") || ($3 == 43 && $8 == "$pin_head") ]] ;;
+"api --method")
+  [[ $3 == PUT && $5 == -f && $7 == -f && $8 == merge_method=merge ]]
+  case $4 in
+    "repos/$app/pulls/42/merge") [[ $6 == "sha=$good" ]]; number=42 ;;
+    "repos/$cfg/pulls/43/merge") [[ $6 == "sha=$pin_head" ]]; number=43 ;;
+    *) exit 1 ;;
+  esac
+  jq -n --arg sha "$(merged_sha "$number")" --arg mode "$scenario" '{merged:($mode!="not_merged"),sha:$sha}' ;;
 *) exit 1 ;;
 esac
 GITHUB
 chmod +x gh python3 timeout runner/jd-{chain-run,release,pin}
 export scenario
-for scenario in auth joedesk nixcfg replaced open short advanced extra already fetch_failed \
-  behind stale drift skipped rerun hold revoke bad_tree other_head success; do
+for scenario in auth joedesk nixcfg unprotected non_admins loose admin_exempt bypass unreadable \
+  empty_checks rules_error malformed_rules queue classic_queue redacted ruleset_bypass ruleset_loose ruleset_empty inactive \
+  late_loose rel_advance queue_enabled queued entry missing_queue missing_auto partial \
+  replaced open short advanced extra already not_merged fetch_failed \
+  behind stale drift skipped rerun hold revoke late_queue pin_auto pin_advance bad_tree other_head success; do
   mkdir "jobs/$scenario"
   (
     cd "jobs/$scenario"
     printf 'STATE LIVE 261219120000.0.0 2026-12-19 13:15:00 CET\n' >r69-chain.status
     rc=0
     "$tmp/runner/jd-chain-run" 70 || rc=$?
+    if grep -Eq '^pr (merge|update-branch)|merge-async' trace; then exit 1; fi
     case $scenario in
-    auth | joedesk | nixcfg)
+    auth | joedesk | nixcfg | unprotected | non_admins | loose | admin_exempt | bypass | unreadable | \
+      empty_checks | rules_error | malformed_rules | queue | classic_queue | redacted | ruleset_bypass | ruleset_loose | ruleset_empty | inactive)
       [[ $rc == 1 && ! -e r70-chain.status ]]
-      if grep -q '^build' trace; then exit 1; fi
+      if grep -Eq '^build|^api --method' trace; then exit 1; fi
       ;;
-    replaced)
-      [[ $rc == 4 ]]
-      if grep -q '^pr merge' trace; then exit 1; fi
+    replaced | late_loose | rel_advance | queue_enabled | queued | entry | missing_queue | missing_auto | partial)
+      if [[ $scenario == replaced ]]; then [[ $rc == 4 ]]; else [[ $rc == 5 ]]; fi
+      if grep -q '^api --method' trace; then exit 1; fi
       ;;
-    open | short | advanced | extra | already | fetch_failed)
+    open | short | advanced | extra | already | not_merged | fetch_failed)
       [[ $rc == 5 ]]
+      grep -q '^api --method PUT .*pulls/42/merge ' trace
       grep -q '^STATE relpr_merge_failed$' r70-chain.status
       if grep -Eq '^pin$|RELPR_MERGED|relmain' trace r70-chain.status; then exit 1; fi
       ;;
@@ -314,15 +397,16 @@ for scenario in auth joedesk nixcfg replaced open short advanced extra already f
       ;;
     success)
       [[ $rc == 0 && $(grep -c '^approval$' trace) == 2 ]]
-      grep -q "^pr merge 43 .*--match-head-commit $pin_head$" trace
+      grep -q "^api --method PUT .*pulls/43/merge -f sha=$pin_head -f merge_method=merge$" trace
       grep -q "^fetch joedesk $release_merge$" trace
       grep -q "^fetch nixcfg $pin_merge$" trace
       grep -q "^STATE OPS_SWITCH_MANUAL r70 nixcfg=$pin_merge " r70-chain.status
       ;;
     *)
       [[ $rc != 0 ]]
-      if grep -Eq '^pr (merge 43|update-branch)' trace; then exit 1; fi
+      if grep -q '^api --method .*pulls/43/merge' trace; then exit 1; fi
       case $scenario in
+      late_queue | pin_auto | pin_advance) [[ $rc == 11 ]] ;;
       hold) grep -q '^STATE pin_hold_timeout' r70-chain.status && [[ ! -e polled ]] || exit 1 ;;
       revoke) grep -q '^STATE pin_approval_revoked' r70-chain.status ;;
       skipped | rerun) grep -q '^STATE pin_ci_failed' r70-chain.status ;;
@@ -332,4 +416,66 @@ for scenario in auth joedesk nixcfg replaced open short advanced extra already f
       ;;
     esac
   )
+done
+
+# Exercise the real jd-pin through release selection. The fixture's merge
+# subject is its PR title. Deliberately fail CI after association succeeds.
+cat >pin-gh <<'GITHUB'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >>"$JD_TMP_ROOT/$scenario.trace"
+app=markus-barta/joedesk
+case "$1 $2" in
+"api repos/$app/git/ref/heads/main")
+  jq -n --arg sha "$release_merge" '{object:{sha:$sha}}' ;;
+"pr list"|"pr view")
+  if [[ $2 == list ]]; then
+    [[ $4 == "$app" && $6 == work/joed-r70-release ]]
+  else
+    [[ $3 == 42 && $5 == "$app" && $7 == *mergeCommit* ]]
+  fi
+  jq -n --arg mode "$scenario" --arg cmd "$2" --arg sha "$release_merge" --arg head "$good" '
+    {number:42,state:"MERGED",url:"https://github.com/markus-barta/joedesk/pull/42",
+     isCrossRepository:false,baseRefName:"main",headRefName:"work/joed-r70-release",
+     headRefOid:$head,mergeCommit:{oid:$sha}} |
+    if $cmd=="list" then [.]
+    elif $mode=="wrong_number" then .number=43
+    elif $mode=="wrong_merge" then .mergeCommit.oid=$head
+    elif $mode=="wrong_head" then .headRefOid=$sha
+    elif $mode=="wrong_branch" then .headRefName="work/joed-r71-release"
+    elif $mode=="wrong_base" then .baseRefName="other"
+    elif $mode=="fork" then .isCrossRepository=true
+    elif $mode=="closed" then .state="CLOSED"
+    else . end' ;;
+"api repos/$app/actions/workflows/ci.yml/runs?"*)
+  jq -n --arg sha "$release_merge" '{total_count:1,workflow_runs:[{
+    path:".github/workflows/ci.yml",event:"push",head_branch:"main",head_sha:$sha,
+    run_number:1,run_attempt:1,id:1,status:"completed",conclusion:"failure"}]}' ;;
+*) exit 1 ;;
+esac
+GITHUB
+chmod +x pin-gh
+export JD_GH=$tmp/pin-gh
+for scenario in title standalone wrong_number wrong_merge wrong_head wrong_branch wrong_base fork closed wrong_version; do
+  version=261220120000.0.0
+  if [[ $scenario == wrong_version ]]; then version=261220120001.0.0; fi
+  if [[ $scenario == standalone ]]; then
+    unset JD_EXPECT_RELEASE_PR JD_EXPECT_SOURCE
+  else
+    export JD_EXPECT_RELEASE_PR=42 JD_EXPECT_SOURCE=$release_merge
+  fi
+  rc=0
+  "$bin/jd-pin" --dry-run --base "$pin_base" "$version" 2>"$scenario.log" || rc=$?
+  [[ $rc == 1 ]]
+  case $scenario in
+  title | standalone)
+    grep -q "main CI failed at $release_merge" "$scenario.log"
+    if [[ $scenario == standalone ]]; then grep -q '^pr list' "$scenario.trace"; fi
+    ;;
+  wrong_version) grep -q 'no matching main release' "$scenario.log" ;;
+  *)
+    grep -q 'release PR does not match' "$scenario.log"
+    if grep -q 'actions/workflows' "$scenario.trace"; then exit 1; fi
+    ;;
+  esac
 done

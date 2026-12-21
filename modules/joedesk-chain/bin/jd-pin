@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # JD_JOEDESK_DIR, JD_NIXCFG_DIR, JD_GH, JD_TMP_ROOT. Nix needs nix-command and flakes.
-# JD_EXPECT_SOURCE binds a driver request to the merged coordinate.
+# JD_EXPECT_SOURCE and JD_EXPECT_RELEASE_PR bind a driver request to the merged coordinate.
 set -euo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "$0")/lib/common.sh"
@@ -23,7 +23,7 @@ git -C "$JOE" log --first-parent --format='%H' "$tip" -- release.json >"$scratch
 source_sha=''
 while read -r sha; do
   release=$(git -C "$JOE" show "$sha:release.json" 2>/dev/null) || continue
-  if [[ $(jq -r .version <<<"$release") == "$version" ]]; then
+  if jq -es --arg version "$version" 'length==1 and .[0].version==$version' <<<"$release" >/dev/null; then
     source_sha=$sha
     break
   fi
@@ -36,10 +36,25 @@ prior=$((seq - 1))
 branch=work/joed-r$seq-pin
 files=(flake.lock flake.nix hosts/csb0/{docker/joe-board/README.md,docs/RUNBOOK.md,joedesk-release.json}
   scripts/rehearse-joedesk.mjs tests/T100-joedesk-release.py)
+# GitHub can use the PR title as the merge subject. Bind the version selected
+# from first-parent release.json above to the actual merged PR and its tree.
+release_branch=work/joed-r$seq-release
+if [[ -v JD_EXPECT_RELEASE_PR ]]; then
+  coordinate=$JD_EXPECT_RELEASE_PR
+else
+  coordinate=$(find_pr "$APP" "$release_branch")
+fi
+[[ $coordinate =~ ^[1-9][0-9]*$ ]] || stop "invalid release PR number"
+metadata=$(json pr view "$coordinate" -R "$APP" --json number,state,isCrossRepository,baseRefName,headRefName,headRefOid,mergeCommit)
+release_head=$(jq -er --arg pr "$coordinate" --arg branch "$release_branch" --arg source "$source_sha" '
+  select((.number|tostring)==$pr and .state=="MERGED" and .isCrossRepository==false and
+    .baseRefName=="main" and .headRefName==$branch and .mergeCommit.oid==$source) |
+  .headRefOid | select(type=="string" and length==40 and test("^[0-9a-f]{40}$"))
+' <<<"$metadata") || stop "release PR does not match the main coordinate"
+release_base=$(git --no-replace-objects -C "$JOE" rev-parse --verify "$source_sha^1")
+verify_merge_tree "$JOE" "$source_sha" "$release_base" "$release_head" ||
+  stop "release PR does not match the merge parents or tree"
 worktree "$JOE" "$source_sha"
-subject=$(git show -s --format=%s HEAD)
-[[ $subject =~ ^Merge\ pull\ request\ #([0-9]+)\ .*/work/joed-r$seq-release$ ]] || stop "source is not a main coordinate merge"
-coordinate=${BASH_REMATCH[1]}
 integration=''
 subject=$(git show -s --format=%s HEAD^)
 if [[ $subject =~ ^Merge\ pull\ request\ #([0-9]+)\ .*/work/joed-r$seq-integration$ ]]; then integration=${BASH_REMATCH[1]}; fi

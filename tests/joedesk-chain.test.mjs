@@ -238,7 +238,7 @@ test("pin runs must match this PR, workflow, branch, event and head, including r
   }
 });
 
-test("rebuild, pin integrity, private prefetch and verified merges", (t) => {
+test("rebuild, verify PR-title releases and merge only on strict, queue-free main", (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "jd-tests-"));
   t.after(() => fs.rmSync(temp, { recursive: true }));
   execFileSync("bash", ["tests/joedesk-chain.sh", temp], {
@@ -254,8 +254,26 @@ test("rebuild, pin integrity, private prefetch and verified merges", (t) => {
     [42, "joedesk"],
     [43, "nixcfg"],
   ]) {
-    const merge = trace.findIndex((line) => line.startsWith(`pr merge ${pr} `));
+    const api = `repos/markus-barta/${repo}`;
+    const merge = trace.findIndex((line) =>
+      line.startsWith(`api --method PUT ${api}/pulls/${pr}/merge `),
+    );
     assert.ok(merge >= 0);
+    assert.match(trace[merge], / -f sha=[a-f0-9]{40} -f merge_method=merge$/);
+    const ref = merge - (repo === "nixcfg" ? 2 : 1);
+    if (repo === "nixcfg") assert.equal(trace[merge - 1], "approval");
+    assert.equal(trace[ref], `api ${api}/git/ref/heads/main`);
+    assert.ok(trace[ref - 1].startsWith("api graphql "));
+    assert.ok(trace[ref - 1].includes(`-F number=${pr} `));
+    const policy = [
+      `api ${api}/branches/main`,
+      `api ${api}/rules/branches/main --paginate --slurp`,
+      `api ${api}/${repo === "nixcfg" ? "rulesets/19" : "branches/main/protection"}`,
+    ];
+    assert.deepEqual(trace.slice(ref - 1 - policy.length, ref - 1), policy);
+    for (const call of policy) {
+      assert.ok(trace.slice(0, trace.indexOf("build")).includes(call));
+    }
     assert.equal(
       trace[merge + 1],
       `pr view ${pr} -R markus-barta/${repo} --json number,state,mergeCommit`,

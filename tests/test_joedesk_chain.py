@@ -59,6 +59,18 @@ class ManifestTests(unittest.TestCase):
         flag.rename(self.directory / "withdrawn")
         self.assertFalse(manifest.approved("70"))
 
+    def test_premerge_recheck_rejects_replaced_approval(self):
+        flag = self.directory / "r70-nixcfg-main-free.flag"
+        flag.touch()
+        flag.chmod(0o640)
+        self.assertTrue(manifest.approved("70"))
+        # A replacement during the policy and remote main reads must pass
+        # the same checks as the original flag that released the hold.
+        flag.rename(self.directory / "withdrawn")
+        flag.symlink_to("withdrawn")
+        with self.assertRaises(OSError):
+            manifest.approved("70")
+
     def test_provisioned_inputs_require_the_service_group(self):
         flag = self.directory / "r70-nixcfg-main-free.flag"
         flag.touch()

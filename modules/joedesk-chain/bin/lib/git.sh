@@ -25,3 +25,11 @@ fetch_commit() {
   git_remote 180 -C "$1" fetch --no-tags --no-recurse-submodules \
     --no-write-fetch-head --refmap= origin "$2"
 }
+
+# %P includes all parents in order. %H rules out a tag peeling to another commit.
+verify_merge_tree() {
+  local clone=$1 sha=$2 base=$3 head=$4 tree actual
+  tree=$(git --no-replace-objects -C "$clone" rev-parse --verify "$head^{tree}") || return 1
+  actual=$(git --no-replace-objects -C "$clone" show -s --format='%H %P %T' "$sha") || return 1
+  [[ $actual == "$sha $base $head $tree" ]]
+}

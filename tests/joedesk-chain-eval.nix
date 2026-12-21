@@ -46,8 +46,14 @@ let
     assert cfg.users.groups ? joedesk-chain;
     assert service.wantedBy == [ ] && service.requiredBy == [ ];
     assert !(service.environment ? GH_TOKEN || service.environment ? GITHUB_TOKEN);
+    # T100 imports <nixpkgs> only for --prove-current, outside the chain.
+    assert !(service.environment ? NIX_PATH);
+    # A path interpolation would add a direct source reference to this set.
+    assert lib.all (lib.hasSuffix ".drv") (builtins.attrNames (builtins.getContext unit));
     assert
       !(lib.any (s: lib.hasInfix s unit) [
+        "NIX_PATH="
+        "nixpkgs=/nix/store/"
         "GH_TOKEN="
         "GITHUB_TOKEN="
         "EnvironmentFile="
@@ -113,8 +119,17 @@ in
 assert !(disabled.systemd.services ? "jd-chain@" || disabled.users.users ? joedesk-chain);
 assert !(mailboxRejected null);
 assert !(mailboxRejected "https://ops.barta.cm/messages");
-assert mailboxRejected "https://user@ops.barta.cm/messages";
-assert mailboxRejected "https://ops.barta.cm/messages@extra";
+assert !(mailboxRejected "http://ops:8080/v1/paper-desk");
+assert builtins.all mailboxRejected [
+  "https://user@ops.barta.cm/messages"
+  "https://ops.barta.cm/messages@extra"
+  "https://ops.barta.cm/messages?token=example"
+  "https://ops.barta.cm/messages#fragment"
+  "https://ops.barta.cm/messages with spaces"
+  "https://ops.barta.cm/messages\n"
+  "https://ops.barta.cm/\t"
+  "file:///messages"
+];
 {
   withoutCredential = render null;
   withCredential = render /run/agenix/example-token;

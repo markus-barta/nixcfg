@@ -30,7 +30,7 @@ summary=${fields[2]}
 app=markus-barta/joedesk
 cfg=markus-barta/nixcfg
 preflight "$app" "$cfg" || {
-  echo "GitHub authentication or Actions read preflight failed" >&2
+  echo "GitHub authentication, main protection or Actions read preflight failed" >&2
   exit 1
 }
 status_file="r$release-chain.status"
@@ -72,7 +72,7 @@ wait_main "$app" "$source_sha" relmain 6
 version=$(git -C "${JD_JOEDESK_DIR:?}" show "$release_head:release.json" | jq -er .version) || stop_chain 7 jd_pin_failed
 [[ $version =~ ^[0-9]{12}\.0\.0$ ]] || stop_chain 7 jd_pin_failed
 say "VERSION $version"
-record=$(JD_EXPECT_SOURCE=$source_sha JD_EXPECT_RELEASE=$release \
+record=$(JD_EXPECT_SOURCE=$source_sha JD_EXPECT_RELEASE=$release JD_EXPECT_RELEASE_PR=$pr \
   "$bin/jd-pin" "$version" 2>>"r$release-pin.log") || stop_chain 7 jd_pin_failed
 publication "$record" "$cfg" || stop_chain 8 invalid_pin_pr
 pin=$verified_pr
@@ -80,8 +80,10 @@ pin_base=$verified_base
 pin_head=$verified_head
 say "PIN_PR $record"
 wait_pin_pr "$cfg" "$pin" "work/joed-r$release-pin" "$pin_head" "$pin_base" "$release"
-ops_approved "$release" || stop_chain 8 pin_approval_revoked
-revision=$(merge_verified "$cfg" "${JD_NIXCFG_DIR:?}" "$pin" "$pin_base" "$pin_head") || stop_chain 11 pin_merge_failed
+revision=$(merge_verified "$cfg" "${JD_NIXCFG_DIR:?}" "$pin" "$pin_base" "$pin_head" "$release") || {
+  if (($? == 8)); then stop_chain 8 pin_approval_revoked; fi
+  stop_chain 11 pin_merge_failed
+}
 say "PIN_MERGED $revision"
 
 if [[ -z ${JD_OPS_MAILBOX_URL:-} ]]; then
