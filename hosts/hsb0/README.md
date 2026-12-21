@@ -28,7 +28,7 @@ Primary DNS and DHCP server running **AdGuard Home** as a native NixOS service, 
 | **ZFS Host ID**       | `dabfdb02`                                           |
 | **User**              | `mba` (Markus Barta)                                 |
 | **Role**              | `server-home` (via `serverMba.enable`)               |
-| **Exposure**          | LAN-only (192.168.1.0/24)                            |
+| **Exposure**          | LAN (192.168.1.0/24) and tailnet, no public address  |
 
 ## Features
 

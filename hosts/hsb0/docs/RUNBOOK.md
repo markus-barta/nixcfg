@@ -2205,19 +2205,15 @@ As a personal infrastructure server, `hsb0` accepts SSH **keys** only from Marku
 `sos` has no key; its login every day at 09:00 from hsb0's own tailnet address is the self-test, not an intrusion.
 
 **Hokage Override:**
-The `hokage` module (role `server-home`) automatically injects external developer keys (omega@\*). To prevent this, we use `lib.mkForce` in the NixOS configuration:
-
-```nix
-users.users.mba.openssh.authorizedKeys.keys = lib.mkForce [
-  "ssh-rsa AAAAB3..." # mba@markus
-];
-```
+The `hokage` module (role `server-home`) automatically injects external developer keys (omega@\*). To keep them out,
+`configuration.nix` declares the keys of `mba` through `inspr.ssh.authorized` with the `personalHosts` trust preset and
+`force = true`, which replaces everything else.
 
 **Verification:**
 
 ```bash
-ssh mba@192.168.1.99 'cat ~/.ssh/authorized_keys'
-# Should show ONLY mba@markus
+ssh mba@192.168.1.99 'cat /etc/ssh/authorized_keys.d/mba'
+# Only keys of the personalHosts preset; no omega@* key
 ```
 
 ---
@@ -2273,12 +2269,12 @@ If hsb0 is completely down:
 
 ### Recovery Scenarios
 
-| Scenario               | Impact                     | Action                                                                                                            |
-| ---------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **AdGuard Home Stops** | CRITICAL - No DNS/DHCP     | `sudo flock -w 900 /run/hsb0-deploy.lock nixos-rebuild switch --rollback` or `sudo systemctl restart adguardhome` |
-| **DNS Broken**         | HIGH - No internet by name | `nslookup google.com 127.0.0.1`. If fails, check upstream DNS in AdGuard Web UI.                                  |
-| **DHCP Broken**        | MEDIUM - New devices fail  | Verify `/run/agenix/static-leases-hsb0` exists and is valid JSON.                                                 |
-| **SSH Lockout**        | MEDIUM - No remote access  | Connect monitor/keyboard, login as `mba`, and rollback. Check for `omega@*` keys in config.                       |
+| Scenario               | Impact                     | Action                                                                                                                                                    |
+| ---------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **AdGuard Home Stops** | CRITICAL - No DNS/DHCP     | `sudo flock -w 900 /run/hsb0-deploy.lock nixos-rebuild switch --rollback` or `sudo systemctl restart adguardhome`                                         |
+| **DNS Broken**         | HIGH - No internet by name | `nslookup google.com 127.0.0.1`. If fails, check upstream DNS in AdGuard Web UI.                                                                          |
+| **DHCP Broken**        | MEDIUM - New devices fail  | Verify `/run/agenix/static-leases-hsb0` exists and is valid JSON.                                                                                         |
+| **SSH Lockout**        | MEDIUM - No remote access  | `sos` with its password from tailnet or LAN ([Emergency login `sos`](#emergency-login-sos-ops-1090)); else monitor/keyboard, `sos` or `mba`, and rollback |
 
 ### Restore from Generation
 
