@@ -1759,6 +1759,18 @@ only after two runs and keep any announced polling alarm open until readable
 evidence returns. The OPS-107 engine delivers each transition durably to the
 same `csb1-watchtower-env` target as the other pollers; credentials stay in memory.
 
+The watched token comes from `csb1-garage-bot-token` (one line, OPS-916) as soon as the
+pinned nixcfg-secrets carries that file; until then it is read out of the alert target,
+because both are the same bot. Make the file before csb1's alerts get their own bot,
+otherwise this watch follows the alert bot. A missing or unusable file pages as
+`garage-bot:unreadable`. When the gate bot gets a new token, change this file and
+`nodered-env` (csb0) in the same pin:
+
+```bash
+# from a checkout of ops; same value as today, only ciphertext leaves csb1
+scripts/pq-rotate.sh --host csb1 --secret csb1-garage-bot-token.age --new-from-telegram csb1-watchtower-env.age --apply
+```
+
 ```bash
 systemctl status garage-bot-watch.timer --no-pager
 sudo systemctl start garage-bot-watch.service

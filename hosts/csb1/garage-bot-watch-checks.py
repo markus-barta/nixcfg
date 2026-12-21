@@ -20,6 +20,9 @@ from engine import Problem
 
 STATE_PATH = "/var/lib/garage-bot-watch/state.json"
 NOTIFICATION_ENV = "@NOTIFICATION_ENV@"
+# OPS-916: file with the watched bot's token alone. Empty: the watched bot is the one in
+# the alert target. The two differ once csb1's alerts have a bot of their own.
+WATCHED_TOKEN_FILE = "@WATCHED_TOKEN_FILE@"
 POLLING_KEY = "garage-bot:not-polling"
 POLLING_REMINDER_SECONDS = 6 * 3600
 TOKEN_MAX_LENGTH = 128
@@ -32,24 +35,29 @@ def reminder_interval(key: str) -> int | None:
     return POLLING_REMINDER_SECONDS if key == POLLING_KEY else None
 
 
+def is_token(token: str) -> bool:
+    bot_id, separator, secret = token.partition(":")
+    return bool(
+        len(token) <= TOKEN_MAX_LENGTH
+        and separator == ":"
+        and bot_id.isascii()
+        and bot_id.isdigit()
+        and secret
+        and all(char in TOKEN_SECRET_CHARACTERS for char in secret)
+    )
+
+
 def notification_token(target: str) -> str:
     """Extract only a Telegram token; parser errors must never echo credentials."""
     try:
         parsed = urllib.parse.urlsplit(target.strip())
         token = urllib.parse.unquote(parsed.netloc.rsplit("@", 1)[0])
-        if len(token) > TOKEN_MAX_LENGTH:
-            raise ValueError
-        bot_id, separator, secret = token.partition(":")
         if (
             parsed.scheme == "telegram"
             and parsed.netloc.endswith("@telegram")
             and parsed.path in ("", "/")
             and not parsed.fragment
-            and separator == ":"
-            and bot_id.isascii()
-            and bot_id.isdigit()
-            and secret
-            and all(char in TOKEN_SECRET_CHARACTERS for char in secret)
+            and is_token(token)
         ):
             return token
     except Exception:  # noqa: BLE001
@@ -57,12 +65,25 @@ def notification_token(target: str) -> str:
     raise ValueError("unsupported notification target") from None
 
 
+def watched_token(target: str) -> str | None:
+    """The gate bot's token, or None when its own file is missing or unusable: that is a
+    problem to report (the alert target still works), never a reason to watch the alert bot."""
+    if not WATCHED_TOKEN_FILE:
+        return notification_token(target)
+    try:
+        with open(WATCHED_TOKEN_FILE, encoding="ascii") as handle:
+            token = handle.read(TOKEN_MAX_LENGTH + 2).strip()
+    except (OSError, ValueError):
+        return None
+    return token if is_token(token) else None
+
+
 def unreadable() -> list[Problem]:
     found = [Problem(
         "garage-bot:unreadable",
         "garage Telegram bot: Telegram queue unreadable; polling on csb0 is "
         "currently unwatched (OPS-603). Check Telegram API connectivity and "
-        "the csb1-watchtower-env credential.",
+        f"the {'csb1-garage-bot-token' if WATCHED_TOKEN_FILE else 'csb1-watchtower-env'} credential.",
     )]
     # As in fleet-drift: unavailable evidence cannot prove recovery. Preserve
     # only an announced polling alarm, so an unconfirmed blip still resets.
@@ -126,13 +147,14 @@ def render(announced: list[str], cleared: list[str]) -> str:
 def main() -> int:
     target = engine.env_file_value(NOTIFICATION_ENV, "WATCHTOWER_NOTIFICATION_URL")
     try:
-        token = notification_token(target)
+        notification_token(target)
+        token = watched_token(target)
         sender = engine.shoutrrr_telegram_sender(target)
     except Exception:  # noqa: BLE001
         print("notification target missing or unusable")
         return engine.EXIT_UNDELIVERED
     return engine.run_cycle(
-        STATE_PATH, time.time(), lambda: collect(token), render, sender,
+        STATE_PATH, time.time(), lambda: collect(token) if token else unreadable(), render, sender,
         reminder_interval=reminder_interval,
     )
 

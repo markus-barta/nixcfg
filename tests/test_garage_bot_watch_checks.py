@@ -36,8 +36,8 @@ POLLING_KEY = "garage-bot:not-polling"
 UNREADABLE_KEY = "garage-bot:unreadable"
 
 
-def load_checks(notification_path: str):
-    source = CHECKS.read_text().replace("@NOTIFICATION_ENV@", notification_path)
+def load_checks(notification_path: str, token_file: str = ""):
+    source = CHECKS.read_text().replace("@NOTIFICATION_ENV@", notification_path).replace("@WATCHED_TOKEN_FILE@", token_file)
     module = types.ModuleType("garage_bot_watch_checks")
     module.__dict__["__file__"] = str(CHECKS)
     exec(compile(source, str(CHECKS), "exec"), module.__dict__)  # noqa: S102
@@ -57,6 +57,7 @@ class GarageBotWatchTest(unittest.TestCase):
         self.http_error = None
         self.delivery_error = None
         self.sent = []
+        self.watched_url = API_URL
         self.requests = []
         self.output = io.StringIO()
         clock = patch.object(self.checks.time, "time", side_effect=lambda: self.now)
@@ -76,7 +77,7 @@ class GarageBotWatchTest(unittest.TestCase):
         self.assertTrue(context.check_hostname)
         if url.path.endswith("/getWebhookInfo"):
             self.assertEqual(request.get_method(), "GET")
-            self.assertEqual(request.full_url, API_URL)
+            self.assertEqual(request.full_url, self.watched_url)
             self.assertIsNone(request.data)
             if self.http_error is not None:
                 raise self.http_error
@@ -282,6 +283,35 @@ class GarageBotWatchTest(unittest.TestCase):
         self.cycle()
         self.assertEqual(self.sent, [pending["text"]])
         self.assertIsNone(self.state()["pending"])
+
+    GATE = "67890:SYNTHETIC_ops916_gate_token"
+
+    def own_token_file(self, contents: bytes | None) -> None:
+        """OPS-916: the alerts have a bot of their own (TOKEN), the watched one is GATE."""
+        path = Path(self.tmp.name) / "gate-token"
+        if contents is not None:
+            path.write_bytes(contents)
+        self.checks = load_checks(str(self.notification), str(path))
+        self.checks.STATE_PATH = str(Path(self.tmp.name) / "state.json")
+        self.watched_url = f"https://api.telegram.org/bot{self.GATE}/getWebhookInfo"
+
+    def test_own_token_file_is_watched_and_the_alert_bot_reports(self):
+        self.own_token_file(self.GATE.encode() + b"\n")
+        self.confirm_polling_alarm()  # http() proves: getWebhookInfo with GATE, sendMessage with TOKEN
+        self.assertNotIn(self.GATE, self.output.getvalue() + repr(self.sent) + Path(self.checks.STATE_PATH).read_text())
+
+    def test_unusable_own_token_file_is_reported_not_replaced_by_the_alert_bot(self):
+        for contents in (None, b"", b"no token\n", self.GATE.encode() + b" two\n", b"\xff\xfe", self.GATE.encode() + b"x" * 200):
+            with self.subTest(contents=contents):
+                (Path(self.tmp.name) / "gate-token").unlink(missing_ok=True)
+                Path(self.tmp.name, "state.json").unlink(missing_ok=True)
+                self.sent.clear()
+                self.own_token_file(contents)
+                self.assertEqual(self.cycle(), engine.EXIT_PROBLEMS)
+                self.assertEqual(self.cycle(), engine.EXIT_PROBLEMS)
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn("csb1-garage-bot-token credential", self.sent[0])
+                self.assertFalse([r for r in self.requests if r.full_url.endswith("/getWebhookInfo")])
 
     def test_malformed_notification_files_do_not_crash_or_leak(self):
         for contents in (

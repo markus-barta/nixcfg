@@ -17,6 +17,8 @@ grep -Fq 'OnUnitActiveSec = "5m"' "${mod}"
 grep -Fq 'StateDirectory = "garage-bot-watch"' "${mod}"
 grep -Fq '"/var/lib/garage-bot-watch/state.json"' "${checks}"
 grep -Fq '@NOTIFICATION_ENV@' "${checks}"
+grep -Fq '"@WATCHED_TOKEN_FILE@"' "${checks}"
+grep -Fq 'WATCHED_TOKEN_FILE = tokenFile;' "${mod}"
 if grep -Eq '^[[:space:]]*EnvironmentFile[[:space:]]*=' "${mod}"; then
   echo "T119: poller must read only its notification key" >&2
   exit 1
