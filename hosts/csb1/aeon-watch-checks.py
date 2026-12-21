@@ -303,23 +303,21 @@ def check_webhook(logs: str | None, now: float) -> list[Problem]:
         total.update({key: n for key, n in sample["counts"].items() if recent or key.startswith("gave_up")})
 
     failed, answered, gave_up = total["failed"], total["failed"] + total["ok"], total["gave_up"]
-    recent_answers = [
-        sample["counts"] for sample in samples
-        if now - sample["at"] < WEBHOOK_WINDOW_SECONDS and sample["counts"].keys() & {"ok", "failed"}
-    ]
-    failing_windows = sum("failed" in counts for counts in recent_answers)
-    high_rate = failed * 100 >= answered * WEBHOOK_FAILURE_PERCENT
     found = {}
-    # Once found, a problem does not need the floor any more: a quiet hour with
-    # few or no deliveries is no recovery, only deliveries that succeed are. So
-    # the newest answers must be free of failures, too.
+    # Once found, only one thing ends a problem: ten minutes without a failure in
+    # which deliveries succeeded, seen in readable logs. Silence is no recovery.
     if "failed" in state["active"]:
-        still_failing = high_rate or not recent_answers or "failed" in recent_answers[-1]
+        failing = logs is None or failed > 0 or not total["ok"]
     else:
-        still_failing = (
-            high_rate and failed >= WEBHOOK_FAILURES_THRESHOLD and failing_windows >= WEBHOOK_FAILURE_WINDOWS
+        failing_windows = sum(
+            now - sample["at"] < WEBHOOK_WINDOW_SECONDS and "failed" in sample["counts"] for sample in samples
         )
-    if still_failing:
+        failing = (
+            failing_windows >= WEBHOOK_FAILURE_WINDOWS
+            and failed >= WEBHOOK_FAILURES_THRESHOLD
+            and failed * 100 >= answered * WEBHOOK_FAILURE_PERCENT
+        )
+    if failing:
         found["failed"] = f"{failed}/{answered} deliveries answered 5xx in 10 min"
     if gave_up >= WEBHOOK_GAVE_UP_THRESHOLD or ("gave_up" in state["active"] and (gave_up or logs is None)):
         found["gave_up"] = f"{gave_up} deliveries ran out of retries in 60 min"

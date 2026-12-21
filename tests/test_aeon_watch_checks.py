@@ -987,8 +987,23 @@ class WebhookTest(unittest.TestCase):
             self.window(webhook_failure())
             self.windows(3, "")
         self.assertEqual(len(self.sent), 1)
-        self.windows(25, self.ACCEPTED)
+        self.windows(16, self.ACCEPTED)  # the last failure is still less than ten minutes old
+        self.assertEqual(len(self.sent), 1)
+        self.windows(6, self.ACCEPTED)
         self.assertIn("recovered:", self.sent[-1])
+
+    def test_unreadable_logs_never_end_the_failure_alert(self):
+        self.windows(4, webhook_failure() * 3)
+        self.window(self.ACCEPTED * 30)
+        self.windows(25, OSError("raw diagnostic"))
+        self.assertFalse(any("recovered" in text for text in self.sent))
+
+    def test_one_more_failure_right_after_the_outage_is_no_recovery(self):
+        self.windows(4, webhook_failure() * 3)
+        self.window(self.ACCEPTED * 30)
+        self.window(self.ACCEPTED * 12)
+        self.windows(3, webhook_failure())
+        self.assertEqual(len(self.sent), 1)
 
     def test_unreadable_logs_never_end_the_give_up_alert(self):
         self.windows(3, webhook_gave_up() * 100)

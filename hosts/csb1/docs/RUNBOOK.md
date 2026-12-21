@@ -1664,8 +1664,9 @@ it is 14, but only 4% of the window. At a steady rate, all deliveries must fail 
 2.5 minutes to page.
 Not paged: a smaller share that keeps failing (AEON-1774: 13–15%), and a total failure below about 60 deliveries per hour.
 
-The alert ends only when deliveries succeed again (exhausted retries: when none
-occurred for 60 minutes); a quiet night is not reported as recovery. GitHub keeps
+The alert ends only after 10 minutes with successful and without failed deliveries
+(exhausted retries: when none occurred for 60 minutes); a quiet night or unreadable
+logs are not reported as recovery. GitHub keeps
 deliveries for redelivery for about 3 days. For the failed steps:
 
 ```bash
