@@ -1,7 +1,9 @@
-"""Run under the chain lock as joedesk-chain, before start and after stop."""
+"""Pin and lock the chain dataset before setup, execution or cleanup."""
 
 from contextlib import contextmanager
+import fcntl
 import os
+import pwd
 import re
 import stat
 import subprocess
@@ -9,22 +11,88 @@ import sys
 
 
 HOME = "/var/lib/joedesk-chain"
+DATASET = "zroot/joedesk-chain"
 ZFS = "@zfs@"
 GIB = 1024**3
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}", encoding="ascii") as info:
+        for line in info:
+            if line.startswith("mnt_id:"):
+                return line.split()[1]
+    raise ValueError("missing mount ID")
+
+
+def verify_mount(home):
+    # Match the open directory, not a covered mount with the same pathname.
+    # ReadWritePaths can bind a subdirectory of the wrong filesystem here.
+    mounted = mount_id(home)
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as mounts:
+        for line in mounts:
+            before, _, after = line.partition(" - ")
+            fields = before.split()
+            if fields[0] == mounted:
+                if fields[3:5] == ["/", HOME] and after.split()[:2] == ["zfs", DATASET]:
+                    return
+                break
+    raise ValueError(f"{HOME} must be the root of ZFS dataset {DATASET}")
 
 
 @contextmanager
-def directory(name, parent=None):
-    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+def locked_dataset(*, initializing=False):
+    home = os.open(HOME, DIRECTORY)
+    try:
+        verify_mount(home)
+        if not initializing and os.fstat(home).st_uid != os.geteuid():
+            raise ValueError("dataset not owned by the service")
+        # A lock file would itself need a safe parent before the first start.
+        # All instances, including a failed contender's stop hook, lock this inode.
+        fcntl.flock(home, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield home
+    finally:
+        os.close(home)
+
+
+def initialize():
+    # Only this step needs root. Never follow entries in service-writable state
+    # with elevated privileges.
+    with locked_dataset(initializing=True) as home:
+        user = pwd.getpwnam("joedesk-chain")
+        info = os.fstat(home)
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(home, 0o700)
+        if (info.st_uid, info.st_gid) != (user.pw_uid, user.pw_gid):
+            os.fchown(home, user.pw_uid, user.pw_gid)
+
+
+@contextmanager
+def directory(name, parent):
+    fd = os.open(name, DIRECTORY, dir_fd=parent)
     try:
         info = os.fstat(fd)
         if info.st_uid != os.geteuid():
             raise ValueError("directory not owned by the service")
-        if parent is not None and info.st_dev != os.fstat(parent).st_dev:
+        if info.st_dev != os.fstat(parent).st_dev or mount_id(fd) != mount_id(parent):
             raise ValueError("unexpected nested filesystem")
         yield fd
     finally:
         os.close(fd)
+
+
+def prepare_directories(home):
+    for name in ("repos", "state", "tmp", "jobs"):
+        try:
+            os.mkdir(name, 0o700, dir_fd=home)
+        except FileExistsError:
+            pass
+        with directory(name, home) as fd:
+            info = os.fstat(fd)
+            if info.st_gid != os.getegid():
+                raise ValueError("unexpected directory group")
+            if stat.S_IMODE(info.st_mode) != 0o700:
+                os.fchmod(fd, 0o700)
 
 
 def discard(parent, name):
@@ -72,9 +140,9 @@ def check_pool(reserve_bytes):
     # Resolve the mounted filesystem, including legacy mountpoints. Its own
     # available space is quota-limited, so query the pool root separately.
     dataset, quota, used = zfs_list("name,quota,used", HOME).split("\t")
-    pool, _, child = dataset.partition("/")
-    if not child or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]*", pool):
-        raise ValueError("expected a ZFS dataset below the pool root")
+    if dataset != DATASET:
+        raise ValueError(f"expected ZFS dataset {DATASET}")
+    pool = DATASET.split("/")[0]
     quota, used = zfs_bytes(quota), zfs_bytes(used)
     if not used < quota <= 20 * GIB:
         raise ValueError("invalid ZFS dataset quota or usage")
@@ -87,9 +155,9 @@ def check_pool(reserve_bytes):
 
 
 def maintain(*, reserve_bytes):
-    with directory(HOME) as home:
-        if os.fstat(home).st_dev == os.stat("..", dir_fd=home).st_dev:
-            raise ValueError("service state requires a separate filesystem")
+    with locked_dataset() as home:
+        if reserve_bytes is not None:
+            prepare_directories(home)
         sweep(home)
         if reserve_bytes is not None:
             # Check the effective filesystem limits after reclaiming abandoned
@@ -102,13 +170,27 @@ def maintain(*, reserve_bytes):
             check_pool(reserve_bytes)
 
 
+def run(release):
+    # WorkingDirectory= would also apply to the pre-start hooks, before jobs
+    # exists. Enter it under the same lock and retain the lock across exec.
+    driver = os.path.join(os.path.dirname(os.path.dirname(__file__)), "jd-chain-run")
+    with locked_dataset() as home, directory("jobs", home) as jobs:
+        os.fchdir(jobs)
+        os.set_inheritable(home, True)
+        os.execl(driver, driver, release)
+
+
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["cleanup"]:
+        if sys.argv[1:] == ["init"]:
+            initialize()
+        elif sys.argv[1:] == ["cleanup"]:
             maintain(reserve_bytes=None)
         elif len(sys.argv) == 3 and sys.argv[1] == "prepare" and sys.argv[2].isdecimal():
             maintain(reserve_bytes=int(sys.argv[2]))
+        elif len(sys.argv) == 3 and sys.argv[1] == "run" and re.fullmatch(r"[1-9][0-9]*", sys.argv[2]):
+            run(sys.argv[2])
         else:
-            sys.exit("Expected prepare <reserve-bytes> or cleanup")
+            sys.exit("Expected init, prepare <reserve-bytes>, run <release> or cleanup")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"JoeDesk storage check failed: {error}")

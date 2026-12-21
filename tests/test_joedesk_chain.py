@@ -1,6 +1,8 @@
 """Exercise the chain's filesystem boundaries without provisioning a host."""
 
+from contextlib import chdir
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -27,6 +29,17 @@ class StorageTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(storage, "HOME", str(self.home)))
+        self.mounts = f"42 1 0:80 / {self.home} rw - zfs zroot/joedesk-chain rw\n"
+        self.enterContext(patch.object(storage, "open", self.proc_file, create=True))
+
+    def proc_file(self, path, **kwargs):
+        # Keep directory opens, permissions, locks and deletion real.
+        if path == "/proc/self/mountinfo":
+            return io.StringIO(self.mounts)
+        self.assertRegex(path, r"^/proc/self/fdinfo/[0-9]+$")
+        return io.StringIO("pos:\t0\nmnt_id:\t42\n")
+
+    def seed_state(self):
         self.tmp = self.home / "tmp"
         self.scratch = self.tmp / "jd-bin-scratch-0123aBcD"
         self.scratch.mkdir(parents=True)
@@ -35,27 +48,109 @@ class StorageTests(unittest.TestCase):
         self.evidence = self.outside / "r70-chain.status"
         self.evidence.write_text("keep")
 
-    def mounted(self):
-        # Simulate a distinct parent device. All opens and deletes remain real.
-        original = os.stat
+    @patch.object(storage, "check_pool")
+    @patch.object(os, "fstatvfs")
+    def test_fresh_dataset_and_repeat_start(self, space, check_pool):
+        self.home.chmod(0o755)
+        service = SimpleNamespace(pw_uid=os.geteuid(), pw_gid=os.getegid())
+        space.return_value = SimpleNamespace(f_blocks=20, f_bavail=4, f_frsize=storage.GIB)
+        with patch.object(storage.pwd, "getpwnam", return_value=service):
+            storage.initialize()
+        storage.maintain(reserve_bytes=123)
+        self.assertEqual({p.name for p in self.home.iterdir()}, {"repos", "state", "tmp", "jobs"})
+        (self.home / "repos").chmod(0o755)
+        storage.maintain(reserve_bytes=123)
+        for path in [self.home, *self.home.iterdir()]:
+            info = path.stat()
+            self.assertTrue(stat.S_ISDIR(info.st_mode))
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o700)
+            self.assertEqual((info.st_uid, info.st_gid), (service.pw_uid, service.pw_gid))
+        check_pool.assert_called_with(123)
 
-        def lookup(path, *args, **kwargs):
-            if path == ".." and "dir_fd" in kwargs:
-                return SimpleNamespace(st_dev=-1)
-            return original(path, *args, **kwargs)
+    def test_init_chowns_only_the_verified_dataset_root(self):
+        self.seed_state()
+        service = SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=os.getegid() + 1)
 
-        self.enterContext(patch.object(os, "stat", lookup))
-        return self.enterContext(patch.object(os, "fstatvfs"))
+        def verify_chown(fd, uid, gid):
+            self.assertTrue(os.path.samestat(os.fstat(fd), self.home.stat()))
+            self.assertEqual((uid, gid), (service.pw_uid, service.pw_gid))
 
-    def test_same_filesystem_refused_before_any_sweep(self):
-        for reserve in (20 * storage.GIB, None):
-            with self.assertRaisesRegex(ValueError, "separate filesystem"):
-                storage.maintain(reserve_bytes=reserve)
+        with (
+            patch.object(storage.pwd, "getpwnam", return_value=service),
+            patch.object(os, "fchown", side_effect=verify_chown) as chown,
+        ):
+            storage.initialize()
+            chown.assert_called_once()
+        self.assertTrue(self.scratch.exists())
+
+    def invalid_mounts(self):
+        good = self.mounts
+        wrong = good.replace("zroot/joedesk-chain", "zroot/other")
+        return (
+            "42 1 0:80 / / rw - zfs zroot/root rw\n",
+            wrong,
+            good.replace(" - zfs ", " - ext4 "),
+            good.replace(" / ", " /subdir "),
+            good.replace("42 ", "41 ") + wrong,
+        )
+
+    @patch.object(os, "fchown")
+    @patch.object(os, "fchmod")
+    def test_refuse_initialization_and_creation_on_wrong_mount(self, chmod, chown):
+        for mounts in self.invalid_mounts():
+            with self.subTest(mounts=mounts), patch.object(self, "mounts", mounts):
+                with self.assertRaisesRegex(ValueError, "ZFS dataset"):
+                    storage.initialize()
+                with self.assertRaisesRegex(ValueError, "ZFS dataset"):
+                    storage.maintain(reserve_bytes=0)
+                self.assertEqual(list(self.home.iterdir()), [])
+        chmod.assert_not_called()
+        chown.assert_not_called()
+
+    def test_both_sweeps_refuse_wrong_mount_before_touching_state(self):
+        self.seed_state()
+        for mounts in self.invalid_mounts():
+            for reserve in (20 * storage.GIB, None):
+                with self.subTest(mounts=mounts, reserve=reserve), patch.object(self, "mounts", mounts):
+                    with self.assertRaisesRegex(ValueError, "ZFS dataset"):
+                        storage.maintain(reserve_bytes=reserve)
+                    self.assertTrue(self.scratch.exists())
+                    self.assertEqual(self.evidence.read_text(), "keep")
+                    self.assertEqual(set(self.home.iterdir()), {self.tmp, self.outside})
+
+    def test_refuse_nested_bind_mount_before_sweeping(self):
+        self.seed_state()
+        with patch.object(storage, "mount_id", side_effect=["42", "43", "42"]):
+            with self.assertRaisesRegex(ValueError, "nested filesystem"):
+                storage.maintain(reserve_bytes=None)
+        self.assertTrue(self.scratch.exists())
+
+    def test_driver_enters_jobs_and_keeps_lock_against_competing_hooks(self):
+        self.seed_state()
+
+        def driver(path, name, release):
+            self.assertEqual(Path(path).name, "jd-chain-run")
+            self.assertEqual((name, release, Path.cwd()), (path, "70", self.outside))
+            for reserve in (0, None):
+                with self.assertRaises(BlockingIOError):
+                    storage.maintain(reserve_bytes=reserve)
             self.assertTrue(self.scratch.exists())
 
+        with (
+            chdir(self.home),
+            patch.object(os, "set_inheritable", wraps=os.set_inheritable) as inherit,
+            patch.object(os, "execl", side_effect=driver) as execute,
+        ):
+            storage.run("70")
+            inherit.assert_called_once()
+            execute.assert_called_once()
+        storage.maintain(reserve_bytes=None)
+        self.assertFalse(self.scratch.exists())
+
     @patch.object(storage, "check_pool")
-    def test_space_checked_after_sweep_only_at_start(self, check_pool):
-        space = self.mounted()
+    @patch.object(os, "fstatvfs")
+    def test_space_checked_after_sweep_only_at_start(self, space, check_pool):
+        self.seed_state()
         blocks = storage.GIB // 4096
         space.return_value = SimpleNamespace(f_blocks=20 * blocks, f_bavail=4 * blocks - 1, f_frsize=4096)
         with self.assertRaisesRegex(ValueError, "less than 4 GiB"):
@@ -75,7 +170,7 @@ class StorageTests(unittest.TestCase):
 
     def test_pool_must_cover_unused_quota_and_reserve(self):
         gib = storage.GIB
-        dataset = f"tank/apps/chain\t{20 * gib}\t{7 * gib}\n"
+        dataset = f"zroot/joedesk-chain\t{20 * gib}\t{7 * gib}\n"
         command = [storage.ZFS, "list", "-Hp", "-o"]
         for available, reserve, accepted in (
             (6 * gib, 20 * gib, False),
@@ -97,7 +192,7 @@ class StorageTests(unittest.TestCase):
                     query.call_args_list,
                     [
                         call(command + ["name,quota,used", storage.HOME], encoding="ascii"),
-                        call(command + ["available", "tank"], encoding="ascii"),
+                        call(command + ["available", "zroot"], encoding="ascii"),
                     ],
                 )
 
@@ -105,11 +200,12 @@ class StorageTests(unittest.TestCase):
         for dataset, available in (
             ("tank\t200\t70", "300"),
             ("-x/chain\t200\t70", "300"),
-            ("tank/chain\tnone\t70", "300"),
-            ("tank/chain\t0\t0", "300"),
-            ("tank/chain\t200\t201", "300"),
-            ("tank/chain\t200\t70", "123G"),
-            ("tank/chain\t200\t70", "300\n301"),
+            ("zroot/other\t200\t70", "300"),
+            ("zroot/joedesk-chain\tnone\t70", "300"),
+            ("zroot/joedesk-chain\t0\t0", "300"),
+            ("zroot/joedesk-chain\t200\t201", "300"),
+            ("zroot/joedesk-chain\t200\t70", "123G"),
+            ("zroot/joedesk-chain\t200\t70", "300\n301"),
         ):
             with (
                 self.subTest(dataset=dataset, available=available),
@@ -119,7 +215,7 @@ class StorageTests(unittest.TestCase):
                 storage.check_pool(0)
 
     def test_discard_private_archive_and_read_only_store_without_following_links(self):
-        self.mounted()
+        self.seed_state()
         (self.scratch / "source.tar.gz").write_bytes(b"fixture")
         store = self.scratch / "prefetch/nix/store"
         store.mkdir(parents=True)
@@ -140,10 +236,10 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.evidence.stat().st_mode), 0o400)
 
     def test_refuse_redirected_tmp_and_swapped_scratch(self):
-        self.mounted()
+        self.seed_state()
         original = os.open
 
-        def swap(path, flags, *, dir_fd):
+        def swap(path, flags, *, dir_fd=None):
             if path == self.scratch.name:
                 self.scratch.rename(self.tmp / "moved")
                 self.scratch.symlink_to(self.outside)
@@ -158,7 +254,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.evidence.read_text(), "keep")
 
     def test_refuse_another_owners_store(self):
-        self.mounted()
+        self.seed_state()
         store = self.scratch / "prefetch"
         store.mkdir()
         inode = store.stat().st_ino

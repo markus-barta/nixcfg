@@ -147,13 +147,6 @@ export pin_base pin_head pin_merge bad_pin replaced_pin
   tempdir
   echo "$scratch" >"$tmp/prefetch-root"
   touch "$scratch/source.tar.gz"
-  # A second instance's stop hook must fail to take the live builder's lock.
-  (
-    exec 9>"$tmp/chain.lock"
-    flock --nonblock 9
-    if flock --nonblock --no-fork "$tmp/chain.lock" touch "$tmp/unlocked"; then exit 1; fi
-    [[ ! -e $tmp/unlocked && -f $scratch/source.tar.gz ]]
-  )
   timeout() {
     [[ $1 == -k && $2 == 10 && $3 == 180 && $4 == nix ]] || exit 1
     [[ $* == *"flake prefetch --offline --json tarball+file://$scratch/source.tar.gz" ]] || exit 1

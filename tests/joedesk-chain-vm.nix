@@ -14,6 +14,8 @@ let
     [[ $* == "api user" && $GH_TOKEN == fixture ]]
     [[ -r $CREDENTIALS_DIRECTORY/github-token ]]
     [[ ! -e $JD_TMP_ROOT/jd-bin-scratch-Prev1234 ]]
+    [[ $PWD == "$HOME/jobs" ]]
+    if flock --nonblock "$HOME" true; then exit 1; fi
     jobs=$PWD
     source ${../modules/joedesk-chain/bin}/lib/common.sh
     tempdir
@@ -57,7 +59,7 @@ pkgs.testers.runNixOSTest {
     boot.zfs.forceImportRoot = false;
     networking.hostId = "00000001";
     virtualisation.fileSystems.${dataset.mountpoint} = {
-      device = "tank/joedesk-chain";
+      device = "zroot/joedesk-chain";
       fsType = "zfs";
       options = dataset.mountOptions;
     };
@@ -78,18 +80,34 @@ pkgs.testers.runNixOSTest {
     )
     # ReadWritePaths alone must not satisfy the host mount assertion.
     state = "/var/lib/joedesk-chain"
-    machine.succeed("zpool create -O mountpoint=none tank /dev/vdb")
+    machine.succeed("zpool create -O mountpoint=none zroot /dev/vdb")
     machine.fail(f"mountpoint -q {state}")
     machine.fail("systemctl start jd-chain@70.service")
-    machine.succeed(f"test ! -e {state}/jobs/sandbox-passed")
-    machine.succeed("zfs create -o quota=20G -o mountpoint=legacy tank/joedesk-chain")
+    machine.fail("journalctl -u jd-chain@70.service | grep -F NAMESPACE")
+    machine.succeed(f"mkdir -p {state}")
+    empty_root = f'test "$(stat -c %u:%g {state})" = 0:0 && test -z "$(ls -A {state})"'
+    machine.succeed(empty_root)
+
+    # A real ZFS mount with the wrong source must survive even ExecStopPost.
+    machine.succeed("zfs create -o mountpoint=legacy zroot/other")
+    machine.succeed(f"mount -t zfs zroot/other {state}")
+    machine.succeed(f"chmod 0755 {state}")
+    machine.fail("systemctl start jd-chain@70.service")
+    machine.succeed("journalctl -u jd-chain@70.service | grep -F 'must be the root of ZFS dataset zroot/joedesk-chain'")
+    machine.succeed(empty_root)
+    machine.succeed(f'test "$(stat -c %a {state})" = 755')
+    machine.succeed(f"umount {state}")
+
+    machine.succeed("zfs create -o quota=20G -o mountpoint=legacy zroot/joedesk-chain")
     machine.succeed(f"mount {state}")
-    machine.succeed(f"systemd-tmpfiles --create --prefix={state}")
-    machine.succeed(f"install -d -o joedesk-chain -m 0700 {state}/tmp/jd-bin-scratch-Prev1234")
+    machine.succeed(f"install -d -o joedesk-chain -g joedesk-chain -m 0700 {state}/tmp {state}/tmp/jd-bin-scratch-Prev1234")
     # A manual start must pull in the noauto mount before storage preflight.
     machine.succeed(f"umount {state}")
+    machine.succeed(empty_root)
     machine.fail("systemctl start jd-chain@70.service")
     machine.succeed(f"mountpoint -q {state}")
+    for subdir in (".", "repos", "state", "tmp", "jobs"):
+        machine.succeed(f'test "$(stat -c %U:%G:%a {state}/{subdir})" = joedesk-chain:joedesk-chain:700')
     machine.succeed("journalctl -u jd-chain@70.service | grep -F 'GitHub authentication, main protection or Actions read preflight failed'")
     machine.succeed("test -f /var/lib/joedesk-chain/jobs/sandbox-passed")
     machine.succeed("test ! -e /var/lib/joedesk-chain/jobs/r70-chain.status")

@@ -26,14 +26,17 @@
 #    auto-merge off on the chain PRs. Both merges are synchronous REST PUTs.
 # 4. Disko declares zroot/joedesk-chain with noauto,nofail. Boot and switch
 #    can precede provisioning. A manual start requests the mount through
-#    RequiresMountsFor and requires a real mountpoint. On a live host,
+#    RequiresMountsFor and requires this exact ZFS dataset. On a live host,
 #    stop all instances, check that the dataset is absent and the mountpoint
-#    is empty. Preserve any existing state offline first. Do not rerun disko.
+#    is empty and owned by root:root. Preserve existing state offline first.
+#    Keep the underlying directory that way. Do not rerun disko.
 #    zfs create -o quota=20G -o mountpoint=legacy -o com.sun:auto-snapshot=false zroot/joedesk-chain
 #    mkdir -p /var/lib/joedesk-chain
 #    mount -t zfs zroot/joedesk-chain /var/lib/joedesk-chain
-#    Verify the mount and quota before restoring state. Rerun
-#    systemd-tmpfiles --create --prefix=/var/lib/joedesk-chain after mounting.
+#    Verify the source, type and quota before restoring state. On the fresh
+#    dataset only, provision its root, repos, state, tmp and jobs as
+#    joedesk-chain:joedesk-chain 0700 before seeding clones and evidence.
+#    ExecStartPre checks the mount before setting up these directories.
 #    A separate filesystem of at most 20 GiB with at least 4 GiB available
 #    after scratch cleanup is required. Keep jobs, logs and clones on it.
 #    At startup the pool's root dataset must have at least the chain's
@@ -76,8 +79,7 @@ let
   cfg = config.nixcfg.joedeskChain;
   home = "/var/lib/joedesk-chain";
   mailbox = "http://100.64.0.6:8471/v1/messages";
-  locked = "${pkgs.util-linux}/bin/flock --nonblock --no-fork ${home}/state/chain.lock";
-  storage = "${locked} ${pkgs.python3}/bin/python3 -I ${scripts}/bin/lib/storage.py";
+  storage = "${pkgs.python3}/bin/python3 -I ${scripts}/bin/lib/storage.py";
   # Match JoeDesk test/package-lock.json. Only Nix fetches this dependency.
   yamlTarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz";
@@ -192,11 +194,6 @@ in
     };
 
     systemd.tmpfiles.rules = [
-      "d ${home} 0700 joedesk-chain joedesk-chain - -"
-      "d ${home}/repos 0700 joedesk-chain joedesk-chain - -"
-      "d ${home}/state 0700 joedesk-chain joedesk-chain - -"
-      "d ${home}/tmp 0700 joedesk-chain joedesk-chain - -"
-      "d ${home}/jobs 0700 joedesk-chain joedesk-chain - -"
       "d ${cfg.manifestDir} 0750 root joedesk-chain - -"
       "z ${cfg.manifestDir}/r[0-9]*.json 0640 root joedesk-chain - -"
     ];
@@ -249,11 +246,13 @@ in
         TimeoutStartSec = "24h";
         User = "joedesk-chain";
         Group = "joedesk-chain";
-        WorkingDirectory = "${home}/jobs";
-        # A competing instance can reach ExecStopPost even if its start
-        # failed to acquire the lock. Never sweep a running builder's files.
-        ExecStartPre = "${storage} prepare ${toString cfg.poolReserveBytes}";
-        ExecStart = "${locked} ${scripts}/bin/jd-chain-run %i";
+        # A new dataset is root-owned. Only init needs to chown its root.
+        # Each command verifies and locks the mounted dataset independently.
+        ExecStartPre = [
+          "+${storage} init"
+          "${storage} prepare ${toString cfg.poolReserveBytes}"
+        ];
+        ExecStart = "${storage} run %i";
         ExecStopPost = "${storage} cleanup";
         Restart = "no";
         CPUQuota = "100%";
@@ -271,8 +270,7 @@ in
         LoadCredential = lib.optional (
           cfg.githubTokenFile != null
         ) "github-token:${toString cfg.githubTokenFile}";
-        StateDirectory = "joedesk-chain";
-        StateDirectoryMode = "0700";
+        # RequiresMountsFor and the manager assertion precede namespace setup.
         ReadWritePaths = [ home ];
         ReadOnlyPaths = [
           cfg.manifestDir

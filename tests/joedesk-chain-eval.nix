@@ -49,14 +49,7 @@ let
       lib = import <nixpkgs/lib>;
       lines = lib.splitString "\n" unit;
       credentials = builtins.filter (lib.hasPrefix "LoadCredential=") lines;
-      locked = "${system.pkgs.util-linux}/bin/flock --nonblock --no-fork /var/lib/joedesk-chain/state/chain.lock";
-      storageHook =
-        key: action:
-        lib.any (
-          line:
-          lib.hasPrefix "${key}=${locked} ${system.pkgs.python3}/bin/python3 -I /nix/store/" line
-          && lib.hasSuffix "/bin/lib/storage.py ${action}" line
-        ) lines;
+      storage = lib.removeSuffix " run %i" service.serviceConfig.ExecStart;
     in
     assert user.isSystemUser && !user.createHome && user.extraGroups == [ ];
     assert user.group == "joedesk-chain" && user.home == "/var/lib/joedesk-chain";
@@ -82,6 +75,9 @@ let
         "GITHUB_TOKEN="
         "EnvironmentFile="
         "/home/"
+        "StateDirectory="
+        "StateDirectoryMode="
+        "WorkingDirectory="
       ]);
     assert lib.all (s: builtins.elem s lines) [
       "Type=oneshot"
@@ -113,8 +109,6 @@ let
       "RestrictSUIDSGID=true"
       "LimitCORE=0"
       "UMask=0077"
-      "StateDirectory=joedesk-chain"
-      "StateDirectoryMode=0700"
       "ReadWritePaths=/var/lib/joedesk-chain"
       "ReadOnlyPaths=/etc/joedesk-chain"
       "RequiresMountsFor=/var/lib/joedesk-chain"
@@ -122,29 +116,27 @@ let
       "ConditionPathExists=!/var/lib/joedesk-chain/jobs/r%i-chain.status"
       "Environment=\"JD_OPS_MAILBOX_URL=${if opsMailboxUrl == null then "" else mailbox}\""
     ];
-    assert storageHook "ExecStartPre" "prepare 21474836480";
-    assert storageHook "ExecStopPost" "cleanup";
-    assert lib.any (
-      line: lib.hasPrefix "ExecStart=${locked} " line && lib.hasSuffix "/bin/jd-chain-run %i" line
-    ) lines;
+    assert lib.hasPrefix "${system.pkgs.python3}/bin/python3 -I /nix/store/" storage;
+    assert lib.hasSuffix "/bin/lib/storage.py" storage;
+    assert
+      builtins.filter (lib.hasPrefix "ExecStartPre=") lines == [
+        "ExecStartPre=+${storage} init"
+        "ExecStartPre=${storage} prepare 21474836480"
+      ];
+    assert builtins.filter (lib.hasPrefix "ExecStart=") lines == [ "ExecStart=${storage} run %i" ];
+    assert
+      builtins.filter (lib.hasPrefix "ExecStopPost=") lines == [ "ExecStopPost=${storage} cleanup" ];
     assert lib.hasInfix "JD_YAML_TARBALL=/nix/store/" unit;
     assert lib.hasInfix "JD_GH=/nix/store/" unit;
     assert lib.hasInfix "JD_GIT_CREDENTIAL_HELPER=/nix/store/" unit;
     assert
       credentials
       == lib.optional (githubTokenFile != null) "LoadCredential=github-token:/run/agenix/example-token";
-    assert lib.all (rule: builtins.elem rule cfg.systemd.tmpfiles.rules) (
-      [
-        "d /etc/joedesk-chain 0750 root joedesk-chain - -"
-        "z /etc/joedesk-chain/r[0-9]*.json 0640 root joedesk-chain - -"
-      ]
-      ++ map (dir: "d /var/lib/joedesk-chain/${dir} 0700 joedesk-chain joedesk-chain - -") [
-        "repos"
-        "state"
-        "tmp"
-        "jobs"
-      ]
-    );
+    assert !(lib.any (lib.hasInfix "/var/lib/joedesk-chain") cfg.systemd.tmpfiles.rules);
+    assert lib.all (rule: builtins.elem rule cfg.systemd.tmpfiles.rules) [
+      "d /etc/joedesk-chain 0750 root joedesk-chain - -"
+      "z /etc/joedesk-chain/r[0-9]*.json 0640 root joedesk-chain - -"
+    ];
     unit;
 in
 assert dataset.type == "zfs_fs" && dataset.mountpoint == "/var/lib/joedesk-chain";
