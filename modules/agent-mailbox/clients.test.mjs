@@ -306,6 +306,7 @@ function pullOps(ctx, messages, expectedAcks = messages) {
   assert.deepEqual(args.filter(arg => arg.startsWith("http://")),
     [messagesUrl, ...expectedAcks.map(m => `${messagesUrl}/${m.id}/ack`)], result.stderr);
   assert.equal(args.filter(arg => arg === "POST").length, expectedAcks.length);
+  return result;
 }
 
 function onlyMessage(inbox) {
@@ -323,7 +324,8 @@ test("mbx pull routes an exact first line, keeps the envelope and body, and acks
   mkdirSync(target, { recursive: true });
   const marker = path.join(ctx.root, "executed");
   const m = incoming("a", `For: dev-2\n$(touch ${marker})\nGrüße\n`);
-  pullOps(ctx, [m]);
+  // The ops reader is told where the message went; a leftover inbox must not hide it.
+  assert.ok(pullOps(ctx, [m]).stderr.split("\n").includes(`mbx: routed ${m.id} to to-dev-2/`));
   assert.deepEqual(readdirSync(path.join(ctx.env.MBX_ROOT, "to-ops")), []);
   assert.equal(onlyMessage(target), `From: amy\nTo: ops\nTicket: OPS-290\nDate: ${m.createdAt}\nVia: hsb0 mailbox ${m.id}\nRouted-From: ops (hsb0 For:)\n\n${m.body}\n`);
   assert.equal(existsSync(marker), false);
@@ -386,12 +388,24 @@ test("mbx pull leaves a failed routed write unacked and still acks both successf
   // Force a real write error even when running as root. Only the middle file exceeds the limit.
   writeFileSync(path.join(ctx.bin, "sitecustomize.py"), "import resource\nresource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))\n");
   ctx.env.PYTHONPATH = ctx.bin;
+  ctx.env.PYTHONDONTWRITEBYTECODE = "1"; // the size limit would truncate Python's own cache files
   const first = incoming("a", "ordinary mail");
   const large = incoming("b", "For: dev\n" + "x".repeat(4096));
   const last = incoming("c", "For: dev\nsmall");
   pullOps(ctx, [first, large, last], [first, last]);
   assert.ok(onlyMessage(path.join(ctx.env.MBX_ROOT, "to-ops")).includes(first.id));
   assert.ok(onlyMessage(target).includes(last.id));
+});
+
+test("mbx pull isolates a body it cannot encode, without leftovers or a duplicate of its neighbours", () => {
+  const ctx = fixture();
+  const first = incoming("a", "ordinary mail");
+  const last = incoming("c", "also ordinary");
+  const result = pullOps(ctx, [first, incoming("b", "lone surrogate \ud800"), last], [first, last]);
+  assert.match(result.stderr, /hsb0 local write failed: UnicodeEncodeError/);
+  const files = readdirSync(path.join(ctx.env.MBX_ROOT, "to-ops"));
+  assert.equal(files.length, 2);
+  assert.ok(files.every(file => file.endsWith(".txt")));
 });
 
 test("mbx send amy keeps -f local and copies the message only after a successful POST", () => {

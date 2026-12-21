@@ -61,7 +61,7 @@ def inbox(body, stack):
         with suppress(OSError):
             fd = open_dir(match[1])
             if os.fstat(fd).st_uid == os.geteuid():
-                return fd, "Routed-From: ops (hsb0 For:)\n"
+                return fd, match[1]
     return open_dir("ops"), ""
 
 def deliver(m, directory, routed):
@@ -72,9 +72,10 @@ def deliver(m, directory, routed):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("From: %s\nTo: %s\nTicket: %s\nDate: %s\nVia: hsb0 mailbox %s\n%s\n%s\n" %
-                    (m["from"], m["to"], m.get("ticket") or "none", m["createdAt"], mid, routed, m["body"]))
+                    (m["from"], m["to"], m.get("ticket") or "none", m["createdAt"], mid,
+                     "Routed-From: ops (hsb0 For:)\n" if routed else "", m["body"]))
         os.replace(tmp, final, src_dir_fd=directory, dst_dir_fd=directory)
-    except OSError:
+    except Exception:
         with suppress(OSError):
             os.unlink(tmp, dir_fd=directory)
         raise
@@ -84,10 +85,13 @@ for m in json.load(sys.stdin).get("messages", []):
         with ExitStack() as stack:
             directory, routed = inbox(m["body"], stack)
             deliver(m, directory, routed)
-    except OSError as error:
+    except Exception as error:
         # Leave only this message unread. A retry must not duplicate its neighbours.
-        print("mbx: hsb0 local write failed: %s" % error.strerror, file=sys.stderr)
+        print("mbx: hsb0 local write failed: %s" % (getattr(error, "strerror", None) or type(error).__name__), file=sys.stderr)
         continue
+    if routed:
+        # The ops reader must see that this mail went to another inbox.
+        print("mbx: routed %s to to-%s/" % (m["id"], routed), file=sys.stderr)
     print(m["id"])
 ' "$ROOT")" || return 0
   for id in $ids; do curl -s --max-time 8 --fail -X POST -H 'Content-Type: application/json' "$HSB0_MAILBOX/v1/messages/$id/ack" >/dev/null || echo "mbx: hsb0 ack failed for $id" >&2; done
