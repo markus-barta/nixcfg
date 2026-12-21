@@ -41,6 +41,7 @@ MAX_RETRY = 6 * 3600
 MAX_BACKOFF = 3600
 DEFAULT_INTERVAL = 3600
 TIMEOUT = 15
+POLL_TIMEOUT = 75  # GitHub plus one mailbox TIMEOUT leaves 30s of the unit's 2m default.
 HTTP_ERRORS = (OSError, ValueError, urllib.request.http.client.HTTPException)
 
 
@@ -138,7 +139,7 @@ def valid_etag(value):
     return isinstance(value, str) and re.fullmatch(r"[!-~]{1,256}", value)
 
 
-def open_page(url, cached):
+def open_page(url, cached, timeout):
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -148,7 +149,7 @@ def open_page(url, cached):
         headers["If-None-Match"] = cached["etag"]
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        return HTTP.open(request, timeout=TIMEOUT)
+        return HTTP.open(request, timeout=timeout)
     except urllib.error.HTTPError as error:
         # urllib reports 304 as an HTTPError.
         if error.code == 304 and "If-None-Match" in headers:
@@ -401,16 +402,18 @@ class Incomplete(Exception):
 
 
 class StopPolling(Exception):
-    """The shared anonymous quota or this poll's request budget is exhausted."""
+    """The shared quota, request count or time budget is exhausted."""
 
 
 class Poller:
-    def __init__(self, state):
+    def __init__(self, state, *, monotonic=None):
         self.state = state
         self.cache = state["endpoints"]
         self.failures = state["failures"]
         self.older = state["older_runs"]
         self.now = int(time.time())
+        self.monotonic = monotonic or time.monotonic
+        self.deadline = self.monotonic() + POLL_TIMEOUT
         self.remaining = MAX_REQUESTS
         self.error = None
 
@@ -429,10 +432,11 @@ class Poller:
             self.error = event
 
     def get(self, url, cached=None):
-        if not self.remaining or self.state.get("retry_at", 0) > self.now:
+        time_left = self.deadline - self.monotonic()
+        if time_left <= 0 or not self.remaining or self.state.get("retry_at", 0) > self.now:
             raise StopPolling
         self.remaining -= 1
-        response = open_page(url, cached)
+        response = open_page(url, cached, timeout=min(TIMEOUT, time_left))
         if response.headers.get("X-RateLimit-Remaining") == "0":
             # Consume this response. Only the *next* GET is forbidden.
             now = int(time.time())
@@ -520,6 +524,10 @@ class Poller:
                 self.older.pop(f"{endpoint}/{number}", None)
         self.cache[key] = dict(query=query, pages=pages)
 
+    def drop_older(self, key):
+        del self.older[key]
+        self.failures.pop(key, None)
+
     def refresh_older(self, key):
         endpoint, number = key.rsplit("/", 1)
         url = ENDPOINTS[endpoint].split("?")[0] + "/" + number
@@ -555,6 +563,10 @@ class Poller:
             error.close()
             headers = error.headers or {}
             limited = error.code in (403, 429) or headers.get("X-RateLimit-Remaining") == "0"
+            if key in self.older and error.code in (404, 410):
+                self.drop_older(key)
+                if not limited:
+                    return
             self.defer(key, "rate_limited" if limited else "fetch_failed", headers, error.code)
             if limited:
                 raise StopPolling
@@ -610,6 +622,9 @@ class Poller:
                 raise
 
     def refresh(self):
+        for key, old in list(self.older.items()):
+            if old["until"] <= self.now:
+                self.drop_older(key)
         if self.state.get("retry_at", 0) > self.now:
             return dict(status="rate_limited", incomplete=True, retry_at=self.state["retry_at"])
         self.state.pop("retry_at", None)
@@ -620,9 +635,6 @@ class Poller:
             for repo in REPOS:
                 pulls = self.cache.get(f"{repo}/pulls", {})
                 targets.update(f"{repo}/runs/{pr['head_sha']}" for pr in cached_rows(pulls))
-            for key, old in list(self.older.items()):
-                if old["row"]["status"] == "completed" and old["until"] <= self.now:
-                    del self.older[key]
             for records in (self.cache, self.failures):
                 for key in list(records):
                     if "/runs/" in key and key not in targets and key not in self.older:
@@ -771,9 +783,7 @@ def notify(state, state_file, mailbox, recipient, ticket, interval, observed, ch
 
 def poll(state, state_file, mailbox, recipient, ticket, interval):
     error = Poller(state).refresh()
-    if error and error["status"] == "rate_limited":
-        return error
-
+    # Even when GitHub stops us early, completed snapshots can still notify.
     observed = relevant_state(state)
     items = {key: digest(row)[:32] for key, row in observed.items()}
     for repo in REPOS:

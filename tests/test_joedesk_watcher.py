@@ -129,6 +129,103 @@ class Watcher(unittest.TestCase):
     def cached(self):
         self.responses = {req.full_url: (304, {}) for req in self.gets}
 
+    def test_opus3_low_1_deadline_caps_gets_and_backs_off_partial_pulls(self):
+        self.tick("baseline")
+        previous = self.state()["endpoints"]["nixcfg/pulls"]
+        self.gets.clear()
+        for base, count in ((PULLS, 4), (NIX_PULLS, 3)):
+            for page in range(1, count + 1):
+                url = base + (f"&page={page}" if page > 1 else "")
+                self.pages[url] = [pr(page, A, "JOED-149")]
+                if page < count:
+                    self.responses[url] = (200, NEXT)
+
+        # Six GETs at 12.5s each reach the deadline before the last nixcfg page.
+        with patch.object(watcher.time, "monotonic", lambda: 100 + 12.5 * len(self.gets)):
+            self.assertTrue(self.tick("changed")["incomplete"])
+        self.assertEqual([r.timeout for r in self.gets], [watcher.TIMEOUT] * 5 + [12.5])
+        self.assertEqual(self.gets[-1].full_url, NIX_PULLS + "&page=2")
+        saved = self.state()
+        self.assertTrue(saved["incomplete"])
+        self.assertEqual(saved["endpoints"]["nixcfg/pulls"], previous)
+        self.assertEqual(saved["failures"]["nixcfg/pulls"]["backoff"], 60)
+        self.assertIn("Changed joedesk PR #4", self.posts[-1]["body"])
+        self.assertNotIn("nixcfg PR", self.posts[-1]["body"])
+        self.now = saved["failures"]["nixcfg/pulls"]["retry_at"]
+        self.tick("changed")
+        self.assertIn("Changed nixcfg PR #3", self.posts[-1]["body"])
+        self.assertFalse(self.state()["incomplete"])
+
+    def test_opus3_low_1_deadline_resumes_at_interrupted_ci_head(self):
+        self.pages[PULLS] = [pr(), pr(2, B)]
+        state = watcher.load_state(self.path)
+        # The deadline passes after head A and main, before head B.
+        poller = watcher.Poller(state, monotonic=lambda: 0 if len(self.gets) < 4 else 76)
+        self.assertEqual(poller.refresh()["status"], "incomplete")
+        self.assertEqual([r.full_url for r in self.gets], [PULLS, NIX_PULLS, RUNS, MAIN])
+        self.assertEqual(state["cursors"]["joedesk"], "joedesk/runs/" + B)
+        watcher.save_state(self.path, state)
+        self.gets.clear()
+        self.tick("changed")
+        self.assertEqual(self.gets[2].full_url, RUNS[:-40] + B)
+        self.assertFalse(self.state()["incomplete"])
+
+    def test_opus3_low_2_zero_quota_delivers_last_complete_page_before_reset(self):
+        self.pages[PULLS] = [pr()]
+        until = self.now + 180
+        self.responses[PULLS] = (200, {
+            "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(until),
+        })
+        self.assertTrue(self.tick("changed")["incomplete"])
+        self.assertEqual(self.state()["retry_at"], until)
+        self.assertIn("Changed joedesk PR #1", self.posts[-1]["body"])
+        self.tick("rate_limited")
+        self.assertEqual([r.full_url for r in self.gets], [PULLS])
+        self.now = until
+        self.responses.clear()
+        self.tick("unchanged")
+        self.assertEqual(len(self.posts), 1)
+
+    def test_opus3_low_3_deleted_unfinished_runs_are_not_retried(self):
+        self.pages[MAIN]["workflow_runs"] = [
+            dict(run(i, C, "main"), status="in_progress", conclusion=None) for i in (91, 92)
+        ]
+        self.tick("baseline")
+        self.now += 25 * 3600
+        for number, code in ((91, 404), (92, 410)):
+            url = API + f"/joedesk/actions/runs/{number}"
+            self.pages[url] = {}
+            self.responses[url] = (code, {})
+        self.tick("unchanged")
+        self.assertTrue(self.responses.keys() <= {r.full_url for r in self.gets})
+        saved = self.state()
+        self.assertFalse(saved["older_runs"])
+        self.assertFalse(saved["observed_items"])
+        self.assertFalse(saved["failures"])
+        self.gets.clear()
+        self.now += 3600
+        self.tick("unchanged")
+        self.assertTrue(self.responses.keys().isdisjoint(r.full_url for r in self.gets))
+        self.assertFalse(self.posts)
+
+    def test_opus3_low_3_unfinished_run_expires_even_after_transient_error(self):
+        self.pages[MAIN]["workflow_runs"] = [dict(run(91, C, "main"), status="queued", conclusion=None)]
+        self.tick("baseline")
+        self.now += 25 * 3600
+        url = API + "/joedesk/actions/runs/91"
+        self.pages[url] = {}
+        self.responses[url] = (503, {})
+        until = self.now + watcher.RERUN_WINDOW
+        self.tick("fetch_failed")
+        self.assertEqual(self.state()["older_runs"]["joedesk/runs/91"]["until"], until)
+        self.now = until
+        self.gets.clear()
+        self.tick("unchanged")
+        self.assertNotIn(url, [r.full_url for r in self.gets])
+        self.assertFalse(self.state()["older_runs"])
+        self.assertFalse(self.state()["failures"])
+        self.assertFalse(self.state()["observed_items"])
+
     def test_finding_1_busy_repo_151_prs_and_91_unrelated_runs_use_targeted_ci(self):
         for page in range(4):
             url = NIX_PULLS + (f"&page={page + 1}" if page else "")
@@ -884,19 +981,23 @@ class Watcher(unittest.TestCase):
             with self.subTest(code=code):
                 self.now = now
                 self.gets.clear()
+                before = len(self.posts)
+                self.pages[PULLS][0]["draft"] = not self.pages[PULLS][0]["draft"]
                 self.responses[NIX_PULLS] = (code, headers)
+                self.assertTrue(self.tick("changed")["incomplete"])
+                self.assertIn("Changed joedesk PR #1", self.posts[-1]["body"])
                 self.assertEqual(self.tick("rate_limited")["retry_at"], now + 300)
-                self.tick("rate_limited")
                 self.assertEqual(len(self.gets), 2)
                 current = self.state()
-                self.assertEqual(current["observed_digest"], previous["observed_digest"])
+                self.assertEqual(current["retry_at"], now + 300)
+                self.assertEqual(current["observed_digest"], current["delivered"][DEST]["digest"])
                 self.assertEqual(current["endpoints"]["joedesk/pulls"]["pages"][0]["etag"], '"new"')
                 self.assertEqual(current["endpoints"]["joedesk/runs/main"], previous["endpoints"]["joedesk/runs/main"])
-                self.assertEqual(self.posts, [])
+                self.assertEqual(len(self.posts), before + 1)
         self.now = self.state()["retry_at"]
         self.cached()
-        self.tick("changed")
-        self.assertEqual(len(self.posts), 1)
+        self.tick("unchanged")
+        self.assertEqual(len(self.posts), 2)
 
     def test_secondary_limit_and_exhausted_success_or_304_stop_immediately(self):
         self.tick("baseline")
