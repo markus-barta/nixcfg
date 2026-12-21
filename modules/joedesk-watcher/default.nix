@@ -67,7 +67,6 @@ in
       enableDefaultPath = false;
       environment = {
         TZ = "Europe/Vienna";
-        JD_WATCHER_STATE_FILE = "${home}/state.json";
         JD_WATCHER_MAILBOX_TO = cfg.mailboxRecipient;
         JD_WATCHER_TICKET = cfg.ticket;
       }

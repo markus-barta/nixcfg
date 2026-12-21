@@ -20,6 +20,7 @@ ENDPOINTS = {
     )
 }
 MAILBOX = "http://100.64.0.6:8471/v1/messages"
+STATE_FILE = Path("/var/lib/joedesk-watcher/state.json")
 MAX_RESPONSE = 2 * 1024 * 1024
 MAX_STATE = 256 * 1024
 MAX_BODY = 3500
@@ -272,7 +273,7 @@ def poll(state, mailbox, recipient, ticket):
     return event
 
 
-def main():
+def main(state_file=STATE_FILE):
     mailbox = os.getenv("JD_WATCHER_MAILBOX_URL", "")
     recipient = os.getenv("JD_WATCHER_MAILBOX_TO", "amy")
     ticket = os.getenv("JD_WATCHER_TICKET", "JOED-149")
@@ -283,11 +284,10 @@ def main():
     ):
         log("invalid_config")
         return 1
-    path = Path(os.getenv("JD_WATCHER_STATE_FILE", "/var/lib/joedesk-watcher/state.json"))
     try:
-        state = load_state(path)
+        state = load_state(state_file)
         event = poll(state, mailbox, recipient, ticket)
-        save_state(path, state)
+        save_state(state_file, state)
     except (OSError, ValueError) as error:
         log("state_error", error=type(error).__name__)
         return 1

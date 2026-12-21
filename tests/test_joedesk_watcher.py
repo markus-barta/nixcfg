@@ -43,10 +43,7 @@ class Watcher(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.directory / "state.json"
-        self.enterContext(patch.dict(os.environ, {
-            "JD_WATCHER_MAILBOX_URL": MAILBOX,
-            "JD_WATCHER_STATE_FILE": str(self.path),
-        }, clear=True))
+        self.enterContext(patch.dict(os.environ, {"JD_WATCHER_MAILBOX_URL": MAILBOX}, clear=True))
         self.pages = {
             PULLS: [], RUNS: {"workflow_runs": []},
             NIX_PULLS: [], NIX_RUNS: {"workflow_runs": []},
@@ -87,7 +84,7 @@ class Watcher(unittest.TestCase):
 
     def tick(self, expected, exit_code=0):
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(watcher.main(), exit_code)
+            self.assertEqual(watcher.main(state_file=self.path), exit_code)
         lines = output.getvalue().splitlines()
         self.assertEqual(len(lines), 1, lines)
         event = json.loads(lines[0])
@@ -307,7 +304,7 @@ class Watcher(unittest.TestCase):
         for bad in (b"{", b"[]", json.dumps(invalid_cache).encode(), b"x" * (watcher.MAX_STATE + 1)):
             self.path.write_bytes(bad)
             with redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(watcher.main(), 0)
+                self.assertEqual(watcher.main(state_file=self.path), 0)
             self.assertEqual(json.loads(output.getvalue().splitlines()[0])["status"], "invalid_state")
             self.assertTrue(self.state()["last_notified_digest"])
             self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)

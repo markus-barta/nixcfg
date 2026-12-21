@@ -56,7 +56,6 @@ let
     assert
       service.environment == {
         TZ = "Europe/Vienna";
-        JD_WATCHER_STATE_FILE = "/var/lib/joedesk-watcher/state.json";
         JD_WATCHER_MAILBOX_TO = "amy";
         JD_WATCHER_TICKET = "JOED-149";
       }
