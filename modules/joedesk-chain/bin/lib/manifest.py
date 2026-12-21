@@ -70,6 +70,8 @@ def read_input(instance, *, approval):
         if info.st_nlink != 1:
             raise ValueError("expected a single link")
         if approval:
+            if info.st_size != 0:
+                raise ValueError("approval flag must be empty")
             return True
         with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
             return validate(json.load(stream, object_pairs_hook=unique_object), number)

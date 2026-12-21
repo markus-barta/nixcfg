@@ -79,8 +79,11 @@
               quota = "20G";
               "com.sun:auto-snapshot" = "false";
             };
-            # A missing dataset blocks only manual chain starts, never boot.
-            mountOptions = [ "nofail" ];
+            # Only a manual jd-chain@ start requests this mount, even on switch.
+            mountOptions = [
+              "noauto"
+              "nofail"
+            ];
           };
           ncps = {
             type = "zfs_fs";

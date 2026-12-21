@@ -10,6 +10,12 @@ let
         {
           system.stateVersion = "24.05";
           nixcfg.joedeskChain = settings;
+          # Mirror Disko's legacy zfs_fs mapping in this standalone NixOS test.
+          fileSystems.${dataset.mountpoint} = {
+            device = "zroot/joedesk-chain";
+            fsType = "zfs";
+            options = dataset.mountOptions;
+          };
         }
       ];
     };
@@ -37,6 +43,7 @@ let
       };
       cfg = system.config;
       user = cfg.users.users.joedesk-chain;
+      tokenType = system.options.nixcfg.joedeskChain.githubTokenFile.type;
       service = cfg.systemd.services."jd-chain@";
       unit = cfg.systemd.units."jd-chain@.service".text;
       lib = import <nixpkgs/lib>;
@@ -55,6 +62,12 @@ let
     assert user.group == "joedesk-chain" && user.home == "/var/lib/joedesk-chain";
     assert user.shell == "${system.pkgs.shadow}/bin/nologin";
     assert cfg.users.groups ? joedesk-chain;
+    # Coerce the derivation to a string so this exercises the store prefix check.
+    assert !(tokenType.check (toString (system.pkgs.writeText "example-token" "")));
+    assert lib.all (option: builtins.elem option cfg.fileSystems."/var/lib/joedesk-chain".options) [
+      "noauto"
+      "nofail"
+    ];
     assert service.wantedBy == [ ] && service.requiredBy == [ ];
     assert !(service.environment ? GH_TOKEN || service.environment ? GITHUB_TOKEN);
     # T100 imports <nixpkgs> only for --prove-current, outside the chain.
@@ -80,6 +93,8 @@ let
       "ProtectHome=true"
       "PrivateTmp=true"
       "PrivateDevices=true"
+      "BindPaths=-/dev/zfs"
+      "DeviceAllow=/dev/zfs rw"
       "LockPersonality=true"
       "CapabilityBoundingSet="
       "NoNewPrivileges=true"
@@ -107,7 +122,7 @@ let
       "ConditionPathExists=!/var/lib/joedesk-chain/jobs/r%i-chain.status"
       "Environment=\"JD_OPS_MAILBOX_URL=${if opsMailboxUrl == null then "" else mailbox}\""
     ];
-    assert storageHook "ExecStartPre" "prepare";
+    assert storageHook "ExecStartPre" "prepare 21474836480";
     assert storageHook "ExecStopPost" "cleanup";
     assert lib.any (
       line: lib.hasPrefix "ExecStart=${locked} " line && lib.hasSuffix "/bin/jd-chain-run %i" line
@@ -134,8 +149,7 @@ let
 in
 assert dataset.type == "zfs_fs" && dataset.mountpoint == "/var/lib/joedesk-chain";
 assert dataset.options.mountpoint == "legacy" && dataset.options.quota == "20G";
-assert
-  dataset.options."com.sun:auto-snapshot" == "false" && builtins.elem "nofail" dataset.mountOptions;
+assert dataset.options."com.sun:auto-snapshot" == "false";
 assert !(disabled.systemd.services ? "jd-chain@" || disabled.users.users ? joedesk-chain);
 assert !(mailboxRejected null);
 assert !(mailboxRejected mailbox);
@@ -157,5 +171,5 @@ assert builtins.all mailboxRejected [
 ];
 {
   withoutCredential = render null null;
-  withCredential = render /run/agenix/example-token mailbox;
+  withCredential = render "/run/agenix/example-token" mailbox;
 }

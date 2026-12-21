@@ -13,9 +13,10 @@
 #    queue state and creation. Actions reads runs, attempt jobs and artifacts.
 #    Administration reads classic protection. Metadata reads repository settings,
 #    active branch rules and rulesets. GET /user needs no account permissions.
-#    Set githubTokenFile to the root-only runtime agenix path. LoadCredential
-#    makes github-token readable by orchestration, including the gh wrapper
-#    and HTTPS Git helper. Sandboxed build/test processes cannot read it.
+#    Set githubTokenFile to the root-only runtime agenix path as a string.
+#    Nix store paths are rejected. LoadCredential makes github-token readable
+#    by orchestration, including the gh wrapper and HTTPS Git helper.
+#    Sandboxed build/test processes cannot read it.
 # 3. Repository settings on BOTH repos: protect main with at least one required
 #    status check and strict up-to-date branches. Enforce for admins, with no
 #    bypass for the service identity. Use classic protection with no bypass
@@ -23,16 +24,21 @@
 #    If GitHub hides that list, configure classic protection. Never grant write
 #    access to rulesets. Disable merge queues, allow merge commits and leave
 #    auto-merge off on the chain PRs. Both merges are synchronous REST PUTs.
-# 4. Disko declares zroot/joedesk-chain for fresh installs. On a live host,
+# 4. Disko declares zroot/joedesk-chain with noauto,nofail. Boot and switch
+#    can precede provisioning. A manual start requests the mount through
+#    RequiresMountsFor and requires a real mountpoint. On a live host,
 #    stop all instances, check that the dataset is absent and the mountpoint
 #    is empty. Preserve any existing state offline first. Do not rerun disko.
 #    zfs create -o quota=20G -o mountpoint=legacy -o com.sun:auto-snapshot=false zroot/joedesk-chain
 #    mkdir -p /var/lib/joedesk-chain
 #    mount -t zfs zroot/joedesk-chain /var/lib/joedesk-chain
-#    Verify the mount and quota before switching and restoring state. Rerun
+#    Verify the mount and quota before restoring state. Rerun
 #    systemd-tmpfiles --create --prefix=/var/lib/joedesk-chain after mounting.
 #    A separate filesystem of at most 20 GiB with at least 4 GiB available
 #    after scratch cleanup is required. Keep jobs, logs and clones on it.
+#    At startup the pool's root dataset must have at least the chain's
+#    remaining quota (quota minus used) plus poolReserveBytes (20 GiB by
+#    default) available. This check does not reserve space during the run.
 # 5. As joedesk-chain, provision full (non-shallow, unfiltered) HTTPS clones
 #    under /var/lib/joedesk-chain/repos/{joedesk,nixcfg}. Each origin must be
 #    https://github.com/markus-barta/<repo> (optional .git suffix), identical
@@ -47,8 +53,9 @@
 #    {"release":70,"prevRelease":69,"mergeSha":"<40 hex digits>","summary":"Paper trades"}
 # 7. Start with systemctl start --no-block jd-chain@<N>. Follow jobs/r<N>-chain.status
 #    and journalctl -u jd-chain@<N>. A status file blocks replay. When OPS frees
-#    main for this pin, install an empty r<N>-nixcfg-main-free.flag alongside
-#    the manifest (root:joedesk-chain 0640). Remove it to revoke or after use.
+#    main for this pin, install r<N>-nixcfg-main-free.flag alongside the
+#    manifest (root:joedesk-chain 0640). The flag must be empty. Any content
+#    invalidates approval. Remove it to revoke or after use.
 #    With opsMailboxUrl unset, handle OPS_SWITCH_MANUAL separately, verify
 #    /joe/healthz and append the verified STATE LIVE line.
 # 8. The oneshot has a 24h start timeout, CPUQuota=100%, CPUWeight=20,
@@ -84,6 +91,8 @@ let
     chmod -R u+w "$out/bin"
     substituteInPlace "$out/bin/lib/manifest.py" \
       --replace-fail '@manifestDir@' ${lib.escapeShellArg cfg.manifestDir}
+    substituteInPlace "$out/bin/lib/storage.py" \
+      --replace-fail '@zfs@' ${config.boot.zfs.package}/sbin/zfs
     patchShebangs "$out/bin"
   '';
 
@@ -117,14 +126,20 @@ in
   options.nixcfg.joedeskChain = {
     enable = lib.mkEnableOption "manual JoeDesk paper release chain";
     githubTokenFile = lib.mkOption {
-      type = lib.types.nullOr lib.types.path;
+      type = lib.types.nullOr lib.types.externalPath;
       default = null;
       description = ''
-        Runtime path for a fine-grained PAT restricted to markus-barta/joedesk
-        and markus-barta/nixcfg only. Grant Contents R/W, Pull requests R/W,
-        Actions R, Administration R, Metadata R. No other permissions.
+        Absolute runtime path string outside the Nix store for a fine-grained
+        PAT restricted to markus-barta/joedesk and markus-barta/nixcfg only.
+        Grant Contents R/W, Pull requests R/W, Actions R, Administration R,
+        Metadata R. No other permissions.
         With null the unit is installed but every fresh start fails closed.
       '';
+    };
+    poolReserveBytes = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 20 * 1024 * 1024 * 1024;
+      description = "Bytes the ZFS pool must have available at startup beyond the chain's remaining dataset quota.";
     };
     ghPackage = lib.mkOption {
       type = lib.types.package;
@@ -237,7 +252,7 @@ in
         WorkingDirectory = "${home}/jobs";
         # A competing instance can reach ExecStopPost even if its start
         # failed to acquire the lock. Never sweep a running builder's files.
-        ExecStartPre = "${storage} prepare";
+        ExecStartPre = "${storage} prepare ${toString cfg.poolReserveBytes}";
         ExecStart = "${locked} ${scripts}/bin/jd-chain-run %i";
         ExecStopPost = "${storage} cleanup";
         Restart = "no";
@@ -273,6 +288,9 @@ in
         ProtectHome = true;
         PrivateTmp = true;
         PrivateDevices = true;
+        # libzfs opens the control device read/write even for 'zfs list'.
+        BindPaths = [ "-/dev/zfs" ];
+        DeviceAllow = [ "/dev/zfs rw" ];
         LockPersonality = true;
         CapabilityBoundingSet = "";
         NoNewPrivileges = true;

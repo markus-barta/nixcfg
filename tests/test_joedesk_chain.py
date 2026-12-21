@@ -8,7 +8,7 @@ import stat
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 def load_helper(name):
@@ -48,28 +48,75 @@ class StorageTests(unittest.TestCase):
         return self.enterContext(patch.object(os, "fstatvfs"))
 
     def test_same_filesystem_refused_before_any_sweep(self):
-        for starting in (True, False):
+        for reserve in (20 * storage.GIB, None):
             with self.assertRaisesRegex(ValueError, "separate filesystem"):
-                storage.maintain(starting=starting)
+                storage.maintain(reserve_bytes=reserve)
             self.assertTrue(self.scratch.exists())
 
-    def test_space_checked_after_sweep_only_at_start(self):
+    @patch.object(storage, "check_pool")
+    def test_space_checked_after_sweep_only_at_start(self, check_pool):
         space = self.mounted()
         blocks = storage.GIB // 4096
         space.return_value = SimpleNamespace(f_blocks=20 * blocks, f_bavail=4 * blocks - 1, f_frsize=4096)
         with self.assertRaisesRegex(ValueError, "less than 4 GiB"):
-            storage.maintain(starting=True)
+            storage.maintain(reserve_bytes=123)
         self.assertFalse(self.scratch.exists())
         space.return_value.f_bavail += 1
-        storage.maintain(starting=True)
+        storage.maintain(reserve_bytes=123)
         space.return_value.f_blocks += 1
         with self.assertRaisesRegex(ValueError, "exceeds 20 GiB"):
-            storage.maintain(starting=True)
+            storage.maintain(reserve_bytes=123)
         self.scratch.mkdir()
         space.reset_mock()
-        storage.maintain(starting=False)
+        storage.maintain(reserve_bytes=None)
         space.assert_not_called()
+        check_pool.assert_called_once_with(123)
         self.assertFalse(self.scratch.exists())
+
+    def test_pool_must_cover_unused_quota_and_reserve(self):
+        gib = storage.GIB
+        dataset = f"tank/apps/chain\t{20 * gib}\t{7 * gib}\n"
+        command = [storage.ZFS, "list", "-Hp", "-o"]
+        for available, reserve, accepted in (
+            (6 * gib, 20 * gib, False),
+            (123 * gib, 20 * gib, True),
+            (33 * gib - 1, 20 * gib, False),
+            (33 * gib, 20 * gib, True),
+            (33 * gib, 20 * gib + 1, False),
+        ):
+            with (
+                self.subTest(available=available, reserve=reserve),
+                patch.object(storage.subprocess, "check_output", side_effect=[dataset, f"{available}\n"]) as query,
+            ):
+                if accepted:
+                    storage.check_pool(reserve)
+                else:
+                    with self.assertRaisesRegex(ValueError, "including reserve"):
+                        storage.check_pool(reserve)
+                self.assertEqual(
+                    query.call_args_list,
+                    [
+                        call(command + ["name,quota,used", storage.HOME], encoding="ascii"),
+                        call(command + ["available", "tank"], encoding="ascii"),
+                    ],
+                )
+
+    def test_invalid_zfs_properties_fail_closed(self):
+        for dataset, available in (
+            ("tank\t200\t70", "300"),
+            ("-x/chain\t200\t70", "300"),
+            ("tank/chain\tnone\t70", "300"),
+            ("tank/chain\t0\t0", "300"),
+            ("tank/chain\t200\t201", "300"),
+            ("tank/chain\t200\t70", "123G"),
+            ("tank/chain\t200\t70", "300\n301"),
+        ):
+            with (
+                self.subTest(dataset=dataset, available=available),
+                patch.object(storage.subprocess, "check_output", side_effect=[dataset, available]),
+                self.assertRaises(ValueError),
+            ):
+                storage.check_pool(0)
 
     def test_discard_private_archive_and_read_only_store_without_following_links(self):
         self.mounted()
@@ -86,7 +133,7 @@ class StorageTests(unittest.TestCase):
         alias = self.tmp / "jd-bin-scratch-ABCDEFGH"
         alias.symlink_to(self.outside)
         (self.tmp / "jd-bin-scratch-12345678").mkdir()
-        storage.maintain(starting=False)
+        storage.maintain(reserve_bytes=None)
         self.assertEqual(set(self.tmp.iterdir()), {other, alias})
         self.assertTrue(alias.is_symlink())
         self.assertEqual(self.evidence.read_text(), "keep")
@@ -103,11 +150,11 @@ class StorageTests(unittest.TestCase):
             return original(path, flags, dir_fd=dir_fd)
 
         with patch.object(os, "open", swap), self.assertRaises(OSError):
-            storage.maintain(starting=True)
+            storage.maintain(reserve_bytes=0)
         self.tmp.rename(self.home / "original")
         self.tmp.symlink_to("original")
         with self.assertRaises(OSError):
-            storage.maintain(starting=False)
+            storage.maintain(reserve_bytes=None)
         self.assertEqual(self.evidence.read_text(), "keep")
 
     def test_refuse_another_owners_store(self):
@@ -124,7 +171,7 @@ class StorageTests(unittest.TestCase):
             return os.stat_result(fields)
 
         with patch.object(os, "fstat", wrong_owner), self.assertRaisesRegex(ValueError, "owned"):
-            storage.maintain(starting=True)
+            storage.maintain(reserve_bytes=0)
         self.assertTrue(store.exists())
 
 
@@ -181,6 +228,13 @@ class ManifestTests(unittest.TestCase):
         flag.rename(self.directory / "withdrawn")
         flag.symlink_to("withdrawn")
         with self.assertRaises(OSError):
+            manifest.approved("70")
+
+    def test_nonempty_hold_note_is_not_approval(self):
+        flag = self.directory / "r70-nixcfg-main-free.flag"
+        flag.write_text("HOLD until OPS releases main\n")
+        flag.chmod(0o640)
+        with self.assertRaisesRegex(ValueError, "must be empty"):
             manifest.approved("70")
 
     def test_provisioned_inputs_require_the_service_group(self):

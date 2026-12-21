@@ -4,10 +4,12 @@ from contextlib import contextmanager
 import os
 import re
 import stat
+import subprocess
 import sys
 
 
 HOME = "/var/lib/joedesk-chain"
+ZFS = "@zfs@"
 GIB = 1024**3
 
 
@@ -54,12 +56,42 @@ def sweep(home):
                 discard(tmp, entry.name)
 
 
-def maintain(*, starting):
+def zfs_list(properties, target):
+    return subprocess.check_output(
+        [ZFS, "list", "-Hp", "-o", properties, target], encoding="ascii"
+    ).removesuffix("\n")
+
+
+def zfs_bytes(value):
+    if not value.isdecimal():
+        raise ValueError("expected a ZFS byte count")
+    return int(value)
+
+
+def check_pool(reserve_bytes):
+    # Resolve the mounted filesystem, including legacy mountpoints. Its own
+    # available space is quota-limited, so query the pool root separately.
+    dataset, quota, used = zfs_list("name,quota,used", HOME).split("\t")
+    pool, _, child = dataset.partition("/")
+    if not child or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]*", pool):
+        raise ValueError("expected a ZFS dataset below the pool root")
+    quota, used = zfs_bytes(quota), zfs_bytes(used)
+    if not used < quota <= 20 * GIB:
+        raise ValueError("invalid ZFS dataset quota or usage")
+    available = zfs_bytes(zfs_list("available", pool))
+    required = quota - used + reserve_bytes
+    if available < required:
+        raise ValueError(
+            f"ZFS pool {pool} has {available} bytes available, need {required} including reserve"
+        )
+
+
+def maintain(*, reserve_bytes):
     with directory(HOME) as home:
         if os.fstat(home).st_dev == os.stat("..", dir_fd=home).st_dev:
             raise ValueError("service state requires a separate filesystem")
         sweep(home)
-        if starting:
+        if reserve_bytes is not None:
             # Check the effective filesystem limits after reclaiming abandoned
             # stores. The persistent hard limit is the dataset's ZFS quota.
             space = os.fstatvfs(home)
@@ -67,12 +99,16 @@ def maintain(*, starting):
                 raise ValueError("filesystem exceeds 20 GiB, check the dataset quota")
             if space.f_bavail * space.f_frsize < 4 * GIB:
                 raise ValueError("less than 4 GiB available after scratch cleanup")
+            check_pool(reserve_bytes)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["prepare"], ["cleanup"]):
-        sys.exit("Expected prepare or cleanup")
     try:
-        maintain(starting=sys.argv[1] == "prepare")
-    except (OSError, ValueError) as error:
+        if sys.argv[1:] == ["cleanup"]:
+            maintain(reserve_bytes=None)
+        elif len(sys.argv) == 3 and sys.argv[1] == "prepare" and sys.argv[2].isdecimal():
+            maintain(reserve_bytes=int(sys.argv[2]))
+        else:
+            sys.exit("Expected prepare <reserve-bytes> or cleanup")
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"JoeDesk storage check failed: {error}")

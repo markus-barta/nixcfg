@@ -4,6 +4,8 @@
   pkgs ? import <nixpkgs> { system = "x86_64-linux"; },
 }:
 let
+  disk = import ../hosts/hsb0/disk-config.zfs.nix { inherit (pkgs) lib; };
+  dataset = disk.disko.devices.zpool.zroot.datasets.joedesk-chain;
   # The first preflight call is the only fake. Exercise the production
   # template, lock, driver, manifest reader, credential wrapper and build_step
   # without GitHub access. Refuse preflight after the offline probe succeeds.
@@ -51,6 +53,14 @@ pkgs.testers.runNixOSTest {
     imports = [ ../modules/joedesk-chain ];
     virtualisation.restrictNetwork = true;
     virtualisation.memorySize = 2048;
+    virtualisation.emptyDiskImages = [ 65536 ];
+    boot.zfs.forceImportRoot = false;
+    networking.hostId = "00000001";
+    virtualisation.fileSystems.${dataset.mountpoint} = {
+      device = "tank/joedesk-chain";
+      fsType = "zfs";
+      options = dataset.mountOptions;
+    };
     system.stateVersion = "26.05";
     nixcfg.joedeskChain = {
       enable = true;
@@ -68,12 +78,18 @@ pkgs.testers.runNixOSTest {
     )
     # ReadWritePaths alone must not satisfy the host mount assertion.
     state = "/var/lib/joedesk-chain"
+    machine.succeed("zpool create -O mountpoint=none tank /dev/vdb")
+    machine.fail(f"mountpoint -q {state}")
     machine.fail("systemctl start jd-chain@70.service")
     machine.succeed(f"test ! -e {state}/jobs/sandbox-passed")
-    machine.succeed(f"mount -t tmpfs -o size=6G tmpfs {state}")
+    machine.succeed("zfs create -o quota=20G -o mountpoint=legacy tank/joedesk-chain")
+    machine.succeed(f"mount {state}")
     machine.succeed(f"systemd-tmpfiles --create --prefix={state}")
     machine.succeed(f"install -d -o joedesk-chain -m 0700 {state}/tmp/jd-bin-scratch-Prev1234")
+    # A manual start must pull in the noauto mount before storage preflight.
+    machine.succeed(f"umount {state}")
     machine.fail("systemctl start jd-chain@70.service")
+    machine.succeed(f"mountpoint -q {state}")
     machine.succeed("journalctl -u jd-chain@70.service | grep -F 'GitHub authentication, main protection or Actions read preflight failed'")
     machine.succeed("test -f /var/lib/joedesk-chain/jobs/sandbox-passed")
     machine.succeed("test ! -e /var/lib/joedesk-chain/jobs/r70-chain.status")
