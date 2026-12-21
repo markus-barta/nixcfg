@@ -1,4 +1,4 @@
-"""Exercise the service's manifest reader without provisioning a root-owned directory."""
+"""Exercise the chain's filesystem boundaries without provisioning a host."""
 
 import importlib.util
 import json
@@ -6,14 +6,126 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "modules/joedesk-chain/bin/lib/manifest.py"
-spec = importlib.util.spec_from_file_location("manifest", SOURCE)
-manifest = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(manifest)
+def load_helper(name):
+    source = Path(__file__).resolve().parents[1] / "modules/joedesk-chain/bin/lib" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+manifest = load_helper("manifest")
+storage = load_helper("storage")
+
+
+class StorageTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(storage, "HOME", str(self.home)))
+        self.tmp = self.home / "tmp"
+        self.scratch = self.tmp / "jd-bin-scratch-0123aBcD"
+        self.scratch.mkdir(parents=True)
+        self.outside = self.home / "jobs"
+        self.outside.mkdir()
+        self.evidence = self.outside / "r70-chain.status"
+        self.evidence.write_text("keep")
+
+    def mounted(self):
+        # Simulate a distinct parent device. All opens and deletes remain real.
+        original = os.stat
+
+        def lookup(path, *args, **kwargs):
+            if path == ".." and "dir_fd" in kwargs:
+                return SimpleNamespace(st_dev=-1)
+            return original(path, *args, **kwargs)
+
+        self.enterContext(patch.object(os, "stat", lookup))
+        return self.enterContext(patch.object(os, "fstatvfs"))
+
+    def test_same_filesystem_refused_before_any_sweep(self):
+        for starting in (True, False):
+            with self.assertRaisesRegex(ValueError, "separate filesystem"):
+                storage.maintain(starting=starting)
+            self.assertTrue(self.scratch.exists())
+
+    def test_space_checked_after_sweep_only_at_start(self):
+        space = self.mounted()
+        blocks = storage.GIB // 4096
+        space.return_value = SimpleNamespace(f_blocks=20 * blocks, f_bavail=4 * blocks - 1, f_frsize=4096)
+        with self.assertRaisesRegex(ValueError, "less than 4 GiB"):
+            storage.maintain(starting=True)
+        self.assertFalse(self.scratch.exists())
+        space.return_value.f_bavail += 1
+        storage.maintain(starting=True)
+        space.return_value.f_blocks += 1
+        with self.assertRaisesRegex(ValueError, "exceeds 20 GiB"):
+            storage.maintain(starting=True)
+        self.scratch.mkdir()
+        space.reset_mock()
+        storage.maintain(starting=False)
+        space.assert_not_called()
+        self.assertFalse(self.scratch.exists())
+
+    def test_discard_private_archive_and_read_only_store_without_following_links(self):
+        self.mounted()
+        (self.scratch / "source.tar.gz").write_bytes(b"fixture")
+        store = self.scratch / "prefetch/nix/store"
+        store.mkdir(parents=True)
+        (store / "symlink").symlink_to(self.outside)
+        (store / "hardlink").hardlink_to(self.evidence)
+        self.evidence.chmod(0o400)
+        store.chmod(0o555)
+        store.parent.chmod(0o555)
+        other = self.tmp / "jd-bin-scratch-other"
+        other.mkdir()
+        alias = self.tmp / "jd-bin-scratch-ABCDEFGH"
+        alias.symlink_to(self.outside)
+        (self.tmp / "jd-bin-scratch-12345678").mkdir()
+        storage.maintain(starting=False)
+        self.assertEqual(set(self.tmp.iterdir()), {other, alias})
+        self.assertTrue(alias.is_symlink())
+        self.assertEqual(self.evidence.read_text(), "keep")
+        self.assertEqual(stat.S_IMODE(self.evidence.stat().st_mode), 0o400)
+
+    def test_refuse_redirected_tmp_and_swapped_scratch(self):
+        self.mounted()
+        original = os.open
+
+        def swap(path, flags, *, dir_fd):
+            if path == self.scratch.name:
+                self.scratch.rename(self.tmp / "moved")
+                self.scratch.symlink_to(self.outside)
+            return original(path, flags, dir_fd=dir_fd)
+
+        with patch.object(os, "open", swap), self.assertRaises(OSError):
+            storage.maintain(starting=True)
+        self.tmp.rename(self.home / "original")
+        self.tmp.symlink_to("original")
+        with self.assertRaises(OSError):
+            storage.maintain(starting=False)
+        self.assertEqual(self.evidence.read_text(), "keep")
+
+    def test_refuse_another_owners_store(self):
+        self.mounted()
+        store = self.scratch / "prefetch"
+        store.mkdir()
+        inode = store.stat().st_ino
+        original = os.fstat
+
+        def wrong_owner(fd):
+            fields = list(original(fd))
+            if fields[stat.ST_INO] == inode:
+                fields[stat.ST_UID] += 1
+            return os.stat_result(fields)
+
+        with patch.object(os, "fstat", wrong_owner), self.assertRaisesRegex(ValueError, "owned"):
+            storage.maintain(starting=True)
+        self.assertTrue(store.exists())
 
 
 class ManifestTests(unittest.TestCase):

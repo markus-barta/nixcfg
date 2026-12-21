@@ -67,11 +67,12 @@ cleanup() {
   local rc=0
   [[ -n $scratch ]] || return 0
   cd / || return 1
+  [[ ! -L $scratch && -O $scratch && -d $scratch ]] || return 1
   # Nix normalizes store directories to 0555, even in a user-owned store.
   # Still discard the private store if unregistering either worktree fails.
-  if [[ -d $scratch/prefetch ]]; then chmod -R u+w "$scratch/prefetch" || rc=1; fi
-  if [[ -f $scratch/joe/.git ]]; then git -C "$JOE" worktree remove --force "$scratch/joe" || rc=1; fi
-  if [[ -f $scratch/nix/.git ]]; then git -C "$NIX" worktree remove --force "$scratch/nix" || rc=1; fi
+  if [[ ! -L $scratch/prefetch && -d $scratch/prefetch ]]; then chmod -R u+w "$scratch/prefetch" || rc=1; fi
+  if [[ ! -L $scratch/joe && -f $scratch/joe/.git ]]; then git -C "$JOE" worktree remove --force "$scratch/joe" || rc=1; fi
+  if [[ ! -L $scratch/nix && -f $scratch/nix/.git ]]; then git -C "$NIX" worktree remove --force "$scratch/nix" || rc=1; fi
   rm -rf -- "$scratch" || rc=1
   return "$rc"
 }

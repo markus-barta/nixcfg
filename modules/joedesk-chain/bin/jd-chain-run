@@ -7,6 +7,15 @@ if [[ $# != 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
   echo "Expected a positive decimal release number" >&2
   exit 1
 fi
+# Reject unit environment overrides before any GitHub activity. Never echo
+# an unapproved URL, which could contain credentials even in its path.
+case ${JD_OPS_MAILBOX_URL:-} in
+"" | http://100.64.0.6:8471/v1/messages) ;;
+*)
+  echo "Unapproved OPS mailbox endpoint" >&2
+  exit 1
+  ;;
+esac
 if [[ -z ${CREDENTIALS_DIRECTORY:-} || ! -f $CREDENTIALS_DIRECTORY/github-token ||
   ! -r $CREDENTIALS_DIRECTORY/github-token || ! -s $CREDENTIALS_DIRECTORY/github-token ]]; then
   echo "Missing or empty systemd github-token credential" >&2

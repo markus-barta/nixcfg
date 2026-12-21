@@ -14,6 +14,9 @@ let
       ];
     };
   disabled = (evaluate { }).config;
+  mailbox = "http://100.64.0.6:8471/v1/messages";
+  disk = import ../hosts/hsb0/disk-config.zfs.nix { lib = import <nixpkgs/lib>; };
+  dataset = disk.disko.devices.zpool.zroot.datasets.joedesk-chain;
   mailboxRejected =
     opsMailboxUrl:
     let
@@ -26,11 +29,11 @@ let
       a: !a.assertion && system.lib.hasPrefix "nixcfg.joedeskChain.opsMailboxUrl" a.message
     ) system.config.assertions;
   render =
-    githubTokenFile:
+    githubTokenFile: opsMailboxUrl:
     let
       system = evaluate {
         enable = true;
-        inherit githubTokenFile;
+        inherit githubTokenFile opsMailboxUrl;
       };
       cfg = system.config;
       user = cfg.users.users.joedesk-chain;
@@ -39,6 +42,14 @@ let
       lib = import <nixpkgs/lib>;
       lines = lib.splitString "\n" unit;
       credentials = builtins.filter (lib.hasPrefix "LoadCredential=") lines;
+      locked = "${system.pkgs.util-linux}/bin/flock --nonblock --no-fork /var/lib/joedesk-chain/state/chain.lock";
+      storageHook =
+        key: action:
+        lib.any (
+          line:
+          lib.hasPrefix "${key}=${locked} ${system.pkgs.python3}/bin/python3 -I /nix/store/" line
+          && lib.hasSuffix "/bin/lib/storage.py ${action}" line
+        ) lines;
     in
     assert user.isSystemUser && !user.createHome && user.extraGroups == [ ];
     assert user.group == "joedesk-chain" && user.home == "/var/lib/joedesk-chain";
@@ -91,11 +102,16 @@ let
       "StateDirectoryMode=0700"
       "ReadWritePaths=/var/lib/joedesk-chain"
       "ReadOnlyPaths=/etc/joedesk-chain"
+      "RequiresMountsFor=/var/lib/joedesk-chain"
+      "AssertPathIsMountPoint=/var/lib/joedesk-chain"
       "ConditionPathExists=!/var/lib/joedesk-chain/jobs/r%i-chain.status"
-      "Environment=\"JD_OPS_MAILBOX_URL=\""
+      "Environment=\"JD_OPS_MAILBOX_URL=${if opsMailboxUrl == null then "" else mailbox}\""
     ];
-    assert lib.hasInfix "/bin/jd-chain-run %i" unit;
-    assert lib.hasInfix "/bin/flock --nonblock --no-fork /var/lib/joedesk-chain/state/chain.lock " unit;
+    assert storageHook "ExecStartPre" "prepare";
+    assert storageHook "ExecStopPost" "cleanup";
+    assert lib.any (
+      line: lib.hasPrefix "ExecStart=${locked} " line && lib.hasSuffix "/bin/jd-chain-run %i" line
+    ) lines;
     assert lib.hasInfix "JD_YAML_TARBALL=/nix/store/" unit;
     assert lib.hasInfix "JD_GH=/nix/store/" unit;
     assert lib.hasInfix "JD_GIT_CREDENTIAL_HELPER=/nix/store/" unit;
@@ -116,21 +132,30 @@ let
     );
     unit;
 in
+assert dataset.type == "zfs_fs" && dataset.mountpoint == "/var/lib/joedesk-chain";
+assert dataset.options.mountpoint == "legacy" && dataset.options.quota == "20G";
+assert
+  dataset.options."com.sun:auto-snapshot" == "false" && builtins.elem "nofail" dataset.mountOptions;
 assert !(disabled.systemd.services ? "jd-chain@" || disabled.users.users ? joedesk-chain);
 assert !(mailboxRejected null);
-assert !(mailboxRejected "https://ops.barta.cm/messages");
-assert !(mailboxRejected "http://ops:8080/v1/paper-desk");
+assert !(mailboxRejected mailbox);
 assert builtins.all mailboxRejected [
-  "https://user@ops.barta.cm/messages"
-  "https://ops.barta.cm/messages@extra"
-  "https://ops.barta.cm/messages?token=example"
-  "https://ops.barta.cm/messages#fragment"
-  "https://ops.barta.cm/messages with spaces"
-  "https://ops.barta.cm/messages\n"
-  "https://ops.barta.cm/\t"
+  "http://100.64.0.6:8471/v1/example-token/messages"
+  "http://100.64.0.6:8471/example-token/v1/messages"
+  "${mailbox}/example-token"
+  "${mailbox}/"
+  "${mailbox}?token=example"
+  "${mailbox}#fragment"
+  "${mailbox}\n"
+  "http://user@100.64.0.6:8471/v1/messages"
+  "http://100.64.0.6:8472/v1/messages"
+  "http://100.64.0.7:8471/v1/messages"
+  "https://100.64.0.6:8471/v1/messages"
+  "https://ops.barta.cm/messages"
+  ""
   "file:///messages"
 ];
 {
-  withoutCredential = render null;
-  withCredential = render /run/agenix/example-token;
+  withoutCredential = render null null;
+  withCredential = render /run/agenix/example-token mailbox;
 }

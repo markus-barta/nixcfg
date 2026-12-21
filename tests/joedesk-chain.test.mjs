@@ -238,6 +238,18 @@ test("pin runs must match this PR, workflow, branch, event and head, including r
   }
 });
 
+test("OPS provisioning gives one final permission list for both repositories", () => {
+  const module = fs.readFileSync(path.join(bin, "../default.nix"), "utf8");
+  const permissions =
+    "Contents R/W, Pull requests R/W, Actions R, Administration R, Metadata R";
+  assert.ok(
+    module.includes(
+      "markus-barta/joedesk and markus-barta/nixcfg ONLY\n#    " + permissions,
+    ),
+  );
+  assert.ok(module.replace(/\s+/g, " ").includes("Grant " + permissions + "."));
+});
+
 test("rebuild, verify PR-title releases and merge only on strict, queue-free main", (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "jd-tests-"));
   t.after(() => fs.rmSync(temp, { recursive: true }));
@@ -250,6 +262,14 @@ test("rebuild, verify PR-title releases and merge only on strict, queue-free mai
     .readFileSync(path.join(temp, "jobs", "success", "trace"), "utf8")
     .trim()
     .split("\n");
+  const preflight = trace.slice(0, trace.indexOf("build"));
+  assert.equal(preflight[0], "api user");
+  assert.equal(
+    trace.filter((line) => line.startsWith("api --method ")).length,
+    2,
+  );
+  assert.ok(!trace.includes("mailbox"));
+  assert.ok(!trace.includes("health"));
   for (const [pr, repo] of [
     [42, "joedesk"],
     [43, "nixcfg"],
@@ -271,8 +291,8 @@ test("rebuild, verify PR-title releases and merge only on strict, queue-free mai
       `api ${api}/${repo === "nixcfg" ? "rulesets/19" : "branches/main/protection"}`,
     ];
     assert.deepEqual(trace.slice(ref - 1 - policy.length, ref - 1), policy);
-    for (const call of policy) {
-      assert.ok(trace.slice(0, trace.indexOf("build")).includes(call));
+    for (const call of [...policy, `api ${api}/actions/runs?per_page=1`]) {
+      assert.ok(preflight.includes(call));
     }
     assert.equal(
       trace[merge + 1],

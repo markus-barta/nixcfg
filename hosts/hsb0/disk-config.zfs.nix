@@ -70,6 +70,18 @@
               mountpoint = "legacy";
             };
           };
+          # Install-time layout. For live provisioning see modules/joedesk-chain.
+          joedesk-chain = {
+            type = "zfs_fs";
+            mountpoint = "/var/lib/joedesk-chain";
+            options = {
+              mountpoint = "legacy";
+              quota = "20G";
+              "com.sun:auto-snapshot" = "false";
+            };
+            # A missing dataset blocks only manual chain starts, never boot.
+            mountOptions = [ "nofail" ];
+          };
           ncps = {
             type = "zfs_fs";
             mountpoint = "/var/lib/ncps";

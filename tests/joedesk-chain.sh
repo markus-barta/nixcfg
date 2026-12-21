@@ -146,6 +146,14 @@ export pin_base pin_head pin_merge bad_pin replaced_pin
 (
   tempdir
   echo "$scratch" >"$tmp/prefetch-root"
+  touch "$scratch/source.tar.gz"
+  # A second instance's stop hook must fail to take the live builder's lock.
+  (
+    exec 9>"$tmp/chain.lock"
+    flock --nonblock 9
+    if flock --nonblock --no-fork "$tmp/chain.lock" touch "$tmp/unlocked"; then exit 1; fi
+    [[ ! -e $tmp/unlocked && -f $scratch/source.tar.gz ]]
+  )
   timeout() {
     [[ $1 == -k && $2 == 10 && $3 == 180 && $4 == nix ]] || exit 1
     [[ $* == *"flake prefetch --offline --json tarball+file://$scratch/source.tar.gz" ]] || exit 1
@@ -159,6 +167,16 @@ export pin_base pin_head pin_merge bad_pin replaced_pin
   [[ $nar == sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= ]]
 )
 [[ ! -e $(<"$tmp/prefetch-root") ]]
+
+# The ordinary builder exit trap must not chmod the target of an alias.
+mkdir "$tmp/retained"
+touch "$tmp/retained/status"
+chmod 0400 "$tmp/retained/status"
+(
+  tempdir
+  ln -s "$tmp/retained" "$scratch/prefetch"
+)
+[[ $(stat -c %a "$tmp/retained/status") == 400 ]]
 
 cd "$tmp"
 mkdir jobs credentials
@@ -208,6 +226,18 @@ else
   printf '69\n%s\nPaper trades\n' "$base"
 fi
 PYTHON
+cat >curl <<'CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $scenario == mailbox ]]
+if [[ $* == *" -X POST --url http://100.64.0.6:8471/v1/messages -H "* ]]; then
+  echo mailbox >>trace
+  printf '{"id":1}\n202'
+elif [[ ${!#} == https://cs0.barta.cm/joe/healthz ]]; then
+  echo health >>trace
+  echo '{"version":"261220120000.0.0"}'
+else exit 1; fi
+CURL
 cat >gh <<'GITHUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -360,16 +390,25 @@ case "$1 $2" in
 *) exit 1 ;;
 esac
 GITHUB
-chmod +x gh python3 timeout runner/jd-{chain-run,release,pin}
+chmod +x gh curl python3 timeout runner/jd-{chain-run,release,pin}
 export scenario
+(
+  mkdir jobs/invalid-mailbox
+  cd jobs/invalid-mailbox
+  for path in v1/messages/example-token v1/example-token/messages example-token/v1/messages; do
+    if JD_OPS_MAILBOX_URL="http://100.64.0.6:8471/$path" "$tmp/runner/jd-chain-run" 70 2>error; then exit 1; fi
+    [[ $(<error) == "Unapproved OPS mailbox endpoint" && ! -e trace && ! -e r70-chain.status ]]
+  done
+)
 for scenario in auth joedesk nixcfg unprotected non_admins loose admin_exempt bypass unreadable \
   empty_checks rules_error malformed_rules queue classic_queue redacted ruleset_bypass ruleset_loose ruleset_empty inactive \
   late_loose rel_advance queue_enabled queued entry missing_queue missing_auto partial \
   replaced open short advanced extra already not_merged fetch_failed \
-  behind stale drift skipped rerun hold revoke late_queue pin_auto pin_advance bad_tree other_head success; do
+  behind stale drift skipped rerun hold revoke late_queue pin_auto pin_advance bad_tree other_head mailbox success; do
   mkdir "jobs/$scenario"
   (
     cd "jobs/$scenario"
+    if [[ $scenario == mailbox ]]; then JD_OPS_MAILBOX_URL=http://100.64.0.6:8471/v1/messages; fi
     printf 'STATE LIVE 261219120000.0.0 2026-12-19 13:15:00 CET\n' >r69-chain.status
     rc=0
     "$tmp/runner/jd-chain-run" 70 || rc=$?
@@ -394,6 +433,10 @@ for scenario in auth joedesk nixcfg unprotected non_admins loose admin_exempt by
       [[ $rc == 11 ]]
       grep -q '^STATE pin_merge_failed$' r70-chain.status
       if grep -Eq 'PIN_MERGED|OPS_SWITCH' r70-chain.status; then exit 1; fi
+      ;;
+    mailbox)
+      [[ $rc == 0 && $(tail -n2 trace) == $'mailbox\nhealth' ]]
+      grep -q '^STATE LIVE 261220120000.0.0 ' r70-chain.status
       ;;
     success)
       [[ $rc == 0 && $(grep -c '^approval$' trace) == 2 ]]

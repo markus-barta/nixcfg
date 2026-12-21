@@ -11,6 +11,7 @@ let
     set -euo pipefail
     [[ $* == "api user" && $GH_TOKEN == fixture ]]
     [[ -r $CREDENTIALS_DIRECTORY/github-token ]]
+    [[ ! -e $JD_TMP_ROOT/jd-bin-scratch-Prev1234 ]]
     jobs=$PWD
     source ${../modules/joedesk-chain/bin}/lib/common.sh
     tempdir
@@ -34,6 +35,11 @@ let
       npm install --prefix test --offline --ignore-scripts --no-save --no-audit --no-fund "$3"
       node -e "require(\"./test/node_modules/yaml\").parse(\"paper: true\")"
     ' probe "$(readlink /proc/self/ns/pid)" "$(readlink /proc/self/ns/net)" "$JD_YAML_TARBALL"
+    # Leave an unregistered store for ExecStopPost, outside the builder trap.
+    orphan=$JD_TMP_ROOT/jd-bin-scratch-Post1234
+    mkdir -p "$orphan/prefetch/nix/store"
+    touch "$orphan/source.tar.gz" "$orphan/prefetch/nix/store/data"
+    chmod -R a-w "$orphan/prefetch"
     touch "$jobs/sandbox-passed"
     exit 1
   '';
@@ -60,6 +66,13 @@ pkgs.testers.runNixOSTest {
         """echo '{"release":70,"prevRelease":69,"mergeSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","summary":"Paper"}' """
         "| install -m 0640 -g joedesk-chain /dev/stdin /etc/joedesk-chain/r70.json"
     )
+    # ReadWritePaths alone must not satisfy the host mount assertion.
+    state = "/var/lib/joedesk-chain"
+    machine.fail("systemctl start jd-chain@70.service")
+    machine.succeed(f"test ! -e {state}/jobs/sandbox-passed")
+    machine.succeed(f"mount -t tmpfs -o size=6G tmpfs {state}")
+    machine.succeed(f"systemd-tmpfiles --create --prefix={state}")
+    machine.succeed(f"install -d -o joedesk-chain -m 0700 {state}/tmp/jd-bin-scratch-Prev1234")
     machine.fail("systemctl start jd-chain@70.service")
     machine.succeed("journalctl -u jd-chain@70.service | grep -F 'GitHub authentication, main protection or Actions read preflight failed'")
     machine.succeed("test -f /var/lib/joedesk-chain/jobs/sandbox-passed")
