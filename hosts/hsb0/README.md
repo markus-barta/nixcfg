@@ -622,7 +622,7 @@ ssh mba@192.168.1.99 "sudo tcpdump -i enp2s0f0 -vvv -n 'udp port 67 or udp port 
 ### Core Services
 
 - **AdGuard Home**: DNS/DHCP with ad-blocking
-- **SSH**: Key-based authentication
+- **SSH**: keys; passwords only for `sos` and `mba`, from the tailnet and 192.168.1.0/24 (OPS-1090)
 - **Docker**: Container runtime (if needed)
 - **ZFS**: Automatic scrubbing and snapshots
 - **Uptime Kuma**: Service monitoring (port 3001)
