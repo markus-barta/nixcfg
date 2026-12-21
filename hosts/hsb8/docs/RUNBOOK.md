@@ -264,9 +264,11 @@ The upstream store template contains no users. After upstream preStart and the
 existing static-leases hook, the injector runs as DynamicUser, reads the private
 systemd credential and atomically replaces runtime YAML (0600, same ownership).
 No root merge or sandbox relaxation is used. `LoadCredential` and agenix are
-only declared when the ciphertext exists. An empty `SetCredential` fallback
-lets a missing runtime source reach the injector instead of failing in systemd.
-Missing or malformed users cause a fresh random bcrypt user and loopback-only
+only declared when the ciphertext exists. There is no fallback for a missing
+runtime source (OPS-812): without `/run/agenix/<host>-adguard-users` systemd does
+not start AdGuard (`status=243/CREDENTIALS`) and DNS/DHCP are down; roll back as
+above. systemd retries every 10 seconds and starts AdGuard once the file is back.
+Malformed users cause a fresh random bcrypt user and loopback-only
 HTTP binding, preserving DNS/DHCP settings. The unknown password is discarded;
 the runtime marker causes the minute health check to fail visibly. Restoring a
 valid secret and restarting recopies the template, restores the configured HTTP
