@@ -37,24 +37,58 @@ hdr() { sed -n "s/^$2: //p" "$1" | head -1 | tr -d '\r' | terminal_display 80; }
 body_oneline() { terminal_display "${2:-400}" body <"$1"; }
 
 # OPS-272 (2026-10-07): Amy <-> OPS run through the hsb0 tailnet mailbox, not local-exec.
-# send to amy -> POST there; read/list/wait for ops first pull hsb0 unread into to-ops/ and ack them.
+# send to amy -> POST there and copy locally; read/list/wait for ops pull and ack after local delivery.
 HSB0_MAILBOX="${MBX_HSB0:-http://100.64.0.6:8471}"
 hsb0_pull() {
   [ "$1" = ops ] || return 0
   local json ids id
   json="$(curl -s --max-time 8 --fail "$HSB0_MAILBOX/v1/messages" 2>/dev/null)" || return 0
-  ensure_dirs ops
   ids="$(printf '%s' "$json" | python3 -c '
-import json, os, sys, time
+import json, os, re, sys, time
+from contextlib import ExitStack, suppress
+
 root = sys.argv[1]
-for m in json.load(sys.stdin).get("messages", []):
+
+def inbox(body, stack):
+    # Pin the directory we check through publication, even if its path changes.
+    def open_dir(name):
+        fd = os.open(os.path.join(root, "to-" + name), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
+        return fd
+
+    match = re.fullmatch(r"For: ([a-z0-9-]{1,32})", body.partition("\n")[0])
+    if match:
+        with suppress(OSError):
+            fd = open_dir(match[1])
+            if os.fstat(fd).st_uid == os.geteuid():
+                return fd, "Routed-From: ops (hsb0 For:)\n"
+    return open_dir("ops"), ""
+
+def deliver(m, directory, routed):
     mid = m["id"]
-    final = os.path.join(root, "to-ops", time.strftime("%Y%m%dT%H%M%S") + "-" + m["from"] + "-hsb0-" + mid[-6:] + ".txt")
+    final = time.strftime("%Y%m%dT%H%M%S") + "-" + m["from"] + "-hsb0-" + mid[-6:] + ".txt"
     tmp = final + ".tmp"
-    with open(tmp, "w") as f:
-        f.write("From: %s\nTo: %s\nTicket: %s\nDate: %s\nVia: hsb0 mailbox %s\n\n%s\n" % (m["from"], m["to"], m.get("ticket") or "none", m["createdAt"], mid, m["body"]))
-    os.chmod(tmp, 0o600); os.replace(tmp, final)
-    print(mid)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("From: %s\nTo: %s\nTicket: %s\nDate: %s\nVia: hsb0 mailbox %s\n%s\n%s\n" %
+                    (m["from"], m["to"], m.get("ticket") or "none", m["createdAt"], mid, routed, m["body"]))
+        os.replace(tmp, final, src_dir_fd=directory, dst_dir_fd=directory)
+    except OSError:
+        with suppress(OSError):
+            os.unlink(tmp, dir_fd=directory)
+        raise
+
+for m in json.load(sys.stdin).get("messages", []):
+    try:
+        with ExitStack() as stack:
+            directory, routed = inbox(m["body"], stack)
+            deliver(m, directory, routed)
+    except OSError as error:
+        # Leave only this message unread. A retry must not duplicate its neighbours.
+        print("mbx: hsb0 local write failed: %s" % error.strerror, file=sys.stderr)
+        continue
+    print(m["id"])
 ' "$ROOT")" || return 0
   for id in $ids; do curl -s --max-time 8 --fail -X POST -H 'Content-Type: application/json' "$HSB0_MAILBOX/v1/messages/$id/ack" >/dev/null || echo "mbx: hsb0 ack failed for $id" >&2; done
 }
@@ -101,6 +135,21 @@ send)
     payload="$(python3 -c 'import json,sys; d={"to":"amy","body":sys.argv[2]}; d.update({"ticket":sys.argv[1]} if sys.argv[1] else {}); print(json.dumps(d))' "$ticket" "$msg")"
     out="$(curl -s --max-time 10 --fail-with-body -H 'Content-Type: application/json' --data "$payload" "$HSB0_MAILBOX/v1/messages")" || die "hsb0 mailbox send failed: $out"
     printf 'sent via hsb0 mailbox: %s\n' "$out" | terminal_display
+    # 2026-12-03 Amy: also drop a local to-amy copy so Mac waiters see the reply
+    # immediately. hsb0 stays the source of truth (OPS-272). The POST identity
+    # remains the host (ops); the local From: header keeps -f.
+    ensure_dirs amy
+    ts="$(date +%Y%m%dT%H%M%S)"
+    id="$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+    tmp="$ROOT/to-amy/.tmp-$ts-$id"
+    final="$ROOT/to-amy/$ts-$from-$id.txt"
+    {
+      printf 'From: %s\nTo: amy\nTicket: %s\nDate: %s\nVia: hsb0 mailbox plus local copy\n\n' "$from" "${ticket:-none}" "$(date +%Y-%m-%dT%H:%M:%S%z)"
+      printf '%s\n' "$msg"
+    } >"$tmp"
+    mv "$tmp" "$final"
+    chmod 600 "$final"
+    printf 'local copy: to-amy/%s\n' "$(basename "$final")" | terminal_display
     exit 0
   fi
   ensure_dirs "$to"

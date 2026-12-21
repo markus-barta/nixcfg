@@ -294,6 +294,126 @@ test("OPS prunes only receipts older than 30 days", async (t) => {
   assert.equal(existsSync(path.join(state, "unrelated")), true);
 });
 
+const messagesUrl = "http://fixture.invalid/v1/messages";
+const incoming = (digit, body) => ({ ...row(digit, body), from: "amy", to: "ops" });
+
+function pullOps(ctx, messages, expectedAcks = messages) {
+  writeFileSync(ctx.stream, JSON.stringify({ messages }));
+  const result = spawnSync("bash", [path.join(clients, "mbx"), "read", "ops", "--keep"],
+    { env: { ...ctx.env, MBX_HSB0: "http://fixture.invalid" }, encoding: "utf8", timeout: 5000 });
+  assert.equal(result.status, 0, result.stderr);
+  const args = readFileSync(ctx.argumentsPath, "utf8").trim().split("\n");
+  assert.deepEqual(args.filter(arg => arg.startsWith("http://")),
+    [messagesUrl, ...expectedAcks.map(m => `${messagesUrl}/${m.id}/ack`)], result.stderr);
+  assert.equal(args.filter(arg => arg === "POST").length, expectedAcks.length);
+}
+
+function onlyMessage(inbox) {
+  const files = readdirSync(inbox);
+  assert.equal(files.length, 1);
+  const file = path.join(inbox, files[0]);
+  assert.match(file, /\.txt$/);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  return readFileSync(file, "utf8");
+}
+
+test("mbx pull routes an exact first line, keeps the envelope and body, and acks once", () => {
+  const ctx = fixture();
+  const target = path.join(ctx.env.MBX_ROOT, "to-dev-2");
+  mkdirSync(target, { recursive: true });
+  const marker = path.join(ctx.root, "executed");
+  const m = incoming("a", `For: dev-2\n$(touch ${marker})\nGrüße\n`);
+  pullOps(ctx, [m]);
+  assert.deepEqual(readdirSync(path.join(ctx.env.MBX_ROOT, "to-ops")), []);
+  assert.equal(onlyMessage(target), `From: amy\nTo: ops\nTicket: OPS-290\nDate: ${m.createdAt}\nVia: hsb0 mailbox ${m.id}\nRouted-From: ops (hsb0 For:)\n\n${m.body}\n`);
+  assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(path.join(ctx.env.MBX_ROOT, "done", "dev-2")), false);
+});
+
+test("mbx pull accepts a 32-character name and a For line without a trailing newline", () => {
+  const ctx = fixture();
+  const name = "-" + "a".repeat(31);
+  const target = path.join(ctx.env.MBX_ROOT, `to-${name}`);
+  mkdirSync(target, { recursive: true });
+  pullOps(ctx, [incoming("a", `For: ${name}`)]);
+  assert.match(onlyMessage(target), /\nRouted-From: ops \(hsb0 For:\)\n\n/);
+  assert.deepEqual(readdirSync(path.join(ctx.env.MBX_ROOT, "to-ops")), []);
+});
+
+test("mbx pull keeps unknown, malformed, traversal, symlink and ordinary messages in ops", () => {
+  const ctx = fixture();
+  const root = ctx.env.MBX_ROOT;
+  const outside = path.join(ctx.root, "outside");
+  mkdirSync(outside);
+  mkdirSync(path.join(root, "to-dev"), { recursive: true });
+  mkdirSync(path.join(root, `to-${"a".repeat(33)}`));
+  symlinkSync(outside, path.join(root, "to-link"));
+  writeFileSync(path.join(root, "to-file"), "keep");
+  const messages = [
+    "ordinary mail", "For: unknown", "For: link", "For: file", "For: ..", "For: /",
+    "For: dev/../to-dev", "For: ../to-dev", "For: dev\r\nhello", "\nFor: dev",
+    " For: dev", "For: dev ", "For:  dev", "For: DEV", `For: ${"a".repeat(33)}`,
+  ].map((body, i) => incoming(i.toString(16), body));
+  pullOps(ctx, messages);
+  const ops = path.join(root, "to-ops");
+  const files = readdirSync(ops).map(file => readFileSync(path.join(ops, file), "utf8"));
+  assert.deepEqual(files.sort(), messages.map(m =>
+    `From: amy\nTo: ops\nTicket: OPS-290\nDate: ${m.createdAt}\nVia: hsb0 mailbox ${m.id}\n\n${m.body}\n`).sort());
+  assert.equal(existsSync(path.join(root, "to-unknown")), false);
+  assert.deepEqual(readdirSync(outside), []);
+  assert.deepEqual(readdirSync(path.join(root, "to-dev")), []);
+  assert.equal(readFileSync(path.join(root, "to-file"), "utf8"), "keep");
+});
+
+test("mbx pull falls back to ops when the target belongs to another user", () => {
+  const ctx = fixture();
+  const target = path.join(ctx.env.MBX_ROOT, "to-dev");
+  mkdirSync(target, { recursive: true });
+  // Simulate the UID mismatch without chown or privileges.
+  writeFileSync(path.join(ctx.bin, "sitecustomize.py"), `import os\nos.getuid = os.geteuid = lambda: ${statSync(target).uid + 1}\n`);
+  ctx.env.PYTHONPATH = ctx.bin;
+  pullOps(ctx, [incoming("a", "For: dev\nhello")]);
+  assert.deepEqual(readdirSync(target), []);
+  const file = onlyMessage(path.join(ctx.env.MBX_ROOT, "to-ops"));
+  assert.doesNotMatch(file, /Routed-From:/);
+  assert.ok(file.endsWith("\n\nFor: dev\nhello\n"));
+});
+
+test("mbx pull leaves a failed routed write unacked and still acks both successful neighbours", () => {
+  const ctx = fixture();
+  const target = path.join(ctx.env.MBX_ROOT, "to-dev");
+  mkdirSync(target, { recursive: true });
+  // Force a real write error even when running as root. Only the middle file exceeds the limit.
+  writeFileSync(path.join(ctx.bin, "sitecustomize.py"), "import resource\nresource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))\n");
+  ctx.env.PYTHONPATH = ctx.bin;
+  const first = incoming("a", "ordinary mail");
+  const large = incoming("b", "For: dev\n" + "x".repeat(4096));
+  const last = incoming("c", "For: dev\nsmall");
+  pullOps(ctx, [first, large, last], [first, last]);
+  assert.ok(onlyMessage(path.join(ctx.env.MBX_ROOT, "to-ops")).includes(first.id));
+  assert.ok(onlyMessage(target).includes(last.id));
+});
+
+test("mbx send amy keeps -f local and copies the message only after a successful POST", () => {
+  const ctx = fixture();
+  writeFileSync(ctx.stream, JSON.stringify({ id: id("a") }));
+  const target = path.join(ctx.env.MBX_ROOT, "to-amy");
+  const body = "local reply\nsecond line";
+  const send = exit => spawnSync("bash", [path.join(clients, "mbx"), "send", "amy", "-f", "dev", "-t", "OPS-1122", "-m", body],
+    { env: { ...ctx.env, MBX_HSB0: "http://fixture.invalid", MAILBOX_CURL_EXIT: exit }, encoding: "utf8", timeout: 5000 });
+  assert.equal(send("7").status, 2);
+  assert.equal(existsSync(target), false);
+  const result = send("0");
+  assert.equal(result.status, 0, result.stderr);
+  const args = readFileSync(ctx.argumentsPath, "utf8").trim().split("\n");
+  assert.equal(args.at(-1), messagesUrl);
+  assert.deepEqual(JSON.parse(args.at(-2)), { to: "amy", ticket: "OPS-1122", body });
+  assert.match(result.stdout, /local copy: to-amy\//);
+  const copy = onlyMessage(target);
+  assert.match(copy, /^From: dev\nTo: amy\nTicket: OPS-1122\nDate: .+\nVia: hsb0 mailbox plus local copy\n\n/);
+  assert.ok(copy.endsWith(`\n\n${body}\n`));
+});
+
 test("mbx list pulled files do not repeat messages already announced by OPS push", async (t) => {
   const ctx = fixture();
   const message = { ...row(), from: "amy", to: "ops", body: "already pushed" };
