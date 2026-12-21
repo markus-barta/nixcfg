@@ -77,7 +77,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=40ef3677d46bfe94a9053c3dc0cc5aefc9a27b74";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=52d8b17c2d2a0ccfe5c8b1c0b5164162c9335bba";
       flake = false;
     };
     # HNET pin 135: v261220133935.0.0 (sequence 206; hausnetz main d905c18a). Since 134: own pictures per device
