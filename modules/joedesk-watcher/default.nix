@@ -27,7 +27,24 @@ in
     opsMailboxUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Send changes to ${mailbox} when approved by OPS. Null logs changes locally.";
+      description = ''
+        Send changes to ${mailbox} when approved by OPS. Null logs changes locally.
+        Leave disabled until the TCP mailbox durably deduplicates Idempotency-Key
+        and replays the original 201 receipt, including after acknowledgement.
+      '';
+    };
+    mailboxReady = lib.mkEnableOption ''
+      delivery after OPS verifies durable TCP idempotency and either reserves
+      unread capacity for paper-executor alerts or provides a dedicated watcher
+      destination. Coalescing alone cannot protect a shared inbox
+    '';
+    minNotificationIntervalSec = lib.mkOption {
+      type = lib.types.ints.between 1 86400;
+      default = 3600;
+      description = ''
+        Minimum seconds between notifications to the same destination.
+        Only the latest complete change is kept pending until the next eligible poll.
+      '';
     };
     mailboxRecipient = lib.mkOption {
       type = lib.types.enum [
@@ -50,6 +67,10 @@ in
         assertion = cfg.opsMailboxUrl == null || cfg.opsMailboxUrl == mailbox;
         message = "nixcfg.joedeskWatcher.opsMailboxUrl must be null or exactly ${mailbox}.";
       }
+      {
+        assertion = cfg.opsMailboxUrl == null || cfg.mailboxReady;
+        message = "nixcfg.joedeskWatcher.opsMailboxUrl requires mailboxReady after OPS verifies TCP idempotency and executor capacity or a dedicated destination.";
+      }
     ];
 
     users.groups.joedesk-watcher = { };
@@ -70,8 +91,9 @@ in
         JD_WATCHER_MAILBOX_TO = cfg.mailboxRecipient;
         JD_WATCHER_TICKET = cfg.ticket;
       }
-      // lib.optionalAttrs (cfg.opsMailboxUrl != null) {
+      // lib.optionalAttrs (cfg.opsMailboxUrl != null && cfg.mailboxReady) {
         JD_WATCHER_MAILBOX_URL = mailbox;
+        JD_WATCHER_MIN_INTERVAL_SEC = toString cfg.minNotificationIntervalSec;
       };
       serviceConfig = {
         Type = "oneshot";

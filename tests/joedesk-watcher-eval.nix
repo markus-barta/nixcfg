@@ -28,8 +28,13 @@ let
     opsMailboxUrl:
     evaluate {
       enable = true;
+      mailboxReady = opsMailboxUrl != null;
       inherit opsMailboxUrl;
     };
+  unconfirmed = evaluate {
+    enable = true;
+    opsMailboxUrl = mailbox;
+  };
   render =
     opsMailboxUrl:
     let
@@ -61,6 +66,7 @@ let
       }
       // lib.optionalAttrs (opsMailboxUrl != null) {
         JD_WATCHER_MAILBOX_URL = mailbox;
+        JD_WATCHER_MIN_INTERVAL_SEC = "3600";
       };
     assert lib.hasPrefix "${system.pkgs.python3}/bin/python3 /nix/store/" exec;
     assert lib.hasSuffix "-joedesk_watcher.py" exec;
@@ -130,6 +136,9 @@ let
       timeoutSec = "90s";
       ticket = "OPS-272";
       mailboxRecipient = "ops";
+      opsMailboxUrl = mailbox;
+      mailboxReady = true;
+      minNotificationIntervalSec = 7200;
     }).config.systemd;
 in
 assert !(disabled.config.users.users ? joedesk-watcher);
@@ -137,10 +146,16 @@ assert !(disabled.config.users.groups ? joedesk-watcher);
 assert !(disabled.config.systemd.services ? joedesk-watcher);
 assert !(disabled.config.systemd.timers ? joedesk-watcher);
 assert disabled.config.nixcfg.joedeskWatcher.opsMailboxUrl == null;
+assert !disabled.config.nixcfg.joedeskWatcher.mailboxReady;
+assert mailboxRejected unconfirmed;
+assert !(unconfirmed.config.systemd.services.joedesk-watcher.environment ? JD_WATCHER_MAILBOX_URL);
+assert !(options.minNotificationIntervalSec.type.check 0);
+assert !(options.minNotificationIntervalSec.type.check 86401);
 assert custom.timers.joedesk-watcher.timerConfig.OnUnitActiveSec == "1h";
 assert custom.services.joedesk-watcher.serviceConfig.TimeoutStartSec == "90s";
 assert custom.services.joedesk-watcher.environment.JD_WATCHER_MAILBOX_TO == "ops";
 assert custom.services.joedesk-watcher.environment.JD_WATCHER_TICKET == "OPS-272";
+assert custom.services.joedesk-watcher.environment.JD_WATCHER_MIN_INTERVAL_SEC == "7200";
 assert !(options.mailboxRecipient.type.check "other");
 assert
   !(lib.any options.interval.type.check [
