@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -314,8 +314,11 @@ function onlyMessage(inbox) {
   assert.equal(files.length, 1);
   const file = path.join(inbox, files[0]);
   assert.match(file, /\.txt$/);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
-  return readFileSync(file, "utf8");
+  const fd = openSync(file, "r");
+  try {
+    assert.equal(fstatSync(fd).mode & 0o777, 0o600);
+    return readFileSync(fd, "utf8");
+  } finally { closeSync(fd); }
 }
 
 test("mbx pull routes an exact first line, keeps the envelope and body, and acks once", () => {
