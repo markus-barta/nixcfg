@@ -1390,7 +1390,8 @@ in
         "traefik.http.routers.zitadel.rule=Host(`auth.inspr.at`)"
         "traefik.http.routers.zitadel.tls=true"
         "traefik.http.routers.zitadel.tls.certresolver=default"
-        "traefik.http.routers.zitadel.middlewares=cloudflarewarp@file,inspr-edge-hsts@docker"
+        # DNS-only hostname: Traefik sets the client address itself (OPS-395).
+        "traefik.http.routers.zitadel.middlewares=inspr-edge-hsts@docker"
         "traefik.http.routers.zitadel-http.rule=Host(`auth.inspr.at`)"
         "traefik.http.routers.zitadel-http.entrypoints=web"
         "traefik.http.routers.zitadel-http.middlewares=inspr-sites-https@docker"
