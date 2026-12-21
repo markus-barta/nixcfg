@@ -68,6 +68,9 @@ Nix and a local `<nixpkgs/lib>`). It also checks the HTTP round's single delayed
 recheck, timing limits, malformed responses and literal arguments using probe,
 clock and sleep stubs, with must-fail controls for the retry and 10-second guard.
 It does not build or evaluate a host configuration.
+It also evaluates a synthetic exporter host (NIX-613); `tests/hostdash-export-vm.sh`
+boots that host on a VM (Linux with KVM only, own CI workflow) and starts the
+exporter before and after tmpfiles.
 `tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest and its
 csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,

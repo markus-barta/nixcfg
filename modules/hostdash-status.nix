@@ -294,6 +294,11 @@ in
         ExecStart = lib.getExe exportSnapshot;
         User = "hostdash-export";
         Group = "hostdash-export";
+        # NIX-613: the status timer can start this unit before tmpfiles has run for a new
+        # generation. systemd creates the directory ahead of the sandbox, which needs it.
+        # Same owner and mode as the tmpfiles rule, so an existing directory stays as it is.
+        StateDirectory = baseNameOf exportDir;
+        StateDirectoryMode = "0755";
         UMask = "0077";
         TimeoutStartSec = "10s";
         NoNewPrivileges = true;
