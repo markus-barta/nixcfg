@@ -1396,7 +1396,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # host-hsb0/host-hsb1). The name is kept so those routes keep working.
   age.secrets.hsb0-openclaw-hass-token = {
     file = secretPath "hsb0-openclaw-hass-token.age";
-    mode = "444";
+    # Only the agents' route reads it, over ssh as mba (OPS-1106).
+    owner = "mba";
+    mode = "0400";
   };
 
   # ============================================================================
@@ -1407,7 +1409,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # Image runs as uid 1000; activationScript must chown settings dir.
   age.secrets.hsb0-ib-gateway-password = {
     file = secretPath "hsb0-ib-gateway-password.age";
-    mode = "444";
+    # Read by the container's user ibgateway, uid 1000. The bind mount keeps the
+    # numeric owner; on the host that uid is mba (OPS-1106).
+    owner = "1000";
+    mode = "0400";
   };
 
   # Docker reads the account pin and Gateway login identity as root. Required
@@ -1424,7 +1429,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
   age.secrets.joe-board-push-token = {
     file = secretPath "joe-board-push-token.age";
     path = "/run/agenix/joe-board-push-token";
-    mode = "444";
+    # Read by the pusher container's user node, uid 1000. The Results producer gets
+    # its copy from systemd (LoadCredential), which reads as root (OPS-1106).
+    owner = "1000";
+    mode = "0400";
   };
 
   system.activationScripts.ib-gateway = ''
