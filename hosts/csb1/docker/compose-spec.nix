@@ -1281,7 +1281,11 @@ in
     zitadel-postgres = {
       # 🔴 THE identity database. external+name volume below — a project-
       # prefixed volume here would start the IdP on an empty database.
-      image = "postgres:16-alpine@sha256:4e6e670bb069649261c9c18031f0aded7bb249a5b6664ddec29c013a89310d50"; # OPS-136: pinned — never float a database engine
+      # OPS-136: pinned — never float a database engine.
+      # OPS-619: 16.13 → 16.16 (2026-11-12 security release). Stays on Alpine 3.23,
+      # so ICU (76.1) and musl (1.2.5) keep their versions and no index needs a
+      # REINDEX for sort order. Alpine 3.25 (the 16-alpine tag) brings ICU 78.
+      image = "postgres:16.16-alpine3.23@sha256:9cd3f3bf488bc5b8baa92709d87b7dfd903e6f479bddc87052ffc34adcedfa06";
       container_name = "zitadel-postgres";
       restart = "unless-stopped";
       stop_grace_period = "120s";
