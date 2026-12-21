@@ -401,10 +401,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: python3 tests/T111-inspr-media.py
 
-      # T38 evaluates deployment evidence for every host, including hsb0.
-      # Later hsb0 evaluations (T64/T54/T68/T99) reuse the locked hausnetz
-      # source T38 stores in Nix; they have no SSH override or private key.
-      - name: Read private hsb0 input (OPS-207)
+      # T38 evaluates deployment evidence for every host, including hsb0 and hsb8.
+      # Later evaluations of both (T64/T54/T68/T99/T143) reuse the locked hausnetz
+      # sources T38 stores in Nix; they have no SSH override or private key.
+      - name: Read private hsb0 and hsb8 inputs (OPS-207, OPS-506)
         id: hausnetz-input
         if: steps.pin.outputs.pin_only != 'true'
         uses: ./.github/actions/hausnetz-input
@@ -516,6 +516,11 @@ jobs:
       - name: Verify hsb0 hausnetz isolation and proxy (OPS-207)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 nginx nodejs --run "bash tests/T99-hausnetz-hsb0.sh"
+
+      # Evaluates the merged hsb8 configuration and its must-fail variants with the source T38 stored.
+      - name: Verify hsb8 hausnetz isolation, proxy and disabled features (OPS-506)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p python3 nginx jq --run "bash tests/T143-hausnetz-hsb8.sh"
 
       - name: Verify CI guest nix-daemon delegates no cpuset (OPS-719)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1065,9 +1070,32 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T15-pharos-action-agent.sh
 
+      # T37 evaluates the merged hsb8 configuration (OPS-506). hsb0 stays out of this job, see T37.
+      - name: Read private hsb8 input (OPS-506)
+        id: hausnetz-input
+        if: steps.pin.outputs.pin_only != 'true'
+        uses: ./.github/actions/hausnetz-input
+        with:
+          deploy-key: ${{ secrets.HAUSNETZ_DEPLOY_KEY }}
+          persist-ssh-command: "false"
+
       - name: Verify compose-stack contract and YAML equivalence (OPS-116/117)
         if: steps.pin.outputs.pin_only != 'true'
+        env:
+          GIT_SSH_COMMAND: ${{ steps.hausnetz-input.outputs.git-ssh-command }}
         run: nix-shell -p yq-go --run tests/T37-compose-stack.sh
+
+      - name: Clean up private hsb8 input access (OPS-506)
+        if: always() && steps.pin.outputs.pin_only != 'true'
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import shutil
+          from pathlib import Path
+          # Only this job's composite action creates this runner-temp prefix.
+          for directory in Path(os.environ['RUNNER_TEMP']).glob('hausnetz-ssh.*'):
+              shutil.rmtree(directory)
+          PYTHON
 
       - name: Verify stale compose updater generation guard (NIX-496)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1437,8 +1465,8 @@ jobs:
           deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
           trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
-      - name: Read private hsb0 input (OPS-207)
-        if: matrix.host == 'hsb0'
+      - name: Read private hsb0 and hsb8 inputs (OPS-207, OPS-506)
+        if: matrix.host == 'hsb0' || matrix.host == 'hsb8'
         uses: ./.github/actions/hausnetz-input
         with:
           deploy-key: ${{ secrets.HAUSNETZ_DEPLOY_KEY }}
@@ -1523,6 +1551,13 @@ jobs:
           nix eval --impure --no-update-lock-file --json .#nixosConfigurations.hsb9 \
             --apply 'system: import ./tests/kernel-pin-eval.nix { inherit (system) config lib; host = "hsb9"; }' \
             | python3 -c 'import json, sys; checks = json.load(sys.stdin); failed = [k for k, v in checks.items() if v is not True]; assert not failed, failed; print("OPS-617 full hsb9 evaluation: OK")'
+
+      - name: Verify hausnetz in the full hsb8 configuration (OPS-506)
+        if: matrix.host == 'hsb8'
+        run: |
+          nix eval --impure --no-update-lock-file --json .#nixosConfigurations.hsb8 \
+            --apply 'system: import ./tests/hausnetz-hsb8-eval.nix system' \
+            | python3 -c 'import json, sys; checks = json.load(sys.stdin); failed = [k for k, v in checks.items() if v is not True]; assert not failed, failed; print("OPS-506 full hsb8 evaluation: OK")'
 
       - name: Verify hausnetz in the full hsb0 configuration (OPS-207)
         if: matrix.host == 'hsb0'

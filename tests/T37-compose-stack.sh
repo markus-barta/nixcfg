@@ -234,8 +234,8 @@ python3 -B "${repo}/tests/csb1-postgres-backup.py"
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
   cd "$repo"
-  # The public compose CI job lacks the private hausnetz input. CI evaluates
-  # hsb0 in its dedicated flake job. Locally check the merged assertions too.
+  # CI evaluates hsb0 in its dedicated flake job, not here. Locally check the
+  # merged assertions too.
   if [[ ${GITHUB_ACTIONS:-} != true ]]; then
     nix eval --impure --raw --file tests/compose-stack-eval.nix hsb0.checkAssertions
   fi
@@ -492,7 +492,7 @@ PY
 )
 
 # OPS-1057: force merged assertions and pin the rendered backup mounts, schedule
-# and Pharos-only reporting. Neither family host needs the hsb0 export timer.
+# and Pharos-only reporting. T143 covers the hausnetz export timer on hsb8.
 (
   cd "$repo"
   # shellcheck disable=SC2016 # Nix interpolation.
@@ -610,9 +610,8 @@ fi
 # OPS-308: both Aeon service bindings must resolve to the mounted file transport.
 bash "${repo}/tests/T97-aeon-upstream-transport.sh"
 
-# hsb0 needs the private hausnetz input, which this CI job can't fetch.
-# Run `python3 tests/compose_stack_gate.py hsb0` where that key is available
-# (follow-up PIXD-107).
+# CI leaves hsb0 out of this job. Run `python3 tests/compose_stack_gate.py hsb0`
+# where its private hausnetz input is available (follow-up PIXD-107).
 python3 "${gate}" csb0 csb1 hsb1 hsb8 hsb9
 
 echo "T37 compose-stack contract OK"

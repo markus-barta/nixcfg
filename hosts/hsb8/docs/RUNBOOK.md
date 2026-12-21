@@ -524,7 +524,7 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 # Expected containers:
 # - homeassistant (HA core)
 # - mosquitto (local MQTT, may be unused)
-# - hsb8-home (HostDash nginx)
+# - hsb8-home (nginx: HostDash on 80, hausnetz on 8378)
 # - pharos-beacon (fleet reporting, outbound only)
 # - restic-cron-hetzner (backups)
 #
@@ -567,6 +567,66 @@ Installed custom integrations are in `/srv/hsb8/mounts/homeassistant/custom_comp
 To install new integrations: HACS → Integrations → Explore & Download
 
 ---
+
+### hausnetz (OPS-506)
+
+Network map of this house, configured in `hosts/hsb8/hausnetz.nix`. It has its
+own pin and its own data and shares nothing with hsb0.
+
+| Item             | Value                                                                  |
+| ---------------- | ---------------------------------------------------------------------- |
+| **At home**      | <http://192.168.1.100:8378/>                                           |
+| **On Tailscale** | <http://100.64.0.3:8378/> for the nodes the Headscale ACL lets through |
+| **Login**        | none, as on hsb0                                                       |
+| **Data**         | `/var/lib/private/hausnetz`, empty at first start                      |
+| **On**           | sweep, ARP table, AdGuard leases (copy), mDNS, SSDP, web check         |
+| **Nightly copy** | 01:50 to `/var/lib/hausnetz-export`, 7 kept; Restic follows at 02:30   |
+
+Off on purpose, each with a test in T143: Shelly healing, MQTT presence,
+Starlink, passive ARP/DHCP capture, energy, invoice reader, sheets, share
+origin, Farbspiel, automatic deployment.
+
+The browser talks to nginx in `hsb8-home` on 8378, nginx to `hausnetz.service`
+on 8377. Port 8377 is open for the container bridge only. Tailscale accepts its
+own traffic before the NixOS firewall is asked, so
+`hausnetz-tailnet-guard.service` drops TCP 8377 and UDP 5353 and 1901 from
+`tailscale0`, IPv4 and IPv6. hausnetz does not start without it.
+
+For mDNS answers the LAN firewall now lets UDP 5353 in. Home Assistant listens
+on the same port, hears them too and may offer newly found devices.
+
+If 8378 answers 403 to everyone, Docker has recreated `docker_default` with
+another subnet: update `allowFrom` in `hausnetz.nix` and the gateway address in
+`docker/hsb8-home-hausnetz.conf`. 502 means `hausnetz.service` is down; the
+front page on port 80 does not depend on it.
+
+`net.ipv4.ip_nonlocal_bind = 1` lets Docker publish 100.64.0.3:8378 at boot
+before Tailscale has set the address. Without it `hsb8-home` would come up with
+no network at all, front page included (OPS-521).
+
+**Update the pin.** Take only a release that hsb0 has already accepted, one
+behind hsb0. hsb8 has no key for the private repository, so copy the source
+there before the build.
+
+1. In `flake.nix` change the revision of `hausnetz-hsb8`. In `flake.lock` copy
+   `rev`, `narHash`, `lastModified` and `revCount` from the `hausnetz` node of
+   the commit that pinned hsb0 to that release. Run
+   `bash tests/T143-hausnetz-hsb8.sh`.
+2. On a workstation with access, in the merged checkout:
+
+   ```bash
+   src=$(nix eval --impure --raw --expr '(builtins.getFlake (toString ./.)).inputs.hausnetz-hsb8.outPath')
+   nix copy --no-check-sigs --to ssh-ng://mba@100.64.0.3 "$src"
+   ssh mba@100.64.0.3 nix hash path --type sha256 --sri "$src" # must equal narHash in flake.lock
+   ```
+
+3. Build and switch as usual. The system keeps the source, so garbage
+   collection does not remove it. A build that asks GitHub for
+   `inspr-at/hausnetz` means that step 2 is missing.
+
+**Way back.** Roll back to the previous generation. That stops hausnetz, removes
+its firewall rules and recreates `hsb8-home` without 8378. The data stays.
+`ip_nonlocal_bind` stays 1 until the next reboot, which is harmless.
 
 ### Nightly Restic backup (OPS-1057)
 
