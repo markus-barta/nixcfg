@@ -134,6 +134,13 @@ and placed at known paths with strict permissions.
 | Recipients required | the user (e.g. `markus`) — HM activation runs as user                           |
 | Daily interface     | unchanged: `( set -a; source <file>; cmd; set +a )`                             |
 
+**Hybrid files on the Macs (OPS-905).** Each Mac makes its own post-quantum age identity
+at activation (`modules/shared/pq-age-identity-home.nix`: `~/.inspr/age/pq-identity.txt`,
+0400, not in Time Machine) and opens files with it next to `~/.ssh/id_ed25519`. A file is
+either old (`secrets.nix`) or hybrid (`secrets-pq.nix`, sealed for every Mac that uses it
+plus csb1), never both. Move files with `scripts/mac-pq-rewrap.py` in the ops repository.
+A Mac that lost its identity makes a new one; its files are then re-encrypted on csb1.
+
 Architecture details (category × scope, future Paimos / FleetCom integration):
 see `~/Code/inspr/playbook.md → "Architecture — secrets / agent-exception design"`.
 

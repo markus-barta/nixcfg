@@ -56,6 +56,7 @@ in
   # Enabled 2026-07-03 (NIX-215): markus@mbp2607 user key in the markus
   # aggregate + host key on agents/shared/* — rekeyed in c1c34ef3.
   inspr.secrets.agents.enable = true;
+  nixcfg.homePqAgeIdentity.enable = true; # OPS-905: hybrid age identity next to the SSH key
   # OPS-754: Cowork regular file + existing Codex homes; pi/grok agreements.
   inspr.doctrineCopies.enable = true;
   # OPS-794: admin, agentone and markus Codex homes are worker homes and stay out.

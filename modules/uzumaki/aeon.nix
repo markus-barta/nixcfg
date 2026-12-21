@@ -91,6 +91,17 @@ in
         ];
         description = "SSH identities tried in order for decryption (expanded at activation).";
       };
+
+      nativeIdentityFiles = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          age identity files (age-keygen, for example the hybrid one of
+          nixcfg.homePqAgeIdentity) used in addition to the SSH key, so keys sealed
+          either way work side by side (OPS-905). Missing ones are skipped, unusable
+          ones are skipped with a warning.
+        '';
+      };
     };
   };
 
@@ -149,8 +160,20 @@ in
         ${lib.concatMapStringsSep "\n" (path: ''
           if [[ -z "$IDENTITY" && -f "${path}" ]]; then IDENTITY="${path}"; fi
         '') keys.identityFiles}
-        if [[ -z "$IDENTITY" ]]; then
-          echo "aeon-consumer-keys: ERROR — no SSH identity found" >&2
+        IDENTITIES=()
+        if [[ -n "$IDENTITY" ]]; then IDENTITIES+=(--identity "$IDENTITY"); fi
+        # age refuses every file when one identity is malformed, so check each first.
+        ${lib.concatMapStringsSep "\n" (path: ''
+          if [[ -f "${path}" ]]; then
+            if ${pkgs.age}/bin/age-keygen -y "${path}" >/dev/null 2>&1; then
+              IDENTITIES+=(--identity "${path}")
+            else
+              echo "aeon-consumer-keys: WARNING — not a usable age identity, skipped: ${path}" >&2
+            fi
+          fi
+        '') keys.nativeIdentityFiles}
+        if [[ ''${#IDENTITIES[@]} -eq 0 ]]; then
+          echo "aeon-consumer-keys: ERROR — no usable identity found" >&2
           exit 1
         fi
         mkdir -p "$DIR"
@@ -160,7 +183,7 @@ in
           next="$DIR/.${name}.key.next"
           # A failed decrypt must not strand a 0400 temp that blocks the next run.
           rm -f "$next"
-          if ! ( umask 0277; ${pkgs.age}/bin/age --decrypt --identity "$IDENTITY" ${lib.escapeShellArg (src name)} > "$next" ); then
+          if ! ( umask 0277; ${pkgs.age}/bin/age --decrypt "''${IDENTITIES[@]}" ${lib.escapeShellArg (src name)} > "$next" ); then
             rm -f "$next"
             echo "aeon-consumer-keys: ERROR — cannot decrypt ${name}" >&2
             exit 1
