@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 69da089 (PIXD-195 #140: OpenPaper delivery state model; paused frames never wake
-  # each minute or into the night, first picture never empty, one step per press, no redraw of an
-  # unchanged picture; 300-seed property suite); multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-69da089@sha256:b819aa1955288633ae5fc97c47308d83252cbbdf324d9492eb4790124bab76ee";
+  # pixdcon main 0d47fcb (PIXD-196 #141: rollback note keeps the current store, honest property
+  # oracles and live differential, comparison exit and save after rollback, pruned ETag dates);
+  # multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-0d47fcb@sha256:720bed1945774711d17d80da6c942e0a57ebc700a6e0d5c86f77bbcffcac80d3";
 in
 {
   services = {
