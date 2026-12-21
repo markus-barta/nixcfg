@@ -29,7 +29,8 @@ Home automation hub running Node-RED, Zigbee2MQTT, MQTT broker, and related serv
 | **Web Interface - Home Assistant** | [http://192.168.1.101:8123](http://192.168.1.101:8123)   |
 | **Web Interface - Scrypted**       | [http://192.168.1.101:10443](http://192.168.1.101:10443) |
 | **Aqara nightlight UI**            | [http://192.168.1.101:8765](http://192.168.1.101:8765)   |
-| **Farbspiel UI**                   | [http://192.168.1.101:8766](http://192.168.1.101:8766)   |
+| **Farbspiel UI**                   | [hausnetz, Control](http://hausnetz.lan/#/control)       |
+| **Farbspiel API**                  | `192.168.1.101:8766`, API only since contract v3         |
 
 ## Features
 
