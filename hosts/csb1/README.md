@@ -231,9 +231,9 @@ Caveat until AEON-557 ships (code audit AEON-545, finding S1-001): the inventory
 ### SSH (Hardened)
 
 - Port: **2222** (not 22)
-- Password auth: **enabled** (recovery fallback)
+- Password auth: **tailnet only** for `sos` and `mba` (OPS-1090). See [Emergency login `sos`](docs/RUNBOOK.md#emergency-login-sos-ops-1090).
 - Root login: **disabled**
-- Key auth: Primary method (mba + hsb1/miniserver24)
+- Key auth: Primary method from anywhere (mba + hsb1/miniserver24)
 
 ### Firewall
 
