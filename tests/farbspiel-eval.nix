@@ -78,7 +78,7 @@ let
       '';
   system = import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = "x86_64-linux";
-    specialArgs.inputs.nixcfg-secrets = testDevices;
+    specialArgs.secretPath = rel: "${testDevices}/${rel}";
     modules = [
       variantModule
       (

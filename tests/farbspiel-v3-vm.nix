@@ -21,7 +21,7 @@ let
   production = import ../hosts/hsb1/farbspiel.nix {
     inherit pkgs lib;
     config = { };
-    inputs.nixcfg-secrets = fixtures;
+    secretPath = rel: "${fixtures}/${rel}";
   };
   producer = production.system.build.farbspielProducer;
   source = producer.src;
@@ -29,7 +29,7 @@ let
   boundProduction = import ../hosts/hsb1/farbspiel.nix {
     inherit pkgs lib;
     config = { };
-    inputs.nixcfg-secrets = "${fixtures}/hue-bound";
+    secretPath = rel: "${fixtures}/hue-bound/${rel}";
   };
   # OPS-958: use the module's interpreter, never a parallel test dependency set.
   # The launcher selects root nixpkgs, also used by flake.nix's hsb1 nixosSystem;
@@ -102,7 +102,7 @@ pkgs.testers.runNixOSTest {
           default = "/run/credstore/hsb1-lightycon-lametric-sky-key";
         };
         config = {
-          _module.args.inputs.nixcfg-secrets = fixtures;
+          _module.args.secretPath = rel: "${fixtures}/${rel}";
           # VLAN 1 is already 192.168.1.0/24. Add production's listener IP as
           # a VM-only alias: ALL production host/network/BPF lists stay intact.
           networking.interfaces.eth1.ipv4.addresses = lib.mkAfter [
