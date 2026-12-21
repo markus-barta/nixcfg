@@ -1,0 +1,92 @@
+# nix eval --impure --json --file tests/joedesk-chain-eval.nix
+# Render the real NixOS template without building hsb0 or opening credentials.
+let
+  evaluate =
+    settings:
+    (import <nixpkgs/nixos/lib/eval-config.nix> {
+      system = "x86_64-linux";
+      modules = [
+        ../modules/joedesk-chain
+        {
+          system.stateVersion = "24.05";
+          nixcfg.joedeskChain = settings;
+        }
+      ];
+    }).config;
+  disabled = evaluate { };
+  render =
+    githubTokenFile:
+    let
+      cfg = evaluate {
+        enable = true;
+        inherit githubTokenFile;
+      };
+      user = cfg.users.users.joedesk-chain;
+      service = cfg.systemd.services."jd-chain@";
+      unit = cfg.systemd.units."jd-chain@.service".text;
+      lib = import <nixpkgs/lib>;
+      lines = lib.splitString "\n" unit;
+      credentials = builtins.filter (lib.hasPrefix "LoadCredential=") lines;
+    in
+    assert user.isSystemUser && !user.createHome && user.extraGroups == [ ];
+    assert user.group == "joedesk-chain" && user.home == "/var/lib/joedesk-chain";
+    assert cfg.users.groups ? joedesk-chain;
+    assert service.wantedBy == [ ] && service.requiredBy == [ ];
+    assert !(service.environment ? GH_TOKEN || service.environment ? GITHUB_TOKEN);
+    assert
+      !(lib.any (s: lib.hasInfix s unit) [
+        "GH_TOKEN="
+        "GITHUB_TOKEN="
+        "EnvironmentFile="
+        "/home/"
+      ]);
+    assert lib.all (s: builtins.elem s lines) [
+      "Type=oneshot"
+      "X-RestartIfChanged=false"
+      "User=joedesk-chain"
+      "Group=joedesk-chain"
+      "ProtectSystem=strict"
+      "ProtectHome=true"
+      "PrivateTmp=true"
+      "PrivateDevices=true"
+      "LockPersonality=true"
+      "CapabilityBoundingSet="
+      "NoNewPrivileges=true"
+      "ProtectKernelTunables=true"
+      "ProtectKernelModules=true"
+      "ProtectControlGroups=true"
+      "RestrictSUIDSGID=true"
+      "LimitCORE=0"
+      "UMask=0077"
+      "StateDirectory=joedesk-chain"
+      "StateDirectoryMode=0700"
+      "ReadWritePaths=/var/lib/joedesk-chain"
+      "ReadOnlyPaths=/etc/joedesk-chain"
+      "ConditionPathExists=!/var/lib/joedesk-chain/jobs/r%i-chain.status"
+      "Environment=\"JD_OPS_MAILBOX_URL=\""
+    ];
+    assert lib.hasInfix "/bin/jd-chain-run %i" unit;
+    assert lib.hasInfix "JD_GH=/nix/store/" unit;
+    assert lib.hasInfix "JD_GIT_CREDENTIAL_HELPER=/nix/store/" unit;
+    assert
+      credentials
+      == lib.optional (githubTokenFile != null) "LoadCredential=github-token:/run/agenix/example-token";
+    assert lib.all (rule: builtins.elem rule cfg.systemd.tmpfiles.rules) (
+      [
+        "d /etc/joedesk-chain 0750 root joedesk-chain - -"
+        "z /etc/joedesk-chain/r[0-9]*.json 0640 root joedesk-chain - -"
+      ]
+      ++ map (dir: "d /var/lib/joedesk-chain/${dir} 0700 joedesk-chain joedesk-chain - -") [
+        "repos"
+        "state"
+        "tmp"
+        "jobs"
+      ]
+    );
+    unit;
+in
+assert !(disabled.systemd.services ? "jd-chain@" || disabled.users.users ? joedesk-chain);
+{
+  withoutCredential = render null;
+  withCredential = render /run/agenix/example-token;
+}

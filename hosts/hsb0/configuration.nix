@@ -125,7 +125,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ../../modules/hausnetz-cd # OPS-705 — installed, live execution refused
     ./lg-devmode-renew.nix # OPS-309 — daily webOS Developer Mode renewal
     ./fritz-guest-uplink.nix # OPS-401 — transit uplink for the 7530's guest network (wallboxes)
-    ./joedesk-chain.nix # JOED-149 — manual paper-only release chain
+    ../../modules/joedesk-chain # JOED-149 — manual paper-only release chain
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
     ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/ib-gateway-session # HOSTD-58 — paper Gateway session supervisor
@@ -393,6 +393,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # Published host key: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
   programs.ssh.knownHosts."github.com".publicKey =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
+  # Manual only. OPS will provision the PAT and approve any mailbox route separately.
+  nixcfg.joedeskChain.enable = true;
 
   # OPS-266 — paper intents from tailnet desks. No token and no GitHub queue.
   nixcfg.paperDeskExecutor.enable = true;

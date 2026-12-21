@@ -1,0 +1,437 @@
+# shellcheck shell=bash
+# shellcheck source-path=SCRIPTDIR/..
+# Shared configuration and builder outputs pass through the sourcing script.
+# shellcheck disable=SC2034,SC2154
+# Shared by jd-release and jd-pin. Keep stdout machine-readable.
+set -euo pipefail
+set -E
+shopt -s inherit_errexit
+umask 077
+export LC_ALL=C GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
+BIN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+JOE=${JD_JOEDESK_DIR:?}
+NIX=${JD_NIXCFG_DIR:?}
+APP=markus-barta/joedesk
+CFG=markus-barta/nixcfg
+GH=${JD_GH:?}
+ROOT=${JD_TMP_ROOT:?}
+dry=false replay=false patch=false base_arg='' scratch=''
+args=()
+log() { TZ=Europe/Vienna printf '%(%FT%T%z)T %s\n' -1 "$*" >&2; }
+stop() {
+  echo "JD-STOP: $*" >&2
+  exit 1
+}
+retry() {
+  log "retry later — $*"
+  exit 75
+}
+child_failure() {
+  if (($1 != 75)); then echo "JD-STOP: $2 (exit $1)" >&2; fi
+  exit "$1"
+}
+failure() { child_failure "$1" "${2##*/} line $3 failed"; }
+trap 'failure "$?" "${BASH_SOURCE[0]}" "$LINENO"' ERR
+
+options() {
+  while (($#)); do
+    case $1 in
+    --help | -h)
+      usage
+      exit 0
+      ;;
+    --dry-run) dry=true ;;
+    --base)
+      [[ ${2:-} =~ ^[0-9a-f]{7,40}$ ]] || stop "expected base SHA"
+      base_arg=$2
+      replay=true
+      shift
+      ;;
+    --print-diff) patch=true ;;
+    -*) stop "unknown flag $1" ;;
+    *) args+=("$1") ;;
+    esac
+    shift
+  done
+  if $replay || $patch; then
+    if ! $dry; then
+      stop "--base and --print-diff require a builder dry run"
+    fi
+  fi
+  if [[ -n ${JD_REPLAY_TIME:-} || -n ${JD_REPLAY_NOTES:-} ]]; then
+    $replay || stop "replay inputs require --dry-run --base"
+  fi
+}
+
+cleanup() {
+  [[ -n $scratch ]] || return 0
+  cd / || return 1
+  if [[ -f $scratch/joe/.git ]]; then git -C "$JOE" worktree remove --force "$scratch/joe" || return 1; fi
+  if [[ -f $scratch/nix/.git ]]; then git -C "$NIX" worktree remove --force "$scratch/nix" || return 1; fi
+  rm -rf -- "$scratch"
+}
+tempdir() {
+  [[ $ROOT == /* ]] || stop "JD_TMP_ROOT must be an absolute path"
+  scratch=$(mktemp -d "$ROOT/jd-bin-scratch-XXXXXXXX")
+  trap 'cleanup || echo "JD-STOP: cleanup failed in $scratch" >&2' EXIT
+  trap 'exit 130' INT TERM HUP
+  export TMPDIR=$scratch
+}
+# Only these Git transports can request a password. Clear earlier helpers,
+# even if the clone has local configuration. No password in argv or config.
+git_auth() {
+  GIT_CONFIG_COUNT=2 \
+    GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
+    GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1="${JD_GIT_CREDENTIAL_HELPER:?}" \
+    "$@"
+}
+# jd-release and jd-pin opt into read retries. Keep writes out of this loop.
+# Buffer each attempt separately so partial reads cannot leak.
+read_attempts=1
+network_read() {
+  local kind=$1 label=$2 result reason i delay=2
+  shift 2
+  for ((i = 1; i <= read_attempts; i++)); do
+    reason=failed
+    if result=$("$@" 2>/dev/null); then
+      case $kind in
+      json)
+        if jq -es 'length==1 and (.[0]|type=="array" or type=="object")' <<<"$result" >/dev/null 2>&1; then
+          printf '%s\n' "$result"
+          return 0
+        fi
+        reason='returned empty or malformed JSON'
+        ;;
+      diff)
+        if [[ -n ${result//[[:space:]]/} ]]; then
+          printf '%s\n' "$result"
+          return 0
+        fi
+        reason='returned an empty diff'
+        ;;
+      git)
+        printf '%s' "$result"
+        return 0
+        ;;
+      esac
+    fi
+    if ((i < read_attempts)); then
+      log "$label $reason, retrying in ${delay}s (read $i/$read_attempts)"
+      sleep "$delay"
+      delay=$((delay * 2))
+    fi
+  done
+  retry "$label $reason"
+}
+object() {
+  local clone=$1 sha=$2
+  [[ $sha =~ ^[a-f0-9]{40}$ ]] || stop "invalid commit SHA"
+  if ! git -C "$clone" cat-file -e "$sha^{commit}" 2>/dev/null; then
+    network_read git "fetch $sha" git_auth git -C "$clone" fetch --no-tags --no-recurse-submodules \
+      --no-write-fetch-head --refmap= origin "$sha" >/dev/null
+  fi
+}
+worktree() {
+  local clone=$1 sha=$2 dest=$scratch/joe
+  if [[ $clone == "$NIX" ]]; then dest=$scratch/nix; fi
+  object "$clone" "$sha"
+  git -C "$clone" worktree add --quiet --detach "$dest" "$sha"
+  cd "$dest"
+}
+
+# A failed or truncated read has no decision value. Exit 75 also propagates
+# through command substitutions to the driver, without changing its state.
+json() {
+  network_read json "gh $1 $2" timeout -k 10 90 "$GH" "$@"
+}
+main_sha() {
+  local data
+  data=$(json api "repos/$1/git/ref/heads/main")
+  jq -er '.object.sha | select(test("^[a-f0-9]{40}$"))' <<<"$data" || retry "missing main SHA for $1"
+}
+verify_origin() {
+  local url push
+  url=$(git -C "$1" remote get-url --all origin)
+  push=$(git -C "$1" remote get-url --push --all origin)
+  [[ $url == "$push" && ($url == "https://github.com/$2" || $url == "https://github.com/$2.git") ]] ||
+    stop "unexpected HTTPS origin for $2"
+}
+base_for() {
+  local clone=$1 repo=$2
+  if ! $dry; then verify_origin "$clone" "$repo"; fi
+  if $replay; then
+    base=$(git -C "$clone" rev-parse --verify "$base_arg^{commit}")
+  else
+    base=$(main_sha "$repo")
+    [[ ${JD_EXPECT_BASE:-$base} == "$base" ]] || stop "$repo main changed before build"
+  fi
+  object "$clone" "$base"
+  log "$repo base $base"
+}
+# shellcheck source=lib/ci.sh
+source "$BIN/lib/ci.sh"
+pr() {
+  local data
+  data=$(json pr view "$2" -R "$1" --json number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,isDraft,mergeCommit,mergeStateStatus,mergeable,reviewDecision,statusCheckRollup,title) || exit "$?"
+  jq -e --arg n "$2" '(.number|tostring)==$n and (.headRefOid|test("^[a-f0-9]{40}$")) and
+        (.state!="OPEN" or (.baseRefOid|test("^[a-f0-9]{40}$"))) and
+        (.headRefName|length>0) and .state and .url and .baseRefName and (.isCrossRepository|type=="boolean")' <<<"$data" >/dev/null ||
+    retry "incomplete PR #$2 metadata"
+  jq -e '.baseRefName=="main" and .isCrossRepository==false' <<<"$data" >/dev/null ||
+    stop "PR #$2 must target main in the same repository"
+  printf '%s\n' "$data"
+}
+find_pr() {
+  local rows
+  rows=$(json pr list -R "$1" --head "$2" --state all --limit 10 \
+    --json number,url,state,headRefName,headRefOid,isCrossRepository,baseRefName) || exit "$?"
+  jq -e 'type=="array" and all(.[]; .number and .url and .state and .headRefOid and .headRefName and (.isCrossRepository|type=="boolean"))' <<<"$rows" >/dev/null ||
+    retry "incomplete PR list"
+  # A filtered-out row is not evidence that a second write is safe.
+  if [[ ${3:-} == reconcile ]]; then
+    jq -e --arg b "$2" 'all(.[]; .headRefName==$b and .isCrossRepository==false and
+            (.number|type=="number" and .>0 and .==floor))' <<<"$rows" >/dev/null ||
+      retry "unconfirmed PR history for $2"
+  fi
+  rows=$(jq -c --arg b "$2" '[.[]|select(.headRefName==$b and .isCrossRepository==false)]' <<<"$rows")
+  [[ $(jq length <<<"$rows") -le 1 ]] || stop "ambiguous PR history for $2"
+  jq -r '.[0].number // empty' <<<"$rows"
+}
+# After a failed creation, reuse a remote branch only if rebuilding its tree
+# from the same immutable inputs gives the same result.
+prepare_branch() {
+  local number data ref
+  existing=''
+  remote=''
+  $replay && return 0
+  number=$(find_pr "$repo" "$branch")
+  if [[ -n $number ]]; then
+    data=$(pr "$repo" "$number")
+    [[ $(jq -r .headRefName <<<"$data") == "$branch" ]] || stop "PR branch changed"
+    [[ $(jq -r .state <<<"$data") != CLOSED ]] || stop "$branch PR was closed"
+    remote=$(jq -r .headRefOid <<<"$data")
+    object "$clone" "$remote"
+    existing=$data
+  else
+    ref=$(network_read git "branch lookup" git_auth git -C "$clone" ls-remote --heads origin "refs/heads/$branch")
+    remote=${ref%%[[:space:]]*}
+    if [[ -n $remote ]]; then object "$clone" "$remote"; fi
+  fi
+}
+reuse() {
+  local changes number
+  [[ -n ${existing:-} ]] || return 0
+  if (($#)); then
+    number=$(jq -er .number <<<"$existing")
+    changes=$(network_read diff "gh pr diff #$number" timeout -k 10 90 "$GH" pr diff "$number" -R "$repo" --name-only | sort)
+    [[ $changes == "$(printf '%s\n' "$@" | sort)" ]] || stop "unexpected files on existing $branch PR"
+  fi
+  jq -r .url <<<"$existing"
+  exit 0
+}
+expect_files() {
+  local got want
+  got=$(git diff --name-only --no-renames "$1" | sort)
+  shift
+  want=$(printf '%s\n' "$@" | sort)
+  [[ $got == "$want" ]] || stop "unexpected file set (wanted $want, got $got)"
+  [[ -z $(git ls-files --others --exclude-standard) ]] || stop "unexpected untracked files"
+}
+commit() {
+  git diff --check
+  git add -u
+  git commit -q -m "$1" "${@:2}"
+  log "$(git log -1 --format='%h %s')"
+}
+transient_pr_error() {
+  local message=${2,,}
+  [[ ! $message =~ http[[:space:]]+4[0-9]{2}([^0-9]|$) ]] || return 1
+  case $1 in
+  124 | 137) return 0 ;; # timeout, including its kill-after deadline
+  1) [[ $message =~ (^|[[:space:]:])(eof|timeout|timed\ out|context\ deadline\ exceeded|connection\ reset\ by\ peer)($|[[:space:][:punct:]]) ||
+    $message =~ http[[:space:]]+5[0-9]{2}([^0-9]|$) ]] ;;
+  *) return 1 ;;
+  esac
+}
+
+verify_retry_refs() {
+  local head=$1 current
+  current=$(main_sha "$repo") || exit "$?"
+  [[ $current == "$base" ]] || stop "main advanced before retrying $branch"
+  current=$(json api "repos/$repo/git/ref/heads/$branch") || exit "$?"
+  jq -e --arg ref "refs/heads/$branch" --arg head "$head" \
+    '.ref==$ref and .object.type=="commit" and .object.sha==$head' <<<"$current" >/dev/null ||
+    stop "pushed branch changed before retrying $branch"
+}
+
+# The client can lose the response to a successful write. Reconcile all PR
+# states immediately and again after backoff, even on the final attempt.
+publish_pr() {
+  local head=$1 url number current delay attempt rc errors message again
+  local -a backoff=(5 15) pauses
+  for attempt in 1 2 3; do
+    errors=$(mktemp)
+    rc=0
+    url=$(timeout -k 10 90 "$GH" pr create -R "$repo" --base main --head "$branch" \
+      --title "$title" --body "$body" 2>"$errors") || rc=$?
+    message=$(<"$errors")
+    rm -f -- "$errors"
+    if [[ -n $message ]]; then printf '%s\n' "$message" >&2; fi
+    if [[ $rc == 0 && ${url##*/} =~ ^[1-9][0-9]*$ && $url == "https://github.com/$repo/pull/${url##*/}" ]]; then
+      break
+    fi
+    log "PR creation unconfirmed for $branch (attempt $attempt/3, exit $rc), reconciling"
+    # Partial stdout might be a lost success. Only retry a known transient
+    # error with no output, and only after two confirmed empty lookups.
+    again=false
+    pauses=(0 2 4)
+    if ((attempt < 3)) && [[ -z $url ]] && transient_pr_error "$rc" "$message"; then
+      again=true
+      pauses=(0 "${backoff[attempt - 1]}")
+    fi
+    for delay in "${pauses[@]}"; do
+      if ((delay)); then
+        sleep "$delay"
+        # Ref reads can be slow. Look for a late PR after those reads.
+        if $again; then verify_retry_refs "$head"; fi
+      fi
+      number=$(find_pr "$repo" "$branch" reconcile) || exit "$?"
+      [[ -z $number ]] || break
+    done
+    if [[ -n $number ]]; then
+      url="https://github.com/$repo/pull/$number"
+      break
+    fi
+    $again || retry "no confirmed PR for $branch"
+    log "retrying PR creation for $branch after ${delay}s"
+  done
+  current=$(pr "$repo" "${url##*/}")
+  jq -e --arg url "$url" --arg branch "$branch" --arg head "$head" --arg base "$base" '
+        .state=="OPEN" and .url==$url and .headRefName==$branch and
+        .headRefOid==$head and .baseRefOid==$base' <<<"$current" >/dev/null ||
+    stop "published PR identity or base changed for $branch"
+  echo "$url"
+}
+# The server may have accepted the pin before send-pack hung. Bound the
+# whole process group and retry the same commit only after confirmed absence.
+push_pin() {
+  local head=$1 ref=refs/heads/$branch attempt rc current
+  for attempt in 1 2; do
+    rc=0
+    git_auth timeout -k 10 120 git push origin "$head:$ref" || rc=$?
+    case $rc in
+    0) return 0 ;;
+    124 | 137) log "push of $branch timed out (attempt $attempt/2), checking remote" ;;
+    *) stop "push of $branch failed (exit $rc)" ;;
+    esac
+
+    if ((attempt == 1)); then sleep 5; fi
+    verify_origin "$clone" "$repo"
+    current=$(main_sha "$repo")
+    [[ $current == "$base" ]] || stop "main advanced during push of $branch"
+    rc=0
+    current=$(git_auth timeout -k 10 30 git ls-remote --exit-code --heads origin "$ref") || rc=$?
+    case $rc in
+    0)
+      [[ $current == "$head"$'\t'"$ref" ]] || stop "unexpected remote head for $branch"
+      log "confirmed $branch at $head after push timeout"
+      return 0
+      ;;
+    2) [[ -z $current ]] || retry "ambiguous branch lookup for $branch" ;;
+    *) retry "could not confirm push of $branch" ;;
+    esac
+  done
+  retry "push of $branch timed out twice and branch is still absent"
+}
+
+publish() {
+  local tree current head
+  git diff --check "$base" HEAD
+  [[ -z $(git status --porcelain) ]] || stop "dirty worktree after checks"
+  tree=$(git rev-parse 'HEAD^{tree}')
+  log "tree $tree, $(git rev-list --first-parent --count "$base..HEAD") first-parent commit(s)"
+  git diff --name-only "$base" HEAD >&2
+  if $dry; then
+    log "dry run, would push $branch and open '$title' against $repo main"
+    if $patch; then
+      # Match GitHub's Python function headers rather than Git's generic heuristic.
+      echo '*.py diff=python' >"$scratch/attributes"
+      git -c core.attributesFile="$scratch/attributes" diff --abbrev=9 "$base" HEAD
+    fi
+    return 0
+  fi
+  current=$(main_sha "$repo")
+  [[ $current == "$base" ]] || stop "main advanced while building $branch"
+  if [[ -n $remote ]]; then
+    [[ $(git rev-parse "$remote^{tree}") == "$tree" ]] || stop "existing $branch differs from rebuilt tree"
+    head=$remote
+  else
+    head=$(git rev-parse HEAD)
+    verify_origin "$clone" "$repo"
+    if [[ $repo == "$CFG" ]]; then
+      push_pin "$head"
+    else
+      git_auth git push origin "HEAD:refs/heads/$branch" || stop "push of $branch failed"
+    fi
+  fi
+  publish_pr "$head"
+}
+check() {
+  check_times 1 "$@"
+}
+check_times() {
+  local limit=$1 i rc result logfile=$scratch/check-$BASHPID.log
+  shift
+  for ((i = 1; i <= limit; i++)); do
+    log "running $*"
+    build_step "$@" >"$logfile" 2>&1 && break
+    rc=$?
+    grep -E '^(not ok|✖|release-check:|# fail|npm error code)' "$logfile" | cut -c1-180 | tail -12 >&2 || :
+    if ((i == limit)); then child_failure "$rc" "check failed: $*"; fi
+    log "$* failed (exit $rc), retrying once"
+  done
+  result=$(grep -E '^(# |ℹ )pass |^(joedesk_release_set|joe_slash_routing)=' "$logfile" | tail -1 || :)
+  log "pass $* ${result#*pass }"
+}
+quick_checks() {
+  check npm ci --prefix test --ignore-scripts --no-audit --no-fund --prefer-offline
+  check npm run check
+}
+reseal() {
+  build_step node "$BIN/lib/reseal.mjs"
+  check node scripts/check-release.mjs
+}
+# Wait for both suites, even when the first one fails.
+wait_checks() {
+  local pid failed=0
+  local rc
+  for pid in "$@"; do
+    wait "$pid" || {
+      rc=$?
+      if ((failed == 0)); then failed=$rc; fi
+    }
+  done
+  ((failed == 0)) || child_failure "$failed" "one or more local checks failed"
+}
+
+# A clean environment alone would leave the systemd credential readable by
+# same-UID repository code. Give builds a private /proc and an allowlist of
+# mounts, with no /run, service home, daemon socket, helper or parent processes.
+# Linked worktrees need read access to Git metadata. Only this checkout and
+# private temporary storage are writable. Failure to create the sandbox is fatal.
+build_step() {
+  bwrap --die-with-parent --new-session --unshare-user --unshare-pid \
+    --ro-bind /nix/store /nix/store \
+    --ro-bind /bin/sh /bin/sh --ro-bind /usr/bin/env /usr/bin/env \
+    --ro-bind /etc/hosts /etc/hosts --ro-bind /etc/resolv.conf /etc/resolv.conf \
+    --ro-bind /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt \
+    --dev /dev --proc /proc --tmpfs /tmp \
+    --ro-bind "$JOE" "$JOE" --ro-bind "$NIX" "$NIX" \
+    --ro-bind "$scratch" "$scratch" --bind "$PWD" "$PWD" --ro-bind "$PWD/.git" "$PWD/.git" \
+    --chdir "$PWD" --clearenv \
+    --setenv PATH "$PATH" --setenv HOME /tmp --setenv TZ "$TZ" --setenv TZDIR "$TZDIR" \
+    --setenv GIT_CONFIG_NOSYSTEM 1 --setenv GIT_OPTIONAL_LOCKS 0 \
+    --setenv NIX_PATH "$NIX_PATH" --setenv NIX_REMOTE 'local?root=/tmp/nix-test' \
+    --setenv NIX_CONFIG 'experimental-features = nix-command flakes' \
+    -- "$@"
+}

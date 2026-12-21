@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Manual, serialized by the systemd template. All executable inputs live beside
+# this script in the Nix store. The working directory holds logs and state only.
+set -euo pipefail
+
+if [[ $# != 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
+  echo "Expected a positive decimal release number" >&2
+  exit 1
+fi
+if [[ -z ${CREDENTIALS_DIRECTORY:-} || ! -f $CREDENTIALS_DIRECTORY/github-token ||
+  ! -r $CREDENTIALS_DIRECTORY/github-token || ! -s $CREDENTIALS_DIRECTORY/github-token ]]; then
+  echo "Missing or empty systemd github-token credential" >&2
+  exit 1
+fi
+
+release=$1
+bin=$(dirname -- "$0")
+# shellcheck source=lib/ci.sh
+source "$bin/lib/ci.sh"
+# shellcheck source=lib/chain.sh
+source "$bin/lib/chain.sh"
+manifest=$(python3 -I "$bin/lib/manifest.py" "${JD_MANIFEST_DIR:?}" "$release")
+mapfile -t fields <<<"$manifest"
+previous=${fields[0]}
+merge=${fields[1]}
+summary=${fields[2]}
+
+app=markus-barta/joedesk
+cfg=markus-barta/nixcfg
+status_file="r$release-chain.status"
+# Recheck under the shared lock. Never truncate even a failed run's evidence.
+(
+  set -o noclobber
+  : >"$status_file"
+) || exit 1
+say() { printf '%(%T)T %s\n' -1 "$*" >>"$status_file"; }
+stop_chain() {
+  printf 'STATE %s\n' "$2" >>"$status_file"
+  exit "$1"
+}
+say "START r$release merge=$merge previous=r$previous $summary"
+
+wait_main "$app" "$merge" main 2
+live=$(tail -n1 "r$previous-chain.status") || stop_chain 3 missing_previous_live
+read -r state kind version day clock zone rest <<<"$live"
+[[ $state == STATE && $kind == LIVE && $version =~ ^[0-9]{12}\.0\.0$ &&
+  $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $clock =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ &&
+  $zone =~ ^CES?T$ && -z $rest ]] || stop_chain 3 invalid_previous_live
+observed=$(date -u -d "TZ=\"Europe/Vienna\" $day $clock $zone" +%FT%TZ) || stop_chain 3 bad_live_time
+say "r$previous live $version at $observed"
+
+url=$(JD_EXPECT_BASE=$merge JD_EXPECT_RELEASE=$release JD_EXPECT_PREVIOUS=$previous \
+  JD_LIVE_VERSION=$version JD_LIVE_AT=$observed \
+  "$bin/jd-release" 2>>"r$release-release.log") || stop_chain 3 release_failed
+pr=${url##*/}
+[[ $pr =~ ^[1-9][0-9]*$ && $url == "https://github.com/$app/pull/$pr" ]] || stop_chain 4 invalid_release_pr
+say "RELEASE_PR $url"
+wait_release_pr "$app" "$pr" "work/joed-r$release-release"
+chain_gh pr merge "$pr" -R "$app" --merge --match-head-commit "$release_head" || stop_chain 5 relpr_merge_failed
+source_sha=$(chain_gh pr view "$pr" -R "$app" --json mergeCommit --jq .mergeCommit.oid) || stop_chain 5 relpr_merge_failed
+[[ $source_sha =~ ^[0-9a-f]{40}$ ]] || stop_chain 5 relpr_merge_failed
+say "RELPR_MERGED $source_sha"
+wait_main "$app" "$source_sha" relmain 6
+
+title=$(chain_gh pr view "$pr" -R "$app" --json title --jq .title) || stop_chain 7 jd_pin_failed
+[[ $title =~ [0-9]{12}\.0\.0 ]] || stop_chain 7 jd_pin_failed
+version=${BASH_REMATCH[0]}
+say "VERSION $version"
+url=$(JD_EXPECT_SOURCE=$source_sha JD_EXPECT_RELEASE=$release \
+  "$bin/jd-pin" "$version" 2>>"r$release-pin.log") || stop_chain 7 jd_pin_failed
+pin=${url##*/}
+[[ $pin =~ ^[1-9][0-9]*$ && $url == "https://github.com/$cfg/pull/$pin" ]] || stop_chain 8 invalid_pin_pr
+say "PIN_PR $url"
+wait_pin_pr "$cfg" "$pin" "work/joed-r$release-pin"
+chain_gh pr merge "$pin" -R "$cfg" --merge --match-head-commit "$pin_head" || stop_chain 11 pin_merge_failed
+revision=$(chain_gh pr view "$pin" -R "$cfg" --json mergeCommit --jq .mergeCommit.oid) || stop_chain 11 pin_merge_failed
+[[ $revision =~ ^[0-9a-f]{40}$ ]] || stop_chain 11 pin_merge_failed
+say "PIN_MERGED $revision"
+
+if [[ -z ${JD_OPS_MAILBOX_URL:-} ]]; then
+  stop_chain 0 "OPS_SWITCH_MANUAL r$release nixcfg=$revision version=$version"
+fi
+body=$(jq -n --arg b "Please switch csb0 for JoeDesk r$release ($summary). nixcfg #$pin merged at $revision, release $version. Verify /joe/healthz and report the version. Paper only. Leave KEEP untouched." \
+  '{to:"ops",body:$b}') || stop_chain 12 ops_request_failed
+request_ops_switch "$body" || stop_chain 12 ops_request_failed
+for ((i = 0; i < 120; i++)); do
+  if curl -q -fsS -m 15 https://cs0.barta.cm/joe/healthz |
+    jq -es --arg version "$version" 'length == 1 and .[0].version == $version' >/dev/null; then
+    stop_chain 0 "LIVE $version $(date '+%F %T %Z')"
+  fi
+  poll_wait healthz 60
+done
+stop_chain 13 healthz_timeout

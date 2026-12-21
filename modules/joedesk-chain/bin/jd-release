@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# JD_JOEDESK_DIR, JD_GH, JD_TMP_ROOT. Bootstrap with the verified
+# JD_LIVE_VERSION and JD_LIVE_AT (RFC 3339). JD_REPLAY_TIME requires --dry-run --base.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+# shellcheck source=lib/release.sh
+source "$BIN/lib/release.sh"
+read_attempts=4
+usage() {
+  echo 'Usage: jd-release [--dry-run [--base SHA] [--print-diff]]'
+  echo 'Reserve a stable UTC coordinate on green main and prepare a two-commit PR.'
+}
+options "$@"
+((${#args[@]} == 0)) || stop "jd-release takes no PR numbers"
+repo=$APP clone=$JOE
+base_for "$clone" "$repo"
+previous=$(git -C "$JOE" log --first-parent -1 --format=%H "$base" -- release.json)
+[[ -n $previous ]] || stop "missing release.json on first-parent main"
+prior_seq=$(git -C "$JOE" show "$previous:release.json" | jq -er .release_sequence)
+[[ $prior_seq =~ ^[1-9][0-9]*$ ]] || stop "invalid release sequence"
+[[ $prior_seq == "${JD_EXPECT_PREVIOUS:-$prior_seq}" ]] || stop "manifest previous release mismatch"
+tempdir
+release_changes
+if [[ $previous == "$base" ]]; then
+  log "no new merged changes"
+  echo "https://github.com/$repo/pull/$prior_pr"
+  exit 0
+fi
+seq=$((prior_seq + 1))
+[[ $seq == "${JD_EXPECT_RELEASE:-$seq}" ]] || stop "manifest release mismatch"
+branch=work/joed-r$seq-release
+files=(README.md docs/adr/0001-joedesk-architecture.md package.json public/joe/{index.html,joe-version.js}
+  release.json release/preparation.json scripts/browser-p6.mjs test/{account-hero,preview-capture,release}.mjs)
+prepare_branch
+if [[ -n $remote ]]; then
+  [[ $(git -C "$JOE" rev-parse "$remote~2") == "$base" &&
+  $(git -C "$JOE" show -s --format=%s "$remote") == "Reseal the release closure for sequence $seq" ]] ||
+    stop "existing coordinate is based on another main or has unexpected commits"
+  reuse "${files[@]}" release/closure.json scripts/check-release.mjs
+fi
+main_ci "$base"
+worktree "$clone" "$base"
+[[ $(jq -r .release_sequence release.json) == "$prior_seq" ]] || stop "sequence mismatch"
+git diff --quiet "$previous" "$base" -- contracts/ release/contracts.json || stop "contract change needs coordinated review"
+check node scripts/check-release.mjs
+
+# Use only the prior release selected by the manifest, never stale driver state.
+[[ -n ${JD_LIVE_VERSION:-} && -n ${JD_LIVE_AT:-} ]] || stop "missing live evidence"
+evidence=$scratch/live.json
+jq -n --arg version "$JD_LIVE_VERSION" --arg at "$JD_LIVE_AT" '{version:$version,at:$at}' >"$evidence"
+utc=${JD_REPLAY_TIME:-$(date -u +%FT%TZ)}
+if [[ -n $remote ]]; then utc=$(git show "$remote:release/preparation.json" | jq -er .reservation.reserved_at); fi
+build_step node "$BIN/lib/coordinate.mjs" "$scratch" "$previous" "$prior_pr" "$utc" "$evidence"
+version=$(jq -er .version release.json)
+expect_files "$base" "${files[@]}"
+commit "New release coordinate (sequence $seq)"
+reseal
+expect_files HEAD release/closure.json scripts/check-release.mjs
+commit "Reseal the release closure for sequence $seq"
+expect_files "$base" "${files[@]}" release/closure.json scripts/check-release.mjs
+quick_checks
+check npm run test:release
+check env TZ=UTC node --test test/release.mjs
+check node --test test/account-hero.mjs test/preview-capture.mjs
+check node --test test/adoption.mjs
+check npm run test:contracts
+# These two CPU-heavy runs cover overlapping fixtures. Keep both historical
+# invocations, but run them concurrently and collect both exit statuses.
+check node --test test/signed-out-presentation.mjs test/signed-out-pages.mjs &
+signed=$!
+check_times 2 npm run test:ui &
+ui=$!
+wait_checks "$signed" "$ui"
+title="New release coordinate (sequence $seq: $version)"
+body="Reserved $version at $utc from $base (green main CI $run). Ticket is null.
+$(jq -r .note release.json)
+
+Previous and last deployed release $(jq -r '.previous_release | .version + " at " + .source_commit + ", " + .note' release/preparation.json).
+Coordinate and closure reseal in separate commits. Package, release, UTC, presentation, adoption, contracts and UI checks passed."
+publish
