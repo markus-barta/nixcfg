@@ -322,6 +322,8 @@ in
       ./docker/hsb1-home-kig.conf
       ./docker/hsb1-home-baustellenspiel.conf
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.hsb1-mailrelay-env.file ];
     # All project-docker services are declared here. PIXD-117: also removes
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;
