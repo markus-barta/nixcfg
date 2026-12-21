@@ -64,27 +64,38 @@ options() {
 }
 
 cleanup() {
+  local rc=0
   [[ -n $scratch ]] || return 0
   cd / || return 1
-  if [[ -f $scratch/joe/.git ]]; then git -C "$JOE" worktree remove --force "$scratch/joe" || return 1; fi
-  if [[ -f $scratch/nix/.git ]]; then git -C "$NIX" worktree remove --force "$scratch/nix" || return 1; fi
-  rm -rf -- "$scratch"
+  # Nix normalizes store directories to 0555, even in a user-owned store.
+  # Still discard the private store if unregistering either worktree fails.
+  if [[ -d $scratch/prefetch ]]; then chmod -R u+w "$scratch/prefetch" || rc=1; fi
+  if [[ -f $scratch/joe/.git ]]; then git -C "$JOE" worktree remove --force "$scratch/joe" || rc=1; fi
+  if [[ -f $scratch/nix/.git ]]; then git -C "$NIX" worktree remove --force "$scratch/nix" || rc=1; fi
+  rm -rf -- "$scratch" || rc=1
+  return "$rc"
 }
 tempdir() {
   [[ $ROOT == /* ]] || stop "JD_TMP_ROOT must be an absolute path"
   scratch=$(mktemp -d "$ROOT/jd-bin-scratch-XXXXXXXX")
-  trap 'cleanup || echo "JD-STOP: cleanup failed in $scratch" >&2' EXIT
+  trap 'cleanup || { echo "JD-STOP: cleanup failed in $scratch" >&2; exit 1; }' EXIT
   trap 'exit 130' INT TERM HUP
   export TMPDIR=$scratch
 }
-# Only these Git transports can request a password. Clear earlier helpers,
-# even if the clone has local configuration. No password in argv or config.
-git_auth() {
-  GIT_CONFIG_COUNT=2 \
-    GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' \
-    GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1="${JD_GIT_CREDENTIAL_HELPER:?}" \
-    "$@"
+
+# The private archive, Nix store and fetcher cache all die with this scratch
+# directory. Only the SRI hash crosses back into the pin generator.
+prefetch_nar() {
+  local root=$scratch/prefetch
+  NIX_REMOTE="local?root=$root" XDG_CACHE_HOME="$root/cache" \
+    timeout -k 10 180 nix --extra-experimental-features 'nix-command flakes' --flake-registry '' \
+    flake prefetch --offline --json "tarball+file://$1" |
+    jq -ers 'select(length==1) | .[0].hash |
+      select(type=="string" and length==51 and test("^sha256-[A-Za-z0-9+/]{43}=$"))'
 }
+
+# shellcheck source=lib/git.sh
+source "$BIN/lib/git.sh"
 # jd-release and jd-pin opt into read retries. Keep writes out of this loop.
 # Buffer each attempt separately so partial reads cannot leak.
 read_attempts=1
@@ -120,8 +131,7 @@ object() {
   local clone=$1 sha=$2
   [[ $sha =~ ^[a-f0-9]{40}$ ]] || stop "invalid commit SHA"
   if ! git -C "$clone" cat-file -e "$sha^{commit}" 2>/dev/null; then
-    network_read git "fetch $sha" git_auth git -C "$clone" fetch --no-tags --no-recurse-submodules \
-      --no-write-fetch-head --refmap= origin "$sha" >/dev/null
+    network_read git "fetch $sha" fetch_commit "$clone" "$sha" >/dev/null
   fi
 }
 worktree() {
@@ -141,13 +151,6 @@ main_sha() {
   local data
   data=$(json api "repos/$1/git/ref/heads/main")
   jq -er '.object.sha | select(test("^[a-f0-9]{40}$"))' <<<"$data" || retry "missing main SHA for $1"
-}
-verify_origin() {
-  local url push
-  url=$(git -C "$1" remote get-url --all origin)
-  push=$(git -C "$1" remote get-url --push --all origin)
-  [[ $url == "$push" && ($url == "https://github.com/$2" || $url == "https://github.com/$2.git") ]] ||
-    stop "unexpected HTTPS origin for $2"
 }
 base_for() {
   local clone=$1 repo=$2
@@ -202,7 +205,7 @@ prepare_branch() {
     ' <<<"$data" >/dev/null || stop "existing $branch PR changed or is not open on this base"
     remote=$(jq -er .headRefOid <<<"$data")
   else
-    ref=$(network_read git "branch lookup" git_auth git -C "$clone" ls-remote --heads origin "refs/heads/$branch")
+    ref=$(network_read git "branch lookup" git_remote 30 -C "$clone" ls-remote --heads origin "refs/heads/$branch")
     remote=${ref%%[[:space:]]*}
   fi
   [[ -z $remote || $remote =~ ^[0-9a-f]{40}$ ]] || stop "invalid branch head"
@@ -234,10 +237,30 @@ expect_files() {
   [[ $got == "$want" ]] || stop "unexpected file set (wanted $want, got $got)"
   [[ -z $(git ls-files --others --exclude-standard) ]] || stop "unexpected untracked files"
 }
-commit() {
-  git diff --check
+# Stage before running repository tests. The sandbox can write the checkout
+# but the linked worktree's real index lives in the read-only clone.
+stage_generated() {
   git add -u
-  git commit -q -m "$1" "${@:2}"
+  git diff --cached --check
+  git write-tree
+}
+
+# Rehash from a fresh index so even a same-size edit with a restored mtime
+# cannot ride the index stat cache. Never stage test output for commit.
+verify_tree() {
+  local index actual GIT_INDEX_FILE
+  index=$(mktemp -d "$scratch/tree-XXXXXXXX") || stop "cannot create verification index"
+  export GIT_INDEX_FILE=$index/index
+  git read-tree HEAD || stop "cannot seed verification index"
+  git add -u || stop "cannot rehash tracked files"
+  actual=$(git write-tree) || stop "cannot read verification tree"
+  [[ $actual == "$1" ]] || stop "tracked files changed during checks"
+}
+
+commit() {
+  verify_tree "$2"
+  [[ $(git write-tree) == "$2" ]] || stop "staged tree changed during checks"
+  git commit -q -m "$1"
   log "$(git log -1 --format='%h %s')"
 }
 transient_pr_error() {
@@ -321,7 +344,7 @@ push_pin() {
   local head=$1 ref=refs/heads/$branch attempt rc current
   for attempt in 1 2; do
     rc=0
-    git_auth timeout -k 10 120 git push origin "$head:$ref" || rc=$?
+    git_remote 120 push origin "$head:$ref" || rc=$?
     case $rc in
     0) return 0 ;;
     124 | 137) log "push of $branch timed out (attempt $attempt/2), checking remote" ;;
@@ -333,7 +356,7 @@ push_pin() {
     current=$(main_sha "$repo")
     [[ $current == "$base" ]] || stop "main advanced during push of $branch"
     rc=0
-    current=$(git_auth timeout -k 10 30 git ls-remote --exit-code --heads origin "$ref") || rc=$?
+    current=$(git_remote 30 ls-remote --exit-code --heads origin "$ref") || rc=$?
     case $rc in
     0)
       [[ $current == "$head"$'\t'"$ref" ]] || stop "unexpected remote head for $branch"
@@ -379,7 +402,7 @@ publish() {
     if [[ $repo == "$CFG" ]]; then
       push_pin "$head"
     else
-      git_auth git push origin "HEAD:refs/heads/$branch" || stop "push of $branch failed"
+      git_remote 120 push origin "HEAD:refs/heads/$branch" || stop "push of $branch failed"
     fi
   fi
   publish_pr "$head"
@@ -411,10 +434,6 @@ quick_checks() {
   check npm install --prefix test --offline --ignore-scripts --no-save --no-audit --no-fund "${JD_YAML_TARBALL:?}"
   check npm run check
 }
-reseal() {
-  build_step node "$BIN/lib/reseal.mjs"
-  check node scripts/check-release.mjs
-}
 # Wait for both suites, even when the first one fails.
 wait_checks() {
   local pid failed=0
@@ -436,7 +455,7 @@ wait_checks() {
 build_step() (
   # Strip even the paths from the sandbox supervisor's initial environment.
   unset CREDENTIALS_DIRECTORY GH_TOKEN GITHUB_TOKEN JD_GH JD_GIT_CREDENTIAL_HELPER
-  bwrap --die-with-parent --new-session --unshare-user --unshare-pid --unshare-net --unshare-ipc \
+  timeout -k 10 900 bwrap --die-with-parent --new-session --unshare-user --unshare-pid --unshare-net --unshare-ipc \
     --ro-bind /nix/store /nix/store \
     --ro-bind /bin/sh /bin/sh --ro-bind /usr/bin/env /usr/bin/env \
     --ro-bind /etc/hosts /etc/hosts \

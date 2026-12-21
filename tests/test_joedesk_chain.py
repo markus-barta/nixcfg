@@ -59,6 +59,23 @@ class ManifestTests(unittest.TestCase):
         flag.rename(self.directory / "withdrawn")
         self.assertFalse(manifest.approved("70"))
 
+    def test_provisioned_inputs_require_the_service_group(self):
+        flag = self.directory / "r70-nixcfg-main-free.flag"
+        flag.touch()
+        flag.chmod(0o640)
+        root_owned = os.fstat
+
+        def wrong_group(fd):
+            fields = list(root_owned(fd))
+            if stat.S_ISREG(fields[stat.ST_MODE]):
+                fields[stat.ST_GID] = os.getegid() + 1
+            return os.stat_result(fields)
+
+        with patch.object(os, "fstat", wrong_group):
+            for reader in (manifest.read_manifest, manifest.approved):
+                with self.subTest(reader=reader), self.assertRaisesRegex(ValueError, "0640"):
+                    reader("70")
+
     def test_approval_must_be_a_root_controlled_regular_file(self):
         flag = self.directory / "r70-nixcfg-main-free.flag"
         flag.symlink_to(self.file)

@@ -238,12 +238,28 @@ test("pin runs must match this PR, workflow, branch, event and head, including r
   }
 });
 
-test("rebuild, publication, credential preflight, sandbox and pin approval", (t) => {
+test("rebuild, pin integrity, private prefetch and verified merges", (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "jd-tests-"));
   t.after(() => fs.rmSync(temp, { recursive: true }));
   execFileSync("bash", ["tests/joedesk-chain.sh", temp], {
     cwd: fileURLToPath(new URL("../", import.meta.url)),
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 30000,
+    timeout: 60000,
   });
+  const trace = fs
+    .readFileSync(path.join(temp, "jobs", "success", "trace"), "utf8")
+    .trim()
+    .split("\n");
+  for (const [pr, repo] of [
+    [42, "joedesk"],
+    [43, "nixcfg"],
+  ]) {
+    const merge = trace.findIndex((line) => line.startsWith(`pr merge ${pr} `));
+    assert.ok(merge >= 0);
+    assert.equal(
+      trace[merge + 1],
+      `pr view ${pr} -R markus-barta/${repo} --json number,state,mergeCommit`,
+    );
+    assert.ok(trace[merge + 2].startsWith(`fetch ${repo} `));
+  }
 });

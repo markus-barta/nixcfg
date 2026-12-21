@@ -1,0 +1,67 @@
+# Linux/KVM, with NIX_PATH pointing at the locked nixpkgs:
+# nix-build tests/joedesk-chain-vm.nix
+{
+  pkgs ? import <nixpkgs> { system = "x86_64-linux"; },
+}:
+let
+  # The first preflight call is the only fake. Exercise the production
+  # template, lock, driver, manifest reader, credential wrapper and build_step
+  # without GitHub access. Refuse preflight after the offline probe succeeds.
+  fixtureGh = pkgs.writeShellScriptBin "gh" ''
+    set -euo pipefail
+    [[ $* == "api user" && $GH_TOKEN == fixture ]]
+    [[ -r $CREDENTIALS_DIRECTORY/github-token ]]
+    jobs=$PWD
+    source ${../modules/joedesk-chain/bin}/lib/common.sh
+    tempdir
+    git init -q "$JOE"
+    git init -q "$NIX"
+    git -C "$JOE" worktree add --quiet --orphan -b probe "$scratch/joe"
+    cd "$scratch/joe"
+    mkdir test
+    echo '{}' > test/package.json
+    build_step bash -euc '
+      [[ -z ''${CREDENTIALS_DIRECTORY:-}''${GH_TOKEN:-}''${GITHUB_TOKEN:-} ]]
+      [[ -z ''${JD_GH:-}''${JD_GIT_CREDENTIAL_HELPER:-} ]]
+      [[ ! -e /run/credentials && ! -e /proc/1/root/run/credentials ]]
+      [[ ! -e /nix/var/nix/daemon-socket/socket ]]
+      [[ $(readlink /proc/self/ns/pid) != "$1" ]]
+      [[ $(readlink /proc/self/ns/net) != "$2" ]]
+      [[ $(git rev-parse --is-inside-work-tree) == true && ! -w .git ]]
+      [[ $npm_config_offline == true && $NIX_REMOTE == local?root=/tmp/nix-test ]]
+      npm install --prefix test --offline --ignore-scripts --no-save --no-audit --no-fund "$3"
+      node -e "require(\"./test/node_modules/yaml\").parse(\"paper: true\")"
+    ' probe "$(readlink /proc/self/ns/pid)" "$(readlink /proc/self/ns/net)" "$JD_YAML_TARBALL"
+    touch "$jobs/sandbox-passed"
+    exit 1
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "joedesk-chain-sandbox";
+  globalTimeout = 300;
+  nodes.machine = {
+    imports = [ ../modules/joedesk-chain ];
+    virtualisation.restrictNetwork = true;
+    virtualisation.memorySize = 2048;
+    system.stateVersion = "26.05";
+    nixcfg.joedeskChain = {
+      enable = true;
+      githubTokenFile = "/run/jd-fixture";
+      ghPackage = fixtureGh;
+    };
+  };
+  testScript = ''
+    machine.start()
+    machine.wait_for_unit("multi-user.target")
+    machine.succeed("umask 077; echo fixture > /run/jd-fixture")
+    machine.succeed(
+        """echo '{"release":70,"prevRelease":69,"mergeSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","summary":"Paper"}' """
+        "| install -m 0640 -g joedesk-chain /dev/stdin /etc/joedesk-chain/r70.json"
+    )
+    machine.fail("systemctl start jd-chain@70.service")
+    machine.succeed("journalctl -u jd-chain@70.service | grep -F 'GitHub authentication or Actions read preflight failed'")
+    machine.succeed("test -f /var/lib/joedesk-chain/jobs/sandbox-passed")
+    machine.succeed("test ! -e /var/lib/joedesk-chain/jobs/r70-chain.status")
+    machine.succeed("test -z \"$(ls -A /var/lib/joedesk-chain/tmp)\"")
+  '';
+}

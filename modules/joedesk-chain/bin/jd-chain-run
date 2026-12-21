@@ -15,6 +15,8 @@ fi
 
 release=$1
 bin=$(dirname -- "$0")
+# shellcheck source=lib/git.sh
+source "$bin/lib/git.sh"
 # shellcheck source=lib/ci.sh
 source "$bin/lib/ci.sh"
 # shellcheck source=lib/chain.sh
@@ -58,12 +60,11 @@ record=$(JD_EXPECT_BASE=$merge JD_EXPECT_RELEASE=$release JD_EXPECT_PREVIOUS=$pr
   "$bin/jd-release" 2>>"r$release-release.log") || stop_chain 3 release_failed
 publication "$record" "$app" && [[ $verified_base == "$merge" ]] || stop_chain 4 invalid_release_pr
 pr=$verified_pr
+release_base=$verified_base
 release_head=$verified_head
 say "RELEASE_PR $record"
-wait_release_pr "$app" "$pr" "work/joed-r$release-release" "$release_head" "$merge"
-chain_gh pr merge "$pr" -R "$app" --merge --match-head-commit "$release_head" || stop_chain 5 relpr_merge_failed
-source_sha=$(chain_gh pr view "$pr" -R "$app" --json mergeCommit --jq .mergeCommit.oid) || stop_chain 5 relpr_merge_failed
-[[ $source_sha =~ ^[0-9a-f]{40}$ ]] || stop_chain 5 relpr_merge_failed
+wait_release_pr "$app" "$pr" "work/joed-r$release-release" "$release_head" "$release_base"
+source_sha=$(merge_verified "$app" "${JD_JOEDESK_DIR:?}" "$pr" "$release_base" "$release_head") || stop_chain 5 relpr_merge_failed
 say "RELPR_MERGED $source_sha"
 wait_main "$app" "$source_sha" relmain 6
 
@@ -75,13 +76,12 @@ record=$(JD_EXPECT_SOURCE=$source_sha JD_EXPECT_RELEASE=$release \
   "$bin/jd-pin" "$version" 2>>"r$release-pin.log") || stop_chain 7 jd_pin_failed
 publication "$record" "$cfg" || stop_chain 8 invalid_pin_pr
 pin=$verified_pr
+pin_base=$verified_base
 pin_head=$verified_head
 say "PIN_PR $record"
-wait_pin_pr "$cfg" "$pin" "work/joed-r$release-pin" "$pin_head" "$verified_base" "$release"
+wait_pin_pr "$cfg" "$pin" "work/joed-r$release-pin" "$pin_head" "$pin_base" "$release"
 ops_approved "$release" || stop_chain 8 pin_approval_revoked
-chain_gh pr merge "$pin" -R "$cfg" --merge --match-head-commit "$pin_head" || stop_chain 11 pin_merge_failed
-revision=$(chain_gh pr view "$pin" -R "$cfg" --json mergeCommit --jq .mergeCommit.oid) || stop_chain 11 pin_merge_failed
-[[ $revision =~ ^[0-9a-f]{40}$ ]] || stop_chain 11 pin_merge_failed
+revision=$(merge_verified "$cfg" "${JD_NIXCFG_DIR:?}" "$pin" "$pin_base" "$pin_head") || stop_chain 11 pin_merge_failed
 say "PIN_MERGED $revision"
 
 if [[ -z ${JD_OPS_MAILBOX_URL:-} ]]; then

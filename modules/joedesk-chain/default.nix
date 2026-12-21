@@ -1,17 +1,24 @@
 # JOED-149 — manual, paper-only. Decision Desk 3e2013c6-1509-4e8f-834f-e67e866e0edd.
 # OPS provisioning on hsb0, before the first manual start
-# 1. Enable the module for the dedicated joedesk-chain user and group. Both
-#    flake.lock's nixpkgs node (gh 2.101.0) and the root input nixpkgs_7
-#    (gh 2.105.0) predate the builders' gh >= 2.107 requirement. Override
-#    nixcfg.joedeskChain.ghPackage with a reviewed build before activation.
+# 1. Enable nixcfg.joedeskChain for the dedicated joedesk-chain user and group.
+#    flake.lock's nixpkgs node (gh 2.101.0) and root input nixpkgs_7 (gh 2.105.0)
+#    both support gh api (including --paginate --slurp), gh pr list, gh pr view,
+#    gh pr create, gh pr merge --match-head-commit and gh run download.
+#    These cover all chain operations. ghPackage remains overridable.
 # 2. Set githubTokenFile to the runtime agenix path of the two-repo PAT
-#    described below. Keep the source root-only. LoadCredential supplies
-#    github-token to the gh wrapper and HTTPS Git helper. No gh login.
-# 3. As joedesk-chain, provision full HTTPS clones of markus-barta/{joedesk,nixcfg}
-#    under /var/lib/joedesk-chain/repos with local Git user.name and user.email
-#    set to the approved identity. Leave no saved credentials or hooks.
+#    described below. Keep the source root-only. LoadCredential makes github-token
+#    readable by all orchestration processes in the service, including the gh
+#    wrapper and HTTPS Git helper. Only sandboxed build/test processes are cut
+#    off. Two-repo PAT scoping and GitHub branch protections remain mandatory.
+# 3. As joedesk-chain, provision full (non-shallow, unfiltered) HTTPS clones
+#    under /var/lib/joedesk-chain/repos/{joedesk,nixcfg}. Each origin must be
+#    https://github.com/markus-barta/<repo> (optional .git suffix), identical
+#    for fetch and push. Set
+#    git config --local user.name and git config --local user.email to the
+#    approved identity in each clone. No gh login, saved credentials or hooks.
 # 4. In /var/lib/joedesk-chain/jobs seed r<prevRelease>-chain.status with a
-#    verified final line "STATE LIVE <version> YYYY-MM-DD HH:MM:SS CET" (or CEST).
+#    verified final line "STATE LIVE YYMMDDhhmmss.0.0 YYYY-MM-DD HH:MM:SS CET"
+#    (or CEST, Europe/Vienna). The service must be able to read it.
 #    Install r<N>.json as root:joedesk-chain 0640 under /etc/joedesk-chain
 #    (manifestDir, root:joedesk-chain 0750), for example
 #    {"release":70,"prevRelease":69,"mergeSha":"<40 hex digits>","summary":"Paper trades"}
@@ -21,6 +28,14 @@
 #    the manifest (root:joedesk-chain 0640). Remove it to revoke or after use.
 #    With opsMailboxUrl unset, handle OPS_SWITCH_MANUAL separately, verify
 #    /joe/healthz and append the verified STATE LIVE line.
+# 6. The oneshot has a 24h start timeout, CPUQuota=100%, CPUWeight=20,
+#    MemoryHigh=1536M, MemoryMax=2G, TasksMax=256, Nice=10, idle I/O and
+#    LimitCORE=0. The default OPS approval wait is 1800 seconds.
+# 7. After failure, confirm the unit is stopped, withdraw the flag, inspect the
+#    journal, status and builder logs, and reconcile both PRs, main SHAs and
+#    any OPS request before retrying. Never replay a completed merge. Only
+#    when safe to restart from the manifest, archive the logs and move the
+#    failed jobs/r<N>-chain.status aside, fix the cause and start manually.
 {
   config,
   lib,
@@ -89,7 +104,7 @@ in
       type = lib.types.package;
       default = pkgs.gh;
       defaultText = lib.literalExpression "pkgs.gh";
-      description = "GitHub CLI. Override for the builders' gh >= 2.107 requirement before use with older pins (2.101.0 or 2.105.0).";
+      description = "GitHub CLI for the chain. The pinned pkgs.gh supports all required commands.";
     };
     manifestDir = lib.mkOption {
       type = lib.types.str;
@@ -104,12 +119,21 @@ in
     opsMailboxUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Approved OPS message endpoint. The local mailbox admits only external tailnet peers. Null records OPS_SWITCH_MANUAL without a request.";
+      description = ''
+        Approved unauthenticated OPS message endpoint. The local mailbox admits
+        only external tailnet peers. Null records OPS_SWITCH_MANUAL without a
+        request. Future authentication must use a separate runtime LoadCredential,
+        never the URL, argv or unit environment.
+      '';
     };
   };
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion = cfg.opsMailboxUrl == null || !lib.hasInfix "@" cfg.opsMailboxUrl;
+        message = "nixcfg.joedeskChain.opsMailboxUrl must not contain @ or embedded credentials.";
+      }
       {
         assertion =
           builtins.match "/(etc|var/lib)/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*" cfg.manifestDir != null
@@ -178,6 +202,7 @@ in
       };
       serviceConfig = {
         Type = "oneshot";
+        TimeoutStartSec = "24h";
         User = "joedesk-chain";
         Group = "joedesk-chain";
         WorkingDirectory = "${home}/jobs";

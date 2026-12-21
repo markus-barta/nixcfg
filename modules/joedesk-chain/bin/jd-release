@@ -34,6 +34,7 @@ worktree "$clone" "$base"
 [[ $(jq -r .release_sequence release.json) == "$prior_seq" ]] || stop "sequence mismatch"
 git diff --quiet "$previous" "$base" -- contracts/ release/contracts.json || stop "contract change needs coordinated review"
 check node scripts/check-release.mjs
+verify_tree "$(git rev-parse 'HEAD^{tree}')"
 
 # Use only the prior release selected by the manifest, never stale driver state.
 [[ -n ${JD_LIVE_VERSION:-} && -n ${JD_LIVE_AT:-} ]] || stop "missing live evidence"
@@ -51,10 +52,14 @@ fi
 build_step node "$BIN/lib/coordinate.mjs" "$scratch" "$previous" "$prior_pr" "$utc" "$evidence"
 version=$(jq -er .version release.json)
 expect_files "$base" "${files[@]}"
-commit "New release coordinate (sequence $seq)"
-reseal
+generated=$(stage_generated)
+commit "New release coordinate (sequence $seq)" "$generated"
+build_step node "$BIN/lib/reseal.mjs"
 expect_files HEAD release/closure.json scripts/check-release.mjs
-commit "Reseal the release closure for sequence $seq"
+generated=$(stage_generated)
+check node scripts/check-release.mjs
+expect_files HEAD release/closure.json scripts/check-release.mjs
+commit "Reseal the release closure for sequence $seq" "$generated"
 expect_files "$base" "${files[@]}" release/closure.json scripts/check-release.mjs
 quick_checks
 check npm run test:release
@@ -69,6 +74,7 @@ signed=$!
 check_times 2 npm run test:ui &
 ui=$!
 wait_checks "$signed" "$ui"
+verify_tree "$generated"
 title="New release coordinate (sequence $seq: $version)"
 body="Reserved $version at $utc from $base (green main CI $run). Ticket is null.
 $(jq -r .note release.json)

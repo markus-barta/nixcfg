@@ -64,6 +64,7 @@ main_ci "$source_sha"
 [[ $run/$attempt == "$selected" ]] || retry "main CI changed during artifact download"
 modified=$(git show -s --format=%ct HEAD)
 check node scripts/check-release.mjs
+verify_tree "$(git rev-parse 'HEAD^{tree}')"
 worktree "$clone" "$base"
 [[ $(jq -r .sets.v2.board.release_sequence hosts/csb0/joedesk-release.json) == "$prior" ]] ||
   stop "main must pin release $prior"
@@ -72,19 +73,18 @@ worktree "$clone" "$base"
 archive=$scratch/source.tar.gz
 timeout -k 10 180 "$GH" api "repos/$APP/tarball/$source_sha" >"$archive" ||
   retry "could not download JoeDesk source at $source_sha"
-nar=$(nix --extra-experimental-features 'nix-command flakes' --flake-registry '' \
-  flake prefetch --offline --json "tarball+file://$archive" |
-  jq -er .hash) || stop "Nix flake prefetch failed"
+nar=$(prefetch_nar "$archive") || stop "Nix flake prefetch failed"
 log "NAR $nar"
 build_step node "$BIN/lib/pin.mjs" "$scratch" "$nar" "$modified" "$coordinate" "$integration"
 expect_files "$base" "${files[@]}"
+generated=$(stage_generated)
 check node --check scripts/rehearse-joedesk.mjs
 check python3 tests/T100-joedesk-release.py
 check python3 tests/T100-joedesk-release.py --joedesk-source "$scratch/joe"
 check python3 tests/T76-joe-slash-routing.py --labels-only
 expect_files "$base" "${files[@]}"
 title="csb0: joedesk board pin release $prior -> $seq ($version)"
-commit "$title"
+commit "$title" "$generated"
 body="JoeDesk #$coordinate, $source_sha from main CI $run attempt $attempt.
 Release-set SHA256 $digest. NAR $nar.
 $(jq -r '"Image " + .image.digest + ", closure " + .closure_sha256 + ", contract set " + .contracts.contract_set_sha256' "$manifest")

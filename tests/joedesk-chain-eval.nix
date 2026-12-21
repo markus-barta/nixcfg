@@ -14,6 +14,17 @@ let
       ];
     };
   disabled = (evaluate { }).config;
+  mailboxRejected =
+    opsMailboxUrl:
+    let
+      system = evaluate {
+        enable = true;
+        inherit opsMailboxUrl;
+      };
+    in
+    system.lib.any (
+      a: !a.assertion && system.lib.hasPrefix "nixcfg.joedeskChain.opsMailboxUrl" a.message
+    ) system.config.assertions;
   render =
     githubTokenFile:
     let
@@ -44,6 +55,7 @@ let
       ]);
     assert lib.all (s: builtins.elem s lines) [
       "Type=oneshot"
+      "TimeoutStartSec=24h"
       "X-RestartIfChanged=false"
       "User=joedesk-chain"
       "Group=joedesk-chain"
@@ -77,6 +89,7 @@ let
       "Environment=\"JD_OPS_MAILBOX_URL=\""
     ];
     assert lib.hasInfix "/bin/jd-chain-run %i" unit;
+    assert lib.hasInfix "/bin/flock --nonblock --no-fork /var/lib/joedesk-chain/state/chain.lock " unit;
     assert lib.hasInfix "JD_YAML_TARBALL=/nix/store/" unit;
     assert lib.hasInfix "JD_GH=/nix/store/" unit;
     assert lib.hasInfix "JD_GIT_CREDENTIAL_HELPER=/nix/store/" unit;
@@ -98,6 +111,10 @@ let
     unit;
 in
 assert !(disabled.systemd.services ? "jd-chain@" || disabled.users.users ? joedesk-chain);
+assert !(mailboxRejected null);
+assert !(mailboxRejected "https://ops.barta.cm/messages");
+assert mailboxRejected "https://user@ops.barta.cm/messages";
+assert mailboxRejected "https://ops.barta.cm/messages@extra";
 {
   withoutCredential = render null;
   withCredential = render /run/agenix/example-token;

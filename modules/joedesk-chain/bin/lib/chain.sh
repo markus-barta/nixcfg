@@ -154,6 +154,28 @@ wait_release_pr() {
   wait_pr relpr 4 "$@"
 }
 
+# --match-head-commit cannot lock main or prove what an earlier merge did.
+# Read the actual object from this repository. %P includes *all* parents in
+# order, and %H rules out a tag that peels to a different commit.
+merge_verified() {
+  local repo=$1 clone=$2 pr=$3 base=$4 head=$5 data sha tree actual
+  verify_origin "$clone" "$repo" || return 1
+  chain_gh pr merge "$pr" -R "$repo" --merge --match-head-commit "$head" >&2 || return 1
+  data=$(chain_gh pr view "$pr" -R "$repo" --json number,state,mergeCommit) || return 1
+  sha=$(jq -ers --arg pr "$pr" '
+    select(length==1) | .[0] | select((.number|tostring)==$pr and .state=="MERGED") |
+    .mergeCommit.oid | select(type=="string" and length==40 and test("^[0-9a-f]{40}$"))
+  ' <<<"$data") || return 1
+  fetch_commit "$clone" "$sha" >&2 || return 1
+  tree=$(git --no-replace-objects -C "$clone" rev-parse --verify "$head^{tree}") || return 1
+  actual=$(git --no-replace-objects -C "$clone" show -s --format='%H %P %T' "$sha") || return 1
+  [[ $actual == "$sha $base $head $tree" ]] || {
+    echo "Unexpected merge parents or tree for $repo #$pr at $sha" >&2
+    return 1
+  }
+  printf '%s\n' "$sha"
+}
+
 # Respect backoff even on a short clock jump. Reserve 20 s for the next
 # transfer and stop promptly if the box slept through the retry window.
 ops_backoff() {
@@ -169,6 +191,8 @@ ops_backoff() {
 
 # Keep the original payload across attempts. A lost reply can mean the
 # mailbox accepted the request. Do not retry after any verified receipt.
+# This URL is public unit configuration and visible in curl's argv. A future
+# authenticated route needs a separate runtime LoadCredential read from file.
 request_ops_switch() {
   local body=$1 attempt=0 delay deadline reply status id rc
   deadline=$(($(date +%s) + 360))
