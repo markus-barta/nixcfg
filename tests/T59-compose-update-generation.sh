@@ -41,8 +41,21 @@ fi
 if [[ "$*" == *"pull --quiet"* && -n "${ADVANCE_TO:-}" ]]; then
   ln -sfn "$ADVANCE_TO" "$ACTIVE_COMPOSE"
 fi
+if [[ "$*" == *"pull --quiet"* && -n "${DEPLOY_STARTS:-}" ]]; then
+  cp "$DEPLOY_STARTS" "$COMPOSE_UPDATE_LOCK_TABLE"
+fi
+if [[ -n "${FAIL_ON:-}" && "$*" == *"$FAIL_ON"* ]]; then
+  printf '%s\n' "$FAIL_TEXT" >&2
+  exit 18
+fi
 EOF
 chmod +x "$fake_compose"
+
+# The packaged transaction finds registry-attempt on its PATH.
+mkdir "${work}/bin"
+printf '#!%s\nexec %q %q "$@"\n' "$BASH" "$BASH" "${helper%/*}/registry-attempt.sh" >"${work}/bin/registry-attempt"
+chmod +x "${work}/bin/registry-attempt"
+export PATH="${work}/bin:${PATH}"
 
 export COMPOSE_LOG="$log" COMPOSE_LOCK="$lock" ACTIVE_COMPOSE="$active"
 
@@ -97,5 +110,140 @@ if bash "$helper" "${work}/missing.yml" "$expected_a" "$lock" 5 \
   echo "FAIL: missing active compose file was accepted" >&2
   exit 1
 fi
+
+# --- OPS-789: no update during a switch or deploy ------------------------------
+ln -sfn "$expected_a" "$active"
+deploy_lock="${work}/deploy.lock"
+held="${work}/locks.held"
+free="${work}/locks.free"
+table="${work}/locks"
+touch "$deploy_lock"
+python3 - "$deploy_lock" "$held" "$free" <<'PY'
+import os, sys
+lock, held, free = sys.argv[1:]
+st = os.stat(lock)
+device = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}"
+row = "1: FLOCK  ADVISORY  WRITE 4242 {}:{} 0 EOF\n"
+with open(held, "w") as out:
+    out.write(row.format(device, st.st_ino))
+# Same device, and inode numbers that only start or end like ours.
+with open(free, "w") as out:
+    out.write(row.format(device, f"{st.st_ino}0") + row.format(device, f"1{st.st_ino}"))
+PY
+run_update() {
+  : >"$log"
+  status=0
+  output="$(bash "$helper" "$active" "$expected_a" "$lock" 5 "$fake_compose" project "" all 2>&1)" || status=$?
+  mapfile -t calls <"$log"
+}
+export COMPOSE_UPDATE_LOCK_TABLE="$table"
+export COMPOSE_UPDATE_DEPLOY_LOCKS="${work}/absent.lock:${deploy_lock}"
+
+# Held: exit 0 with the reason, and no compose command at all.
+cp "$held" "$table"
+run_update
+[[ $status -eq 0 && ${#calls[@]} -eq 0 ]]
+[[ "$output" == "compose update skipped: a switch or deploy is running (${deploy_lock} is held)" ]]
+
+# Free: the normal pull and converge.
+cp "$free" "$table"
+run_update
+[[ $status -eq 0 && ${#calls[@]} -eq 2 ]]
+
+# A deploy that starts while images are pulled still prevents the converge.
+export DEPLOY_STARTS="$held"
+run_update
+unset DEPLOY_STARTS
+[[ $status -eq 0 && ${#calls[@]} -eq 1 && "${calls[0]}" == *"|pull|--quiet" ]]
+[[ "$output" == *"a switch or deploy is running"* ]]
+
+# An unreadable lock table is an error, not "no deploy".
+export COMPOSE_UPDATE_LOCK_TABLE="${work}/no-such-table"
+run_update
+[[ $status -ne 0 && ${#calls[@]} -eq 0 ]]
+
+# The kernel's own table. The lock was taken by a flock process that has already exited and
+# lives on in this shell's descriptor, as with scripts/hsb0-deploy-lock.sh.
+unset COMPOSE_UPDATE_LOCK_TABLE
+if [[ -r /proc/locks ]]; then
+  exec 8<"$deploy_lock"
+  flock -n 8
+  run_update
+  [[ $status -eq 0 && ${#calls[@]} -eq 0 && "$output" == *"is held)" ]]
+  exec 8<&-
+  run_update
+  [[ $status -eq 0 && ${#calls[@]} -eq 2 ]]
+else
+  echo "T59 SKIP: no /proc/locks on this system; the real lock table was not read"
+fi
+unset COMPOSE_UPDATE_DEPLOY_LOCKS
+
+# --- OPS-789: an unreachable registry skips, every other error fails -----------
+hub='Get "https://registry-1.docker.io/v2/": '
+head='failed to resolve reference "docker.io/library/redis:7": failed to do request: Head "https://registry-1.docker.io/v2/library/redis/manifests/7": '
+daemon='Error response from daemon: '
+unreachable=(
+  "${daemon}${hub}net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)"
+  "${daemon}${hub}net/http: request canceled (Client.Timeout exceeded while awaiting headers)"
+  "${daemon}${hub}context deadline exceeded"
+  "${daemon}${hub}context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+  "${daemon}${hub}net/http: TLS handshake timeout"
+  "${daemon}${head}dial tcp 192.0.2.1:443: i/o timeout"
+  "${daemon}${head}dial tcp 192.0.2.1:443: connect: connection refused"
+  "${daemon}${head}dial tcp [2001:db8::1]:443: connect: network is unreachable"
+  "${daemon}${head}dial tcp 192.0.2.1:443: connect: no route to host"
+  "${daemon}${hub}dial tcp: lookup registry-1.docker.io on 127.0.0.1:53: read udp 127.0.0.1:4321->127.0.0.1:53: i/o timeout"
+  "${daemon}${hub}dial tcp: lookup registry-1.docker.io on 127.0.0.1:53: server misbehaving"
+  "${daemon}${hub}dial tcp: lookup registry-1.docker.io: Temporary failure in name resolution"
+  "${daemon}failed to authorize: failed to fetch anonymous token: Get \"https://auth.docker.io/token?service=registry.docker.io\": dial tcp 192.0.2.1:443: i/o timeout"
+  "failed to copy: read tcp 192.0.2.2:4321->192.0.2.1:443: read: connection timed out"
+)
+real_errors=(
+  "${daemon}pull access denied for minio/minio, repository does not exist or may require 'docker login'"
+  "${daemon}${hub}denied: denied"
+  "${daemon}${hub}unauthorized: incorrect username or password"
+  "${daemon}manifest for redis:nope not found: manifest unknown: manifest unknown"
+  "${daemon}toomanyrequests: You have reached your unauthenticated pull rate limit."
+  "${daemon}received unexpected HTTP status: 503 Service Unavailable"
+  "${daemon}${hub}dial tcp: lookup registry-1.docker.example on 127.0.0.1:53: no such host"
+  "${daemon}${hub}tls: failed to verify certificate: x509: certificate has expired or is not yet valid"
+  "${daemon}${hub}read tcp 192.0.2.2:4321->192.0.2.1:443: read: connection reset by peer"
+  "${daemon}Get \"http://192.0.2.1:5000/v2/\": dial tcp 192.0.2.1:5000: connect: connection refused"
+  "failed to register layer: write /usr/lib/libfoo.so: no space left on device"
+  "failed to copy: unexpected EOF"
+  "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+  "error during connect: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.52/images/json\": context deadline exceeded"
+  "yaml: line 3: mapping values are not allowed in this context"
+  ""
+  # One real error next to a timeout is a real error.
+  "${daemon}${hub}context deadline exceeded"$'\n'"${daemon}pull access denied for minio/minio"
+  "${daemon}${hub}context deadline exceeded: pull access denied for minio/minio"
+)
+progress=$'time="2026-11-30T07:51:51+01:00" level=warning msg="The \\"X\\" variable is not set. Defaulting to a blank string."\n Image redis:7 Pulling \n Image nginx:1 Pulled \n ncps Skipped No image to be pulled\n Image db:18 Interrupted \n'
+export FAIL_ON="pull --quiet"
+for text in "${unreachable[@]}"; do
+  # Compose prints a progress event for the failed image and then the error itself.
+  export FAIL_TEXT="${progress} Image redis:7 Error ${text#"$daemon"}"$'\n'"$text"
+  run_update
+  [[ $status -eq 0 && ${#calls[@]} -eq 1 ]] || {
+    echo "FAIL: not treated as an unreachable registry: $text" >&2
+    exit 1
+  }
+  [[ "$output" == "$FAIL_TEXT"$'\n'"compose update skipped: registry not reachable, no container was changed" ]]
+done
+for text in "${real_errors[@]}"; do
+  export FAIL_TEXT="${progress}${text}"
+  run_update
+  [[ $status -eq 18 && ${#calls[@]} -eq 1 && "$output" != *skipped* ]] || {
+    echo "FAIL: real pull error hidden or changed (status $status): $text" >&2
+    exit 1
+  }
+done
+
+# Once converging has started, even an unreachable registry is a failure.
+export FAIL_ON="up -d" FAIL_TEXT="${unreachable[0]}"
+run_update
+[[ $status -eq 18 && ${#calls[@]} -eq 2 && "$output" != *skipped* ]]
+unset FAIL_ON FAIL_TEXT
 
 echo "T59 compose update generation guard OK"

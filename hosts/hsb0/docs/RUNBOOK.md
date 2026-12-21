@@ -1024,6 +1024,8 @@ on hsb0 only, including the entire cleanup/GC body. They wait up to 900 seconds
 and fail closed if busy or if the hostname cannot be determined. Before the module has
 created the lock file, they print `no hsb0 deploy lock yet` and proceed.
 The root-owned lock is 0644 so mba can open it; the executor preserves its mode.
+While the lock is held, the weekly `compose-hsb0-update.service` ends without a
+change (`compose update skipped`, exit 0, OPS-789).
 The weekly `nh clean` GC runs without the deploy lock. This is safe because the
 executor's old-system indirect GC root and new-system build output root protect
 both systems throughout the transaction and remain after completion.

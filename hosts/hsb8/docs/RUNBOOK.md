@@ -674,8 +674,11 @@ journalctl -u compose-hsb8-update.service --since '2 weeks ago' | tail -40
 > Pharos status file, while the Telegram bot is owned remotely by csb0. Reusing
 > either path here would widen secret access or couple this family server to a
 > different host. A failed update remains durable and visible as a failed
-> systemd unit; it is not converted into success. Check the unit journal after
-> the Saturday run.
+> systemd unit; it is not converted into success. Two cases change nothing and
+> end as `compose update skipped: …` with exit 0 (OPS-789): a running switch or
+> deploy, and a registry that is not reachable (exact list:
+> `modules/shared/compose-stack/registry-attempt.sh`). Check the unit journal
+> after the Saturday run.
 
 Revisit this decision when a reviewed fleet-wide host-alert transport exists,
 or before increasing the update cadence. At that point, add failure-only

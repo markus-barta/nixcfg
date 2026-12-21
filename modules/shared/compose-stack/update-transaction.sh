@@ -16,6 +16,10 @@ project_directory="$7"
 pull_mode="$8"
 shift 8
 
+# OPS-789: colon-separated lock files that a system switch or deploy holds.
+IFS=: read -r -a deploy_locks <<<"${COMPOSE_UPDATE_DEPLOY_LOCKS:-}"
+lock_table="${COMPOSE_UPDATE_LOCK_TABLE:-/proc/locks}"
+
 expected_resolved="$(readlink -e -- "$expected_compose")" || {
   echo "compose update refused: expected compose file is unavailable" >&2
   exit 1
@@ -30,8 +34,39 @@ generation_is_current() {
   [[ "$active_resolved" == "$expected_resolved" ]]
 }
 
+# Read the kernel's lock table; never try the lock. switch-to-configuration and hausnetz-cd
+# take theirs non-blocking and give up when anyone else holds it, even for a moment.
+skip_during_deploy() {
+  local lock id major minor inode table
+  for lock in "${deploy_locks[@]}"; do
+    [[ -e "$lock" ]] || continue
+    id="$(stat -L -c '%Hd %Ld %i' -- "$lock")"
+    read -r major minor inode <<<"$id"
+    printf -v id '%02x:%02x:%d' "$major" "$minor" "$inode"
+    table="$(<"$lock_table")"
+    if [[ "$table" == *" $id "* ]]; then
+      echo "compose update skipped: a switch or deploy is running ($lock is held)"
+      exit 0
+    fi
+  done
+}
+
+# Nothing has been converged while images are pulled, so an unreachable registry (exit 75,
+# see registry-attempt.sh for the exact errors) only skips this run. Other errors fail it.
+pull_images() {
+  local status=0
+  registry-attempt "$compose_bin" "${compose_args[@]}" pull --quiet "$@" || status=$?
+  if ((status == 75)); then
+    echo "compose update skipped: registry not reachable, no container was changed"
+    exit 0
+  fi
+  return "$status"
+}
+
 exec 9>"$lock_file"
 flock -w "$lock_timeout" 9
+
+skip_during_deploy
 
 if ! generation_is_current; then
   echo "compose update skipped: a newer compose generation is active"
@@ -49,7 +84,7 @@ all)
     echo "compose update refused: pull targets supplied in all mode" >&2
     exit 64
   fi
-  "$compose_bin" "${compose_args[@]}" pull --quiet
+  pull_images
   ;;
 none)
   if (($# != 0)); then
@@ -62,7 +97,7 @@ targets)
     echo "compose update refused: targets mode requires at least one service" >&2
     exit 64
   fi
-  "$compose_bin" "${compose_args[@]}" pull --quiet "$@"
+  pull_images "$@"
   ;;
 *)
   echo "compose update refused: invalid pull mode" >&2
@@ -77,6 +112,7 @@ if ! generation_is_current; then
   echo "compose update skipped: compose generation changed during pull"
   exit 0
 fi
+skip_during_deploy
 
 # With exclusions, convergence must not undo the explicit pull selection.
 # A missing excluded image fails loudly; hosts without exclusions keep their

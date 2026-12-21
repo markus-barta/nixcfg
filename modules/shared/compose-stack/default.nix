@@ -81,11 +81,17 @@ let
   # through a YAML writer that could reorder or requote anything.
   composeFile = pkgs.writeText "docker-compose-${cfg.project}.yml" (builtins.toJSON renderedSpec);
 
+  registryAttempt = pkgs.writeShellApplication {
+    name = "registry-attempt";
+    text = builtins.readFile ./registry-attempt.sh;
+  };
+
   composeUpdateTransaction = pkgs.writeShellApplication {
     name = "compose-update-transaction";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.util-linux
+      registryAttempt
     ];
     text = builtins.readFile ./update-transaction.sh;
   };
@@ -106,6 +112,11 @@ let
     let
       dir = "compose-${cfg.stackName}${suffix}-docker-auth";
       docker = "${config.virtualisation.docker.package}/bin/docker";
+      # OPS-789: only the weekly update may skip an unreachable registry; its script
+      # looks for this marker. The runtime directory disappears with the unit's run.
+      isUpdate = suffix == "-update";
+      attempt = lib.optionalString isUpdate "${registryAttempt}/bin/registry-attempt ";
+      onUnreachable = lib.optionalString isUpdate " || { test $? -eq 75 && touch /run/${dir}/registry-unreachable; }";
     in
     lib.mkIf (cfg.registryLogins != [ ]) {
       environment.DOCKER_CONFIG = "/run/${dir}";
@@ -116,9 +127,9 @@ let
       ''
       + lib.concatMapStrings (login: ''
         test -r ${lib.escapeShellArg login.passwordFile}
-        ${docker} login ${lib.escapeShellArg login.registry} \
+        ${attempt}${docker} login ${lib.escapeShellArg login.registry} \
           --username ${lib.escapeShellArg login.username} --password-stdin \
-          < ${lib.escapeShellArg login.passwordFile}
+          < ${lib.escapeShellArg login.passwordFile}${onUnreachable}
       '') cfg.registryLogins;
       postStart = "${pkgs.coreutils}/bin/rm -f /run/${dir}/config.json";
     };
@@ -305,6 +316,17 @@ in
           rebuild its image).
         '';
       };
+      deployLocks = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "/run/hsb0-deploy.lock" ];
+        description = ''
+          Further lock files that mean "a deploy is running". While one of them
+          is held the weekly update ends without changing anything (exit 0,
+          reason in the journal). switch-to-configuration's own lock always
+          counts and is not listed here (OPS-789).
+        '';
+      };
     };
 
     reconcile = lib.mkOption {
@@ -450,6 +472,11 @@ in
               ];
               requires = [ "docker.service" ];
               wants = [ "network-online.target" ];
+              # OPS-789: never recreate containers in the middle of a switch or deploy. Every
+              # switch-to-configuration holds the first lock; a timer can fire inside a switch.
+              environment.COMPOSE_UPDATE_DEPLOY_LOCKS = lib.concatStringsSep ":" (
+                [ "/run/nixos/switch-to-configuration.lock" ] ++ cfg.autoUpdate.deployLocks
+              );
               serviceConfig = {
                 Type = "oneshot";
                 # Pulls across a whole stack on a slow uplink can take a while.
@@ -482,7 +509,13 @@ in
                   pullArguments = lib.optionals (pullMode == "targets") pullTargets;
                   projectDirectory = if cfg.projectDirectory == null then "" else toString cfg.projectDirectory;
                 in
+                lib.optionalString (cfg.registryLogins != [ ]) ''
+                  if [ -e "$DOCKER_CONFIG/registry-unreachable" ]; then
+                    echo "compose update skipped: registry not reachable at login, no container was changed"
+                    exit 0
+                  fi
                 ''
+                + ''
                   ${composeUpdateTransaction}/bin/compose-update-transaction \
                     ${lib.escapeShellArg "/etc/compose/${cfg.stackName}/docker-compose.yml"} \
                     ${lib.escapeShellArg composeFile} \

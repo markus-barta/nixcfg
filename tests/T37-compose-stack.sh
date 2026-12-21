@@ -161,6 +161,7 @@ if [ -z "$(git -C "${repo}" status --porcelain 2>/dev/null)" ]; then
       };
     in {
       script = cfg.systemd.services."compose-csb1-update".script;
+      locks = cfg.systemd.services."compose-csb1-update".environment.COMPOSE_UPDATE_DEPLOY_LOCKS;
       services = builtins.mapAttrs (_: service: {
         hasImage = service ? image;
         profiles = service.profiles or [];
@@ -180,6 +181,7 @@ words = shlex.split(contract["script"].replace("\\\n", ""))
 command = words[next(i for i, word in enumerate(words)
                      if word.endswith("/bin/compose-update-transaction")):]
 assert command[8] == "targets", "csb1 must use targeted pulls"
+assert contract["locks"] == "/run/nixos/switch-to-configuration.lock", "a switch must hold off the updater (OPS-789)"
 targets = command[9:]
 services = contract["services"]
 assert contract["composeProfiles"] == "", "enabled Compose profiles need pull-set coverage"
@@ -211,7 +213,21 @@ print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK"
           echo "FAIL: ${unit} does not log in to ghcr.io before compose (NIX-384)"
           exit 1
         }
+      # OPS-789: only the weekly update may skip an unreachable registry at login.
+      case "${unit}:${pre_start}" in
+      compose-csb1-update:*/bin/registry-attempt*registry-unreachable*) ;;
+      compose-csb1-update:* | compose-csb1:*registry-attempt*)
+        echo "FAIL: ${unit} handles an unreachable registry at login wrongly (OPS-789)"
+        exit 1
+        ;;
+      esac
     done
+    # shellcheck disable=SC2016 # literal text of the generated unit script
+    grep -Fq 'if [ -e "$DOCKER_CONFIG/registry-unreachable" ]' <<<"${update_script}" ||
+      {
+        echo "FAIL: csb1 weekly updater ignores an unreachable registry at login (OPS-789)"
+        exit 1
+      }
   fi
 else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
@@ -277,6 +293,8 @@ python3 -B "${repo}/tests/csb1-postgres-backup.py"
     assert builtins.all (p: builtins.elem p job.path) [ "curl" "unzip" ];
     assert host.services.hausnetz.listen == "0.0.0.0:8377";
     assert builtins.elem "127.0.0.1/32" host.services.hausnetz.allowFrom;
+    # OPS-789: the lock hausnetz-cd and every manual hsb0 switch hold.
+    assert host.nixcfg.composeStack.autoUpdate.deployLocks == [ "/run/hsb0-deploy.lock" ];
     job.script
   ')
   # Keep the evaluated shell script out of Python's command-line arguments.
