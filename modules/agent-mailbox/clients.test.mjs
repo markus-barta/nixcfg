@@ -410,14 +410,16 @@ test("mbx pull isolates a body it cannot encode, without leftovers or a duplicat
   assert.ok(files.every(file => file.endsWith(".txt")));
 });
 
-test("mbx pull still acks every written message when nobody reads its stderr", () => {
+for (const ackExit of ["0", "7"]) test(`mbx pull tries every ack when nobody reads its stderr (ack exit ${ackExit})`, () => {
   const ctx = fixture();
   mkdirSync(path.join(ctx.env.MBX_ROOT, "to-dev"), { recursive: true });
   const messages = ["a", "b", "c"].map(digit => incoming(digit, "For: dev\nhello"));
   writeFileSync(ctx.stream, JSON.stringify({ messages }));
-  // The reader of stderr exits before the pull writes its first notice.
-  const result = spawnSync("bash", ["-c", 'exec 3>&1; { sleep 0.3; bash "$1" read ops --keep 2>&1 >&3; } | true', "bash", path.join(clients, "mbx")],
-    { env: { ...ctx.env, MBX_HSB0: "http://fixture.invalid" }, encoding: "utf8", timeout: 10000 });
+  // Only acknowledgements fail; the pull itself still answers.
+  writeFileSync(path.join(ctx.bin, "curl"), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$MAILBOX_CURL_ARGS"\ncase "$*" in */ack) exit "$ACK_EXIT" ;; esac\ncat "$MAILBOX_FIXTURE"\n', { mode: 0o700 });
+  // The reader of stderr exits before the pull writes its first notice; pipefail keeps the client's own exit status.
+  const result = spawnSync("bash", ["-c", 'set -o pipefail; exec 3>&1; { sleep 0.3; bash "$1" read ops --keep 2>&1 >&3; } | true', "bash", path.join(clients, "mbx")],
+    { env: { ...ctx.env, MBX_HSB0: "http://fixture.invalid", ACK_EXIT: ackExit }, encoding: "utf8", timeout: 10000 });
   assert.equal(result.status, 0, result.stderr);
   const args = readFileSync(ctx.argumentsPath, "utf8").trim().split("\n");
   assert.deepEqual(args.filter(arg => arg.endsWith("/ack")), messages.map(m => `${messagesUrl}/${m.id}/ack`));

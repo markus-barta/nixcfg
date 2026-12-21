@@ -100,7 +100,8 @@ for m in json.load(sys.stdin).get("messages", []):
         note("routed %s to to-%s/" % (m["id"], routed))
     print(m["id"])
 ' "$ROOT")" || return 0
-  for id in $ids; do curl -s --max-time 8 --fail -X POST -H 'Content-Type: application/json' "$HSB0_MAILBOX/v1/messages/$id/ack" >/dev/null || echo "mbx: hsb0 ack failed for $id" >&2; done
+  # The notice runs in a subshell: a closed stderr must not stop the remaining acks.
+  for id in $ids; do curl -s --max-time 8 --fail -X POST -H 'Content-Type: application/json' "$HSB0_MAILBOX/v1/messages/$id/ack" >/dev/null || (echo "mbx: hsb0 ack failed for $id" >&2) || true; done
 }
 
 cmd="${1:-}"
