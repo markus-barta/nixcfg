@@ -844,7 +844,7 @@ Service Not Responding?
 │  │  │  └─ NO: Start it: cd ~/docker && docker-compose up -d
 │  │  └─ Docker down? systemctl status docker
 │  └─ NO: Server/network issue
-│     ├─ Try password SSH (see SECRETS.md)
+│     ├─ Try password SSH from the tailnet only (see Emergency login `sos` below)
 │     ├─ Can ping 152.53.64.166?
 │     │  ├─ YES: SSH service down → Use VNC console
 │     │  └─ NO: Server down → Check Netcup panel
