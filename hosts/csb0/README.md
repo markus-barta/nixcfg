@@ -323,7 +323,7 @@ See `secrets/runbook-secrets.md` for credentials and restore procedures.
 ### SSH (Hardened)
 
 - Port: **2222** (not 22)
-- Password auth: Enabled (recovery fallback)
+- Password auth: **tailnet only** for `sos` and `mba` (OPS-1090). See [Emergency login `sos`](docs/RUNBOOK.md#emergency-login-sos-ops-1090).
 - Root login: Disabled
 - Key auth: Primary method
 
