@@ -1,9 +1,29 @@
 # OPS-506: applied to the complete hsb8 system in CI, including upstream defaults.
-# tests/hausnetz-hsb8-mutants.nix proves that each group can fail.
+# tests/hausnetz-hsb8-mutants.nix proves that each check can fail.
+#
+# usage: import ./hausnetz-hsb8-eval.nix <unchanged host> <host to check>; CI passes the same host twice.
+unchanged:
+let
+  inherit (unchanged) lib;
+  inherit (unchanged._module.specialArgs) inputs;
+  # The same host without hausnetz. What exists there must stay as it is, and nothing private is copied here.
+  reference =
+    (unchanged.extendModules {
+      modules = [
+        {
+          # The host is imported from the flake source, or from this checkout while it has local edits.
+          disabledModules = [
+            ../hosts/hsb8/hausnetz.nix
+            "${inputs.self}/hosts/hsb8/hausnetz.nix"
+          ];
+        }
+      ];
+    }).config;
+in
+assert lib.assertMsg (!(reference.services ? hausnetz)) "the reference host still has hausnetz";
 system:
 let
-  inherit (system) config lib;
-  inherit (system._module.specialArgs) inputs;
+  inherit (system) config;
   cfg = config.services.hausnetz;
   fw = config.networking.firewall;
   units = config.systemd.services;
@@ -12,7 +32,7 @@ let
   stack = config.nixcfg.composeStack;
   home = stack.renderedSpec.services.hsb8-home;
   triggers = map toString stack.extraRestartTriggers;
-  etcSource = name: toString config.environment.etc.${name}.source;
+  etcSource = name: toString (config.environment.etc.${name}.source or "absent");
   has = builtins.elem;
   sorted = builtins.sort builtins.lessThan;
   flag = name: lib.hasInfix ''"${name}'' exec;
@@ -29,6 +49,21 @@ let
     );
   unitNames = builtins.attrNames config.systemd.units;
   noUnit = prefix: !(builtins.any (lib.hasPrefix prefix) unitNames);
+  # Names whose value differs from the reference, or is gone. The expected ones are not even evaluated.
+  changed =
+    expected: value: old: new:
+    builtins.filter (name: !(new ? ${name}) || value new.${name} != value old.${name}) (
+      lib.subtractLists expected (builtins.attrNames old)
+    );
+  secretFacts = secret: {
+    inherit (secret)
+      path
+      mode
+      owner
+      group
+      ;
+    file = toString secret.file;
+  };
 in
 {
   # --- own instance -------------------------------------------------------
@@ -81,6 +116,87 @@ in
       builtins.filter (lib.hasInfix ":/etc/nginx/hostdash-extra/") home.volumes == [
         "/etc/hsb8-home-strom.conf:/etc/nginx/hostdash-extra/strom.conf:ro"
       ];
+  # hsb8-home as it is on main plus the hausnetz mount; publishedAddresses pins its ports.
+  homeUnchanged =
+    home.container_name == "hsb8-home"
+    &&
+      home.volumes == [
+        "/etc/hostdash/hsb8/share/hostdash-hsb8:/usr/share/nginx/html:ro"
+        "/var/lib/hostdash-status:/srv/hostdash-status:ro"
+        "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+        "/var/lib/strom:/srv/strom:ro"
+        "/etc/hsb8-home-strom.conf:/etc/nginx/hostdash-extra/strom.conf:ro"
+        "/etc/hsb8-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro"
+      ]
+    &&
+      home.labels == [
+        "com.centurylinklabs.watchtower.enable=true"
+        "com.centurylinklabs.watchtower.scope=weekly"
+      ];
+  # The sources of those mounts, including the writer of /status/.
+  frontPageFiles =
+    builtins.all
+      (name: etcSource name == toString (reference.environment.etc.${name}.source or "missing"))
+      [
+        "hostdash/hsb8"
+        "hostdash-nginx.conf"
+        "hsb8-home-strom.conf"
+      ]
+    && has "hostdash-status.timer" unitNames
+    && has "timers.target" config.systemd.timers.hostdash-status.wantedBy
+    && has "d /var/lib/strom 0755 mba users - -" config.systemd.tmpfiles.rules;
+  containersUnchanged =
+    changed [ ] (
+      service: service
+    ) reference.nixcfg.composeStack.renderedSpec.services stack.renderedSpec.services == [ ];
+
+  # --- the parents' DNS and DHCP, and everything else on this host --------
+  dnsAndDhcp =
+    let
+      inherit (config.services.adguardhome) enable settings;
+      inherit (settings) dns dhcp;
+    in
+    enable
+    && dns.port == 53
+    && dns.bind_hosts == [ "0.0.0.0" ]
+    && dhcp.enabled
+    && dhcp.interface_name == "enp2s0f0"
+    && dhcp.dhcpv4.range_start == "192.168.1.225"
+    && dhcp.dhcpv4.range_end == "192.168.1.254"
+    && dhcp.dhcpv4.options == [ "15 text local" ];
+  adguardUnchanged =
+    let
+      secret = "static-leases-hsb8";
+    in
+    config.services.adguardhome.settings == reference.services.adguardhome.settings
+    &&
+      config.systemd.units."adguardhome.service".text
+      == reference.systemd.units."adguardhome.service".text
+    && lib.hasInfix config.age.secrets.${secret}.path units.adguardhome.preStart
+    && secretFacts config.age.secrets.${secret} == secretFacts reference.age.secrets.${secret};
+  openPortsUnchanged = builtins.all (name: fw.${name} == reference.networking.firewall.${name}) [
+    "allowedTCPPorts"
+    "allowedUDPPorts"
+    "allowedTCPPortRanges"
+    "allowedUDPPortRanges"
+  ];
+  unitsUnchanged =
+    changed [
+      "compose-hsb8.service"
+      "firewall.service"
+      "systemd-sysctl.service"
+      "systemd-tmpfiles-resetup.service"
+    ] (unit: unit.text) reference.systemd.units config.systemd.units == [ ];
+  filesUnchanged =
+    changed
+      [
+        "sysctl.d/60-nixos.conf"
+        "systemd/system"
+        "tmpfiles.d"
+      ]
+      (file: if file.enable then toString file.source else null)
+      reference.environment.etc
+      config.environment.etc == [ ];
   noNewName =
     !(lib.hasInfix "hausnetz" (builtins.toJSON config.services.adguardhome.settings))
     && !(lib.hasInfix "hausnetz" (builtins.toJSON config.networking.hosts));

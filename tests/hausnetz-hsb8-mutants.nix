@@ -17,7 +17,7 @@ let
         }
       );
   hsb8 = evaluated.nixosConfigurations.hsb8;
-  checksOf = import ./hausnetz-hsb8-eval.nix;
+  checksOf = import ./hausnetz-hsb8-eval.nix hsb8;
   inherit (lib) mkForce;
 
   spec = hsb8.config.nixcfg.composeStack.spec;
@@ -33,6 +33,9 @@ let
     );
   };
   home = service "hsb8-home";
+  homeWithout =
+    text: home { volumes = builtins.filter (v: !(lib.hasInfix text v)) hsb8-home.volumes; };
+  adguard = settings: { services.adguardhome.settings = settings; };
   ports = list: home { ports = [ "80:80" ] ++ list; };
   lan = "192.168.1.100:8378:8378";
   tailnet = "100.64.0.3:8378:8378";
@@ -116,8 +119,56 @@ let
           "/etc/hsb8-home-hausnetz.conf:/etc/nginx/hostdash-extra/hausnetz.conf:ro"
         ];
       })
-      (home { volumes = builtins.filter (v: !(lib.hasInfix "strom.conf" v)) hsb8-home.volumes; })
+      (homeWithout "strom.conf")
     ];
+    homeUnchanged = [
+      (homeWithout ":/usr/share/nginx/html")
+      (homeWithout ":/srv/hostdash-status")
+      (homeWithout ":/srv/strom")
+      (home {
+        volumes = map (builtins.replaceStrings [ "/var/lib/hostdash-status" ] [ "/tmp" ]) hsb8-home.volumes;
+      })
+      (home { labels = [ ]; })
+    ];
+    frontPageFiles = [
+      { environment.etc."hostdash/hsb8".source = mkForce ../hosts/hsb8/docker; }
+      { services.hostdash.status.enable = mkForce false; }
+      { systemd.timers.hostdash-status.wantedBy = mkForce [ ]; }
+    ];
+    containersUnchanged = [
+      (homeWithout ":/usr/share/nginx/html")
+      (service "mosquitto" { ports = [ "1884:1883" ]; })
+      (service "homeassistant" { network_mode = "bridge"; })
+    ];
+
+    # The parents' DNS and DHCP.
+    dnsAndDhcp = [
+      (adguard { dns.port = mkForce 5555; })
+      (adguard { dhcp.enabled = mkForce false; })
+      (adguard { dhcp.dhcpv4.range_end = mkForce "192.168.1.240"; })
+      (adguard { dhcp.dhcpv4.options = mkForce [ "15 text lan" ]; })
+      (adguard { dhcp.dhcpv4.options = mkForce [ ]; })
+    ];
+    adguardUnchanged = [
+      (adguard { dns.port = mkForce 5555; })
+      (adguard { dhcp.dhcpv4.options = mkForce [ "15 text lan" ]; })
+      { systemd.services.adguardhome.preStart = mkForce ""; }
+      { age.secrets.static-leases-hsb8.path = mkForce "/run/agenix/other"; }
+      { age.secrets.static-leases-hsb8.file = mkForce ../flake.nix; }
+    ];
+    openPortsUnchanged = [
+      {
+        networking.firewall.allowedUDPPorts = mkForce [
+          53
+          443
+          41641
+        ];
+      }
+      { networking.firewall.allowedTCPPorts = [ 9999 ]; }
+    ];
+    # One case each: these two compare every unit and every file of the host.
+    unitsUnchanged = [ { systemd.services.docker.serviceConfig.Nice = 5; } ];
+    filesUnchanged = [ { environment.etc."hsb8-home-strom.conf".enable = mkForce false; } ];
     noNewName = [
       {
         services.adguardhome.settings.user_rules = [ "||hausnetz.lan^$dnsrewrite=NOERROR;A;192.168.1.100" ];

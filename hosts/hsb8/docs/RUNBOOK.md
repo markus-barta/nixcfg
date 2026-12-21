@@ -327,6 +327,10 @@ git pull
 just switch
 ```
 
+Changed firewall rules reload the NixOS firewall, which drops packets for a
+moment. hsb8 serves DNS and DHCP for the house, so switch such a change in the
+daytime and check a real DHCP renewal on one device afterwards.
+
 ### Rollback to Previous Generation
 
 ```bash
@@ -591,6 +595,8 @@ on 8377. Port 8377 is open for the container bridge only. Tailscale accepts its
 own traffic before the NixOS firewall is asked, so
 `hausnetz-tailnet-guard.service` drops TCP 8377 and UDP 5353 and 1901 from
 `tailscale0`, IPv4 and IPv6. hausnetz does not start without it.
+The other containers on that bridge (Mosquitto, Restic) can reach 8377 too. That
+is accepted: hausnetz has no login, and every device in the house may open 8378.
 
 For mDNS answers the LAN firewall now lets UDP 5353 in. Home Assistant listens
 on the same port, hears them too and may offer newly found devices.
@@ -620,7 +626,8 @@ there before the build.
    ssh mba@100.64.0.3 nix hash path --type sha256 --sri "$src" # must equal narHash in flake.lock
    ```
 
-3. Build and switch as usual. The system keeps the source, so garbage
+3. Build and switch as in "Update & Switch Configuration", with its note on the
+   firewall. The system keeps the source, so garbage
    collection does not remove it. A build that asks GitHub for
    `inspr-at/hausnetz` means that step 2 is missing.
 

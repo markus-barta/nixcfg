@@ -1556,7 +1556,7 @@ jobs:
         if: matrix.host == 'hsb8'
         run: |
           nix eval --impure --no-update-lock-file --json .#nixosConfigurations.hsb8 \
-            --apply 'system: import ./tests/hausnetz-hsb8-eval.nix system' \
+            --apply 'system: import ./tests/hausnetz-hsb8-eval.nix system system' \
             | python3 -c 'import json, sys; checks = json.load(sys.stdin); failed = [k for k, v in checks.items() if v is not True]; assert not failed, failed; print("OPS-506 full hsb8 evaluation: OK")'
 
       - name: Verify hausnetz in the full hsb0 configuration (OPS-207)

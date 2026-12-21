@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """OPS-506: hsb8 hausnetz contracts. Reads the evaluated tests/hausnetz-hsb8-mutants.nix on stdin."""
 
+import copy
 import json
 import os
 import re
@@ -20,18 +21,56 @@ assert data["baseline"] == [], f"failed checks: {data['baseline']}"
 assert data["assertions"] == [], data["assertions"]
 assert data["uncovered"] == [], f"checks without a must-fail case: {data['uncovered']}"
 assert data["survivors"] == [], f"must-fail cases that passed: {data['survivors']}"
-assert data["count"] >= 80, data["count"]
+assert data["count"] >= 100, data["count"]
 print(f"OPS-506 merged hsb8 configuration, {data['count']} must-fail variants: OK", flush=True)
 
 # --- pin ------------------------------------------------------------------
+def git(*arguments):
+    return subprocess.check_output(["git", *arguments], text=True)
+
+
+def hsb0_node(rev):
+    """hsb0's own lock node from the history, for the time when it ran this release."""
+    if not re.fullmatch(r"[0-9a-f]{40}", rev):
+        return None
+    for commit in git("log", "--format=%H", f"-S{rev}", "--", "flake.lock").split():
+        old = json.loads(git("show", f"{commit}:flake.lock"))["nodes"]["hausnetz"]
+        if old["locked"]["rev"] == rev:
+            return old
+    return None
+
+
+def check_pin(lock):
+    inputs = lock["nodes"][lock["root"]]["inputs"]
+    assert (inputs["hausnetz"], inputs["hausnetz-hsb8"]) == ("hausnetz", "hausnetz-hsb8")
+    node, current = lock["nodes"]["hausnetz-hsb8"], lock["nodes"]["hausnetz"]
+    rev = node["locked"]["rev"]
+    assert rev != current["locked"]["rev"], "hsb8 must stay one accepted release behind hsb0"
+    accepted = hsb0_node(rev)
+    assert accepted, f"hsb0 never ran {rev} (needs the full history of flake.lock)"
+    # Revision, hash, lastModified, revCount and origin, exactly as hsb0 had them.
+    assert node == accepted, (node, accepted)
+    return rev
+
+
 lock = json.loads(Path("flake.lock").read_text())
-assert lock["nodes"][lock["root"]]["inputs"]["hausnetz-hsb8"] == "hausnetz-hsb8"
-node = lock["nodes"]["hausnetz-hsb8"]
-assert node["inputs"] == {"nixpkgs": ["nixpkgs"]}
-rev = node["locked"]["rev"]
-assert re.fullmatch(r"[0-9a-f]{40}", rev) and re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", node["locked"]["narHash"])
-for part in ("locked", "original"):
-    assert (node[part]["type"], node[part]["url"], node[part]["rev"]) == ("git", "ssh://git@github.com/inspr-at/hausnetz", rev)
+rev = check_pin(lock)
+pin_mutants = (
+    ("hsb0's current release", lambda node: node.update(copy.deepcopy(lock["nodes"]["hausnetz"]))),
+    ("a release hsb0 never ran", lambda node: node["locked"].update(rev="0" * 40)),
+    ("revCount", lambda node: node["locked"].update(revCount=node["locked"]["revCount"] + 1)),
+    ("lastModified", lambda node: node["locked"].update(lastModified=node["locked"]["lastModified"] + 1)),
+    ("narHash", lambda node: node["locked"].update(narHash=lock["nodes"]["hausnetz"]["locked"]["narHash"])),
+    ("original", lambda node: node["original"].update(rev=lock["nodes"]["hausnetz"]["locked"]["rev"])),
+)
+for label, change in pin_mutants:
+    changed = copy.deepcopy(lock)
+    change(changed["nodes"]["hausnetz-hsb8"])
+    try:
+        check_pin(changed)
+    except AssertionError:
+        continue
+    raise SystemExit(f"pin contract accepted: {label}")
 flake = Path("flake.nix").read_text()
 block = re.search(r"\n    hausnetz-hsb8 = \{\n(.*?)\n    \};", flake, re.S)[1]
 assert block.split("\n") == [
@@ -51,7 +90,7 @@ hsb0 = json.loads(subprocess.check_output(["nix-instantiate", "--eval", "--stric
 """], text=True))
 name = "--header 'Host: hausnetz.lan' "
 assert name in hsb0 and data["exportScript"] == hsb0.replace(name, ""), "export script differs from hsb0"
-print("OPS-506 pin and export script: OK", flush=True)
+print(f"OPS-506 pin against the lock history with {len(pin_mutants)} must-fail variants, export script: OK", flush=True)
 
 # --- tailnet guard --------------------------------------------------------
 # The real script against fake iptables binaries, never against host rules.
