@@ -1235,9 +1235,9 @@ in
   );
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the second host of the rollout, after hsb1.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.4";
     # `mba` keeps its password login here, limited to the same networks.
     passwordUsers = [
