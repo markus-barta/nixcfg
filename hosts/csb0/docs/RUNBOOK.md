@@ -409,7 +409,7 @@ Read `/var/emergency-login` only through these commands; never print it.
 | Static IP | `89.58.63.96/22`                       |
 | Gateway   | `89.58.60.1`                           |
 | DNS       | `46.38.225.230`, `46.38.252.230`       |
-| MAC       | `2A:E3:9B:5B:92:23`                    |
+| MAC       | see `ip link` on the host              |
 | Interface | `ens3` (NixOS) / `eth0` (Ubuntu/Kexec) |
 
 ⚠️ **CRITICAL**: The interface is named `eth0` during the initial Ubuntu install and `nixos-anywhere` kexec phase, but renames to `ens3` once NixOS is fully booted. Both are listed in `networking.networkmanager.unmanaged` to prevent lockout.
