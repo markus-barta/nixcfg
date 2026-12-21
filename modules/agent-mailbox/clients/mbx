@@ -64,6 +64,12 @@ def inbox(body, stack):
                 return fd, match[1]
     return open_dir("ops"), ""
 
+def note(text):
+    # A closed stderr must never cost an acknowledgement of a written message.
+    # Unbuffered: data left in sys.stderr would also fail the exit status.
+    with suppress(OSError):
+        os.write(2, ("mbx: %s\n" % text).encode())
+
 def deliver(m, directory, routed):
     mid = m["id"]
     final = time.strftime("%Y%m%dT%H%M%S") + "-" + m["from"] + "-hsb0-" + mid[-6:] + ".txt"
@@ -87,11 +93,11 @@ for m in json.load(sys.stdin).get("messages", []):
             deliver(m, directory, routed)
     except Exception as error:
         # Leave only this message unread. A retry must not duplicate its neighbours.
-        print("mbx: hsb0 local write failed: %s" % (getattr(error, "strerror", None) or type(error).__name__), file=sys.stderr)
+        note("hsb0 local write failed: %s" % (getattr(error, "strerror", None) or type(error).__name__))
         continue
     if routed:
         # The ops reader must see that this mail went to another inbox.
-        print("mbx: routed %s to to-%s/" % (m["id"], routed), file=sys.stderr)
+        note("routed %s to to-%s/" % (m["id"], routed))
     print(m["id"])
 ' "$ROOT")" || return 0
   for id in $ids; do curl -s --max-time 8 --fail -X POST -H 'Content-Type: application/json' "$HSB0_MAILBOX/v1/messages/$id/ack" >/dev/null || echo "mbx: hsb0 ack failed for $id" >&2; done

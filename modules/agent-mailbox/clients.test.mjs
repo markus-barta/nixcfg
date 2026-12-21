@@ -325,7 +325,7 @@ test("mbx pull routes an exact first line, keeps the envelope and body, and acks
   const marker = path.join(ctx.root, "executed");
   const m = incoming("a", `For: dev-2\n$(touch ${marker})\nGrüße\n`);
   // The ops reader is told where the message went; a leftover inbox must not hide it.
-  assert.ok(pullOps(ctx, [m]).stderr.split("\n").includes(`mbx: routed ${m.id} to to-dev-2/`));
+  assert.equal(pullOps(ctx, [m]).stderr, `mbx: routed ${m.id} to to-dev-2/\n`);
   assert.deepEqual(readdirSync(path.join(ctx.env.MBX_ROOT, "to-ops")), []);
   assert.equal(onlyMessage(target), `From: amy\nTo: ops\nTicket: OPS-290\nDate: ${m.createdAt}\nVia: hsb0 mailbox ${m.id}\nRouted-From: ops (hsb0 For:)\n\n${m.body}\n`);
   assert.equal(existsSync(marker), false);
@@ -356,7 +356,7 @@ test("mbx pull keeps unknown, malformed, traversal, symlink and ordinary message
     "For: dev/../to-dev", "For: ../to-dev", "For: dev\r\nhello", "\nFor: dev",
     " For: dev", "For: dev ", "For:  dev", "For: DEV", `For: ${"a".repeat(33)}`,
   ].map((body, i) => incoming(i.toString(16), body));
-  pullOps(ctx, messages);
+  assert.equal(pullOps(ctx, messages).stderr, "");
   const ops = path.join(root, "to-ops");
   const files = readdirSync(ops).map(file => readFileSync(path.join(ops, file), "utf8"));
   assert.deepEqual(files.sort(), messages.map(m =>
@@ -392,7 +392,9 @@ test("mbx pull leaves a failed routed write unacked and still acks both successf
   const first = incoming("a", "ordinary mail");
   const large = incoming("b", "For: dev\n" + "x".repeat(4096));
   const last = incoming("c", "For: dev\nsmall");
-  pullOps(ctx, [first, large, last], [first, last]);
+  // Exactly one notice per routed message, none for the failed or the ordinary one.
+  assert.equal(pullOps(ctx, [first, large, last], [first, last]).stderr,
+    `mbx: hsb0 local write failed: File too large\nmbx: routed ${last.id} to to-dev/\n`);
   assert.ok(onlyMessage(path.join(ctx.env.MBX_ROOT, "to-ops")).includes(first.id));
   assert.ok(onlyMessage(target).includes(last.id));
 });
@@ -406,6 +408,20 @@ test("mbx pull isolates a body it cannot encode, without leftovers or a duplicat
   const files = readdirSync(path.join(ctx.env.MBX_ROOT, "to-ops"));
   assert.equal(files.length, 2);
   assert.ok(files.every(file => file.endsWith(".txt")));
+});
+
+test("mbx pull still acks every written message when nobody reads its stderr", () => {
+  const ctx = fixture();
+  mkdirSync(path.join(ctx.env.MBX_ROOT, "to-dev"), { recursive: true });
+  const messages = ["a", "b", "c"].map(digit => incoming(digit, "For: dev\nhello"));
+  writeFileSync(ctx.stream, JSON.stringify({ messages }));
+  // The reader of stderr exits before the pull writes its first notice.
+  const result = spawnSync("bash", ["-c", 'exec 3>&1; { sleep 0.3; bash "$1" read ops --keep 2>&1 >&3; } | true', "bash", path.join(clients, "mbx")],
+    { env: { ...ctx.env, MBX_HSB0: "http://fixture.invalid" }, encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+  const args = readFileSync(ctx.argumentsPath, "utf8").trim().split("\n");
+  assert.deepEqual(args.filter(arg => arg.endsWith("/ack")), messages.map(m => `${messagesUrl}/${m.id}/ack`));
+  assert.equal(readdirSync(path.join(ctx.env.MBX_ROOT, "to-dev")).length, 3);
 });
 
 test("mbx send amy keeps -f local and copies the message only after a successful POST", () => {
