@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -24,14 +25,16 @@ spec.loader.exec_module(watcher)
 
 API = "https://api.github.com/repos/markus-barta"
 PULLS = API + "/joedesk/pulls?state=open&per_page=50"
-RUN_QUERY = "/actions/runs?per_page=30&created=%3E%3D1970-01-02T00:00:00Z"
-RUNS = API + "/joedesk" + RUN_QUERY
+RUN_QUERY = "/actions/runs?per_page=30&head_sha="
+MAIN = API + "/joedesk/actions/runs?per_page=30&branch=main&created=%3E%3D1970-01-02T00:00:00Z"
 NIX_PULLS = API + "/nixcfg/pulls?state=open&per_page=50"
-NIX_RUNS = API + "/nixcfg" + RUN_QUERY
 MAILBOX = "http://100.64.0.6:8471/v1/messages"
 RECEIPT = {"id": "1234567890123-" + "a" * 32}
 NEXT = {"Link": '<https://example.org/untrusted>; rel="next"'}
 A, B, C = ("a" * 40, "b" * 40, "c" * 40)
+RUNS = API + "/joedesk" + RUN_QUERY + A
+NIX_RUNS = API + "/nixcfg" + RUN_QUERY + A
+DEST = MAILBOX + "|amy|JOED-149"
 
 
 def pr(number=1, sha=A, title="Update", ref="feature"):
@@ -54,7 +57,7 @@ class Watcher(unittest.TestCase):
         }, clear=True))
         self.pages = {
             PULLS: [], RUNS: {"workflow_runs": []},
-            NIX_PULLS: [], NIX_RUNS: {"workflow_runs": []},
+            NIX_PULLS: [], NIX_RUNS: {"workflow_runs": []}, MAIN: {"workflow_runs": []},
         }
         self.responses = {}
         self.gets = []
@@ -70,6 +73,14 @@ class Watcher(unittest.TestCase):
         self.assertFalse(request.has_header("Authorization"))
         url = request.full_url
         if request.get_method() == "GET":
+            since = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(self.now - 86400))
+            if url == MAIN.replace("1970-01-02T00:00:00Z", since):
+                self.pages.setdefault(url, {"workflow_runs": []})
+            if RUN_QUERY in url and "&page=" not in url:
+                repo, sha = url.split(RUN_QUERY)
+                self.assertIn(repo, [API + "/joedesk", API + "/nixcfg"])
+                self.assertRegex(sha, r"^[a-f0-9]{40}$")
+                self.pages.setdefault(url, {"workflow_runs": []})
             self.assertIn(url, self.pages)
             self.gets.append(request)
             default = (200, {"ETag": f'W/"page-{list(self.pages).index(url)}"'})
@@ -79,9 +90,13 @@ class Watcher(unittest.TestCase):
             self.assertEqual(request.get_header("Content-type"), "application/json")
             key = request.get_header("Idempotency-key")
             self.assertRegex(key, r"^[a-f0-9]{64}$")
-            self.assertEqual(self.state()["pending_delivery"]["key"], key)
+            payload = json.loads(request.data)
+            destination = f"{url}|{payload['to']}|{payload['ticket']}"
+            persisted = self.state()
+            self.assertEqual(persisted["attempts"][destination]["key"], key)
+            self.assertEqual(persisted["last_attempt"][destination], self.now)
             self.keys.append(key)
-            self.posts.append(json.loads(request.data))
+            self.posts.append(payload)
             default = (201, {})
             content = self.receipt
         result = self.responses.get(url, default)
@@ -97,8 +112,10 @@ class Watcher(unittest.TestCase):
         return response
 
     def tick(self, expected, exit_code=0):
+        before = len(self.gets)
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(watcher.main(state_file=self.path), exit_code)
+            self.assertEqual(watcher.main(state_file=self.path), exit_code, output.getvalue())
+        self.assertLessEqual(len(self.gets) - before, watcher.MAX_REQUESTS)
         self.now += 1
         lines = output.getvalue().splitlines()
         self.assertEqual(len(lines), 1, lines)
@@ -110,21 +127,407 @@ class Watcher(unittest.TestCase):
         return json.loads(self.path.read_bytes())
 
     def cached(self):
-        self.responses = {url: (304, {}) for url in self.pages}
+        self.responses = {req.full_url: (304, {}) for req in self.gets}
+
+    def test_finding_1_busy_repo_151_prs_and_91_unrelated_runs_use_targeted_ci(self):
+        for page in range(4):
+            url = NIX_PULLS + (f"&page={page + 1}" if page else "")
+            self.pages[url] = [pr(50 * page + i, B) for i in range(1, 51)]
+            if page < 3:
+                self.responses[url] = (200, NEXT)
+            else:
+                self.pages[url] = [pr(151, A, "JOED-149")]
+        unrelated = API + "/nixcfg/actions/runs?per_page=30&created=%3E%3D1970-01-02T00:00:00Z"
+        self.pages[unrelated] = {"workflow_runs": [run(i, B) for i in range(30)], "total_count": 91}
+        self.pages[NIX_RUNS]["workflow_runs"] = [run(999)]
+        self.pages[PULLS] = [pr()]
+        self.tick("changed")
+        self.assertIn("nixcfg PR #151", self.posts[-1]["body"])
+        self.assertIn("nixcfg CI 999", self.posts[-1]["body"])
+        self.pages[PULLS][0]["draft"] = True
+        self.tick("changed")
+        self.assertIn("Changed joedesk PR #1", self.posts[-1]["body"])
+        self.assertEqual({r.full_url for r in self.gets if "nixcfg/actions" in r.full_url}, {NIX_RUNS})
+
+    def test_finding_1_large_head_queue_cannot_starve_other_repo_or_main(self):
+        self.pages[PULLS] = [pr(i, f"{i:040x}") for i in range(1, 41)]
+        self.pages[NIX_PULLS] = [pr(41, A, "JOED-149")]
+        self.pages[NIX_RUNS]["workflow_runs"] = [run(10)]
+        self.pages[MAIN]["workflow_runs"] = [run(11, C, "main")]
+        self.tick("changed")
+        self.gets.clear()
+        for url in (MAIN, NIX_RUNS):
+            self.pages[url]["workflow_runs"][0]["conclusion"] = "failure"
+        self.assertTrue(self.tick("changed")["incomplete"])
+        self.assertIn("Changed joedesk CI 11", self.posts[-1]["body"])
+        self.assertIn("Changed nixcfg CI 10", self.posts[-1]["body"])
+        self.assertIn(RUNS[:-40] + f"{9:040x}", [req.full_url for req in self.gets])
+
+    def test_finding_1_fourth_targeted_page_includes_run_91(self):
+        self.pages[PULLS] = [pr()]
+        for i in range(4):
+            url = RUNS + (f"&page={i + 1}" if i else "")
+            rows = [run(i * 30 + n) for n in range(1, 31)] if i < 3 else [run(91)]
+            self.pages[url] = {"workflow_runs": rows, "total_count": 91}
+        self.assertEqual(self.tick("changed")["runs"], 91)
+        self.pages[RUNS + "&page=4"]["workflow_runs"][0]["conclusion"] = "failure"
+        self.tick("changed")
+        self.assertIn("Changed joedesk CI 91", self.posts[-1]["body"].splitlines()[2])
+
+    def test_finding_1_persistent_incomplete_endpoint_backs_off_independently(self):
+        self.pages[PULLS] = [pr()]
+        self.pages[NIX_PULLS] = [pr(2, A, "JOED-149")]
+        self.pages[NIX_RUNS]["workflow_runs"] = [run(12)]
+        self.tick("changed")
+        old = self.state()["endpoints"]["nixcfg/pulls"]
+        for page in range(watcher.MAX_PULL_PAGES):
+            url = NIX_PULLS + (f"&page={page + 1}" if page else "")
+            self.pages[url] = [pr(page * 50 + n) for n in range(1, 51)]
+            self.responses[url] = (200, NEXT)
+        for delay in (60, 120, 240, 480, 960, 1920, 3600, 3600):
+            until = self.now + delay
+            self.assertEqual(self.tick("incomplete")["retry_at"], until)
+            self.assertEqual(self.state()["endpoints"]["nixcfg/pulls"], old)
+            self.gets.clear()
+            self.pages[PULLS][0]["draft"] = not self.pages[PULLS][0]["draft"]
+            self.pages[NIX_RUNS]["workflow_runs"][0]["run_attempt"] += 1
+            self.assertTrue(self.tick("changed")["incomplete"])
+            self.assertNotIn(NIX_PULLS, [r.full_url for r in self.gets])
+            self.assertIn("Changed joedesk PR #1", self.posts[-1]["body"])
+            self.assertIn("Changed nixcfg CI 12", self.posts[-1]["body"])
+            self.assertNotIn("no longer tracked", self.posts[-1]["body"])
+            self.now = until
+        self.pages[NIX_PULLS] = [pr(2, A, "JOED-149")]
+        self.responses.clear()
+        self.tick("unchanged")
+        self.assertFalse(self.state()["failures"])
+
+    def test_finding_1_incomplete_ci_target_still_allows_other_head_and_pr(self):
+        self.pages[PULLS] = [pr(), pr(2, B)]
+        for page in range(watcher.MAX_RUN_PAGES):
+            url = RUNS + (f"&page={page + 1}" if page else "")
+            self.pages[url] = {"workflow_runs": [run(page * 30 + i) for i in range(1, 31)], "total_count": watcher.MAX_RUN_PAGES * 30 + 1}
+        self.pages[RUNS[:-40] + B] = {"workflow_runs": [run(100, B)]}
+        self.assertTrue(self.tick("changed")["incomplete"])
+        self.assertIn("CI 100", self.posts[-1]["body"])
+        self.assertNotIn("joedesk/runs/" + A, self.state()["endpoints"])
+        self.gets.clear()
+        self.pages[PULLS][0]["draft"] = True
+        self.assertTrue(self.tick("changed")["incomplete"])
+        self.assertFalse(any(req.full_url.startswith(RUNS) for req in self.gets))
+        self.assertIn("draft", self.posts[-1]["body"])
+
+    def test_finding_2_timeout_then_unrelated_expiry_replays_exact_attempt(self):
+        self.pages[PULLS] = [pr()]
+        self.pages[MAIN]["workflow_runs"] = [run(99, C, "main")]
+        self.tick("changed")
+        self.pages[PULLS][0]["draft"] = True
+        self.responses[MAILBOX] = TimeoutError()
+        self.tick("mailbox_failed")
+        failed = self.state()["attempts"][DEST]
+        self.assertNotIn("pending_delivery", self.state())
+        self.now += 3600
+        self.responses.clear()
+        self.tick("changed")
+        self.assertEqual(self.keys[-2:], [failed["key"]] * 2)
+        self.assertEqual(self.posts[-2], self.posts[-1])
+        self.assertEqual(self.state()["delivered"][DEST]["items"], failed["items"])
+        self.assertNotEqual(self.state()["observed_digest"], failed["digest"])
+        self.tick("unchanged")
+        self.assertEqual(len(self.posts), 3)
+
+    def test_finding_2_reversion_and_later_change_preserve_attempt_and_hour(self):
+        os.environ["JD_WATCHER_MIN_INTERVAL_SEC"] = "3600"
+        self.pages[PULLS] = [pr()]
+        self.tick("changed")
+        self.now += 3600
+        attempted = self.now
+        self.pages[PULLS] = [pr(1, B)]
+        self.responses[MAILBOX] = TimeoutError()
+        self.tick("mailbox_failed")
+        failed = self.state()["attempts"][DEST]
+        self.responses.clear()
+        self.pages[PULLS] = [pr()]
+        self.tick("coalesced")
+        self.assertEqual(self.state()["attempts"][DEST], failed)
+        self.assertEqual(self.state()["last_attempt"][DEST], attempted)
+        self.assertIn(A[:12], self.state()["pending_delivery"]["body"])
+        self.pages[PULLS] = [pr(1, C)]
+        self.now = attempted + 1800
+        self.tick("coalesced")
+        self.assertEqual(len(self.posts), 2)
+        self.now = attempted + 3600
+        self.tick("changed")
+        self.assertEqual(self.posts[1], self.posts[2])
+        self.assertEqual(self.keys[1], self.keys[2])
+        self.assertIn(C[:12], self.state()["pending_delivery"]["body"])
+        self.assertEqual(self.state()["last_attempt"][DEST], attempted + 3600)
+        self.now = attempted + 7199
+        self.tick("coalesced")
+        self.tick("changed")
+        self.assertEqual(len(self.posts), 4)
+        self.assertIn(C[:12], self.posts[-1]["body"])
+        self.assertNotEqual(self.keys[2], self.keys[3])
+
+    def test_finding_2_legacy_attempt_survives_route_switch(self):
+        self.pages[PULLS] = [pr()]
+        self.responses[MAILBOX] = TimeoutError()
+        self.tick("mailbox_failed")
+        saved = self.state()
+        legacy = saved.pop("attempts")[DEST]
+        legacy.pop("items")
+        saved["pending_delivery"] = dict(legacy, attempted_at=saved.pop("last_attempt")[DEST])
+        self.path.write_bytes(watcher.encode(saved))
+        self.responses.clear()
+        with patch.dict(os.environ, {"JD_WATCHER_MAILBOX_TO": "ops"}):
+            self.tick("changed")
+        self.pages[PULLS][0]["draft"] = True
+        self.tick("changed")
+        self.assertEqual(self.keys[0], self.keys[2])
+        self.assertNotEqual(self.keys[0], self.keys[1])
+        self.assertEqual(self.posts[0], self.posts[2])
+        self.tick("changed")
+        self.assertIn("draft", self.posts[-1]["body"])
+
+    def test_finding_3_shifted_open_pr_is_confirmed_before_removal(self):
+        second = NIX_PULLS + "&page=2"
+        check = API + "/nixcfg/pulls/51"
+        self.pages[NIX_PULLS] = [pr(i) for i in range(1, 51)]
+        self.responses[NIX_PULLS] = (200, NEXT)
+        tracked = pr(51, A, "JOED-149")
+        self.pages[second] = [tracked, pr(52)]
+        self.tick("changed")
+        before = self.state()["observed_digest"]
+        self.pages[second] = [pr(52)]
+        self.pages[check] = dict(tracked, state="open")
+        self.now = self.tick("incomplete")["retry_at"]
+        self.assertEqual(self.state()["observed_digest"], before)
+        self.assertIn(check, [r.full_url for r in self.gets])
+        self.pages[NIX_PULLS] = self.pages[NIX_PULLS][1:] + [tracked]
+        self.tick("unchanged")
+        self.assertEqual(len(self.posts), 1)
+        self.pages[NIX_PULLS][-1] = pr(53)
+        self.pages[check]["state"] = "closed"
+        self.tick("changed")
+        self.assertIn("PR #51 no longer tracked", self.posts[-1]["body"])
+
+    def test_finding_3_duplicate_filtered_out_pr_invalidates_page_even_on_304(self):
+        self.pages[NIX_PULLS] = [pr(1), pr(2, A, "JOED-149")]
+        self.responses[NIX_PULLS] = (200, {**NEXT, "ETag": '"p1"'})
+        second = NIX_PULLS + "&page=2"
+        self.pages[second] = [pr(3)]
+        self.tick("changed")
+        previous = self.state()["endpoints"]["nixcfg/pulls"]
+        self.responses[NIX_PULLS] = (304, {})
+        self.pages[second] = [pr(1), pr(4, B, "JOED-149")]
+        self.tick("incomplete")
+        self.assertEqual(self.state()["endpoints"]["nixcfg/pulls"], previous)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_finding_3_bulk_closures_recheck_earlier_page_boundaries(self):
+        self.pages[PULLS] = [pr(1), pr(2)]
+        self.responses[PULLS] = (200, NEXT)
+        self.pages[PULLS + "&page=2"] = [pr(3), pr(4)]
+        self.tick("changed")
+        self.pages[PULLS + "&page=2"] = [pr(5)]
+        self.gets.clear()
+        self.tick("changed")
+        self.assertEqual(sum(r.full_url == PULLS for r in self.gets), 2)
+        self.assertIn("PR #3 no longer tracked", self.posts[-1]["body"])
+        self.assertIn("PR #4 no longer tracked", self.posts[-1]["body"])
+
+    def test_finding_4_old_main_run_failure_and_rerun_by_id(self):
+        job = dict(run(91, C, "main"), status="in_progress", conclusion=None)
+        self.pages[PULLS] = [pr()]
+        self.pages[MAIN]["workflow_runs"] = [job]
+        self.tick("changed")
+        self.now += 25 * 3600
+        url = API + "/joedesk/actions/runs/91"
+        self.pages[url] = job
+        self.tick("unchanged")
+        self.assertIn("joedesk/runs/91", self.state()["older_runs"])
+        job.update(status="completed", conclusion="failure")
+        self.tick("changed")
+        self.assertIn("CI 91 attempt 1", self.posts[-1]["body"])
+        self.assertIn("failure", self.posts[-1]["body"])
+        job.update(run_attempt=2, conclusion="success")
+        self.tick("changed")
+        self.assertIn("CI 91 attempt 2", self.posts[-1]["body"])
+        self.now += watcher.RERUN_WINDOW
+        self.gets.clear()
+        self.tick("unchanged")
+        self.assertNotIn(url, [r.full_url for r in self.gets])
+
+    def test_finding_4_old_pr_head_and_many_older_runs_share_rotating_budget(self):
+        self.pages[PULLS] = [pr()]
+        job = dict(run(1), status="in_progress", conclusion=None)
+        self.pages[RUNS]["workflow_runs"] = [job]
+        old = [dict(run(100 + i, B, "main"), status="queued", conclusion=None) for i in range(25)]
+        self.pages[MAIN]["workflow_runs"] = old
+        self.tick("changed")
+        self.now += 25 * 3600
+        job.update(status="completed", conclusion="failure")
+        urls = {API + f"/joedesk/actions/runs/{row['id']}": row for row in old}
+        self.pages.update(urls)
+        self.gets.clear()
+        self.tick("changed")
+        self.assertIn("CI 1 attempt 1", self.posts[-1]["body"])
+        self.assertIn("failure", self.posts[-1]["body"])
+        self.assertEqual(len(self.state()["older_runs"]), 25)
+        for _ in range(3):
+            self.tick("incomplete")
+        self.assertTrue(urls.keys() <= {r.full_url for r in self.gets})
+        self.assertTrue(all("created=" not in r.full_url for r in self.gets if "head_sha=" in r.full_url))
+
+    def test_finding_5_page_tampering_refetches_only_invalid_page_keeps_receipt(self):
+        second = PULLS + "&page=2"
+        self.pages[PULLS] = [pr()]
+        self.responses[PULLS] = (200, {**NEXT, "ETag": '"one"'})
+        self.pages[second] = [pr(2)]
+        self.tick("changed")
+        original = self.state()
+        for field in ("number", "etag", "next", "total", "ids", "digest", "query"):
+            with self.subTest(field=field):
+                state = self.state()
+                entry = state["endpoints"]["joedesk/pulls"]
+                page = entry["pages"][1]
+                if field == "number":
+                    page["snapshot"][0]["number"] = 42
+                elif field == "query":
+                    entry["query"] = "&page=3"
+                else:
+                    page[field] = dict(etag='"wrong"', next=True, total=17, ids=[42], digest="a" * 64)[field]
+                self.path.write_bytes(watcher.encode(state))
+                self.responses = {r.full_url: (304, {}) for r in self.gets}
+                del self.responses[second]
+                if field == "query":
+                    self.responses[PULLS] = (200, {**NEXT, "ETag": '"one"'})
+                self.gets.clear()
+                self.tick("unchanged")
+                for req in self.gets:
+                    invalid = req.full_url == second or (field == "query" and req.full_url == PULLS)
+                    self.assertEqual(req.has_header("If-none-match"), not invalid)
+                self.assertEqual(self.state()["delivered"], original["delivered"])
+                self.assertEqual(self.state()["endpoints"], original["endpoints"])
+                self.assertEqual(len(self.posts), 1)
+
+    def test_finding_5_failed_refetch_keeps_receipt_and_independent_main_change(self):
+        self.pages[PULLS] = [pr()]
+        self.pages[MAIN]["workflow_runs"] = [run(9, C, "main")]
+        self.tick("changed")
+        saved = self.state()
+        saved["endpoints"]["joedesk/pulls"]["pages"][0]["snapshot"][0]["number"] = 2
+        self.path.write_bytes(watcher.encode(saved))
+        self.responses[PULLS] = (502, {})
+        self.tick("fetch_failed")
+        self.assertEqual(self.state()["delivered"], saved["delivered"])
+        self.pages[MAIN]["workflow_runs"][0]["conclusion"] = "failure"
+        self.tick("changed")
+        self.assertIn("Changed joedesk CI 9", self.posts[-1]["body"])
+        self.assertNotIn("no longer tracked", self.posts[-1]["body"])
+        self.responses.clear()
+        self.now = self.state()["failures"]["joedesk/pulls"]["retry_at"]
+        self.tick("unchanged")
+        self.assertEqual(len(self.posts), 2)
+
+    def test_finding_6_final_200_and_304_at_zero_quota_finish_and_persist_reset(self):
+        self.pages[PULLS] = [pr()]
+        self.tick("changed")
+        for code in (200, 304):
+            with self.subTest(code=code):
+                self.gets.clear()
+                self.pages[PULLS][0]["draft"] = not self.pages[PULLS][0]["draft"]
+                until = self.now + 180
+                self.responses[MAIN] = (code, {
+                    "ETag": '"last"', "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(until),
+                })
+                self.pages[MAIN]["workflow_runs"] = [run(10, C, "main")]
+                self.tick("changed")
+                self.assertEqual(self.gets[-1].full_url, MAIN)
+                self.assertIn("CI 10", self.posts[-1]["body"])
+                self.assertEqual(self.state()["retry_at"], until)
+                self.assertFalse(self.state()["incomplete"])
+                self.gets.clear()
+                self.now = until - 1
+                self.tick("rate_limited")
+                self.assertFalse(self.gets)
+                self.responses.clear()
+                self.tick("unchanged")
+                self.assertTrue(self.gets)
+                self.assertNotIn("retry_at", self.state())
+
+    def test_finding_7_crash_temps_cleaned_aggregate_bounded_and_unrelated_untouched(self):
+        self.tick("baseline")
+        unrelated = self.directory / "another.tmp"
+        unrelated.write_bytes(b"keep")
+        link = self.directory / (watcher.TEMP_PREFIX + "link.tmp")
+        link.symlink_to(unrelated)
+        for i in range(4):
+            (self.directory / f"{watcher.TEMP_PREFIX}lost{i}.tmp").write_bytes(b"x" * watcher.MAX_STATE)
+        with patch.object(os, "replace", wraps=os.replace) as replace:
+            self.tick("unchanged")
+            self.assertTrue(Path(replace.call_args.args[0]).name.startswith(watcher.TEMP_PREFIX))
+        self.assertEqual(set(self.directory.iterdir()), {self.path, unrelated, link})
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+        previous = self.path.read_bytes()
+        unrelated.write_bytes(b"x" * watcher.MAX_DIRECTORY)
+        self.tick("state_error", exit_code=1)
+        self.assertEqual(self.path.read_bytes(), previous)
+        self.assertEqual(unrelated.stat().st_size, watcher.MAX_DIRECTORY)
+
+    def test_finding_7_distinct_head_caches_compact_and_recover_with_receipts(self):
+        for pulls, runs in [(PULLS, RUNS), (NIX_PULLS, NIX_RUNS)]:
+            for i in range(4):
+                url = pulls + (f"&page={i + 1}" if i else "")
+                self.pages[url] = []
+                for n in range(i * 50 + 1, i * 50 + 51):
+                    sha = watcher.digest([pulls, n])[:40]
+                    self.pages[url].append(pr(n, sha, "JOED-149"))
+                    self.pages[runs[:-40] + sha] = {"workflow_runs": [run(n, sha)]}
+                if i < 3:
+                    self.responses[url] = (200, NEXT)
+        self.tick("changed")
+        with patch.dict(os.environ, {"JD_WATCHER_MAILBOX_URL": ""}):
+            # After eight pull pages and main, three heads fit per poll.
+            for _ in range(133):
+                self.tick("changed")
+        self.tick("changed")
+        self.assertIsInstance(self.state()["endpoints"], str)
+        self.assertLessEqual(self.path.stat().st_size, watcher.MAX_STATE)
+        saved = watcher.load_state(self.path)
+        self.assertEqual(len(saved["observed_items"]), 800)
+        self.assertEqual(len(saved["endpoints"]), 403)
+        self.tick("incomplete")
+        damaged = self.state()
+        damaged["endpoints"] = "invalid"
+        self.path.write_bytes(watcher.encode(damaged))
+        recovered = watcher.load_state(self.path)
+        self.assertEqual(recovered["endpoints"], {})
+        self.assertEqual(recovered["delivered"], saved["delivered"])
+
+    def test_finding_8_empty_unit_override_prevents_inherited_mailbox_post(self):
+        self.pages[PULLS] = [pr()]
+        self.assertEqual(os.environ["JD_WATCHER_MAILBOX_URL"], MAILBOX)
+        with patch.dict(os.environ, {"JD_WATCHER_MAILBOX_URL": ""}):
+            self.assertFalse(self.tick("changed")["delivered"])
+            self.assertFalse(self.posts)
+        self.tick("changed")
+        self.assertEqual(len(self.posts), 1)
 
     def test_anonymous_gets_and_304_reuse_normalized_snapshots(self):
         self.pages[PULLS] = [dict(pr(), body="not cached")]
         self.tick("changed")
         saved = self.state()
         self.assertNotIn("not cached", self.path.read_text())
-        self.assertCountEqual([req.full_url for req in self.gets], self.pages)
+        self.assertCountEqual([req.full_url for req in self.gets], [PULLS, NIX_PULLS, RUNS, MAIN])
         for req in self.gets:
             self.assertEqual(req.get_header("User-agent"), "nixcfg-joedesk-watcher/1")
             self.assertEqual(req.get_header("Accept"), "application/vnd.github+json")
             self.assertEqual(req.get_header("X-github-api-version"), "2022-11-28")
             self.assertFalse(req.has_header("If-none-match"))
-        self.gets.clear()
         self.cached()
+        self.gets.clear()
         self.pages[PULLS] = b"no response body expected"
         self.tick("unchanged")
         self.assertEqual(len(self.gets), 4)
@@ -135,7 +538,7 @@ class Watcher(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
 
     def test_empty_baseline_then_one_post_per_change(self):
-        self.pages[RUNS]["workflow_runs"] = [run(11, C, "main")]
+        self.pages[MAIN]["workflow_runs"] = [run(11, C, "main")]
         self.tick("baseline")
         self.assertTrue(self.state()["observed_digest"])
         self.assertFalse(self.state()["delivered"])
@@ -149,7 +552,7 @@ class Watcher(unittest.TestCase):
         self.tick("changed")
         self.tick("unchanged")
         self.assertEqual(len(self.posts), 2)
-        self.pages[RUNS]["workflow_runs"][0]["conclusion"] = "failure"
+        self.pages[MAIN]["workflow_runs"][0]["conclusion"] = "failure"
         self.tick("changed")
         self.tick("unchanged")
         self.assertEqual(len(self.posts), 3)
@@ -160,7 +563,8 @@ class Watcher(unittest.TestCase):
 
     def test_initial_active_nixcfg_and_cached_run_filtering(self):
         self.pages[NIX_PULLS] = [pr(1, A, "JOED-149"), pr(2, B, ref="pin/JoeDesk"), pr(3, C)]
-        self.pages[NIX_RUNS]["workflow_runs"] = [run(10, A), run(11, C)]
+        self.pages[NIX_RUNS]["workflow_runs"] = [run(10, A)]
+        self.pages[NIX_RUNS[:-40] + C] = {"workflow_runs": [run(11, C)]}
         self.pages[RUNS]["workflow_runs"] = [run(12, A)]
         self.tick("changed")
         message = self.posts[0]
@@ -170,7 +574,8 @@ class Watcher(unittest.TestCase):
         for item in ["#3", "CI 11", "CI 12"]:
             self.assertNotIn(item, message["body"])
         self.pages[NIX_PULLS][2]["draft"] = True
-        self.pages[NIX_RUNS]["workflow_runs"][1]["conclusion"] = "failure"
+        self.assertFalse(any(req.full_url.endswith(C) for req in self.gets))
+        self.pages[NIX_RUNS[:-40] + C]["workflow_runs"][0]["conclusion"] = "failure"
         self.pages[RUNS]["workflow_runs"] = []
         self.tick("unchanged")
         self.cached()
@@ -184,7 +589,7 @@ class Watcher(unittest.TestCase):
     def test_log_only_and_main_runs(self):
         del os.environ["JD_WATCHER_MAILBOX_URL"]
         self.tick("baseline")
-        self.pages[RUNS]["workflow_runs"] = [run(10, A, "main")]
+        self.pages[MAIN]["workflow_runs"] = [run(10, A, "main")]
         event = self.tick("changed")
         self.assertIn("main", event["summary"])
         self.assertFalse(event["delivered"])
@@ -242,7 +647,7 @@ class Watcher(unittest.TestCase):
                 self.receipt = body
                 self.tick("mailbox_failed")
                 self.assertEqual(self.state()["delivered"], {})
-                self.assertEqual(self.state()["pending_delivery"]["key"], self.keys[0])
+                self.assertEqual(self.state()["attempts"][DEST]["key"], self.keys[0])
         self.receipt = RECEIPT
         self.tick("changed")
         self.assertEqual(len(set(self.keys)), 1)
@@ -262,7 +667,7 @@ class Watcher(unittest.TestCase):
 
         with patch.object(watcher, "save_state", side_effect=fail_final_save):
             self.tick("state_error", exit_code=1)
-        pending = self.state()["pending_delivery"]
+        pending = self.state()["attempts"][DEST]
         self.assertFalse(self.state()["delivered"])
         self.cached()
         self.tick("changed")
@@ -364,43 +769,43 @@ class Watcher(unittest.TestCase):
         self.assertIn("in_progress", self.posts[-1]["body"])
         self.assertEqual(len(self.posts), 5)
 
-    def test_incomplete_first_poll_cannot_establish_a_baseline(self):
+    def test_finding_1_failed_head_does_not_block_first_pr_or_advance_ci(self):
         self.pages[PULLS] = [pr()]
         self.responses[RUNS] = (304, {})
-        self.tick("fetch_failed")
-        self.assertNotIn("joedesk/runs", self.state()["endpoints"])
-        self.assertIsNone(self.state()["observed_digest"])
-        self.assertEqual(self.posts, [])
-        self.now = self.state()["retry_at"]
+        self.assertTrue(self.tick("changed")["incomplete"])
+        self.assertIn("PR #1", self.posts[-1]["body"])
+        self.assertNotIn("joedesk/runs/" + A, self.state()["endpoints"])
+        self.now = self.state()["failures"]["joedesk/runs/" + A]["retry_at"]
         self.responses = {PULLS: (304, {})}
         self.pages[RUNS] = {"workflow_runs": {}}
         self.tick("fetch_failed")
-        self.assertIsNone(self.state()["observed_digest"])
-        self.assertEqual(self.posts, [])
-        self.now = self.state()["retry_at"]
+        self.assertNotIn("joedesk/runs/" + A, self.state()["endpoints"])
+        self.now = self.state()["failures"]["joedesk/runs/" + A]["retry_at"]
         self.pages[RUNS] = {"workflow_runs": [run()]}
         self.tick("changed")
-        self.assertEqual(len(self.posts), 1)
+        self.assertIn("CI 10", self.posts[-1]["body"])
+        self.assertEqual(len(self.posts), 2)
 
     def test_paginated_pr_and_ci_do_not_wake_on_unrelated_run_churn(self):
+        target = NIX_RUNS[:-40] + B
         self.pages[NIX_PULLS] = [pr(i) for i in range(1, 51)]
         self.responses[NIX_PULLS] = (200, {**NEXT, "ETag": '"p1"'})
         self.pages[NIX_PULLS + "&page=2"] = [pr(51, B, "JOED-1")]
-        self.pages[NIX_RUNS]["workflow_runs"] = [run(15, B)]
+        self.pages[target] = {"workflow_runs": [run(15, B)]}
         self.tick("changed")
         self.assertIn("nixcfg PR #51", self.posts[0]["body"])
         self.assertIn("CI 15", self.posts[0]["body"])
-        self.pages[NIX_RUNS] = {"workflow_runs": [run(i, A) for i in range(16, 46)], "total_count": 31}
-        self.responses[NIX_RUNS] = (200, {**NEXT, "ETag": '"r1"'})
-        self.pages[NIX_RUNS + "&page=2"] = {"workflow_runs": [run(15, B)], "total_count": 31}
+        self.pages[target] = {"workflow_runs": [run(i, A) for i in range(16, 46)], "total_count": 31}
+        self.responses[target] = (200, {**NEXT, "ETag": '"r1"'})
+        self.pages[target + "&page=2"] = {"workflow_runs": [run(15, B)], "total_count": 31}
         self.tick("unchanged")
         self.cached()
         self.gets.clear()
         self.tick("unchanged")
-        self.assertCountEqual([req.full_url for req in self.gets], self.pages)
+        self.assertCountEqual([req.full_url for req in self.gets], self.responses)
         self.assertTrue(all(req.has_header("If-none-match") for req in self.gets))
-        del self.responses[NIX_RUNS + "&page=2"]
-        self.pages[NIX_RUNS + "&page=2"]["workflow_runs"][0]["conclusion"] = "failure"
+        del self.responses[target + "&page=2"]
+        self.pages[target + "&page=2"]["workflow_runs"][0]["conclusion"] = "failure"
         self.tick("changed")
         self.assertIn("failure", self.posts[-1]["body"])
         self.assertEqual(len(self.posts), 2)
@@ -409,41 +814,43 @@ class Watcher(unittest.TestCase):
         self.pages[PULLS] = [pr()]
         self.tick("changed")
         previous = self.state()
-        for endpoint in (PULLS, RUNS):
+        for endpoint, limit in ((PULLS, watcher.MAX_PULL_PAGES), (RUNS, watcher.MAX_RUN_PAGES)):
             with self.subTest(endpoint=endpoint):
                 self.gets.clear()
-                for i in range(1, watcher.MAX_PAGES + 1):
+                for i in range(1, limit + 1):
                     page = endpoint + (f"&page={i}" if i > 1 else "")
                     self.responses[page] = (200, NEXT)
                     self.pages[page] = [pr(i, B)] if endpoint == PULLS else {"workflow_runs": [run(i, B)]}
                 self.assertTrue(self.tick("incomplete")["incomplete"])
-                self.assertEqual(sum(r.full_url.startswith(endpoint) for r in self.gets), watcher.MAX_PAGES)
+                self.assertEqual(sum(r.full_url.startswith(endpoint) for r in self.gets), limit)
                 self.assertEqual(self.state()["observed_digest"], previous["observed_digest"])
                 self.assertTrue(self.state()["incomplete"])
                 self.responses.clear()
+                self.pages[PULLS] = [pr()]
+                self.now += 60
+        self.pages[RUNS] = {"workflow_runs": []}
         self.responses[PULLS] = (200, NEXT)
         self.pages[PULLS + "&page=2"] = self.pages[PULLS]
-        self.tick("incomplete")
+        self.now = self.tick("incomplete")["retry_at"]
         self.responses[PULLS + "&page=2"] = (502, {})
         self.tick("fetch_failed")
         self.assertEqual(self.state()["delivered"], previous["delivered"])
         self.assertEqual(len(self.posts), 1)
         self.responses.clear()
-        self.now = self.state()["retry_at"]
+        self.pages[PULLS] = [pr(1, B)]
+        self.now = self.state()["failures"]["joedesk/pulls"]["retry_at"]
         self.tick("changed")
         self.assertFalse(self.state()["incomplete"])
 
     def test_run_window_rolls_without_false_wake_or_reuse_of_stale_etag(self):
         self.pages[PULLS] = [pr()]
-        self.pages[RUNS]["workflow_runs"] = [run()]
+        self.pages[MAIN]["workflow_runs"] = [run(10, B, "main")]
         self.tick("changed")
         self.now += 3600
         self.gets.clear()
-        for endpoint in (RUNS, NIX_RUNS):
-            self.pages[endpoint.replace("T00:", "T01:")] = {"workflow_runs": []}
         self.tick("unchanged")
         for request in self.gets:
-            if "/runs?" in request.full_url:
+            if "branch=main" in request.full_url:
                 self.assertIn("T01:", request.full_url)
                 self.assertFalse(request.has_header("If-none-match"))
         self.assertEqual(len(self.posts), 1)
@@ -477,14 +884,14 @@ class Watcher(unittest.TestCase):
             with self.subTest(code=code):
                 self.now = now
                 self.gets.clear()
-                self.responses[RUNS] = (code, headers)
+                self.responses[NIX_PULLS] = (code, headers)
                 self.assertEqual(self.tick("rate_limited")["retry_at"], now + 300)
                 self.tick("rate_limited")
                 self.assertEqual(len(self.gets), 2)
                 current = self.state()
                 self.assertEqual(current["observed_digest"], previous["observed_digest"])
                 self.assertEqual(current["endpoints"]["joedesk/pulls"]["pages"][0]["etag"], '"new"')
-                self.assertEqual(current["endpoints"]["joedesk/runs"], previous["endpoints"]["joedesk/runs"])
+                self.assertEqual(current["endpoints"]["joedesk/runs/main"], previous["endpoints"]["joedesk/runs/main"])
                 self.assertEqual(self.posts, [])
         self.now = self.state()["retry_at"]
         self.cached()
@@ -516,8 +923,9 @@ class Watcher(unittest.TestCase):
                 event = self.tick("fetch_failed" if status == 503 else "rate_limited")
                 self.assertEqual(event["retry_at"], until)
                 self.now = until - 1
-                self.tick("rate_limited")
-                self.assertEqual(len(self.gets), 1)
+                self.tick("incomplete" if status == 503 else "rate_limited")
+                self.assertEqual(sum(r.full_url == PULLS for r in self.gets), 1)
+        self.now = until
         self.responses[PULLS] = (429, {"Retry-After": "9999999999"})
         until = self.now + 6 * 3600
         self.assertEqual(self.tick("rate_limited")["retry_at"], until)
@@ -527,15 +935,12 @@ class Watcher(unittest.TestCase):
         for delay in (60, 120, 240, 480, 960, 1920, 3600, 3600):
             until = self.now + delay
             self.assertEqual(self.tick("fetch_failed")["retry_at"], until)
-            self.assertEqual(self.state()["backoff"], delay)
+            self.assertEqual(self.state()["failures"]["joedesk/pulls"]["backoff"], delay)
             self.now = until
         self.responses.clear()
-        hour = (self.now - 172800) // 3600
-        for endpoint in (RUNS, NIX_RUNS):
-            self.pages[endpoint.replace("T00:", f"T{hour:02}:")] = {"workflow_runs": []}
         self.tick("baseline")
         self.assertNotIn("retry_at", self.state())
-        self.assertNotIn("backoff", self.state())
+        self.assertEqual(self.state()["failures"], {})
         self.responses[PULLS] = (403, {})
         until = self.now + 60
         self.assertEqual(self.tick("rate_limited")["retry_at"], until)
@@ -571,7 +976,7 @@ class Watcher(unittest.TestCase):
                 self.assertEqual(self.state()["endpoints"], saved["endpoints"])
                 self.assertEqual(self.state()["delivered"], saved["delivered"])
                 self.assertTrue(self.state()["incomplete"])
-                self.now = self.state()["retry_at"]
+                self.now = self.state()["failures"]["joedesk/pulls"]["retry_at"]
                 self.assertEqual(len(self.posts), 1)
 
     def test_redirects_are_never_followed(self):
@@ -579,7 +984,7 @@ class Watcher(unittest.TestCase):
         self.responses[PULLS] = redirect
         self.tick("fetch_failed")
         self.assertIsNone(self.state()["observed_digest"])
-        self.now = self.state()["retry_at"]
+        self.now = self.state()["failures"]["joedesk/pulls"]["retry_at"]
         self.pages[PULLS] = [pr()]
         self.responses = {MAILBOX: redirect}
         self.tick("mailbox_failed")
@@ -605,8 +1010,7 @@ class Watcher(unittest.TestCase):
 
     def test_atomic_private_bounded_state_and_recovery(self):
         invalid_cache = {
-            "observed_digest": None, "observed_items": {}, "delivered": {},
-            "endpoints": {"joedesk/pulls": {"pages": [{"etag": "unsafe\nheader", "snapshot": []}]}},
+            "observed_digest": None, "observed_items": [], "delivered": {}, "endpoints": {},
         }
         for bad in (b"{", b"[]", json.dumps(invalid_cache).encode(), b"x" * (watcher.MAX_STATE + 1)):
             self.path.write_bytes(bad)
@@ -658,7 +1062,7 @@ class Watcher(unittest.TestCase):
 
     def test_maximum_pages_and_two_deliveries_fit_private_state_budget(self):
         for pulls, runs in [(PULLS, RUNS), (NIX_PULLS, NIX_RUNS)]:
-            for i in range(watcher.MAX_PAGES):
+            for i in range(watcher.MAX_PULL_PAGES):
                 suffix = f"&page={i + 1}" if i else ""
                 first = 2**64 - 1000 + i * 50
                 self.pages[pulls + suffix] = [
@@ -668,16 +1072,20 @@ class Watcher(unittest.TestCase):
                     dict(run(first + j), status="s" * 40, conclusion="a" * 40, run_attempt=2**32 - 1)
                     for j in range(30)
                 ]}
-                for url in (pulls + suffix, runs + suffix):
-                    headers = {**NEXT} if i + 1 < watcher.MAX_PAGES else {}
+                for url, limit in ((pulls + suffix, watcher.MAX_PULL_PAGES), (runs + suffix, watcher.MAX_RUN_PAGES)):
+                    headers = {**NEXT} if i + 1 < limit else {}
                     self.responses[url] = (200, dict(headers, ETag="x" * 256))
         self.tick("changed")
         os.environ["JD_WATCHER_MAILBOX_TO"] = "ops"
         self.tick("changed")
+        # Finish the other repo's deferred CI query on the next turn.
+        self.tick("changed")
         self.assertEqual(len(self.state()["delivered"]), 2)
+        self.assertEqual(len(watcher.load_state(self.path)["observed_items"]), 640)
         self.assertLessEqual(self.path.stat().st_size, 256 * 1024)
         self.cached()
-        self.tick("unchanged")
+        self.tick("incomplete")
+        self.assertEqual(len(self.posts), 3)
 
 
 if __name__ == "__main__":

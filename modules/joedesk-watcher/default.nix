@@ -43,7 +43,7 @@ in
       default = 3600;
       description = ''
         Minimum seconds between notifications to the same destination.
-        Only the latest complete change is kept pending until the next eligible poll.
+        Unsent changes coalesce while an attempted delivery awaits its receipt.
       '';
     };
     mailboxRecipient = lib.mkOption {
@@ -89,10 +89,10 @@ in
       environment = {
         TZ = "Europe/Vienna";
         JD_WATCHER_MAILBOX_TO = cfg.mailboxRecipient;
+        JD_WATCHER_MAILBOX_URL = if cfg.opsMailboxUrl != null && cfg.mailboxReady then mailbox else "";
         JD_WATCHER_TICKET = cfg.ticket;
       }
       // lib.optionalAttrs (cfg.opsMailboxUrl != null && cfg.mailboxReady) {
-        JD_WATCHER_MAILBOX_URL = mailbox;
         JD_WATCHER_MIN_INTERVAL_SEC = toString cfg.minNotificationIntervalSec;
       };
       serviceConfig = {

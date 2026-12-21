@@ -62,12 +62,13 @@ let
       service.environment == {
         TZ = "Europe/Vienna";
         JD_WATCHER_MAILBOX_TO = "amy";
+        JD_WATCHER_MAILBOX_URL = if opsMailboxUrl == null then "" else mailbox;
         JD_WATCHER_TICKET = "JOED-149";
       }
       // lib.optionalAttrs (opsMailboxUrl != null) {
-        JD_WATCHER_MAILBOX_URL = mailbox;
         JD_WATCHER_MIN_INTERVAL_SEC = "3600";
       };
+    assert opsMailboxUrl != null || builtins.elem ''Environment="JD_WATCHER_MAILBOX_URL="'' lines;
     assert lib.hasPrefix "${system.pkgs.python3}/bin/python3 /nix/store/" exec;
     assert lib.hasSuffix "-joedesk_watcher.py" exec;
     assert
@@ -148,7 +149,7 @@ assert !(disabled.config.systemd.timers ? joedesk-watcher);
 assert disabled.config.nixcfg.joedeskWatcher.opsMailboxUrl == null;
 assert !disabled.config.nixcfg.joedeskWatcher.mailboxReady;
 assert mailboxRejected unconfirmed;
-assert !(unconfirmed.config.systemd.services.joedesk-watcher.environment ? JD_WATCHER_MAILBOX_URL);
+assert unconfirmed.config.systemd.services.joedesk-watcher.environment.JD_WATCHER_MAILBOX_URL == "";
 assert !(options.minNotificationIntervalSec.type.check 0);
 assert !(options.minNotificationIntervalSec.type.check 86401);
 assert custom.timers.joedesk-watcher.timerConfig.OnUnitActiveSec == "1h";

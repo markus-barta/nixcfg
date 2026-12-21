@@ -1,15 +1,20 @@
 """One anonymous JoeDesk GitHub poll. Only the optional local mailbox can receive a POST."""
 
+import base64
+from collections import deque
 from email.utils import parsedate_to_datetime
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import time
 import urllib.request
+import zlib
 
 REPOS = ("joedesk", "nixcfg")
 ENDPOINTS = {
@@ -25,7 +30,13 @@ STATE_FILE = Path("/var/lib/joedesk-watcher/state.json")
 MAX_RESPONSE = 2 * 1024 * 1024
 MAX_STATE = 256 * 1024
 MAX_BODY = 3500
-MAX_PAGES = 3  # At most 12 anonymous requests per poll, including conditional GETs.
+MAX_REQUESTS = 12  # Includes conditional GETs, removal checks and old runs.
+MAX_PULL_PAGES = 4
+MAX_RUN_PAGES = 4
+MAX_REPO_RUNS = 300  # Across all tracked heads and retained IDs in one repository.
+RERUN_WINDOW = 30 * 86400
+TEMP_PREFIX = ".joedesk-watcher-"
+MAX_DIRECTORY = 2 * MAX_STATE
 MAX_RETRY = 6 * 3600
 MAX_BACKOFF = 3600
 DEFAULT_INTERVAL = 3600
@@ -105,8 +116,6 @@ def normalize(endpoint, data):
                 "title_digest": digest(title),
             })
     else:
-        # Keep all runs in the endpoint cache. A new PR head can match an
-        # existing run even when GitHub returns 304 for the runs endpoint.
         runs = data["workflow_runs"]
         if not isinstance(runs, list) or len(runs) > 30:
             raise ValueError("invalid workflow runs")
@@ -147,20 +156,63 @@ def open_page(url, cached):
         raise
 
 
+def page_digest(key, query, index, page):
+    # Bind the validator to its exact target and page position, including
+    # continuation information and IDs filtered out of the public summary.
+    endpoint = "/".join(key.split("/")[:2])
+    return digest([key, ENDPOINTS[endpoint], query, index, {k: v for k, v in page.items() if k != "digest"}])
+
+
 def read_page(endpoint, response, cached):
-    if response.status == 304:
+    if response.status == 304 and cached:
         return cached
     if response.status != 200:
         raise ValueError("unexpected GitHub response")
     data = read_json(response, MAX_RESPONSE)
     rows = normalize(endpoint, data)
-    total = data.get("total_count") if endpoint.endswith("/runs") else None
+    pulls = endpoint.endswith("/pulls")
+    ids = [row["number"] for row in data] if pulls else [row["id"] for row in rows]
+    if any(type(n) is not int or not 0 < n < 2**64 for n in ids):
+        raise ValueError("invalid identifier")
+    total = None if pulls else data.get("total_count")
     if total is not None and (type(total) is not int or total < 0):
         raise ValueError("invalid run count")
     etag = response.headers.get("ETag")
     # A Link is only a continuation signal. Never fetch a server-supplied URL.
     more = bool(re.search(r'\brel\s*=\s*"?next\b', response.headers.get("Link", ""), re.I))
-    return {"etag": etag if valid_etag(etag) else None, "snapshot": rows, "next": more, "total": total}
+    return dict(etag=etag if valid_etag(etag) else None, snapshot=rows, ids=ids, next=more, total=total)
+
+
+def validate_cache(cache):
+    # Cache misses (including pre-digest pages) must never erase a receipt.
+    for key, entry in list(cache.items()):
+        if not re.fullmatch(r"(joedesk|nixcfg)/(pulls|runs/(main|[a-f0-9]{40}))", key):
+            del cache[key]
+            continue
+        endpoint = "/".join(key.split("/")[:2])
+        limit = MAX_PULL_PAGES if endpoint.endswith("/pulls") else MAX_RUN_PAGES
+        pages = entry.get("pages") if isinstance(entry, dict) else None
+        if not isinstance(pages, list) or not 1 <= len(pages) <= limit:
+            del cache[key]
+            continue
+        for index, page in enumerate(pages):
+            try:
+                if page["digest"] != page_digest(key, entry["query"], index, page):
+                    raise ValueError("invalid page digest")
+                if page["etag"] is not None and not valid_etag(page["etag"]):
+                    raise ValueError("invalid ETag")
+                if type(page["next"]) is not bool or (page["total"] is not None and type(page["total"]) is not int):
+                    raise ValueError("invalid pagination")
+                validate_snapshot(endpoint, page["snapshot"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pages[index] = None
+
+
+def cached_rows(entry):
+    pages = entry.get("pages", [])
+    if not all(pages):
+        return []
+    return [row for page in pages for row in page["snapshot"]]
 
 
 def validate_items(items):
@@ -176,8 +228,54 @@ def delivery_key(destination, current, body, prior):
     return digest([destination, current, body, prior["key"] if prior else None])
 
 
+def valid_delivery(record, destination, prior):
+    body = record["body"]
+    return (
+        record["destination"] == destination
+        and re.fullmatch(r"[a-f0-9]{64}", record["digest"])
+        and 0 < len(body) <= MAX_BODY
+        and re.fullmatch(r"[ -~\n]+", body)
+        and record["key"] == delivery_key(destination, record["digest"], body, prior)
+    )
+
+
+def pack(value):
+    return base64.b64encode(zlib.compress(encode(value))).decode("ascii")
+
+
+def unpack(value):
+    if not isinstance(value, str):
+        return value
+    reader = zlib.decompressobj()
+    try:
+        raw = reader.decompress(base64.b64decode(value, validate=True), 4 * MAX_STATE)
+    except zlib.error as error:
+        raise ValueError("invalid compressed data") from error
+    if not reader.eof or reader.unused_data:
+        raise ValueError("invalid compressed size")
+    return json.loads(raw)
+
+
+def serialize(state):
+    # Hundreds of different PR heads can require hundreds of conditional
+    # caches. Compact those first, independently of the delivery journal.
+    data = encode(state)
+    if len(data) > MAX_STATE and "endpoints" in state:
+        compact = dict(state, endpoints=pack(state["endpoints"]))
+        data = encode(compact)
+        if len(data) > MAX_STATE:
+            compact["observed_items"] = pack(state["observed_items"])
+            for name in ("delivered", "attempts"):
+                compact[name] = {k: dict(v, items=pack(v["items"])) for k, v in state[name].items()}
+            data = encode(compact)
+    if len(data) > MAX_STATE:
+        raise ValueError("state too large")
+    return data
+
+
 def load_state(path):
-    empty = {"endpoints": {}, "observed_digest": None, "observed_items": {}, "delivered": {}}
+    empty = dict(endpoints={}, observed_digest=None, observed_items={}, delivered={},
+                 attempts={}, last_attempt={}, failures={}, older_runs={})
     try:
         with path.open("rb") as stream:
             state = read_json(stream, MAX_STATE)
@@ -188,43 +286,59 @@ def load_state(path):
         now = int(time.time())
         if state["observed_digest"] is not None and not re.fullmatch(r"[0-9a-f]{64}", state["observed_digest"]):
             raise ValueError("invalid digest")
+        state["observed_items"] = unpack(state["observed_items"])
         validate_items(state["observed_items"])
         for receipt in state["delivered"].values():
             if not all(re.fullmatch(r"[0-9a-f]{64}", receipt[k]) for k in ("digest", "key")):
                 raise ValueError("invalid receipt")
+            receipt["items"] = unpack(receipt["items"])
             validate_items(receipt["items"])
             if type(receipt["at"]) is not int or not 0 <= receipt["at"] <= now:
                 receipt["at"] = 0
-        if "pending_delivery" in state:
-            pending = state["pending_delivery"]
+        attempts = state.setdefault("attempts", {})
+        timestamps = state.setdefault("last_attempt", {})
+        # Migrate an in-flight POST from the single pending record. Its items
+        # were necessarily the last observation in that version.
+        pending = state.get("pending_delivery")
+        if pending and pending.get("attempted_at"):
             destination = pending["destination"]
-            body = pending["body"]
-            prior = state["delivered"].get(destination)
+            timestamps[destination] = pending.pop("attempted_at")
+            attempts[destination] = dict(state.pop("pending_delivery"), items=state["observed_items"])
+        for destination, stamp in list(timestamps.items()):
+            if type(stamp) is not int or not now - 86400 < stamp <= now:
+                del timestamps[destination]
+        for destination, attempt in attempts.items():
+            if not valid_delivery(attempt, destination, state["delivered"].get(destination)):
+                raise ValueError("invalid attempted delivery")
+            attempt["items"] = unpack(attempt["items"])
+            validate_items(attempt["items"])
+        for key, failure in list(state.setdefault("failures", {}).items()):
             if (
-                not isinstance(destination, str)
-                or pending["digest"] != state["observed_digest"]
-                or not 0 < len(body) <= MAX_BODY
-                or not re.fullmatch(r"[ -~\n]+", body)
-                or pending["key"] != delivery_key(destination, pending["digest"], body, prior)
+                not isinstance(failure, dict)
+                or type(failure.get("retry_at")) is not int
+                or not 0 <= failure["retry_at"] <= now + MAX_RETRY
+                or type(failure.get("backoff")) is not int
+                or not 0 < failure["backoff"] <= MAX_BACKOFF
             ):
-                raise ValueError("invalid pending delivery")
-            if type(pending["attempted_at"]) is not int or not 0 <= pending["attempted_at"] <= now:
-                pending["attempted_at"] = 0
+                del state["failures"][key]
+        for key, old in list(state.setdefault("older_runs", {}).items()):
+            try:
+                validate_snapshot("joedesk/runs", [old["row"]])
+                if key not in {f"{repo}/runs/{old['row']['id']}" for repo in REPOS} or type(old["until"]) is not int:
+                    raise ValueError("invalid older run")
+            except (ValueError, TypeError, KeyError):
+                del state["older_runs"][key]
         retry = state.get("retry_at", 0)
         if type(retry) is not int or not 0 <= retry <= now + MAX_RETRY:
             state.pop("retry_at", None)
         backoff = state.get("backoff", 0)
         if type(backoff) is not int or not 0 <= backoff <= MAX_BACKOFF:
             state.pop("backoff", None)
-        for key, entry in state["endpoints"].items():
-            if key not in ENDPOINTS or not 1 <= len(entry["pages"]) <= MAX_PAGES:
-                raise ValueError("invalid cache entry")
-            for page in entry["pages"]:
-                if page["etag"] is not None and not valid_etag(page["etag"]):
-                    raise ValueError("invalid ETag")
-                if type(page["next"]) is not bool or (page["total"] is not None and type(page["total"]) is not int):
-                    raise ValueError("invalid pagination")
-                validate_snapshot(key, page["snapshot"])
+        try:
+            state["endpoints"] = unpack(state["endpoints"])
+            validate_cache(state["endpoints"])
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            state["endpoints"] = {}
         return state
     except FileNotFoundError:
         return empty
@@ -233,11 +347,23 @@ def load_state(path):
         return empty
 
 
+def clean_temps(directory):
+    # Called under the directory lock, before even trying to load state.json.
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.name.startswith(TEMP_PREFIX) and entry.name.endswith(".tmp"):
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid():
+                    os.unlink(entry.path)
+
+
 def save_state(path, state):
-    data = encode(state)
-    if len(data) > MAX_STATE:
-        raise ValueError("state too large")
-    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    data = serialize(state)
+    # Reserve room for the old and new generations during atomic replacement.
+    used = sum(entry.stat(follow_symlinks=False).st_size for entry in os.scandir(path.parent))
+    if used + len(data) > MAX_DIRECTORY:
+        raise ValueError("state directory too large")
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=TEMP_PREFIX, suffix=".tmp", delete=False)
     try:
         with tmp:
             os.fchmod(tmp.fileno(), 0o600)
@@ -270,83 +396,262 @@ def retry_deadline(headers, now):
     return min(deadline, now + MAX_RETRY)
 
 
-def defer(state, endpoint, code, headers):
-    now = int(time.time())
-    backoff = min(MAX_BACKOFF, max(60, 2 * state.get("backoff", 0)))
-    retry = max(now + backoff, retry_deadline(headers, now))
-    state.update(backoff=backoff, retry_at=retry)
-    limited = code in (403, 429) or headers.get("X-RateLimit-Remaining") == "0"
-    return dict(status="rate_limited" if limited else "fetch_failed", endpoint=endpoint,
-                code=code, incomplete=True, retry_at=retry)
+class Incomplete(Exception):
+    """The endpoint did not yield one consistent snapshot."""
 
 
-def refresh(state):
-    now = int(time.time())
-    if state.get("retry_at", 0) > now:
-        return dict(status="rate_limited", incomplete=True, retry_at=state["retry_at"])
-    state.pop("retry_at", None)
-    state["incomplete"] = True
-    cache = state["endpoints"]
-    # Bound history as well as requests. Round down to the hour so conditional
-    # requests can reuse exactly the same recent-run query between polls.
-    since = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(now - 86400))
-    for endpoint, base in ENDPOINTS.items():
-        pulls = endpoint.endswith("/pulls")
-        query = "" if pulls else "&created=%3E%3D" + since
-        entry = cache.get(endpoint, {})
+class StopPolling(Exception):
+    """The shared anonymous quota or this poll's request budget is exhausted."""
+
+
+class Poller:
+    def __init__(self, state):
+        self.state = state
+        self.cache = state["endpoints"]
+        self.failures = state["failures"]
+        self.older = state["older_runs"]
+        self.now = int(time.time())
+        self.remaining = MAX_REQUESTS
+        self.error = None
+
+    def defer(self, key, status, headers, code=None):
+        # Only a shared rate limit pauses other repositories and endpoints.
+        shared = status == "rate_limited"
+        target = self.state if shared else self.failures.setdefault(key, {})
+        now = int(time.time())
+        delay = min(MAX_BACKOFF, max(60, 2 * target.get("backoff", 0)))
+        until = max(now + delay, retry_deadline(headers, now))
+        target.update(backoff=delay, retry_at=until)
+        event = dict(status=status, endpoint=key, incomplete=True, retry_at=until)
+        if code is not None:
+            event["code"] = code
+        if shared or not self.error:
+            self.error = event
+
+    def get(self, url, cached=None):
+        if not self.remaining or self.state.get("retry_at", 0) > self.now:
+            raise StopPolling
+        self.remaining -= 1
+        response = open_page(url, cached)
+        if response.headers.get("X-RateLimit-Remaining") == "0":
+            # Consume this response. Only the *next* GET is forbidden.
+            now = int(time.time())
+            reset = retry_deadline(response.headers, now)
+            self.state["retry_at"] = reset if reset > now else now + 60
+        return response
+
+    def confirm_removals(self, key, pages):
+        # A single open-PR list is already atomic. In a paginated list, a
+        # closure between GETs can shift an unseen row onto the previous page.
+        if len(pages) == 1:
+            return
+        prefix = key + "/"
+        missing = {int(k[len(prefix):]) for k in self.state["observed_items"] if k.startswith(prefix)}
+        for page in pages:
+            missing.difference_update(page["ids"])
+        if not missing:
+            return
+        base = ENDPOINTS[key]
+        if len(missing) == 1:
+            number = missing.pop()
+            with self.get(f"{base.split('?')[0]}/{number}") as response:
+                pr = read_json(response, MAX_RESPONSE)
+                if response.status != 200 or pr["number"] != number or pr["state"] != "closed":
+                    raise Incomplete
+            return
+        # For bulk closures, recheck all earlier boundaries in bounded work.
+        for index, page in enumerate(pages[:-1]):
+            with self.get(base + (f"&page={index + 1}" if index else ""), page) as response:
+                check = read_page(key, response, page)
+                if check["ids"] != page["ids"] or not check["next"]:
+                    raise Incomplete
+
+    def refresh_pages(self, key):
+        repo, kind, *target = key.split("/")
+        endpoint = f"{repo}/{kind}"
+        pulls = kind == "pulls"
+        query = ""
+        if not pulls:
+            if target[0] == "main":
+                since = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(self.now - 86400))
+                query = "&branch=main&created=%3E%3D" + since
+            else:
+                # A tracked head stays relevant across the 24h boundary, even
+                # for a rerun of an already completed workflow.
+                query = "&head_sha=" + target[0]
+        entry = self.cache.get(key, {})
         cached = entry["pages"] if entry.get("query") == query else []
-        pages = []
-        seen = set()
-        for index in range(MAX_PAGES):
-            url = base + query + (f"&page={index + 1}" if index else "")
+        pages, seen = [], set()
+        for index in range(MAX_PULL_PAGES if pulls else MAX_RUN_PAGES):
+            url = ENDPOINTS[endpoint] + query + (f"&page={index + 1}" if index else "")
             prior = cached[index] if index < len(cached) else None
-            try:
-                with open_page(url, prior) as response:
-                    # Even a successful anonymous GET or 304 can use the last request.
-                    if response.headers.get("X-RateLimit-Remaining") == "0":
-                        return defer(state, endpoint, response.status, response.headers)
-                    page = read_page(endpoint, response, prior)
-            except urllib.error.HTTPError as error:
-                error.close()
-                return defer(state, endpoint, error.code, error.headers or {})
-            except (*HTTP_ERRORS, KeyError, TypeError, RecursionError) as error:
-                return defer(state, endpoint, type(error).__name__, {})
+            with self.get(url, prior) as response:
+                page = read_page(endpoint, response, prior)
+            page["digest"] = page_digest(key, query, index, page)
             pages.append(page)
-            # Duplicate rows or shifting totals indicate a page boundary moved
-            # while we read it. Keep the prior complete cache for this endpoint.
-            for row in page["snapshot"]:
-                number = row["number" if pulls else "id"]
+            for number in page["ids"]:
                 if number in seen:
-                    return dict(status="incomplete", incomplete=True, endpoint=endpoint)
+                    raise Incomplete
                 seen.add(number)
             total = pages[0]["total"]
             if page["total"] != total or (total is not None and len(seen) > total):
-                return dict(status="incomplete", incomplete=True, endpoint=endpoint)
+                raise Incomplete
             if not page["next"] and (total is None or total == len(seen)):
                 break
         else:
-            return dict(status="incomplete", incomplete=True, endpoint=endpoint)
-        cache[endpoint] = {"query": query, "pages": pages}
-    state["incomplete"] = False
-    state.pop("backoff", None)
+            raise Incomplete
+        if pulls:
+            self.confirm_removals(key, pages)
+        else:
+            unfinished = [row for row in cached_rows(entry)
+                          if row["status"] != "completed" and row["id"] not in seen]
+            # A large number of individually small head queries must not
+            # exhaust the space for the other repo or for delivery receipts.
+            others = sum(len(cached_rows(v)) for k, v in self.cache.items()
+                         if k != key and k.startswith(endpoint + "/"))
+            retained = sum(k.startswith(endpoint + "/") and v["row"]["id"] not in seen
+                           for k, v in self.older.items())
+            if others + retained + len(unfinished) + len(seen) > MAX_REPO_RUNS:
+                raise Incomplete
+            for row in unfinished:
+                item = f"{endpoint}/{row['id']}"
+                self.older[item] = dict(row=row, until=self.now + RERUN_WINDOW)
+            for number in seen:
+                self.older.pop(f"{endpoint}/{number}", None)
+        self.cache[key] = dict(query=query, pages=pages)
+
+    def refresh_older(self, key):
+        endpoint, number = key.rsplit("/", 1)
+        url = ENDPOINTS[endpoint].split("?")[0] + "/" + number
+        with self.get(url) as response:
+            if response.status != 200:
+                raise ValueError("unexpected run response")
+            data = read_json(response, MAX_RESPONSE)
+        row, = normalize(endpoint, {"workflow_runs": [data]})
+        if row["id"] != int(number) or row["head_sha"] != self.older[key]["row"]["head_sha"]:
+            raise Incomplete
+        self.older[key]["row"] = row
+
+    def refresh_one(self, key):
+        failure = self.failures.get(key)
+        if failure and failure["retry_at"] > self.now:
+            if not self.error:
+                self.error = dict(status="incomplete", endpoint=key, incomplete=True, retry_at=failure["retry_at"])
+            return
+        try:
+            if key in self.older:
+                self.refresh_older(key)
+            else:
+                self.refresh_pages(key)
+        except StopPolling:
+            if "retry_at" not in self.state:
+                if key.endswith("/pulls"):
+                    self.defer(key, "incomplete", {})
+                self.error = self.error or dict(status="incomplete", incomplete=True, endpoint=key)
+            raise
+        except Incomplete:
+            self.defer(key, "incomplete", {})
+        except urllib.error.HTTPError as error:
+            error.close()
+            headers = error.headers or {}
+            limited = error.code in (403, 429) or headers.get("X-RateLimit-Remaining") == "0"
+            self.defer(key, "rate_limited" if limited else "fetch_failed", headers, error.code)
+            if limited:
+                raise StopPolling
+        except (*HTTP_ERRORS, KeyError, TypeError, RecursionError) as error:
+            self.defer(key, "fetch_failed", {}, type(error).__name__)
+        else:
+            self.failures.pop(key, None)
+
+    def refresh_ci(self, targets):
+        # Give each repo, main, and retained runs turns even if another
+        # queue is hundreds of heads long. Persist only the next key in
+        # each queue and rebuild the work list from live targets each poll.
+        queues = {}
+        cursors = self.state.pop("cursors", {})
+        for group, keys in (
+            ("joedesk", sorted(k for k in targets if k.startswith("joedesk/") and not k.endswith("/main"))),
+            ("main", ["joedesk/runs/main"]),
+            ("nixcfg", sorted(k for k in targets if k.startswith("nixcfg/"))),
+            ("older", sorted(self.older)),
+        ):
+            if keys:
+                queue = deque(keys)
+                if isinstance(cursors, dict) and cursors.get(group) in keys:
+                    queue.rotate(-keys.index(cursors[group]))
+                queues[group] = queue
+        order = deque(queues)
+        first = self.state.pop("next_group", None)
+        if first in order:
+            order.rotate(-order.index(first))
+        old_ids = set(self.older)
+        while order:
+            group = order[0]
+            queue = queues[group]
+            key = queue[0]
+            try:
+                if key in targets or key in self.older:
+                    self.refresh_one(key)
+            except StopPolling:
+                self.state["next_group"] = group
+                self.state["cursors"] = {name: q[0] for name, q in queues.items() if q}
+                raise
+            queue.popleft()
+            if queue:
+                order.rotate(-1)
+            else:
+                order.popleft()
+        # Newly expired unfinished runs can use any remaining requests.
+        for key in sorted(self.older.keys() - old_ids):
+            try:
+                self.refresh_one(key)
+            except StopPolling:
+                self.state.update(next_group="older", cursors={"older": key})
+                raise
+
+    def refresh(self):
+        if self.state.get("retry_at", 0) > self.now:
+            return dict(status="rate_limited", incomplete=True, retry_at=self.state["retry_at"])
+        self.state.pop("retry_at", None)
+        try:
+            for repo in REPOS:
+                self.refresh_one(f"{repo}/pulls")
+            targets = {"joedesk/runs/main"}
+            for repo in REPOS:
+                pulls = self.cache.get(f"{repo}/pulls", {})
+                targets.update(f"{repo}/runs/{pr['head_sha']}" for pr in cached_rows(pulls))
+            for key, old in list(self.older.items()):
+                if old["row"]["status"] == "completed" and old["until"] <= self.now:
+                    del self.older[key]
+            for records in (self.cache, self.failures):
+                for key in list(records):
+                    if "/runs/" in key and key not in targets and key not in self.older:
+                        del records[key]
+
+            self.refresh_ci(targets)
+        except StopPolling:
+            if "retry_at" in self.state:
+                self.error = dict(status="rate_limited", incomplete=True, retry_at=self.state["retry_at"])
+        if "retry_at" not in self.state:
+            self.state.pop("backoff", None)
+        self.state["incomplete"] = bool(self.error)
+        return self.error
 
 
-def relevant_state(cache):
-    def rows(endpoint):
-        return [row for page in cache[endpoint]["pages"] for row in page["snapshot"]]
-
-    result = {}
+def relevant_state(state):
+    result = {key: old["row"] for key, old in state["older_runs"].items()}
+    cache = state["endpoints"]
     for repo in REPOS:
-        pulls = rows(f"{repo}/pulls")
-        heads = {pr["head_sha"] for pr in pulls}
-        runs = [
-            run for run in rows(f"{repo}/runs")
-            if run["head_sha"] in heads or (repo == "joedesk" and run["main"])
-        ]
+        pulls = cached_rows(cache.get(f"{repo}/pulls", {}))
         for pr in sorted(pulls, key=lambda pr: pr["number"]):
             result[f"{repo}/pulls/{pr['number']}"] = pr
-        for run in sorted(runs, key=lambda run: run["id"], reverse=True):
-            result[f"{repo}/runs/{run['id']}"] = run
+        heads = {pr["head_sha"] for pr in pulls}
+        if repo == "joedesk":
+            heads.add("main")
+        for head in sorted(heads):
+            for run in cached_rows(cache.get(f"{repo}/runs/{head}", {})):
+                if run["head_sha"] == head or (head == "main" and run["main"]):
+                    result[f"{repo}/runs/{run['id']}"] = run
     return result
 
 
@@ -359,7 +664,7 @@ def changes(items, previous):
 def summary(observed, changed, counts):
     lines = [
         "JoeDesk GitHub state changed",
-        f"{counts['pulls']} open PRs, {counts['runs']} recent runs",
+        f"{counts['pulls']} open PRs, {counts['runs']} tracked runs",
     ]
     entries = []
     for key in sorted(changed - observed.keys()):
@@ -408,71 +713,101 @@ def deliver(recipient, ticket, body, key):
             raise ValueError("invalid mailbox receipt")
 
 
-def poll(state, state_file, mailbox, recipient, ticket, interval):
-    error = refresh(state)
-    if error:
-        return error
-
-    observed = relevant_state(state["endpoints"])
-    current = digest(observed)
-    # Compact per-item fingerprints support diffs against the last successful
-    # delivery even across partial polls and several coalesced changes.
-    items = {key: digest(row)[:32] for key, row in observed.items()}
-    pulls = sum("number" in row for row in observed.values())
-    counts = dict(pulls=pulls, runs=len(observed) - pulls)
-    first = state["observed_digest"] is None
-    changed = changes(items, state["observed_items"])
-    state.update(observed_digest=current, observed_items=items)
-    pending = state.pop("pending_delivery", None)
-    if first and not pulls:
-        return dict(status="baseline")
-    if not mailbox:
-        if not changed:
-            return dict(status="unchanged")
-        return dict(status="changed", delivered=False, summary=summary(observed, changed, counts))
-
+def notify(state, state_file, mailbox, recipient, ticket, interval, observed, changed, counts):
     destination = f"{mailbox}|{recipient}|{ticket}"
     delivered = state["delivered"]
     prior = delivered.get(destination)
-    if pending and pending["destination"] != destination:
-        pending = None
-    if prior:
-        changed = changes(items, prior["items"])
-        if prior["digest"] == current or not changed:
-            return dict(status="unchanged")
-    elif not pulls and not changed and not pending:
-        return dict(status="unchanged")
-    else:
-        changed = set(items) | changed
+    attempt = state["attempts"].get(destination)
+    current, items = state["observed_digest"], state["observed_items"]
+    queued = state.pop("pending_delivery", None)
 
-    # Replace queued changes with the latest complete state. For retries keep
-    # exactly the same payload even if the previous observation has advanced.
-    last_post = pending["attempted_at"] if pending else 0
-    if not pending or pending["digest"] != current:
+    # Coalesce *behind* an ambiguous POST. Even a reversion to the last
+    # receipt is a change relative to the payload which might have arrived.
+    base = attempt or prior
+    if base:
+        changed = changes(items, base["items"])
+    elif counts["pulls"] or changed:
+        changed.update(items)
+    elif queued and queued["digest"] == current and valid_delivery(queued, destination, None):
+        state["pending_delivery"] = queued
+    changed.difference_update(items.keys() - observed.keys())
+    if changed:
         body = summary(observed, changed, counts)
-        pending = dict(destination=destination, digest=current, body=body, attempted_at=last_post,
-                       key=delivery_key(destination, current, body, prior))
-    state["pending_delivery"] = pending
+        state["pending_delivery"] = dict(destination=destination, digest=current, body=body,
+                                         key=delivery_key(destination, current, body, base))
+    if not attempt and "pending_delivery" not in state:
+        return dict(status="unchanged")
+
     now = int(time.time())
-    if (prior and now < prior["at"] + interval) or (last_post and now < last_post + interval):
+    last = max(state["last_attempt"].get(destination, 0), prior["at"] if prior else 0)
+    if last and now < last + interval:
         return dict(status="coalesced", delivered=False, digest=current, **counts)
 
-    pending["attempted_at"] = now
+    if not attempt:
+        attempt = dict(state.pop("pending_delivery"), items=items)
+        state["attempts"][destination] = attempt
+    state["last_attempt"][destination] = now
     save_state(state_file, state)
     try:
-        deliver(recipient, ticket, pending["body"], pending["key"])
+        deliver(recipient, ticket, attempt["body"], attempt["key"])
     except urllib.error.HTTPError as error:
         error.close()
         return dict(status="mailbox_failed", code=error.code)
     except (*HTTP_ERRORS, TypeError, RecursionError) as error:
         return dict(status="mailbox_failed", error=type(error).__name__)
 
-    state.pop("pending_delivery")
-    # Keep a bounded history for the two supported routes.
-    if not prior and len(delivered) >= 2:
-        del delivered[min(delivered, key=lambda dest: delivered[dest]["at"])]
-    delivered[destination] = dict(digest=current, key=pending["key"], at=int(time.time()), items=items)
-    return dict(status="changed", delivered=True, digest=current, **counts)
+    del state["attempts"][destination]
+    # Receipts describe exactly the snapshot acknowledged by the mailbox.
+    delivered[destination] = dict(digest=attempt["digest"], key=attempt["key"],
+                                  at=int(time.time()), items=attempt["items"])
+    if len(delivered) > 2:
+        removable = delivered.keys() - state["attempts"].keys() - {destination}
+        if removable:
+            del delivered[min(removable, key=lambda dest: delivered[dest]["at"])]
+    pulls = sum("/pulls/" in key for key in attempt["items"])
+    return dict(status="changed", delivered=True, digest=attempt["digest"],
+                pulls=pulls, runs=len(attempt["items"]) - pulls)
+
+
+def poll(state, state_file, mailbox, recipient, ticket, interval):
+    error = Poller(state).refresh()
+    if error and error["status"] == "rate_limited":
+        return error
+
+    observed = relevant_state(state)
+    items = {key: digest(row)[:32] for key, row in observed.items()}
+    for repo in REPOS:
+        # If refetching a damaged page also failed, keep old fingerprints
+        # until recovery. New rows from other endpoints still take priority.
+        pages = state["endpoints"].get(f"{repo}/pulls", {}).get("pages", [])
+        missing_prs = not pages or not all(pages)
+        missing_runs = any(k.startswith(f"{repo}/runs/") and not all(v["pages"])
+                           for k, v in state["endpoints"].items())
+        if missing_prs or missing_runs:
+            prefix = repo + ("/" if missing_prs else "/runs/")
+            for key, fingerprint in state["observed_items"].items():
+                if key.startswith(prefix):
+                    items.setdefault(key, fingerprint)
+    pulls = sum("/pulls/" in key for key in items)
+    counts = dict(pulls=pulls, runs=len(items) - pulls)
+    first = state["observed_digest"] is None
+    changed = changes(items, state["observed_items"])
+    if first and error and not items:
+        return error
+    state.update(observed_digest=digest(items), observed_items=items)
+    if first and not pulls:
+        return error or dict(status="baseline")
+    if mailbox:
+        event = notify(state, state_file, mailbox, recipient, ticket, interval, observed, changed, counts)
+    elif changed:
+        event = dict(status="changed", delivered=False, summary=summary(observed, changed, counts))
+    else:
+        event = dict(status="unchanged")
+    if error:
+        if event["status"] == "unchanged":
+            return error
+        event["incomplete"] = True
+    return event
 
 
 def main(state_file=STATE_FILE):
@@ -490,9 +825,15 @@ def main(state_file=STATE_FILE):
         log("invalid_config")
         return 1
     try:
-        state = load_state(state_file)
-        event = poll(state, state_file, mailbox, recipient, ticket, int(interval))
-        save_state(state_file, state)
+        directory = os.open(state_file.parent, os.O_DIRECTORY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            clean_temps(state_file.parent)
+            state = load_state(state_file)
+            event = poll(state, state_file, mailbox, recipient, ticket, int(interval))
+            save_state(state_file, state)
+        finally:
+            os.close(directory)
     except (OSError, ValueError) as error:
         log("state_error", error=type(error).__name__)
         return 1
