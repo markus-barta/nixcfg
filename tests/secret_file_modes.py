@@ -85,7 +85,9 @@ def check_the_rule(host, secrets):
             del mutant[name]
         else:
             mutant[name].update(change)
-        assert problems(host, mutant), f"{host}: mutant not noticed: {label}"
+        # No assert: python -O would skip it and the self-check would pass unchecked.
+        if not problems(host, mutant):
+            raise AssertionError(f"{host}: mutant not noticed: {label}")
     return len(mutants)
 
 
