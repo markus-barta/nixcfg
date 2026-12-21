@@ -48,28 +48,24 @@ let
     modules = [
       ../modules/shared/markus-defaults.nix
       ../modules/uzumaki/aeon.nix
-      (
-        { config, ... }:
-        {
-          options = {
-            home = {
-              homeDirectory = lib.mkOption { default = home; };
-              activation = lib.mkOption { type = lib.types.attrsOf lib.types.attrs; };
-            };
-            assertions = lib.mkOption { type = lib.types.listOf lib.types.attrs; };
+      ({
+        options = {
+          home = {
+            homeDirectory = lib.mkOption { default = home; };
+            activation = lib.mkOption { type = lib.types.attrsOf lib.types.attrs; };
           };
-          config = {
-            _module.check = false;
-            inspr.secrets.agents.enable = true;
-            nixcfg.homePqAgeIdentity.enable = true;
-            uzumaki.aeon.consumerKeys = {
-              enable = true;
-              names = [ "worker" ];
-              nativeIdentityFiles = [ config.nixcfg.homePqAgeIdentity.identityPath ];
-            };
+          assertions = lib.mkOption { type = lib.types.listOf lib.types.attrs; };
+        };
+        config = {
+          _module.check = false;
+          inspr.secrets.agents.enable = true;
+          nixcfg.homePqAgeIdentity.enable = true;
+          uzumaki.aeon.consumerKeys = {
+            enable = true;
+            names = [ "worker" ];
           };
-        }
-      )
+        };
+      })
     ];
   };
   inherit (evaluated) config options;
@@ -78,6 +74,7 @@ in
   supported = options.inspr.secrets.agents ? nativeIdentityFiles;
   failed = map (a: a.message) (builtins.filter (a: !a.assertion) config.assertions);
   requireFiles = config.inspr.secrets.agents.requireFiles;
+  consumerIdentities = config.uzumaki.aeon.consumerKeys.nativeIdentityFiles;
   agentIdentities = config.inspr.secrets.agents.nativeIdentityFiles or [ ];
   activation = lib.getAttrs [
     "homePqAgeIdentity"

@@ -94,7 +94,9 @@ in
 
       nativeIdentityFiles = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [ ];
+        default = lib.optional (config.nixcfg.homePqAgeIdentity.enable or false
+        ) config.nixcfg.homePqAgeIdentity.identityPath;
+        defaultText = lib.literalMD "the identity of `nixcfg.homePqAgeIdentity`, when enabled";
         description = ''
           age identity files (age-keygen, for example the hybrid one of
           nixcfg.homePqAgeIdentity) used in addition to the SSH key, so keys sealed

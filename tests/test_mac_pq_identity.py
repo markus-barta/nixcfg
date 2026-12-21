@@ -87,6 +87,7 @@ class MacIdentity(unittest.TestCase):
         self.assertEqual(step["after"], ["writeBoundary"])
         self.assertEqual(sorted(step["before"]), ["materializeAeonConsumerKeys", "materializeAgentSecrets"])
         self.assertEqual(sorted(e["requireFiles"]), ["OWN", "SHARED"])
+        self.assertEqual(e["consumerIdentities"], [str(self.identity)])
         if e["supported"]:
             self.assertEqual((e["failed"], e["agentIdentities"]), ([], [str(self.identity)]))
         else:
