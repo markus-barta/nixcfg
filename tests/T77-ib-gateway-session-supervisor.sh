@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HOSTD-58 paper IB Gateway session supervisor contract.
+# HOSTD-58 / OPS-1127 paper IB Gateway session supervisor contract.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,7 +20,7 @@ grep -Fq '../../modules/ib-gateway-session' "${host}"
 grep -Fq 'nixcfg.ibGatewaySession' "${host}"
 grep -Fq 'transport = "email-agent-bus"' "${host}"
 grep -Fq 'ib-gateway-session' "${module}"
-grep -Fq 'OnUnitActiveSec = "5m"' "${module}"
+grep -Fq 'OnCalendar = "*:0/5"' "${module}"
 # Match literal Nix interpolation, not a shell variable.
 # shellcheck disable=SC2016
 grep -Fq '/run/lock/compose-${stack.stackName}.lock' "${module}"
@@ -32,7 +32,7 @@ grep -Fq 'ALLOWED_SERVICE = "ib-gateway"' "${helper}"
 grep -Fq '"--no-deps"' "${helper}"
 grep -Fq 'PORT_API = 4002' "${helper}"
 grep -Fq 'PORT_RELAY = 4004' "${helper}"
-grep -Fq 'execute_reserved_restart' "${helper}"
+grep -Fq 'execute_reserved_start' "${helper}"
 grep -Fq 'construct_declared_sender' "${helper}"
 grep -Fq 'observed_at' "${helper}"
 grep -Fq 'LISTEN_STATE = "0A"' "${helper}"
@@ -40,7 +40,8 @@ grep -Fq 'format_container_generation' "${helper}"
 grep -Fq 'fsync_directory' "${helper}"
 grep -Fq '/proc/1/stat' "${helper}"
 grep -Fq '{{.ID}}' "${helper}"
-grep -Fq 'Do not label' "${docs}"
+grep -Fq 'ib-gateway-session/operator-clear' "${docs}"
+grep -Fq 'ib-gateway-session/manual-start' "${docs}"
 grep -Fq '100.64.0.6:4002' "${compose}"
 grep -Fq 'TRADING_MODE=paper' "${compose}"
 grep -Fq '0fa2' "${compose}"
@@ -56,8 +57,9 @@ if grep -Fq '100.64.0.6:4001' "${compose}"; then
   printf 'ib-gateway must not publish live 4001\n' >&2
   exit 1
 fi
-if grep -Eq 'docker-compose up|compose up -d' "${helper}"; then
-  printf 'supervisor must not raw compose up\n' >&2
+# One start command, naming only the gateway; it lives in compose_start_argv.
+if [ "$(grep -Fc '"up",' "${helper}")" != 1 ] || grep -Eq '"restart"|"--remove-orphans"|--profile"' "${helper}"; then
+  printf 'supervisor must start only ib-gateway, by its one start command\n' >&2
   exit 1
 fi
 if grep -Fq '_parse_docker_up_since' "${helper}"; then
@@ -73,4 +75,53 @@ if grep -Fq 'telegram://' "${module}" "${helper}" "${host}"; then
   exit 1
 fi
 
-printf 'HOSTD-58 ib-gateway session supervisor contract: OK\n'
+# The spec that reaches hsb0, and proof that the module refuses every weaker one.
+nix-instantiate --eval --strict --json --expr "
+  let
+    lib = import <nixpkgs/lib>;
+    spec = import ${compose};
+    gateway = spec.services.ib-gateway;
+    accepted = services: postRecreate: lib.all (item: item.assertion) (import ${module} {
+      inherit lib;
+      pkgs = { };
+      config.nixcfg.ibGatewaySession = { enable = true; alert.enable = false; };
+      config.nixcfg.composeStack = {
+        enable = true; stackName = \"hsb0\"; inherit postRecreate; spec = { inherit services; };
+      };
+    }).config.content.assertions;
+    changed = change: accepted (spec.services // { ib-gateway = gateway // change; }) [ ];
+    needing = value: accepted (spec.services // { other.depends_on = value; }) [ ];
+  in {
+    environment = gateway.environment;
+    good = accepted spec.services [ \"hsb0-home\" ];
+    refused = {
+      noProfile = changed { profiles = [ ]; };
+      dockerRestarts = changed { restart = \"unless-stopped\"; };
+      otherSettings = changed { volumes = [ ]; };
+      recreated = accepted spec.services [ \"ib-gateway\" ];
+      neededByList = needing [ \"ib-gateway\" ];
+      neededByAttrs = needing { ib-gateway.condition = \"service_started\"; };
+    };
+  }
+" | python3 -c '
+import json, sys
+
+spec = json.load(sys.stdin)
+if not spec["good"] or any(spec["refused"].values()):
+    sys.exit("ib-gateway start guards are wrong: " + json.dumps(spec["refused"]))
+wanted = {
+    "AUTO_RESTART_TIME=", "AUTO_LOGOFF_TIME=11:00 PM", "TWOFA_TIMEOUT_ACTION=exit",
+    "RELOGIN_AFTER_TWOFA_TIMEOUT=no", "TIME_ZONE=Europe/Vienna",
+}
+if not wanted <= set(spec["environment"]):
+    sys.exit("ib-gateway login environment misses " + repr(wanted - set(spec["environment"])))
+'
+
+# "system prune" deletes the stopped gateway container.
+if grep -Eq '^[^#]*system prune' "${host}" || ! grep -Fq 'image prune -f"' "${host}" ||
+  ! grep -Fq 'builder prune -f"' "${host}"; then
+  printf 'hsb0 docker-prune must prune only images and build cache\n' >&2
+  exit 1
+fi
+
+printf 'HOSTD-58 / OPS-1127 ib-gateway session supervisor contract: OK\n'

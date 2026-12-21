@@ -1,5 +1,6 @@
 """HOSTD-77: actual v2 publisher lines satisfy the HOSTD-58 parser contract."""
 
+import dataclasses
 import importlib.util
 import json
 from pathlib import Path
@@ -79,7 +80,7 @@ for (const gateway of [
         skipped = {"event": "v2_post_skipped", "reason": "committed_pair_or_post_state_unavailable"}
         self.assertIsNone(sup.parse_pusher_published_state(timestamp + " " + json.dumps(skipped)))
 
-    def test_timestamped_v2_post_without_gateway_does_not_restart_listening_api(self):
+    def test_timestamped_v2_post_without_gateway_is_an_outage_without_action(self):
         self.assertEqual(len(self.lines), 3)
         line = self.lines[2]
         event = json.loads(line)
@@ -100,20 +101,21 @@ for (const gateway of [
             relay_open=True,
             api_listening=True,
             login_state=sup.LOGIN_LOGGED_OUT,
-            authenticating_since=None,
-            manual_action=None,
-            twofa_evidence=False,
             pusher=view,
-            operator_clear=False,
-            lock_available=True,
+            clock_ok=True,
+            logs_read=True,
         )
         cfg = sup.Config()
         self.assertGreater(now - observation.container_started_at, cfg.startup_grace_sec)
-        decision = sup.decide(observation, sup.SupervisorState(), cfg)
-        self.assertEqual(decision.action, sup.ACTION_NONE)
-        self.assertEqual(decision.phase, sup.PHASE_UPSTREAM_UNAVAILABLE)
-        self.assertEqual(decision.persist.restarts_this_outage, 0)
-        self.assertIn("not restarting", decision.reason)
+        self.assertTrue(sup.schedule_at(now, True).open is False)
+        # 2026-10-22 06:24 Vienna is planned off time; look at the same line during the day.
+        day = now + 6 * 3600
+        observation = dataclasses.replace(
+            observation, now=day, container_started_at=day - 3 * 3600,
+        )
+        decision = sup.decide(observation, sup.SupervisorState(auto_day="2026-10-22"), cfg)
+        self.assertEqual((decision.phase, decision.action), (sup.PHASE_OUTAGE, sup.ACTION_NONE))
+        self.assertIn("without a recent pusher publish", decision.reason)
 
 
 if __name__ == "__main__":

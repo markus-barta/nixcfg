@@ -29,12 +29,15 @@ class SessionExitTests(unittest.TestCase):
             sup.Config(), state_path=str(self.root / "supervisor.json"),
             alert_state_path=str(self.root / "alerts.json"),
             operator_clear_path=str(self.root / "operator-clear"),
+            manual_start_path=str(self.root / "manual-start"),
+            status_path=str(self.root / "status.json"),
             compose_lock=str(self.root / "compose.lock"),
         )
         self.healthy = fixture.obs(
             api_listening=True, login_state=sup.LOGIN_LOGGED_IN,
-            pusher=fixture.pusher(gateway=True),
+            pusher=fixture.pusher(gateway=True), full_auth=True,
         )
+        sup.save_supervisor_state(self.config.state_path, fixture.state())
 
     def main(self, config=None, observation=None, relay=None):
         output = io.StringIO()
@@ -42,6 +45,7 @@ class SessionExitTests(unittest.TestCase):
                 mock.patch.object(sup, "observe_runtime", return_value=observation or self.healthy), \
                 mock.patch.object(sup.subprocess, "run", side_effect=relay or AssertionError("external process forbidden")), \
                 mock.patch.object(sup.subprocess, "Popen", side_effect=AssertionError("external process forbidden")), \
+                mock.patch.object(sup.time, "sleep", side_effect=AssertionError("no login to watch")), \
                 mock.patch.object(notification_delivery.urllib.request, "build_opener",
                                   side_effect=AssertionError("network forbidden")), \
                 redirect_stdout(output):
@@ -103,12 +107,7 @@ class SessionExitTests(unittest.TestCase):
                     config = self.live_config(chat, key_file)
                     paths = self.seed_chat_only_pending()
                     relay = mock.Mock(return_value=mock.Mock(returncode=0))
-                    observation = replace(self.healthy, login_state=sup.LOGIN_UNKNOWN,
-                                          container_generation="fixture-generation")
-                    sup.save_supervisor_state(config.state_path, sup.SupervisorState(
-                        login_state=sup.LOGIN_LOGGED_IN,
-                        login_generation=observation.container_generation,
-                    ))
+                    observation = replace(self.healthy, login_state=sup.LOGIN_UNKNOWN)
                     with mock.patch.object(notification_delivery, "aeon_sender",
                                            wraps=notification_delivery.aeon_sender) as aeon:
                         code, warnings, summary = self.main(config, observation, relay)
@@ -120,7 +119,6 @@ class SessionExitTests(unittest.TestCase):
                     self.assertEqual(summary["phase"], sup.PHASE_API_READY)
                     self.assertEqual(summary["action"], sup.ACTION_NONE)
                     self.assertEqual(summary["login"], sup.LOGIN_UNKNOWN)
-                    self.assertIn("login-persisted-across-relay-spam", summary["notes"])
                     self.assertEqual(summary["alert"], "cleared")
                     relay.assert_called_once()
                     self.assertEqual(relay.call_args.args[0][:4], [
@@ -237,12 +235,11 @@ class SessionExitTests(unittest.TestCase):
 
     def test_disabled_unhealthy_cases_remain_process_failures(self):
         cases = [
-            (fixture.obs(lock_available=False),
-             sup.SupervisorState(unhealthy_since=fixture.NOW - 600)),
-            (fixture.obs(manual_action="operator-auth", auth_failure_class="invalid_credentials"),
-             sup.SupervisorState()),
-            (fixture.obs(), sup.SupervisorState(restarts_this_outage=1, operator_clear_required=True)),
-            (self.healthy, None),  # Corrupt state remains halted even with healthy API probes.
+            (fixture.obs(), fixture.state(unhealthy_since=fixture.NOW - 600)),
+            # Nobody can be told about these halts, so the unit itself has to say it.
+            (fixture.obs(container_running=False, login_problem="the login was rejected"), fixture.state()),
+            (fixture.obs(container_running=False), fixture.state(halt_reason="earlier", phase=sup.PHASE_HALTED)),
+            (self.healthy, None),  # A corrupt state stays an error even with healthy API probes.
         ]
         for observation, state in cases:
             with self.subTest(state=state, observation=observation):
@@ -262,74 +259,33 @@ class SessionExitTests(unittest.TestCase):
         paths = self.seed_alerts()
         before = [path.read_bytes() for path in paths]
         _, warnings, summary = self.main(observation=fixture.obs(probe_unknown=True))
-        self.assertEqual(summary["phase"], sup.PHASE_UNKNOWN)
+        self.assertEqual(summary["phase"], sup.PHASE_OUTAGE)
         self.assertEqual(len(warnings), 1)
         self.assertEqual([path.read_bytes() for path in paths], before)
 
-    def test_expected_waits_exit_clean_until_alert_threshold(self):
+    def test_outage_fails_the_unit_only_from_the_alert_threshold(self):
         for enabled in (False, True):
             config = replace(self.config, alert_enable=enabled, alert_transport="email-agent-bus")
-            for login, phase in ((sup.LOGIN_LOGGED_OUT, sup.PHASE_SLOWSTARTING),
-                                 (sup.LOGIN_AUTHENTICATING, sup.PHASE_AUTHENTICATING)):
+            for observation in (fixture.obs(), fixture.obs(container_running=False),
+                                fixture.obs(probe_unknown=True, probe_reason="docker ps timeout")):
                 for age in (0, 599, 600, 601):
-                    with self.subTest(enabled=enabled, login=login, age=age):
-                        # Slow startup is still inside 12-minute grace; auth is
-                        # outside startup grace but below its 15-minute timeout.
-                        observation = fixture.obs(
-                            login_state=login,
-                            container_started_at=fixture.NOW - (650 if phase == sup.PHASE_SLOWSTARTING else 1000),
-                        )
-                        sup.save_supervisor_state(config.state_path, sup.SupervisorState(
+                    with self.subTest(enabled=enabled, observation=observation, age=age):
+                        sup.save_supervisor_state(config.state_path, fixture.state(
                             unhealthy_since=fixture.NOW - age,
-                            authenticating_since=fixture.NOW - age,
                         ))
                         with mock.patch.object(notification_delivery, "declared_senders",
                                                return_value={"email": mock.Mock(return_value=True)}):
                             code, _, summary = self.main(config, observation)
-                        self.assertEqual(summary["phase"], phase)
-                        self.assertEqual(summary["action"], sup.ACTION_NONE)
+                        self.assertEqual((summary["phase"], summary["action"]), (sup.PHASE_OUTAGE, sup.ACTION_NONE))
                         self.assertEqual(code, 0 if age < 600 else sup.EXIT_SESSION_PROBLEM)
-
-    def test_recent_restart_waits_for_recovery_alert_threshold(self):
-        sup.save_supervisor_state(self.config.state_path, sup.SupervisorState(
-            unhealthy_since=fixture.NOW - 3600, last_restart_at=fixture.NOW - 599,
-            restarts_this_outage=1,
-        ))
-        self.assertEqual(self.main(observation=fixture.obs())[0], 0)
-        later = fixture.obs(now=fixture.NOW + 1)
-        self.assertEqual(self.main(observation=later)[0], sup.EXIT_SESSION_PROBLEM)
-
-    def test_api_down_with_busy_lock_fails_at_alert_threshold(self):
-        for age in (599, 600):
-            with self.subTest(age=age):
-                sup.save_supervisor_state(self.config.state_path, sup.SupervisorState(
-                    unhealthy_since=fixture.NOW - age,
-                ))
-                code, _, summary = self.main(observation=fixture.obs(lock_available=False))
-                self.assertEqual(summary["action"], sup.ACTION_NONE)
-                self.assertEqual(code, 0 if age < 600 else sup.EXIT_SESSION_PROBLEM)
-
-    def test_restart_is_red_before_alert_threshold(self):
-        for relay_status in (0, 1):
-            with self.subTest(relay_status=relay_status):
-                sup.save_supervisor_state(self.config.state_path, sup.SupervisorState())
-                with mock.patch.object(sup, "apply_compose_restart", return_value=relay_status) as restart:
-                    code, _, summary = self.main(observation=fixture.obs())
-                restart.assert_called_once()
-                self.assertEqual(summary["action"], sup.ACTION_RESTART)
-                self.assertEqual(code, sup.EXIT_SESSION_PROBLEM)
-                self.assertEqual(sup.load_supervisor_state(self.config.state_path).restarts_this_outage, 1)
 
     def test_session_failure_and_failed_delivery_exit_undelivered(self):
         config = self.live_config({})
-        sup.save_supervisor_state(config.state_path, sup.SupervisorState(
-            unhealthy_since=fixture.NOW - 600,
-        ))
         relay = mock.Mock(return_value=mock.Mock(returncode=75))
         code, warnings, summary = self.main(
-            config, fixture.obs(manual_action="operator-auth"), relay,
+            config, fixture.obs(container_running=False, login_problem="the login was rejected"), relay,
         )
-        self.assertEqual(summary["action"], sup.ACTION_HALT)
+        self.assertEqual(summary["phase"], sup.PHASE_HALTED)
         self.assertEqual(summary["alert"], "undelivered")
         self.assertEqual(code, engine.EXIT_UNDELIVERED)
         self.assertIn("email notification failed: relay exit status 75", warnings)
@@ -398,11 +354,58 @@ class SessionExitTests(unittest.TestCase):
             self.assertEqual(self.main(config, later)[0], 0)
             self.assertIn("recovered", email.call_args.args[0])
 
-    def test_enabled_ineligible_failure_is_not_hidden_by_clean_delivery(self):
+    def test_halt_pages_once_then_exits_clean_and_stays_halted(self):
         config = replace(self.config, alert_enable=True, alert_transport="email-agent-bus")
-        with mock.patch.object(notification_delivery, "declared_senders", return_value={}):
-            code, _, _ = self.main(config, fixture.obs(manual_action="operator-auth"))
-        self.assertEqual(code, sup.EXIT_SESSION_PROBLEM)
+        email = mock.Mock(return_value=True)
+        halted = fixture.obs(container_running=False, login_problem="the login was rejected")
+        with mock.patch.object(notification_delivery, "declared_senders", return_value={"email": email}), \
+                mock.patch.object(sup, "apply_compose_start", side_effect=AssertionError("start")):
+            code, _, summary = self.main(config, halted)
+            self.assertEqual((code, summary["phase"]), (0, sup.PHASE_HALTED))
+            email.assert_called_once()
+            self.assertIn("the login was rejected", email.call_args.args[0])
+            self.assertIn("operator clear", email.call_args.args[0])
+            # Through the night, the next opening and a weekend: green, halted, silent, no start.
+            for hours in (1 / 12, 5, 14, 40, 90):
+                later = fixture.obs(now=fixture.NOW + hours * 3600, container_running=False)
+                code, _, summary = self.main(config, later)
+                self.assertEqual((code, summary["phase"], summary["action"]), (0, sup.PHASE_HALTED, sup.ACTION_NONE))
+                status = json.loads(Path(config.status_path).read_text())
+                self.assertEqual((status["state"], status["next_opening"]), ("halted", None))
+            email.assert_called_once()
+
+    def test_undelivered_halt_page_stays_red_until_it_is_delivered(self):
+        config = replace(self.config, alert_enable=True, alert_transport="email-agent-bus")
+        email = mock.Mock(return_value=False)
+        with mock.patch.object(notification_delivery, "declared_senders", return_value={"email": email}):
+            first = fixture.obs(container_running=False, login_problem="the login was rejected")
+            self.assertEqual(self.main(config, first)[0], engine.EXIT_UNDELIVERED)
+            event = email.call_args.args[1]
+            retry = fixture.obs(now=fixture.NOW + 300, container_running=False)
+            self.assertEqual(self.main(config, retry)[0], engine.EXIT_UNDELIVERED)
+            email.return_value = True
+            delivered = fixture.obs(now=fixture.NOW + 600, container_running=False)
+            self.assertEqual(self.main(config, delivered)[0], 0)
+            self.assertEqual(email.call_args.args[1], event)
+            self.assertEqual(email.call_count, 3)
+            quiet = fixture.obs(now=fixture.NOW + 900, container_running=False)
+            self.assertEqual(self.main(config, quiet)[0], 0)
+            self.assertEqual(email.call_count, 3)
+
+    def test_corrupt_or_missing_state_pages_and_stays_red(self):
+        config = replace(self.config, alert_enable=True, alert_transport="email-agent-bus")
+        for content in ("{", "{}", None):
+            email = mock.Mock(return_value=True)
+            path = Path(config.state_path)
+            path.unlink() if content is None else path.write_text(content)
+            with mock.patch.object(notification_delivery, "declared_senders", return_value={"email": email}):
+                for minutes in (0, 5, 10):
+                    current = fixture.obs(now=fixture.NOW + minutes * 60, container_running=False)
+                    code, _, summary = self.main(config, current)
+                    self.assertEqual((code, summary["phase"]), (sup.EXIT_SESSION_PROBLEM, sup.PHASE_HALTED))
+            email.assert_called_once()
+            # The page of the next case must not depend on this one.
+            (Path(config.alert_state_path).with_suffix(".channels") / "email" / "state.json").unlink()
 
 
 if __name__ == "__main__":

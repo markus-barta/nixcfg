@@ -241,7 +241,9 @@
       ];
     };
     # IB Gateway (paper) — Interactive Brokers API for desks (Joe/Joel/J).
-    # Enabled paper IB Gateway on hsb0 (2026-09-09). Default compose up starts it.
+    # OPS-1127: only the ib-gateway-session supervisor starts it, once per day with a
+    # full password login. The profile and restart = "no" keep every other path (switch,
+    # weekly update, reboot) from logging in; both are asserted in the supervisor module.
     # Image: upstream stable channel, pinned by tag and digest. IB stops accepting old versions:
     # since 2026-12-17 10.45.1j cannot log in ("no longer supported" dialog, OPS-1084).
     # Docs: https://github.com/gnzsnz/ib-gateway-docker
@@ -253,7 +255,8 @@
     ib-gateway = {
       image = "ghcr.io/gnzsnz/ib-gateway:10.50.1k@sha256:18a1f97aece266ac674a25fd863056c337e399ee61b564bad6c97d933e5dce2f";
       container_name = "ib-gateway";
-      restart = "unless-stopped";
+      profiles = [ "ib" ];
+      restart = "no";
       # Cap so Gateway cannot starve AdGuard/DNS on this 8G host.
       mem_limit = "1280m";
       ports = [
@@ -277,18 +280,19 @@
         "TZ=Europe/Vienna"
         "EXISTING_SESSION_DETECTED_ACTION=primary"
         "TWS_ACCEPT_INCOMING=accept"
-        "TWOFA_TIMEOUT_ACTION=restart"
-        "RELOGIN_AFTER_TWOFA_TIMEOUT=yes"
-        # IBC format hh:mm AM/PM; evening Vienna daily restart (avoids daily 2FA).
-        "AUTO_RESTART_TIME=11:00 PM"
+        "TWOFA_TIMEOUT_ACTION=exit"
+        "RELOGIN_AFTER_TWOFA_TIMEOUT=no"
+        # No own restart: it resumes a login token, which IB rejects at random (OPS-1127).
+        "AUTO_RESTART_TIME="
+        # Backup if the supervisor's 22:55 stop fails. IBC format hh:mm AM/PM, Vienna.
+        "AUTO_LOGOFF_TIME=11:00 PM"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=false"
         "traefik.enable=false"
       ];
       # HOSTD-58: prove the paper API (internal 4002), not socat 4004.
-      # Unhealthy here is not farm-ready and does not restart the container;
-      # session recovery is the ib-gateway-session supervisor (one-attempt budget).
+      # Unhealthy here is not farm-ready and does not restart the container.
       healthcheck = {
         test = [
           "CMD-SHELL"

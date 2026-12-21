@@ -1,10 +1,10 @@
-# Paper IB Gateway session-readiness supervisor — HOSTD-58.
+# Paper IB Gateway session supervisor — HOSTD-58, planned nightly off time OPS-1127.
 #
-# Docker Up and socat 4004 are not a broker session. This unit classifies
-# slowstarting / authenticating / api_ready / upstream_unavailable, restarts
-# only allowlisted ib-gateway through the existing composeStack lock, and
-# keeps a one-attempt budget on disk across reboots. Alerts use a configured
-# adapter; the default is disabled and secret-free until a live receiver exists.
+# This unit is the only thing that starts ib-gateway: once per New York day at
+# 02:00 New York, with a daily budget on disk, through the composeStack lock.
+# It stops the gateway at 22:55 Vienna. The compose profile and restart = "no"
+# (asserted below) keep every other path (switch, weekly update, reboot) from
+# starting it. Runbook: hosts/hsb0/docs/IB-GATEWAY.md.
 {
   config,
   pkgs,
@@ -16,6 +16,9 @@ let
   stack = config.nixcfg.composeStack;
   fleetEngine = ../shared/fleet-alerts/engine.py;
   blocker = "alert adapter disabled: nixcfg.ibGatewaySession.alert.enable is false. hsb0 has no declared WATCHTOWER_NOTIFICATION_URL secret. To activate Amy paging, add an agenix env decryptable by hsb0 with WATCHTOWER_NOTIFICATION_URL (same fleet-alerts shape as csb1-watchtower-env / hsb1-tailnet-watch-env), then set alert.enable=true, alert.transport=shoutrrr, alert.notificationEnvFile to that path. openclaw-gateway is retired (OPS-860) so agent-bus is not a live receiver. Do not invent an endpoint.";
+  gateway = stack.spec.services.ib-gateway or { };
+  settingsDir = "/var/lib/ib-gateway/tws_settings";
+  passwordFile = "/run/agenix/hsb0-ib-gateway-password";
   supervisor = pkgs.runCommand "ib-gateway-session-supervisor" { } ''
     mkdir -p "$out"
     cp ${./supervisor.py} "$out/supervisor.py"
@@ -26,12 +29,12 @@ let
 in
 {
   options.nixcfg.ibGatewaySession = {
-    enable = lib.mkEnableOption "paper IB Gateway session-readiness supervisor on hsb0";
+    enable = lib.mkEnableOption "paper IB Gateway session supervisor on hsb0";
 
-    resetReloginRestartDelaySec = lib.mkOption {
-      type = lib.types.ints.between 180 900;
-      default = 300;
-      description = "Seconds to wait after a matched nightly reset re-login rejection before the single allowed cold restart (OPS-465).";
+    weekendOff = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Keep the gateway off from the Friday 22:55 Vienna stop until the Monday 02:00 New York start (OPS-1127).";
     };
 
     alert = {
@@ -83,20 +86,41 @@ in
       }
       {
         assertion = stack.enable;
-        message = "ibGatewaySession requires nixcfg.composeStack so recovery can use the managed compose lock";
+        message = "ibGatewaySession requires nixcfg.composeStack so starts use the managed compose lock";
       }
       {
         assertion = lib.hasAttr "ib-gateway" (stack.spec.services or { });
         message = "ibGatewaySession: spec has no ib-gateway service to supervise";
       }
+      {
+        assertion = (gateway.profiles or [ ]) == [ "ib" ] && (gateway.restart or null) == "no";
+        message = "ibGatewaySession: ib-gateway needs profiles = [ \"ib\" ] and restart = \"no\", or a switch, an update or a reboot logs in by itself";
+      }
+      {
+        assertion =
+          !(lib.elem "ib-gateway" stack.postRecreate)
+          && lib.all (
+            service:
+            let
+              needs = service.depends_on or [ ];
+            in
+            !(lib.elem "ib-gateway" (if builtins.isAttrs needs then lib.attrNames needs else needs))
+          ) (lib.attrValues (stack.spec.services or { }));
+        message = "ibGatewaySession: ib-gateway must not be in postRecreate or in any depends_on; both would start it";
+      }
+      {
+        assertion =
+          lib.elem "${settingsDir}:/home/ibgateway/tws_settings" (gateway.volumes or [ ])
+          && lib.elem "${passwordFile}:/run/secrets/ib-gateway-password:ro" (gateway.volumes or [ ]);
+        message = "ibGatewaySession: the ib-gateway settings or password mount differs from the paths checked before a start";
+      }
     ];
 
     systemd.services.ib-gateway-session = {
-      description = "Paper IB Gateway session-readiness supervisor (HOSTD-58)";
-      after = [
-        "docker.service"
-        "compose-${stack.stackName}.service"
-      ];
+      description = "Paper IB Gateway session supervisor (HOSTD-58, OPS-1127)";
+      # Not after the compose unit: a slow stack run must not delay the 22:55 stop.
+      # Starts are serialized with it by the compose lock.
+      after = [ "docker.service" ];
       wants = [ "docker.service" ];
       serviceConfig = {
         Type = "oneshot";
@@ -109,10 +133,19 @@ in
         ExecStart = "${pkgs.python3}/bin/python3 ${supervisor}/supervisor.py";
         StateDirectory = "ib-gateway-session";
         StateDirectoryMode = "0700";
+        # status.json for other services and the operator's manual-start request.
+        RuntimeDirectory = "ib-gateway-session";
+        RuntimeDirectoryMode = "0755";
+        RuntimeDirectoryPreserve = true;
         SuccessExitStatus = [ 0 ];
-        TimeoutStartSec = "90";
+        # A start run also watches the login until it is decided (12 min at most).
+        TimeoutStartSec = "25min";
       };
       environment = {
+        PYTHONTZPATH = "${pkgs.tzdata}/share/zoneinfo";
+        IBGSS_WEEKEND_OFF = if cfg.weekendOff then "1" else "0";
+        IBGSS_SETTINGS_DIR = settingsDir;
+        IBGSS_PASSWORD_FILE = passwordFile;
         IBGSS_STATE_PATH = "/var/lib/ib-gateway-session/supervisor.json";
         IBGSS_ALERT_STATE_PATH = "/var/lib/ib-gateway-session/alerts.json";
         IBGSS_OPERATOR_CLEAR_PATH = "/var/lib/ib-gateway-session/operator-clear";
@@ -126,10 +159,7 @@ in
         IBGSS_FLOCK_BIN = "${pkgs.util-linux}/bin/flock";
         IBGSS_DOCKER_BIN = "${config.virtualisation.docker.package}/bin/docker";
         IBGSS_STARTUP_GRACE_SEC = "720";
-        IBGSS_AUTH_TIMEOUT_SEC = "900";
         IBGSS_STALE_GENERATED_AT_SEC = "600";
-        IBGSS_MAX_RESTARTS_PER_OUTAGE = "1";
-        IBGSS_RESET_RELOGIN_RESTART_DELAY_SEC = toString cfg.resetReloginRestartDelaySec;
         IBGSS_ALERT_ENABLE = if cfg.alert.enable then "1" else "0";
         IBGSS_ALERT_TRANSPORT = cfg.alert.transport;
         IBGSS_NOTIFICATION_ENV = lib.optionalString (cfg.alert.notificationEnvFile != null) (
@@ -146,12 +176,12 @@ in
     };
 
     systemd.timers.ib-gateway-session = {
-      description = "Recurring paper IB Gateway session-readiness check (HOSTD-58)";
+      description = "Recurring paper IB Gateway session check (HOSTD-58, OPS-1127)";
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnBootSec = "2m";
-        OnUnitActiveSec = "5m";
-        Persistent = true;
+        # Wall-clock aligned: 22:55 Vienna and 02:00 New York are both on this grid.
+        OnCalendar = "*:0/5";
+        AccuracySec = "1s";
         Unit = "ib-gateway-session.service";
       };
     };

@@ -1,10 +1,10 @@
-# IB Gateway on hsb0 (paper) — enabled
+# IB Gateway on hsb0 (paper)
 
 > OPS-846: the agenix files and their rules (`secrets.nix`, `secrets-pq.nix`) live in the private repo `markus-barta/nixcfg-secrets`, at its root. Run `agenix` commands from that checkout (`just edit-secret NAME.age` does), commit and push there, then `just secrets-pin` in nixcfg.
 
-**Status (2026-09-09)**: Compose service `ib-gateway` is **enabled** (paper) on hsb0.
-Default `compose up` / stack reconcile starts it. Password is wired via agenix
-(`TWS_PASSWORD_FILE`). **Mac IB Gateway must stay down** while hsb0 owns the
+**Status (OPS-1127)**: paper only, **planned off every night and at weekends**. Only
+`ib-gateway-session` starts it, once per day with a full password login; a switch, the
+weekly update or a reboot never does. Password is wired via agenix (`TWS_PASSWORD_FILE`). **Mac IB Gateway must stay down** while hsb0 owns the
 paper session. Desks connect **directly over Tailscale** to `100.64.0.6:4002`
 (MagicDNS is off for Markus — use the IP, not a hostname). Do **not** run an
 SSH `-L` tunnel on the Mac. Do **not** bind `0.0.0.0` or the LAN IP
@@ -14,6 +14,7 @@ SSH `-L` tunnel on the Mac. Do **not** bind `0.0.0.0` or the LAN IP
 | ------------------- | --------------------------------------------------------------------------------- |
 | Image               | `ghcr.io/gnzsnz/ib-gateway:10.50.1k`, pinned by digest (upstream stable channel)  |
 | Mode                | paper only (`TRADING_MODE=paper`)                                                 |
+| Up                  | 02:00 New York (normally 08:00 Vienna) to 22:55 Vienna, Monday to Friday          |
 | API capability      | paper API writes enabled (`READ_ONLY_API=no`)                                     |
 | API bind            | `100.64.0.6:4002` → container `4004` (socat → internal `4002`)                    |
 | Live API            | **not published** (no `4001`/`4003`)                                              |
@@ -64,6 +65,8 @@ preferably no trailing newline). Login identity: see the private PPM runbook `ho
 Volume mount + `TWS_PASSWORD_FILE` are active. The file belongs to uid 1000, the
 container's user, with mode 0400 (OPS-1106). A running container keeps the file it
 was started with, so a change of owner or mode reaches it only at its next start.
+Before each start the supervisor checks the owner, mode and size of the file, never
+its content; a missing, unreadable or empty file means no start and one page.
 
 The required root-owned (0400) agenix env file `hsb0-ib-desk-env` supplies
 `IB_DESK_ACCOUNT` to the executor, pusher and official reader, and `TWS_USERID`
@@ -72,7 +75,7 @@ the private PPM runbook `host-hsb0` for their values. OPS creates
 `nixcfg-secrets/hsb0-ib-desk-env.age` with the same recipients as the hsb0 env secrets
 before evaluation/activation. A missing env file makes Compose refuse to load
 the whole `docker` project, blocking reconcile for every hsb0 service and the
-HOSTD-58 `compose restart`; running containers keep their old configuration.
+daily gateway start; running containers keep their old configuration.
 Restore the file through agenix / a NixOS switch, then run
 `systemctl reset-failed compose-hsb0` and `systemctl restart compose-hsb0`.
 A missing or malformed paper-account pin stops the clients without a default.
@@ -101,73 +104,148 @@ stays `4002` only. Do **not** reintroduce an SSH local forward.
 Confirm on hsb0 after switch:
 
 ```bash
-ss -ltn | grep 4002   # expect 100.64.0.6:4002 (not 127.0.0.1 / 0.0.0.0)
-docker ps --filter name=ib-gateway
+ss -ltn | grep 4002   # while it is up: 100.64.0.6:4002 (not 127.0.0.1 / 0.0.0.0)
+docker ps -a --filter name=ib-gateway   # Exited during the planned off time
 ```
 
-## Session supervisor (HOSTD-58)
+## Schedule and session supervisor (HOSTD-58, OPS-1127)
 
-Docker Up and a live socat relay on container **4004** do not mean the paper
-API (**internal 4002**) is listening, and a listening API does not mean IBKR
-upstream is connected. `ib-gateway-session.timer` (every 5 min) classifies:
+Why: IB rejects the login token that the gateway's own 23:00 restart resumes, at
+random and also hours later, while every full password login worked. The login is the
+owner's **real-money login** and too many failed attempts can lock it. So the gateway
+is off during IB's nightly resets, logs in once per day with the password, and **stays
+off when anything is in doubt**.
 
-| Phase                  | Meaning                                                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `slowstarting`         | Container or known restart is inside 12 min grace. No restart.                                                                       |
-| `authenticating`       | IBC login in progress. Wait; do not loop restarts.                                                                                   |
-| `api_ready`            | Internal **4002** LISTEN and a _recent_ joe-board-pusher publish with `gateway: true`. `generatedAt` may stay still on a quiet book. |
-| `upstream_unavailable` | API 4002 is up but a current pusher publish reports `gateway: false` (1100/2110 class).                                              |
-| `halted`               | Budget spent, prolonged auth, corrupt state, or IBC `fullauthrequired`. Operator action.                                             |
+| What            | Rule                                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Stop            | 22:55 Vienna, clean, at most 90 s, confirmed by Docker. Still running is an alarm, not "planned off". Backup: the gateway's own auto logoff at 23:00.                          |
+| Automatic start | 02:00 New York: 08:00 Vienna, 07:00 while the clock changes differ. On the spring change day 03:00 New York. After downtime once until noon New York.                          |
+| Weekend         | Off from Friday 22:55 to Monday's start. Switch: `nixcfg.ibGatewaySession.weekendOff`.                                                                                         |
+| Budget          | One automatic and one manual start per New York day, written to disk before the start and never given back.                                                                    |
+| During the day  | No automatic restart, whatever happens. An outage pages after ten minutes.                                                                                                     |
+| No start at all | State file missing or unreadable, no zone data, clock not synchronised, bad password file, halt, last login log unreadable. Pages after ten minutes, a bad state file at once. |
 
-Recovery restarts **only** `ib-gateway`, through the existing managed lock
-`/run/lock/compose-hsb0.lock` (reserve+fsync the one attempt **before** Docker
-restart). No stack-wide `compose up`, no override files, no other containers.
-**One restart per outage** until a real healthy session (`api_ready`) or
-operator clear. Docker timeout/permission/nonzero probes are UNKNOWN: no
-restart and no budget reset. A confirmed stopped container is distinct from
-UNKNOWN. A `gateway: true` line published before the current Gateway start does
-not reset the budget.
+`ib-gateway-session.timer` runs every five minutes on the clock. A start holds
+`/run/lock/compose-hsb0.lock`, removes saved login tokens (files named `autorestart`
+below `tws_settings`), reserves the day and recreates only `ib-gateway`. The same run
+then watches the login every five seconds until it is decided, because IBC answers a
+failed login by trying the password again by itself.
 
-A recent operator/agent restart starts grace; it does not trigger an immediate
-second restart. TCP to host `100.64.0.6:4002` only proves the relay. Quiet
-books may keep a still `generatedAt`; publication time is the docker log
-timestamp. Family-history/ledger files are ignored. Do not label a stuck
-login as 2FA unless IBC evidence (`fullauthrequired` / 2FA markers) is
-present. IBC `Authenticating` followed by `Login has completed` is logged-in;
-that phase is kept for the current container generation (container ID + PID 1
-`/proc/1/stat` start ticks, not rounded `docker ps` "Up N minutes") if later
-log tails are only relay spam. A new init startticks or container ID is a real
-restart; pusher health requires a publish after that exact start epoch.
+| State         | Meaning                                                                                          | Unit                             |
+| ------------- | ------------------------------------------------------------------------------------------------ | -------------------------------- |
+| `planned_off` | Off time, confirmed stopped                                                                      | exits 0, silent                  |
+| `starting`    | Within 12 minutes of a start                                                                     | exits 0, silent                  |
+| `api_ready`   | Internal 4002 LISTEN and a recent joe-board-pusher publish with `gateway: true` after this start | exits 0                          |
+| `outage`      | Should be up but is not confirmed ready                                                          | exits 3 from the ten-minute page |
+| `halted`      | Login rejected, locked, second factor asked, token resumed, login unfinished, or bad state file  | see below                        |
 
-### Nightly reset re-login rejection (OPS-465)
+State and next opening are in the journal summary and in
+`/run/ib-gateway-session/status.json` (`state`, `next_opening`, `updated_at`; world
+readable, no private data). `next_opening` is null while halted. A consumer that mounts
+it must mount the directory, because the file is replaced, and must treat an
+`updated_at` older than 15 minutes as unknown.
 
-The supervisor recognizes `reset_relogin_rejected` only when timestamped logs
-from the current container generation show `Re-login is required`, followed
-within 120 seconds by `Unrecognized Username or Password`, with no later
-successful login. Duplicate rejection lines within five seconds of the first
-are merged; any later separate rejection, even after another re-login prefix,
-halts without restarting. The container must be running and Docker-healthy. It waits
-five minutes after the rejection (`resetReloginRestartDelaySec`, bounded to
-180–900 seconds), preserves startup grace and operator-authentication guards,
-then reserves the existing one-restart outage budget before cold-restarting
-only `ib-gateway` through the managed compose lock. No separate restart path
-or additional budget is used. A rejection without the prefix never restarts.
+The relay port 4004 and `docker ps` prove nothing about the session. If the
+"full authentication" line is missing while the API is ready, the summary notes
+`full-authentication-line-missing`; the gateway keeps running.
 
-Recovery requires a current-generation completed login, API 4002 listening
-and the existing recent pusher `gateway:true` confirmation. A rejected cold
-login **never retries**: it halts and pages through the existing alert adapter
-with a value-free reason asking the operator to check the paper login. The unit
-fails immediately, but the page uses the existing 600-second outage/recovery
-gate, so it arrives roughly 10–15 minutes after the restart. The reservation
-and halt survive timer runs and container-generation changes;
-corrupt or unknown persisted state halts. An operator clear is required after
-the cold-login rejection. Logs, credentials and account identifiers are not
-copied into the recovery state or alert reason.
+### Halt and clear
 
-The first live verification point is whether compose restart actually produces
-a cold login and recovers the session: `AUTO_RESTART_TIME` together with the
-persistent `tws_settings` volume may preserve session state. This is unverified;
-the restart behavior is unchanged, and a second rejection halts regardless.
+A rejected login, a lock message, a second factor request, a resumed token or a login
+that does not finish within the startup time stops the container, latches the halt and
+pages once. It outranks startup time, apparent health and later success lines, and it
+survives restarts, reboots and days. **A halted gateway is not a failed unit once its
+page is delivered**: hausnetz deploys refuse a host with failed units. Look at the
+state, not at `systemctl --failed`. The unit does fail while the page is undelivered,
+the container does not stop, or the state file is bad.
+
+🔴 **Only Markus decides that a halt is cleared**, after the login was checked by hand
+at IBKR. Never clear it to "try again".
+
+```bash
+sudo touch /var/lib/ib-gateway-session/operator-clear
+sudo systemctl start ib-gateway-session
+journalctl -u ib-gateway-session -n 1 -o cat   # notes: operator-clear
+```
+
+A clear gives no start back. On the day of a rejection nothing starts any more, also not
+by hand; the next start is the next automatic one. A clear in the morning, before noon
+New York, for an earlier day's halt starts the gateway at once if today's automatic start
+is unused. For a missing or unreadable state file the clear writes a new one and counts
+the current New York day (06:00 to 06:00 Vienna) as used.
+
+### Start by hand
+
+One start per New York day, also at night or at the weekend; it runs until the next
+22:55. Do not use it between 22:45 and 23:05, the auto logoff would end it.
+
+```bash
+sudo touch /run/ib-gateway-session/manual-start && sudo systemctl start ib-gateway-session
+journalctl -u ib-gateway-session -n 1 -o cat
+```
+
+The command returns when the login is decided. A refusal says why and fails that one run.
+If a timer run was active at that moment, the next one (within five minutes) takes the
+request; a request older than ten minutes is dropped. 🔴 Never use `docker start`,
+`docker restart` or `docker compose up ib-gateway`: they log in outside the budget.
+
+### Switching to this version, and the first evening
+
+1. Switch between 22:55 and 06:00 Vienna, or the gateway misses one opening. Stop the old
+   supervisor and take away the old container's own restart first, because a reboot would
+   otherwise log in by itself until the first supervised start:
+   `sudo systemctl stop ib-gateway-session.timer`, `docker stop -t 90 ib-gateway`,
+   `docker update --restart=no ib-gateway`.
+2. The old state file has another format and counts as unreadable, so nothing would start.
+   Before the switch: `sudo touch /var/lib/ib-gateway-session/operator-clear`. The switch
+   starts the timer again and the first run writes the new file. Skip this if the old
+   supervisor reported a halt that Markus has not cleared.
+3. After the first supervised start, check the login and the saved settings:
+
+   ```bash
+   docker logs ib-gateway 2>&1 | grep -E 'autorestart file|Auto logoff time|Auto restart time|Login has completed'
+   ```
+
+   Expected: `autorestart file not found: full authentication will be required`, one
+   `Login has completed`, and `Auto logoff time set to 11:00 PM` (or `already set to`).
+   The old auto-restart value can survive in the saved settings. If the auto logoff line is
+   missing or an error `could not find auto logoff/restart time` appears, the 23:00 backup is
+   not proven: then watch the first 22:55 stop.
+
+4. At 22:57: `docker ps -a --filter name=ib-gateway` shows `Exited`, the state is
+   `planned_off`. At 23:06 it is still `Exited` and
+   `sudo find /var/lib/ib-gateway/tws_settings -name autorestart` finds nothing.
+5. Next morning: one start in the journal, `api_ready`, no page.
+
+### Rollback
+
+🔴 **Every older generation logs in by itself.** Its `compose up -d` starts the gateway
+with the old settings, also when it is chosen in the boot menu.
+
+- After a rejection, lock or second factor request: **roll forward by PR, never back by
+  generation.**
+- Otherwise the safe way back is: hold the timer (`sudo systemctl stop ib-gateway-session.timer`),
+  stop the gateway (`docker stop -t 90 ib-gateway`), read the last journal line to be sure that no
+  halt is open, then switch. The old generation logs in once during the switch, on top of today's
+  login, and uses its own 23:00 restart again. Its supervisor halts on the new state file until an
+  operator clear.
+- To only keep the gateway off: hold the timer and stop the gateway. No other path starts
+  it. The switch or reboot after that starts the timer again.
+
+### Who else sees the gateway as down at night
+
+| Who                                        | What it shows while planned off                                                            | Where                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| JoeDesk board (csb0)                       | `gateway: false` and stale broker data from the pusher, no difference to an outage         | `hosts/hsb0/docker/joe-board-pusher/pusher.mjs`                   |
+| Paper desk executor                        | `gatewayReachable: false` in health; quotes, bars and order calls return 503               | `modules/paper-desk-executor/server.mjs`                          |
+| JoeDesk Results producer                   | executor `degraded` because the gateway is not reachable                                   | `modules/joe-results-producer/producer.mjs`                       |
+| HostDash and its Pharos export             | container `ib-gateway` not running; the supervisor row shows only its timer, which is fine | `modules/hostdash-status.nix`, `hosts/hsb0/config.js` in hostdash |
+| Uptime Kuma                                | any monitor on 100.64.0.6:4002; monitors live in its database, not here                    | `uptime-kuma.service` on hsb0                                     |
+| ops-alerts (csb0), fleet-drift, peer-watch | nothing, they do not look at the gateway or at failed units on hsb0                        | `hosts/csb0/ops-alerts.nix`, `hosts/csb1/`                        |
+
+A failed unit used to be the second sign of a halt, next to the page. In this repository only
+the hausnetz deploy reads failed units on hsb0 (`modules/hausnetz-cd/execute.py`), and only to
+refuse; nothing turns them into an alert.
 
 ### Unrecovered-session notifications (HOSTD-59)
 
@@ -191,13 +269,14 @@ event idempotency key and reads only that message's sender receipt. Delivery is
 a `handed_off` receipt matching every private binding. There is no fallback to
 classic `/api/machine-notifier`.
 
-The five-minute timer waits for at least ten minutes of sustained failure
-(and ten minutes after an attempted restart), then sends on the next eligible
-observation: normally 10–15 minutes before notification. Email and chat each
+A halt pages in the run that finds it, even when an outage was already announced. An
+outage pages after ten minutes of sustained failure, on the next run. The planned off
+time and a normal startup send nothing, also no recovery notice. Email and chat each
 have independent durable delivery state. Successful delivery is announced once
 per outage; failed channels retry at most once every five minutes without
-resending a successful sibling. Unknown probes and restart grace do not clear
-an outage. Only fresh, confirmed paper-Gateway readiness sends a recovery notice.
+resending a successful sibling, and the unit fails until the page is out. Unknown
+probes do not clear an outage; when they last ten minutes they are one. Only fresh,
+confirmed paper-Gateway readiness sends a recovery notice.
 
 Mail acceptance proves the managed relay queued it. Paimos message acceptance
 proves a durable bus message; the corresponding delivery must reach
@@ -206,17 +285,11 @@ alert/recovery test must retain both message IDs and the observed delivery
 results; neither HTTP200 nor SMTP queue acceptance alone proves inbox/chat display.
 Do not disturb the actual Gateway to test notification delivery.
 
-To clear a halt after fixing login by hand:
-
-```bash
-sudo touch /var/lib/ib-gateway-session/operator-clear
-sudo systemctl start ib-gateway-session
-```
-
 Read-only status (no env dump, no raw logs):
 
 ```bash
 systemctl status ib-gateway-session.timer
+cat /run/ib-gateway-session/status.json
 journalctl -u ib-gateway-session -n 20 --no-pager
 # expect api4002 vs relay4004 in the JSON summary; never cat agenix or docker inspect
 ss -ltn | grep 4002   # host bind only; supervisor measures internal 4002
@@ -224,9 +297,8 @@ ss -ltn | grep 4002   # host bind only; supervisor measures internal 4002
 
 ## Park again
 
-Restore `profiles = [ "ib-gateway" ];`, comment out the password volume/env,
-switch, confirm container gone. Settings under `/var/lib/ib-gateway/tws_settings`
-are kept.
+Set `nixcfg.ibGatewaySession.enable = false`, switch, then `docker stop -t 90 ib-gateway`.
+Nothing else starts it. Settings under `/var/lib/ib-gateway/tws_settings` are kept.
 
 ## Paper desk executor
 
@@ -811,6 +883,6 @@ host move or ACL widening is part of OPS-290.
 
 ## Still gated / follow-ups
 
-- Interactive / device 2FA on first login (approve on IBKR mobile if prompted)
+- A second factor request halts the gateway; only Markus approves such a login, by hand at IBKR
 - IB TrustedIPs / API access approval for hsb0 if required
 - Live trading ports remain unpublished

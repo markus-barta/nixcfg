@@ -68,8 +68,7 @@ class DeliveryTests(unittest.TestCase):
             config = fixture.cfg(Path(directory), alert_enable=True, alert_transport="email-agent-bus")
             sent = {"email": [], "grok": []}
             senders = {name: (lambda text, event, name=name: sent[name].append((text, event)) or True) for name in sent}
-            state = sup.SupervisorState(unhealthy_since=fixture.NOW, last_restart_at=fixture.NOW,
-                                        restarts_this_outage=1, operator_clear_required=True)
+            state = fixture.state(unhealthy_since=fixture.NOW)
             first, _ = sup.run_cycle(fixture.obs(now=fixture.NOW + 599), config, state,
                                     notification_senders=senders)
             self.assertEqual(sent["email"], [])
