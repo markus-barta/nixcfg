@@ -1,0 +1,28 @@
+# Text of the status generator (modules/hostdash-status.nix) for test_hostdash_status.py. Only the
+# module and <nixpkgs/lib>: writeShellApplication hands its text through, so nothing is built.
+{ envFile }:
+let
+  lib = import <nixpkgs/lib>;
+  evaluated = lib.evalModules {
+    specialArgs.pkgs.writeShellApplication = args: {
+      type = "derivation";
+      outPath = args.text;
+      meta.mainProgram = "end-of-text";
+    };
+    modules = [
+      ../modules/hostdash-status.nix
+      {
+        options = lib.genAttrs [ "assertions" "environment" "systemd" "users" ] (
+          _: lib.mkOption { type = lib.types.anything; }
+        );
+        config.services.hostdash.status = {
+          enable = true;
+          host = "lab";
+          mqttEnvFile = envFile;
+          mqttExtras.babycam = "home/lab/babycam/health";
+        };
+      }
+    ];
+  };
+in
+lib.removeSuffix "/bin/end-of-text" evaluated.config.systemd.services.hostdash-status.serviceConfig.ExecStart

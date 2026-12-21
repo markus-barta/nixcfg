@@ -392,4 +392,7 @@ observed_pairs=$(ESCAPED_PAIRS="$escaped_pairs" "$BASH" -c '
 [[ "$(nix-instantiate --eval --strict "$repo_root/tests/hostdash-export-eval.nix")" == true ]] ||
   fail export_directory
 
+# OPS-562: the generated status script with stubs for the host commands.
+python3 -B "$repo_root/tests/test_hostdash_status.py" || fail generated_status
+
 printf 'hostdash_http_status=ok probes=%s\n' "${#expected_probes[@]}"

@@ -160,12 +160,12 @@ let
         ${lib.concatStringsSep "\n" (
           lib.mapAttrsToList (name: topic: ''
             val="$(
-              set -a
               # shellcheck source=/dev/null  # agenix-materialized, absent at lint time
               . ${cfg.mqttEnvFile}
-              set +a
-              timeout 5 mosquitto_sub -h "$MQTT_HOST" -u "$MQTT_USER" -P "$MQTT_PASS" \
-                -t '${topic}' -C 1 -W 3 2>/dev/null || true
+              # OPS-562: from the printf builtin through a pipe, because every local process can
+              # read arguments. mosquitto takes the rest of each line verbatim.
+              printf '%s\n' "-h $MQTT_HOST" "-u $MQTT_USER" "-P $MQTT_PASS" |
+                timeout 5 mosquitto_sub -o /dev/stdin -t '${topic}' -C 1 -W 3 2>/dev/null || true
             )"
             if [ -n "$val" ] && jq -e . >/dev/null 2>&1 <<<"$val"; then
               extras="$(jq -c --arg k '${name}' --argjson v "$val" '. + {($k): $v}' <<<"$extras")"
