@@ -1,11 +1,22 @@
-import { git, json, once, read, requireThat, sha, write } from "./edit.mjs";
+import {
+  git,
+  json,
+  once,
+  read,
+  requireThat,
+  scratchRoot,
+  sha,
+  write,
+} from "./edit.mjs";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const [dir, nar, modified, coordinate, integration] = process.argv.slice(2);
-const artifact = dir + "/set/release-set.json";
-const a = json(artifact),
-  prep = json(dir + "/joe/release/preparation.json");
-const release = json(dir + "/joe/release.json");
+const scratch = scratchRoot(dir);
+const artifact = "set/release-set.json";
+const a = json(artifact, scratch),
+  prep = json("joe/release/preparation.json", scratch);
+const release = json("joe/release.json", scratch);
 const boardPath = "hosts/csb0/joedesk-release.json",
   declaration = json(boardPath);
 const board = declaration.sets.v2.board,
@@ -109,7 +120,8 @@ for (const [field, value] of Object.entries({
   );
 const oldTree = t.match(/^PUBLISHED_TREE = '([a-f0-9]{40})'$/m)?.[1];
 requireThat(
-  oldTree && oldTree === git("-C", dir + "/joe", "rev-parse", old + "^{tree}"),
+  oldTree &&
+    oldTree === git("-C", scratch + "/joe", "rev-parse", old + "^{tree}"),
   "T100 previous tree mismatch",
 );
 t = once(t, `PUBLISHED = '${old}'`, `PUBLISHED = '${rev}'`);
@@ -121,7 +133,7 @@ t = once(
 );
 t = once(
   t,
-  /# unchanged from releases (\d+) (?:and|through) \d+; downstream runtime pins do not move\./,
+  /# unchanged from releases (\d+) (?:and|through) \d+; downstream runtime pins do not move\./g,
   (_, first) =>
     `# unchanged from releases ${first} through ${p}; downstream runtime pins do not move.`,
 );
@@ -130,7 +142,7 @@ write(test, t);
 // Prose is kept separate from every machine-derived field. Historical replay
 // can supply the two original editorial summaries for an exact comparison.
 const editorial = process.env.JD_REPLAY_NOTES
-  ? json(process.env.JD_REPLAY_NOTES)
+  ? json(path.resolve(process.env.JD_REPLAY_NOTES), scratch)
   : null;
 const note = release.note
   .replace(/^Release \d+: /, "")
@@ -148,7 +160,7 @@ const readme = "hosts/csb0/docker/joe-board/README.md";
 let doc = read(readme);
 doc = once(
   doc,
-  /selects [a-f0-9]{7} \(sequence \d+, (?:integration #\d+|continuous merge)\) with the r24/,
+  /selects [a-f0-9]{7} \(sequence \d+, (?:integration #\d+|continuous merge)\) with the r24/g,
   `selects ${short} (sequence ${n}, ${how}) with the r24`,
 );
 doc = once(
@@ -158,7 +170,7 @@ doc = once(
 );
 doc = once(
   doc,
-  /^[\d.]+, sequence \d+ from the main-CI release-set artifact \(.+?\) and the published/m,
+  /^[\d.]+, sequence \d+ from the main-CI release-set artifact \(.+?\) and the published/gm,
   `${a.version}, sequence ${n} from the main-CI release-set artifact (release-coordinate #${coordinate}; ${how}; release ${p} was the previous release set) and the published`,
 );
 doc = once(
@@ -182,7 +194,7 @@ book = once(
 );
 book = once(
   book,
-  /^(\(JoeDesk release-coordinate PR #\d+, published by its merge to main, release \d+ \/ .+\)); supersedes$/m,
+  /^(\(JoeDesk release-coordinate PR #\d+, published by its merge to main, release \d+ \/ .+\)); supersedes$/gm,
   (
     _,
     former,
@@ -197,17 +209,17 @@ book = once(
 );
 book = once(
   book,
-  /JoeDesk main CI run `\d+` attempt \d+/,
+  /JoeDesk main CI run `\d+` attempt \d+/g,
   `JoeDesk main CI run \`${ci.id}\` attempt ${ci.attempt}`,
 );
 book = once(
   book,
-  /`release-set\.json` SHA256 is\n`[a-f0-9]{64}`/,
-  `\`release-set.json\` SHA256 is\n\`${sha(read(artifact))}\``,
+  /`release-set\.json` SHA256 is\n`[a-f0-9]{64}`/g,
+  `\`release-set.json\` SHA256 is\n\`${sha(read(artifact, scratch))}\``,
 );
 book = once(
   book,
-  /Its source closure SHA256 is `[a-f0-9]{64}`/,
+  /Its source closure SHA256 is `[a-f0-9]{64}`/g,
   `Its source closure SHA256 is \`${a.closure_sha256}\``,
 );
 const oldImage = book.match(
@@ -221,7 +233,7 @@ book = once(
 );
 book = once(
   book,
-  /^rollback target is `csb0-joe-board:source-[a-f0-9]{40}` .+\n`sha256:[a-f0-9]{64}`.+$/m,
+  /^rollback target is `csb0-joe-board:source-[a-f0-9]{40}` .+\n`sha256:[a-f0-9]{64}`.+$/gm,
   `rollback target is \`csb0-joe-board:source-${old}\` (sequence ${p}, image digest
 \`${oldImage[2]}\`). Release ${p} went live on csb0 at ${when} with \`/joe/healthz\` verified; no adoption record is recorded.`,
 );
@@ -237,7 +249,7 @@ requireThat(
 );
 book = once(
   book,
-  /Both hashes are unchanged from releases ([\d, ]+) and (\d+)\./,
+  /Both hashes are unchanged from releases ([\d, ]+) and (\d+)\./g,
   (_, list, first) =>
     `Both hashes are unchanged from releases ${p}, ${list.replace(/,$/, "")}, and ${first}.`,
 );

@@ -1,11 +1,14 @@
 """Read one root-controlled manifest. Emit three lines of data for Bash."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+
+DEFAULT_MANIFEST_DIR = "@manifestDir@"
 
 
 def unique_object(pairs):
@@ -19,7 +22,7 @@ def validate(data, instance):
     if type(data) is not dict or set(data) != {"release", "prevRelease", "mergeSha", "summary"}:
         raise ValueError("unexpected manifest fields")
     release, previous = data["release"], data["prevRelease"]
-    if type(release) is not int or release <= 0 or str(release) != instance:
+    if type(release) is not int or release <= 0 or release != instance:
         raise ValueError("release does not match instance")
     if type(previous) is not int or previous <= 0:
         raise ValueError("invalid prevRelease")
@@ -33,26 +36,40 @@ def validate(data, instance):
     return previous, sha.lower(), summary
 
 
-def read_manifest(directory, instance):
-    # A writable parent could replace an otherwise read-only directory.
-    if directory.resolve(strict=True) != directory or any(
-        os.access(parent, os.W_OK) for parent in directory.parents
-    ):
+def read_manifest(instance):
+    if not re.fullmatch(r"[1-9][0-9]*", instance):
+        raise ValueError("expected a positive decimal release number")
+    number = int(instance)
+    directory = Path(DEFAULT_MANIFEST_DIR)
+    if not directory.is_absolute() or ".." in directory.parts:
         raise ValueError("unsafe manifest path")
-    info = directory.stat()
-    if (info.st_uid, info.st_gid, info.st_mode) != (0, os.getegid(), stat.S_IFDIR | 0o750):
-        raise ValueError("expected root-owned manifest directory mode 0750")
-    path = directory / f"r{instance}.json"
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, encoding="utf-8") as stream:
+
+    # Pin each ancestor and reject service-writable parents before descending.
+    with ExitStack() as stack:
+        dir_fd = None
+        for part in directory.parts:
+            if dir_fd is not None and os.access(".", os.W_OK, dir_fd=dir_fd):
+                raise ValueError("unsafe manifest path")
+            dir_fd = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            stack.callback(os.close, dir_fd)
+        info = os.fstat(dir_fd)
+        if (info.st_uid, info.st_gid, info.st_mode) != (0, os.getegid(), stat.S_IFDIR | 0o750):
+            raise ValueError("expected root-owned manifest directory mode 0750")
+        fd = os.open(
+            f"r{number}.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd
+        )
+        stack.callback(os.close, fd)
         info = os.fstat(fd)
         if (info.st_uid, info.st_gid, info.st_mode) != (0, os.getegid(), stat.S_IFREG | 0o640):
             raise ValueError("expected root-owned regular manifest mode 0640")
-        return validate(json.load(stream, object_pairs_hook=unique_object), instance)
+        with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
+            return validate(json.load(stream, object_pairs_hook=unique_object), number)
 
 
 if __name__ == "__main__":
     try:
-        print(*read_manifest(Path(sys.argv[1]), sys.argv[2]), sep="\n")
+        if len(sys.argv) != 2:
+            raise ValueError("expected one release number")
+        print(*read_manifest(sys.argv[1]), sep="\n")
     except (OSError, ValueError) as error:
         sys.exit(f"Invalid JoeDesk manifest: {error}")

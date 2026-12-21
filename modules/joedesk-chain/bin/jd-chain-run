@@ -19,7 +19,7 @@ bin=$(dirname -- "$0")
 source "$bin/lib/ci.sh"
 # shellcheck source=lib/chain.sh
 source "$bin/lib/chain.sh"
-manifest=$(python3 -I "$bin/lib/manifest.py" "${JD_MANIFEST_DIR:?}" "$release")
+manifest=$(python3 -I "$bin/lib/manifest.py" "$release")
 mapfile -t fields <<<"$manifest"
 previous=${fields[0]}
 merge=${fields[1]}

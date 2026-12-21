@@ -1,13 +1,22 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { git, json, once, read, requireThat, write } from "./edit.mjs";
+import {
+  git,
+  json,
+  once,
+  read,
+  requireThat,
+  scratchRoot,
+  write,
+} from "./edit.mjs";
 const { reserveVersion } = await import(
   pathToFileURL(process.cwd() + "/release/versioning.mjs")
 );
 const [dir, previous, priorPR, utc, evidence] = process.argv.slice(2);
+const scratch = scratchRoot(dir);
 const active = json("release.json"),
   prep = json("release/preparation.json");
-const live = json(evidence),
+const live = json(evidence, scratch),
   last = prep.previous_release,
   old = prep.reservation;
 const next = reserveVersion(active, utc);
@@ -30,10 +39,8 @@ requireThat(
     Date.parse(live.at) <= Date.parse(utc),
   "need a verified previous deployment version and timestamp",
 );
-requireThat(
-  !fs.existsSync("adoption/" + v + ".json"),
-  "adoption record present, review release evidence",
-);
+if (fs.existsSync("adoption/" + v + ".json"))
+  throw new Error("JD-STOP: adoption record present, review release evidence");
 const stamp = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Europe/Vienna",
   year: "numeric",
@@ -46,7 +53,7 @@ const note =
   "live on csb0 since " +
   stamp +
   " Europe/Vienna; /joe/healthz verified; no adoption record in this repository";
-const changes = read(dir + "/changes")
+const changes = read("changes", scratch)
   .trim()
   .split("\n")
   .map((line) => JSON.parse(line));
@@ -150,7 +157,7 @@ function order(text) {
 let preview = order(read("test/preview-capture.mjs"));
 preview = once(
   preview,
-  /versions\.length, \d+, 'P6 expects the footer and [\w-]+ calendar releases/,
+  /versions\.length, \d+, 'P6 expects the footer and [\w-]+ calendar releases/g,
   `versions.length, ${count + 1}, 'P6 expects the footer and ${count} calendar releases`,
 );
 preview = once(
@@ -170,7 +177,7 @@ browser = once(
   "version.all.includes(preparation.last_deployed_release.version)",
   (s) => s + ` && version.all.includes('${last.version}')`,
 );
-browser = once(browser, /^.*About shows sequence .*$/m, (line) => {
+browser = once(browser, /^.*About shows sequence .*$/gm, (line) => {
   const shifted = line.replace(/history\[(\d+)\]/g, (s, i) =>
     +i < 2 ? s : "history[" + (+i + 1) + "]",
   );
@@ -199,12 +206,12 @@ tests = once(
 );
 tests = once(
   tests,
-  /^  assert\.equal\(active.note, .*$/m,
+  /^  assert\.equal\(active.note, .*$/gm,
   `  assert.equal(active.note, ${quote(releaseNote)});`,
 );
 tests = once(
   tests,
-  /  assert\.deepEqual\(oldRelease, \{[\s\S]+?\n  \}\);/,
+  /  assert\.deepEqual\(oldRelease, \{[\s\S]+?\n  \}\);/g,
   (block) =>
     block
       .replace(last.version, v)
@@ -234,7 +241,7 @@ tests = once(
 );
 tests = once(
   tests,
-  /  assert\.deepEqual\(ui\.VERSION_HISTORY\[1\],[\s\S]*?prep\.anchor\.last_legacy_version\);/,
+  /  assert\.deepEqual\(ui\.VERSION_HISTORY\[1\],[\s\S]*?prep\.anchor\.last_legacy_version\);/g,
   (block) => {
     const shifted = block.replace(
       /ui\.VERSION_HISTORY\[(\d+)\](?!\.version, lastDeployed)/g,
@@ -255,7 +262,7 @@ const earlier = new Date(Date.parse(old.reserved_at) - 1000)
   .replace(".000Z", "Z");
 tests = once(
   tests,
-  /^  for \(const \[version, reserved_at\] of .*$/m,
+  /^  for \(const \[version, reserved_at\] of .*$/gm,
   `  for (const [version, reserved_at] of [['${v}', '${old.reserved_at}'], ['${earlier.replace(/\D/g, "").slice(2)}.0.0', '${earlier}']]) {`,
 );
 write("test/release.mjs", tests);
@@ -289,12 +296,12 @@ for (const file of ["README.md", "docs/adr/0001-joedesk-architecture.md"]) {
   if (file === "README.md") {
     text = once(
       text,
-      /^\*\*Candidate version:\*\* .+$/m,
+      /^\*\*Candidate version:\*\* .+$/gm,
       `**Candidate version:** \`${next.version}\` (\`inspr-calver-3\`, stable sequence ${n}), reserved once at \`${utc}\`. ${md(summary)} No release-${n} ticket is recorded. \`release.json\` is authoritative for this candidate.`,
     );
     text = once(
       text,
-      /^\*\*Last deployed release:\*\* [\s\S]+?\`deployed: true\` on \`previous_release\`\./m,
+      /^\*\*Last deployed release:\*\* [\s\S]+?\`deployed: true\` on \`previous_release\`\./gm,
       (
         block,
       ) => `**Last deployed release:** \`inspr-calver-3\` / \`${v}\` / sequence ${p},

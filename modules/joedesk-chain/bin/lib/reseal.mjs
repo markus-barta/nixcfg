@@ -1,5 +1,13 @@
-import fs from "node:fs";
-import { git, json, once, read, requireThat, sha, write } from "./edit.mjs";
+import {
+  git,
+  json,
+  once,
+  read,
+  readBytes,
+  requireThat,
+  sha,
+  write,
+} from "./edit.mjs";
 
 const path = "release/closure.json",
   checker = "scripts/check-release.mjs";
@@ -13,14 +21,9 @@ requireThat(
 closure.candidate_version = json("release.json").version;
 for (const entry of closure.files) {
   const f = entry.path;
-  requireThat(
-    tracked.has(f) &&
-      !f.includes("..") &&
-      fs.lstatSync(f).isFile() &&
-      fs.realpathSync(f) === fs.realpathSync(".") + "/" + f,
-    "unexpected closure member " + f,
-  );
-  const bytes = fs.readFileSync(f);
+  if (!tracked.has(f) || f.includes(".."))
+    throw new Error("JD-STOP: unexpected closure member " + f);
+  const bytes = readBytes(f);
   entry.size = bytes.length;
   entry.sha256 = sha(bytes);
 }

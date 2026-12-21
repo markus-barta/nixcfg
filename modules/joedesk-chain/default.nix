@@ -24,6 +24,8 @@ let
     mkdir -p "$out/bin"
     cp -R ${./bin}/. "$out/bin/"
     chmod -R u+w "$out/bin"
+    substituteInPlace "$out/bin/lib/manifest.py" \
+      --replace-fail '@manifestDir@' ${lib.escapeShellArg cfg.manifestDir}
     patchShebangs "$out/bin"
   '';
 
@@ -140,7 +142,6 @@ in
         JD_NIXCFG_DIR = "${home}/repos/nixcfg";
         JD_STATE_DIR = "${home}/state";
         JD_TMP_ROOT = "${home}/tmp";
-        JD_MANIFEST_DIR = cfg.manifestDir;
         JD_OPS_MAILBOX_URL = if cfg.opsMailboxUrl == null then "" else cfg.opsMailboxUrl;
         NIX_PATH = "nixpkgs=${pkgs.path}";
         GIT_CONFIG_GLOBAL = "/dev/null";
