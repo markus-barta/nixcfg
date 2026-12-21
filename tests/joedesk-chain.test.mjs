@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -97,4 +99,151 @@ test("once requires exactly one literal or global regex match", () => {
     assert.throws(() => once("aa", pattern, "x"));
   }
   assert.throws(() => once("a", /a/, "x"), /global/);
+});
+
+const bin = fileURLToPath(
+  new URL("../modules/joedesk-chain/bin/", import.meta.url),
+);
+const head = "b".repeat(40);
+const required = {
+  "format-check.yml": ['📄 Check code formatting with "just format"'],
+  "check.yml": [
+    "Classify JoeDesk board pin",
+    "JoeDesk board and Results contracts",
+    "Farbspiel v3 VM gate",
+    "Pharos fleet release compatibility",
+    "🔎️ Eval flake (csb0)",
+    "🔎️ Eval flake — all hosts",
+  ],
+  "ci.yml": ["package", "docker", "browser", "release-set"],
+};
+
+function green(workflow, jobs, count = jobs.length) {
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      'source lib/ci.sh; pr_jobs "$1" "$2" 123 <<<"$3"',
+      "test",
+      workflow,
+      head,
+      JSON.stringify({ total_count: count, jobs }),
+    ],
+    {
+      cwd: bin,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5000,
+      encoding: "utf8",
+    },
+  );
+  assert.ifError(result.error);
+  return result.status === 0 && result.stdout.trim() === "success";
+}
+
+for (const [workflow, names] of Object.entries(required)) {
+  test(`${workflow} requires every mandatory job to succeed on the verified SHA`, () => {
+    const jobs = names.map((name) => ({
+      name,
+      run_id: 123,
+      head_sha: head,
+      status: "completed",
+      conclusion: "success",
+    }));
+    assert.ok(green(workflow, jobs));
+    assert.ok(
+      !green(
+        workflow,
+        jobs.map((job) => ({ ...job, conclusion: "skipped" })),
+      ),
+    );
+    for (const job of jobs) {
+      const others = jobs.filter((other) => other !== job);
+      assert.ok(!green(workflow, others));
+      assert.ok(
+        !green(workflow, [...others, { ...job, conclusion: "skipped" }]),
+      );
+    }
+    const extra = { ...jobs[0], name: "optional" };
+    assert.equal(
+      green(workflow, [...jobs, { ...extra, conclusion: "skipped" }]),
+      workflow === "check.yml",
+    );
+    for (const change of [
+      { status: "queued" },
+      { status: "in_progress" },
+      { conclusion: "cancelled" },
+      { conclusion: "failure" },
+      { conclusion: "timed_out" },
+      { conclusion: "neutral" },
+      { head_sha: "a".repeat(40) },
+      { run_id: 124 },
+      { name: jobs[0].name },
+    ]) {
+      assert.ok(!green(workflow, [...jobs, { ...extra, ...change }]));
+    }
+    assert.ok(!green(workflow, jobs, jobs.length + 1));
+  });
+}
+
+test("pin runs must match this PR, workflow, branch, event and head, including reruns", () => {
+  const run = {
+    id: 123,
+    run_number: 1,
+    run_attempt: 1,
+    head_sha: head,
+    head_repository: { full_name: "markus-barta/nixcfg" },
+    head_branch: "work/joed-r70-pin",
+    event: "pull_request",
+    path: ".github/workflows/check.yml",
+    pull_requests: [{ number: 42, base: { ref: "main" } }],
+    status: "completed",
+    conclusion: "success",
+  };
+  function select(rows) {
+    return spawnSync(
+      "bash",
+      [
+        "-c",
+        'source lib/ci.sh; pr_run markus-barta/nixcfg 42 work/joed-r70-pin "$1" check.yml <<<"$2"',
+        "test",
+        head,
+        JSON.stringify({ total_count: rows.length, workflow_runs: rows }),
+      ],
+      {
+        cwd: bin,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 5000,
+        encoding: "utf8",
+      },
+    ).stdout.trim();
+  }
+  assert.equal(select([run]), "123\t1");
+  assert.equal(
+    select([{ ...run, run_attempt: 2, status: "queued" }, run]),
+    "pending",
+  );
+  assert.equal(
+    select([run, { ...run, id: 124, run_number: 2, conclusion: "failure" }]),
+    "failed",
+  );
+  for (const change of [
+    { event: "push" },
+    { head_sha: "c".repeat(40) },
+    { head_branch: "main" },
+    { path: ".github/workflows/format-check.yml" },
+    { pull_requests: [] },
+    { head_repository: { full_name: "fork/nixcfg" } },
+  ]) {
+    assert.notEqual(select([{ ...run, ...change }]), "123\t1");
+  }
+});
+
+test("rebuild, publication, credential preflight, sandbox and pin approval", (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "jd-tests-"));
+  t.after(() => fs.rmSync(temp, { recursive: true }));
+  execFileSync("bash", ["tests/joedesk-chain.sh", temp], {
+    cwd: fileURLToPath(new URL("../", import.meta.url)),
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 30000,
+  });
 });

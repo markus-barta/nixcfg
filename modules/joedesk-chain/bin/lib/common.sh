@@ -102,13 +102,6 @@ network_read() {
         fi
         reason='returned empty or malformed JSON'
         ;;
-      diff)
-        if [[ -n ${result//[[:space:]]/} ]]; then
-          printf '%s\n' "$result"
-          return 0
-        fi
-        reason='returned an empty diff'
-        ;;
       git)
         printf '%s' "$result"
         return 0
@@ -172,7 +165,7 @@ base_for() {
 source "$BIN/lib/ci.sh"
 pr() {
   local data
-  data=$(json pr view "$2" -R "$1" --json number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,isDraft,mergeCommit,mergeStateStatus,mergeable,reviewDecision,statusCheckRollup,title) || exit "$?"
+  data=$(json pr view "$2" -R "$1" --json number,url,state,headRefOid,headRefName,baseRefName,baseRefOid,isCrossRepository,isDraft) || exit "$?"
   jq -e --arg n "$2" '(.number|tostring)==$n and (.headRefOid|test("^[a-f0-9]{40}$")) and
         (.state!="OPEN" or (.baseRefOid|test("^[a-f0-9]{40}$"))) and
         (.headRefName|length>0) and .state and .url and .baseRefName and (.isCrossRepository|type=="boolean")' <<<"$data" >/dev/null ||
@@ -187,48 +180,52 @@ find_pr() {
     --json number,url,state,headRefName,headRefOid,isCrossRepository,baseRefName) || exit "$?"
   jq -e 'type=="array" and all(.[]; .number and .url and .state and .headRefOid and .headRefName and (.isCrossRepository|type=="boolean"))' <<<"$rows" >/dev/null ||
     retry "incomplete PR list"
-  # A filtered-out row is not evidence that a second write is safe.
-  if [[ ${3:-} == reconcile ]]; then
-    jq -e --arg b "$2" 'all(.[]; .headRefName==$b and .isCrossRepository==false and
+  # A filtered-out row is not evidence that a write is safe.
+  jq -e --arg b "$2" 'all(.[]; .headRefName==$b and .isCrossRepository==false and
             (.number|type=="number" and .>0 and .==floor))' <<<"$rows" >/dev/null ||
-      retry "unconfirmed PR history for $2"
-  fi
-  rows=$(jq -c --arg b "$2" '[.[]|select(.headRefName==$b and .isCrossRepository==false)]' <<<"$rows")
+    retry "unconfirmed PR history for $2"
   [[ $(jq length <<<"$rows") -le 1 ]] || stop "ambiguous PR history for $2"
   jq -r '.[0].number // empty' <<<"$rows"
 }
-# After a failed creation, reuse a remote branch only if rebuilding its tree
-# from the same immutable inputs gives the same result.
+# Discover the ref, but never execute or check out its contents. A release
+# needs just the reservation timestamp to reproduce its original coordinate.
 prepare_branch() {
-  local number data ref
+  local data ref
   existing=''
   remote=''
   $replay && return 0
-  number=$(find_pr "$repo" "$branch")
-  if [[ -n $number ]]; then
-    data=$(pr "$repo" "$number")
-    [[ $(jq -r .headRefName <<<"$data") == "$branch" ]] || stop "PR branch changed"
-    [[ $(jq -r .state <<<"$data") != CLOSED ]] || stop "$branch PR was closed"
-    remote=$(jq -r .headRefOid <<<"$data")
-    object "$clone" "$remote"
-    existing=$data
+  existing=$(find_pr "$repo" "$branch")
+  if [[ -n $existing ]]; then
+    data=$(pr "$repo" "$existing")
+    jq -e --arg b "$branch" --arg base "$base" '
+      .headRefName==$b and .state=="OPEN" and .isDraft==false and .baseRefOid==$base
+    ' <<<"$data" >/dev/null || stop "existing $branch PR changed or is not open on this base"
+    remote=$(jq -er .headRefOid <<<"$data")
   else
     ref=$(network_read git "branch lookup" git_auth git -C "$clone" ls-remote --heads origin "refs/heads/$branch")
     remote=${ref%%[[:space:]]*}
-    if [[ -n $remote ]]; then object "$clone" "$remote"; fi
   fi
+  [[ -z $remote || $remote =~ ^[0-9a-f]{40}$ ]] || stop "invalid branch head"
 }
-reuse() {
-  local changes number
-  [[ -n ${existing:-} ]] || return 0
-  if (($#)); then
-    number=$(jq -er .number <<<"$existing")
-    changes=$(network_read diff "gh pr diff #$number" timeout -k 10 90 "$GH" pr diff "$number" -R "$repo" --name-only | sort)
-    [[ $changes == "$(printf '%s\n' "$@" | sort)" ]] || stop "unexpected files on existing $branch PR"
-  fi
-  jq -r .url <<<"$existing"
-  exit 0
+
+# Git author/committer timestamps may differ. Compare every tree in the
+# rebuilt series, including the coordinate before resealing. %P must be
+# exactly one SHA at every step, so an extra merge parent cannot slip in.
+verify_rebuild() {
+  local actual=$1 expected=HEAD parent
+  object "$clone" "$actual"
+  while [[ $expected != "$base" ]]; do
+    [[ $(git rev-parse "$actual^{tree}") == "$(git rev-parse "$expected^{tree}")" ]] ||
+      stop "existing $branch differs from rebuilt tree"
+    parent=$(git show -s --format=%P "$actual")
+    [[ $parent =~ ^[0-9a-f]{40}$ ]] || stop "unexpected parents on $branch"
+    actual=$parent
+    expected=$(git show -s --format=%P "$expected")
+    [[ $expected =~ ^[0-9a-f]{40}$ ]] || stop "unexpected local parents on $branch"
+  done
+  [[ $actual == "$base" ]] || stop "existing $branch has a different base"
 }
+
 expect_files() {
   local got want
   got=$(git diff --name-only --no-renames "$1" | sort)
@@ -267,7 +264,7 @@ verify_retry_refs() {
 # The client can lose the response to a successful write. Reconcile all PR
 # states immediately and again after backoff, even on the final attempt.
 publish_pr() {
-  local head=$1 url number current delay attempt rc errors message again
+  local head=$1 url number delay attempt rc errors message again
   local -a backoff=(5 15) pauses
   for attempt in 1 2 3; do
     errors=$(mktemp)
@@ -295,7 +292,7 @@ publish_pr() {
         # Ref reads can be slow. Look for a late PR after those reads.
         if $again; then verify_retry_refs "$head"; fi
       fi
-      number=$(find_pr "$repo" "$branch" reconcile) || exit "$?"
+      number=$(find_pr "$repo" "$branch") || exit "$?"
       [[ -z $number ]] || break
     done
     if [[ -n $number ]]; then
@@ -305,12 +302,18 @@ publish_pr() {
     $again || retry "no confirmed PR for $branch"
     log "retrying PR creation for $branch after ${delay}s"
   done
+  confirm_pr "$url" "$head"
+}
+
+# Both new and reused PRs cross this same boundary after the local build.
+confirm_pr() {
+  local url=$1 head=$2 current
   current=$(pr "$repo" "${url##*/}")
   jq -e --arg url "$url" --arg branch "$branch" --arg head "$head" --arg base "$base" '
-        .state=="OPEN" and .url==$url and .headRefName==$branch and
+        .state=="OPEN" and .isDraft==false and .url==$url and .headRefName==$branch and
         .headRefOid==$head and .baseRefOid==$base' <<<"$current" >/dev/null ||
     stop "published PR identity or base changed for $branch"
-  echo "$url"
+  printf '%s\t%s\t%s\n' "$url" "$head" "$base"
 }
 # The server may have accepted the pin before send-pack hung. Bound the
 # whole process group and retry the same commit only after confirmed absence.
@@ -362,9 +365,14 @@ publish() {
   fi
   current=$(main_sha "$repo")
   [[ $current == "$base" ]] || stop "main advanced while building $branch"
+  if [[ $repo == "$CFG" ]]; then prepare_branch; fi
   if [[ -n $remote ]]; then
-    [[ $(git rev-parse "$remote^{tree}") == "$tree" ]] || stop "existing $branch differs from rebuilt tree"
+    verify_rebuild "$remote"
     head=$remote
+    if [[ -n $existing ]]; then
+      confirm_pr "https://github.com/$repo/pull/$existing" "$head"
+      return
+    fi
   else
     head=$(git rev-parse HEAD)
     verify_origin "$clone" "$repo"
@@ -394,7 +402,13 @@ check_times() {
   log "pass $* ${result#*pass }"
 }
 quick_checks() {
-  check npm ci --prefix test --ignore-scripts --no-audit --no-fund --prefer-offline
+  # This is JoeDesk's only test dependency. Fail on lock drift until the
+  # Nix fetchurl pin is reviewed alongside the new dependency set.
+  local lock
+  lock=$(git show "$base:test/package-lock.json" | sha256sum)
+  [[ ${lock%% *} == 1f96d8766ccce7e7e6f6a6722e7c15e76c6ea15750697066e08b91782a695d6f ]] ||
+    stop "review updated JoeDesk test dependencies"
+  check npm install --prefix test --offline --ignore-scripts --no-save --no-audit --no-fund "${JD_YAML_TARBALL:?}"
   check npm run check
 }
 reseal() {
@@ -419,19 +433,20 @@ wait_checks() {
 # mounts, with no /run, service home, daemon socket, helper or parent processes.
 # Linked worktrees need read access to Git metadata. Only this checkout and
 # private temporary storage are writable. Failure to create the sandbox is fatal.
-build_step() {
-  bwrap --die-with-parent --new-session --unshare-user --unshare-pid \
+build_step() (
+  # Strip even the paths from the sandbox supervisor's initial environment.
+  unset CREDENTIALS_DIRECTORY GH_TOKEN GITHUB_TOKEN JD_GH JD_GIT_CREDENTIAL_HELPER
+  bwrap --die-with-parent --new-session --unshare-user --unshare-pid --unshare-net --unshare-ipc \
     --ro-bind /nix/store /nix/store \
     --ro-bind /bin/sh /bin/sh --ro-bind /usr/bin/env /usr/bin/env \
-    --ro-bind /etc/hosts /etc/hosts --ro-bind /etc/resolv.conf /etc/resolv.conf \
-    --ro-bind /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt \
-    --dev /dev --proc /proc --tmpfs /tmp \
+    --ro-bind /etc/hosts /etc/hosts \
+    --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp \
     --ro-bind "$JOE" "$JOE" --ro-bind "$NIX" "$NIX" \
     --ro-bind "$scratch" "$scratch" --bind "$PWD" "$PWD" --ro-bind "$PWD/.git" "$PWD/.git" \
     --chdir "$PWD" --clearenv \
     --setenv PATH "$PATH" --setenv HOME /tmp --setenv TZ "$TZ" --setenv TZDIR "$TZDIR" \
-    --setenv GIT_CONFIG_NOSYSTEM 1 --setenv GIT_OPTIONAL_LOCKS 0 \
+    --setenv npm_config_offline true --setenv GIT_CONFIG_NOSYSTEM 1 --setenv GIT_OPTIONAL_LOCKS 0 \
     --setenv NIX_PATH "$NIX_PATH" --setenv NIX_REMOTE 'local?root=/tmp/nix-test' \
     --setenv NIX_CONFIG 'experimental-features = nix-command flakes' \
-    -- "$@"
-}
+    -- "$@" </dev/null >&2
+)

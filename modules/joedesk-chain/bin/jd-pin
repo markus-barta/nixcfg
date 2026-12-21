@@ -36,13 +36,6 @@ prior=$((seq - 1))
 branch=work/joed-r$seq-pin
 files=(flake.lock flake.nix hosts/csb0/{docker/joe-board/README.md,docs/RUNBOOK.md,joedesk-release.json}
   scripts/rehearse-joedesk.mjs tests/T100-joedesk-release.py)
-prepare_branch
-if [[ -n $remote ]]; then
-  [[ $(git -C "$NIX" show "$remote:hosts/csb0/joedesk-release.json" | jq -r .sets.v2.board.rev) == "$source_sha" ]] ||
-    stop "existing pin targets a different source"
-  reuse "${files[@]}"
-  [[ $(git -C "$NIX" rev-parse "$remote^") == "$base" ]] || stop "orphan pin has a different base"
-fi
 worktree "$JOE" "$source_sha"
 subject=$(git show -s --format=%s HEAD)
 [[ $subject =~ ^Merge\ pull\ request\ #([0-9]+)\ .*/work/joed-r$seq-release$ ]] || stop "source is not a main coordinate merge"

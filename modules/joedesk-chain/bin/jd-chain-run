@@ -27,6 +27,10 @@ summary=${fields[2]}
 
 app=markus-barta/joedesk
 cfg=markus-barta/nixcfg
+preflight "$app" "$cfg" || {
+  echo "GitHub authentication or Actions read preflight failed" >&2
+  exit 1
+}
 status_file="r$release-chain.status"
 # Recheck under the shared lock. Never truncate even a failed run's evidence.
 (
@@ -49,29 +53,32 @@ read -r state kind version day clock zone rest <<<"$live"
 observed=$(date -u -d "TZ=\"Europe/Vienna\" $day $clock $zone" +%FT%TZ) || stop_chain 3 bad_live_time
 say "r$previous live $version at $observed"
 
-url=$(JD_EXPECT_BASE=$merge JD_EXPECT_RELEASE=$release JD_EXPECT_PREVIOUS=$previous \
+record=$(JD_EXPECT_BASE=$merge JD_EXPECT_RELEASE=$release JD_EXPECT_PREVIOUS=$previous \
   JD_LIVE_VERSION=$version JD_LIVE_AT=$observed \
   "$bin/jd-release" 2>>"r$release-release.log") || stop_chain 3 release_failed
-pr=${url##*/}
-[[ $pr =~ ^[1-9][0-9]*$ && $url == "https://github.com/$app/pull/$pr" ]] || stop_chain 4 invalid_release_pr
-say "RELEASE_PR $url"
-wait_release_pr "$app" "$pr" "work/joed-r$release-release"
+publication "$record" "$app" && [[ $verified_base == "$merge" ]] || stop_chain 4 invalid_release_pr
+pr=$verified_pr
+release_head=$verified_head
+say "RELEASE_PR $record"
+wait_release_pr "$app" "$pr" "work/joed-r$release-release" "$release_head" "$merge"
 chain_gh pr merge "$pr" -R "$app" --merge --match-head-commit "$release_head" || stop_chain 5 relpr_merge_failed
 source_sha=$(chain_gh pr view "$pr" -R "$app" --json mergeCommit --jq .mergeCommit.oid) || stop_chain 5 relpr_merge_failed
 [[ $source_sha =~ ^[0-9a-f]{40}$ ]] || stop_chain 5 relpr_merge_failed
 say "RELPR_MERGED $source_sha"
 wait_main "$app" "$source_sha" relmain 6
 
-title=$(chain_gh pr view "$pr" -R "$app" --json title --jq .title) || stop_chain 7 jd_pin_failed
-[[ $title =~ [0-9]{12}\.0\.0 ]] || stop_chain 7 jd_pin_failed
-version=${BASH_REMATCH[0]}
+# A PR title can be edited independently of the verified commit.
+version=$(git -C "${JD_JOEDESK_DIR:?}" show "$release_head:release.json" | jq -er .version) || stop_chain 7 jd_pin_failed
+[[ $version =~ ^[0-9]{12}\.0\.0$ ]] || stop_chain 7 jd_pin_failed
 say "VERSION $version"
-url=$(JD_EXPECT_SOURCE=$source_sha JD_EXPECT_RELEASE=$release \
+record=$(JD_EXPECT_SOURCE=$source_sha JD_EXPECT_RELEASE=$release \
   "$bin/jd-pin" "$version" 2>>"r$release-pin.log") || stop_chain 7 jd_pin_failed
-pin=${url##*/}
-[[ $pin =~ ^[1-9][0-9]*$ && $url == "https://github.com/$cfg/pull/$pin" ]] || stop_chain 8 invalid_pin_pr
-say "PIN_PR $url"
-wait_pin_pr "$cfg" "$pin" "work/joed-r$release-pin"
+publication "$record" "$cfg" || stop_chain 8 invalid_pin_pr
+pin=$verified_pr
+pin_head=$verified_head
+say "PIN_PR $record"
+wait_pin_pr "$cfg" "$pin" "work/joed-r$release-pin" "$pin_head" "$verified_base" "$release"
+ops_approved "$release" || stop_chain 8 pin_approval_revoked
 chain_gh pr merge "$pin" -R "$cfg" --merge --match-head-commit "$pin_head" || stop_chain 11 pin_merge_failed
 revision=$(chain_gh pr view "$pin" -R "$cfg" --json mergeCommit --jq .mergeCommit.oid) || stop_chain 11 pin_merge_failed
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || stop_chain 11 pin_merge_failed

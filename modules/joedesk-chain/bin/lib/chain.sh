@@ -27,9 +27,9 @@ poll_wait() {
 ci_begin() {
   ci_phase=$1
   ci_start=$(date +%s)
-  # Preserve the old 300 x 45 s wait allowance. Charge scheduled sleeps,
-  # never the time the machine was suspended.
+  # Charge scheduled sleeps, never the time the machine was suspended.
   ci_budget=$((300 * 45))
+  if [[ $ci_phase == pin ]]; then ci_budget=$((400 * 45)); fi
 }
 
 ci_wait() {
@@ -46,54 +46,112 @@ chain_gh() {
   timeout -k 10 90 "${JD_GH:?}" "$@"
 }
 
-# Return 1 on transport errors and 2 on invalid or out-of-scope PRs.
-release_pr_read() {
-  local repo=$1 pr=$2 branch=$3 data
-  data=$(chain_gh pr view "$pr" -R "$repo" --json number,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,statusCheckRollup) || return 1
-  jq -ces --arg pr "$pr" --arg branch "$branch" '
-        select(length==1) | .[0] |
-        select((.number|tostring)==$pr and .state=="OPEN" and .isDraft==false and
-            .isCrossRepository==false and .baseRefName=="main" and .headRefName==$branch and
-            (.headRefOid|test("^[0-9a-f]{40}$")) and (.statusCheckRollup|type=="array")) |
-        {head:.headRefOid, checks:([.statusCheckRollup[] |
-            {name,status,conclusion}])}' <<<"$data" || return 2
+# A private repo can return 404 for an under-scoped token. Verify the
+# authenticated user and Actions read access in BOTH repos before any write.
+preflight() {
+  local repo data
+  data=$(chain_gh api user) &&
+    jq -es 'length==1 and (.[0].login|type=="string" and length>0)' <<<"$data" >/dev/null || return 1
+  for repo in "$@"; do
+    data=$(chain_gh api "repos/$repo/actions/runs?per_page=1") &&
+      jq -es 'length==1 and (.[0].workflow_runs|type=="array") and
+        (.[0].total_count|type=="number" and .>=0)' <<<"$data" >/dev/null || return 1
+  done
+}
+
+# One line from a successful builder. No extra output, abbreviated SHA,
+# other repository or unverified fallback to the first head seen in polling.
+publication() {
+  local record=$1 repo=$2 url
+  IFS=$'\t' read -r url verified_head verified_base <<<"$record"
+  verified_pr=${url##*/}
+  [[ $verified_pr =~ ^[1-9][0-9]*$ && $url == "https://github.com/$repo/pull/$verified_pr" &&
+    $verified_head =~ ^[0-9a-f]{40}$ && $verified_base =~ ^[0-9a-f]{40}$ &&
+    $record == "$url"$'\t'"$verified_head"$'\t'"$verified_base" ]]
+}
+
+# 1 means the transport failed. A successful response for another PR,
+# head or base is a hard stop, even on the first poll.
+pr_snapshot() {
+  local repo=$1 pr=$2 branch=$3 head=$4 base=$5 data
+  data=$(chain_gh pr view "$pr" -R "$repo" --json number,state,isDraft,isCrossRepository,baseRefName,baseRefOid,headRefName,headRefOid,mergeStateStatus) || return 1
+  jq -ers --arg pr "$pr" --arg branch "$branch" --arg head "$head" --arg base "$base" '
+    select(length==1) | .[0] |
+    select((.number|tostring)==$pr and .state=="OPEN" and .isDraft==false and
+      .isCrossRepository==false and .baseRefName=="main" and .headRefName==$branch and
+      .headRefOid==$head and (.baseRefOid==$base or .mergeStateStatus=="BEHIND")) |
+    .mergeStateStatus | select(type=="string" and length>0)' <<<"$data" || return 2
+}
+
+# 0 green, 1 still pending or transient read failure, 2 invalid or failed.
+pr_ci() {
+  local repo=$1 pr=$2 branch=$3 head=$4 rows workflow row run attempt jobs result pending=0
+  local endpoint="repos/$repo/actions/runs?event=pull_request&head_sha=$head&per_page=100"
+  local -A passed=()
+  shift 4
+  rows=$(chain_gh api "$endpoint") || return 1
+  for workflow in "$@"; do
+    row=$(pr_run "$repo" "$pr" "$branch" "$head" "$workflow" <<<"$rows") || return 2
+    case $row in
+    pending)
+      pending=1
+      continue
+      ;;
+    failed)
+      say "$workflow failed head=$head"
+      return 2
+      ;;
+    esac
+    read -r run attempt <<<"$row"
+    jobs=$(chain_gh api "repos/$repo/actions/runs/$run/attempts/$attempt/jobs?per_page=100") || return 1
+    result=$(pr_jobs "$workflow" "$head" "$run" <<<"$jobs") || return 2
+    [[ $result == success ]] || {
+      say "$workflow failed jobs run=$run attempt=$attempt"
+      return 2
+    }
+    passed[$workflow]=$row
+  done
+  ((pending == 0)) || return 1
+
+  # A newer attempt may have started while we fetched the job lists.
+  rows=$(chain_gh api "$endpoint") || return 1
+  for workflow in "$@"; do
+    row=$(pr_run "$repo" "$pr" "$branch" "$head" "$workflow" <<<"$rows") || return 2
+    [[ $row == "${passed[$workflow]}" ]] || return 2
+  done
+}
+
+wait_pr() {
+  local phase=$1 code=$2 read_at state rc
+  shift 2
+  local -a workflows=(ci.yml)
+  if [[ $phase == pin ]]; then workflows=(format-check.yml check.yml); fi
+  ci_begin "$phase"
+  while ((ci_budget > 0)); do
+    read_at=$(date +%s)
+    rc=0
+    state=$(pr_snapshot "$@") || rc=$?
+    if ((rc == 2)); then stop_chain "$code" "invalid_${phase}_pr"; fi
+    if ((rc == 0)); then
+      say "$phase $state head=$4"
+      [[ $state != BEHIND ]] || stop_chain "$code" "${phase}_behind_rebuild_required"
+      pr_ci "$1" "$2" "$3" "$4" "${workflows[@]}" || rc=$?
+      if ((rc == 2)); then stop_chain "$code" "${phase}_ci_failed"; fi
+      # Re-read identity after the potentially slow Actions calls. No
+      # server-side branch update may replace the locally verified head.
+      if ((rc == 0)) && [[ $state == CLEAN ]]; then
+        state=$(pr_snapshot "$@") || stop_chain "$code" "invalid_${phase}_pr"
+        [[ $state == CLEAN ]] || stop_chain "$code" "${phase}_no_longer_clean"
+        return 0
+      fi
+    fi
+    ci_wait "$read_at"
+  done
+  stop_chain "$code" "${phase}_timeout"
 }
 
 wait_release_pr() {
-  local repo=$1 pr=$2 branch=$3 read_at info summary head pending failed total complete
-  release_head=''
-  ci_begin relpr
-  poll_wait relpr 60
-  while ((ci_budget > 0)); do
-    read_at=$(date +%s)
-    info=$(release_pr_read "$repo" "$pr" "$branch") || {
-      if (($? != 1)); then stop_chain 4 relpr_ci_failed; fi
-      ci_wait "$read_at"
-      continue
-    }
-    summary=$(jq -er '
-            .checks as $c | ($c|map(.name)) as $names |
-            [.head, ([$c[]|select(.status!="COMPLETED")]|length),
-             ([$c[]|select(.status=="COMPLETED" and .conclusion!="SUCCESS")]|length),
-             ($c|length),
-             (($names|length)==($names|unique|length) and
-              all($names[]; type=="string" and length>0) and
-              (["package","docker","browser","release-set"] - $names)==[])] | @tsv' <<<"$info") ||
-      stop_chain 4 relpr_ci_failed
-    read -r head pending failed total complete <<<"$summary"
-    say "relpr OPEN $head $pending $failed $total"
-    if [[ -z $release_head ]]; then release_head=$head; fi
-    [[ $release_head == "$head" ]] || stop_chain 4 "relpr_ci_failed head=$head"
-    if ((failed > 0)); then
-      if jq -e 'any(.checks[]; .name=="browser" and .status=="COMPLETED" and .conclusion!="SUCCESS")' <<<"$info" >/dev/null; then
-        stop_chain 4 "relpr_ci_failed browser head=$head"
-      fi
-      stop_chain 4 "relpr_ci_failed head=$head"
-    fi
-    if [[ $pending == 0 && $complete == true ]]; then return 0; fi
-    ci_wait "$read_at"
-  done
-  stop_chain 4 relpr_timeout
+  wait_pr relpr 4 "$@"
 }
 
 # Respect backoff even on a short clock jump. Reserve 20 s for the next
@@ -165,51 +223,22 @@ wait_main() {
   stop_chain "$code" "${phase}_ci_timeout"
 }
 
-pin_snapshot() {
-  local repo=$1 pr=$2 branch=$3 data
-  data=$(chain_gh pr view "$pr" -R "$repo" --json number,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,mergeStateStatus,statusCheckRollup) || return 1
-  jq -ers --arg pr "$pr" --arg branch "$branch" '
-    select(length==1) | .[0] |
-    select((.number|tostring)==$pr and .state=="OPEN" and .isDraft==false and
-      .isCrossRepository==false and .baseRefName=="main" and .headRefName==$branch and
-      (.headRefOid|test("^[0-9a-f]{40}$")) and (.statusCheckRollup|type=="array")) |
-    [.headRefOid,.mergeStateStatus,
-      ([.statusCheckRollup[]|select(.status!="COMPLETED")]|length),
-      ([.statusCheckRollup[]|select(.status=="COMPLETED" and .conclusion!="SUCCESS" and .conclusion!="SKIPPED" and .conclusion!="NEUTRAL")]|length),
-      (.statusCheckRollup|length)] | @tsv' <<<"$data" || return 2
+ops_approved() {
+  python3 -I "${bin:?}/lib/manifest.py" --approval "$1"
 }
 
 wait_pin_pr() {
-  local i snapshot confirm head merge_state pending failed total
-  poll_wait pin 90
-  if [[ ! -f nixcfg-main-free.flag ]]; then
-    say "HOLD_WAIT nixcfg main held by OPS"
-    while [[ ! -f nixcfg-main-free.flag ]]; do sleep 120; done
-  fi
-  say "HOLD released"
-  for ((i = 0; i < 400; i++)); do
-    snapshot=$(pin_snapshot "$@") || {
-      if (($? != 1)); then stop_chain 8 invalid_pin_pr; fi
-      poll_wait pin 45
-      continue
-    }
-    say "pin $snapshot"
-    read -r head merge_state pending failed total <<<"$snapshot"
-    [[ $failed == 0 ]] || stop_chain 9 "pin_ci_failed head=$head"
-    if [[ $merge_state == BEHIND ]]; then
-      chain_gh pr update-branch "$2" -R "$1" || stop_chain 9 pin_update_failed
-      poll_wait pin 60
-      continue
-    fi
-    if [[ $merge_state == CLEAN && $pending == 0 && $total -ge 1 ]]; then
-      poll_wait pin 20
-      if confirm=$(pin_snapshot "$@") && [[ $confirm == "$snapshot" ]]; then
-        # shellcheck disable=SC2034 # consumed by the runner's --match-head-commit
-        pin_head=$head
-        return
-      fi
-    fi
-    poll_wait pin 45
+  local instance=$6 remaining rc deadline limit=${JD_OPS_HOLD_TIMEOUT:-1800}
+  [[ $limit =~ ^[1-9][0-9]*$ ]] || stop_chain 8 invalid_hold_timeout
+  deadline=$((SECONDS + limit))
+  say "HOLD_WAIT r$instance"
+  while true; do
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || stop_chain 10 pin_hold_timeout
+    if ops_approved "$instance"; then break; else rc=$?; fi
+    ((rc == 75)) || stop_chain 8 invalid_pin_approval
+    poll_wait hold "$((remaining < 15 ? remaining : 15))"
   done
-  stop_chain 10 pin_gate_timeout
+  say "HOLD released r$instance"
+  wait_pr pin 9 "${@:1:5}"
 }

@@ -44,7 +44,51 @@ class ManifestTests(unittest.TestCase):
             for value in ("", "0", "070", "-70", "+70", "7_0", "７０", "70\n", "../70"):
                 with self.subTest(value=value), self.assertRaises(ValueError):
                     manifest.read_manifest(value)
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    manifest.approved(value)
             opened.assert_not_called()
+
+    def test_approval_is_release_specific_and_revocable(self):
+        flag = self.directory / "r70-nixcfg-main-free.flag"
+        (self.directory / "nixcfg-main-free.flag").touch()
+        self.assertFalse(manifest.approved("70"))
+        flag.touch(mode=0o640)
+        flag.chmod(0o640)
+        self.assertFalse(manifest.approved("71"))
+        self.assertTrue(manifest.approved("70"))
+        flag.rename(self.directory / "withdrawn")
+        self.assertFalse(manifest.approved("70"))
+
+    def test_approval_must_be_a_root_controlled_regular_file(self):
+        flag = self.directory / "r70-nixcfg-main-free.flag"
+        flag.symlink_to(self.file)
+        with self.assertRaises(OSError):
+            manifest.approved("70")
+        flag.unlink()
+        flag.hardlink_to(self.file)
+        with self.assertRaisesRegex(ValueError, "single link"):
+            manifest.approved("70")
+        flag.unlink()
+        flag.touch()
+        flag.chmod(0o660)
+        with self.assertRaisesRegex(ValueError, "0640"):
+            manifest.approved("70")
+        flag.chmod(0o640)
+        root_owned = os.fstat
+
+        def service_owned(fd):
+            info = root_owned(fd)
+            if stat.S_ISDIR(info.st_mode):
+                return info
+            fields = list(info)
+            fields[stat.ST_UID] = 1000
+            return os.stat_result(fields)
+
+        with patch.object(os, "fstat", service_owned), self.assertRaisesRegex(ValueError, "root-owned"):
+            manifest.approved("70")
+        self.access.return_value = True
+        with self.assertRaisesRegex(ValueError, "unsafe"):
+            manifest.approved("70")
 
     def test_lookup_stays_in_checked_directory(self):
         original_open = os.open

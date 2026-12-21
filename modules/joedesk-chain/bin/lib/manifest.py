@@ -1,4 +1,4 @@
-"""Read one root-controlled manifest. Emit three lines of data for Bash."""
+"""Read a root-controlled manifest or verify a release-specific OPS approval."""
 
 from contextlib import ExitStack
 import json
@@ -36,7 +36,7 @@ def validate(data, instance):
     return previous, sha.lower(), summary
 
 
-def read_manifest(instance):
+def read_input(instance, *, approval):
     if not re.fullmatch(r"[1-9][0-9]*", instance):
         raise ValueError("expected a positive decimal release number")
     number = int(instance)
@@ -55,21 +55,41 @@ def read_manifest(instance):
         info = os.fstat(dir_fd)
         if (info.st_uid, info.st_gid, info.st_mode) != (0, os.getegid(), stat.S_IFDIR | 0o750):
             raise ValueError("expected root-owned manifest directory mode 0750")
-        fd = os.open(
-            f"r{number}.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd
-        )
+        name = f"r{number}-nixcfg-main-free.flag" if approval else f"r{number}.json"
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(name, flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if approval:
+                return False
+            raise
         stack.callback(os.close, fd)
         info = os.fstat(fd)
         if (info.st_uid, info.st_gid, info.st_mode) != (0, os.getegid(), stat.S_IFREG | 0o640):
-            raise ValueError("expected root-owned regular manifest mode 0640")
+            raise ValueError("expected root-owned regular file mode 0640")
+        if info.st_nlink != 1:
+            raise ValueError("expected a single link")
+        if approval:
+            return True
         with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
             return validate(json.load(stream, object_pairs_hook=unique_object), number)
 
 
+def read_manifest(instance):
+    return read_input(instance, approval=False)
+
+
+def approved(instance):
+    return read_input(instance, approval=True)
+
+
 if __name__ == "__main__":
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == "--approval":
+            # Missing approval is the only retryable condition.
+            sys.exit(0 if approved(sys.argv[2]) else 75)
         if len(sys.argv) != 2:
             raise ValueError("expected one release number")
         print(*read_manifest(sys.argv[1]), sep="\n")
     except (OSError, ValueError) as error:
-        sys.exit(f"Invalid JoeDesk manifest: {error}")
+        sys.exit(f"Invalid JoeDesk input: {error}")

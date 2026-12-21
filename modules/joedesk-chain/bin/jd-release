@@ -21,24 +21,14 @@ prior_seq=$(git -C "$JOE" show "$previous:release.json" | jq -er .release_sequen
 [[ $prior_seq =~ ^[1-9][0-9]*$ ]] || stop "invalid release sequence"
 [[ $prior_seq == "${JD_EXPECT_PREVIOUS:-$prior_seq}" ]] || stop "manifest previous release mismatch"
 tempdir
+[[ $previous != "$base" ]] || stop "no new merged changes"
 release_changes
-if [[ $previous == "$base" ]]; then
-  log "no new merged changes"
-  echo "https://github.com/$repo/pull/$prior_pr"
-  exit 0
-fi
 seq=$((prior_seq + 1))
 [[ $seq == "${JD_EXPECT_RELEASE:-$seq}" ]] || stop "manifest release mismatch"
 branch=work/joed-r$seq-release
 files=(README.md docs/adr/0001-joedesk-architecture.md package.json public/joe/{index.html,joe-version.js}
   release.json release/preparation.json scripts/browser-p6.mjs test/{account-hero,preview-capture,release}.mjs)
 prepare_branch
-if [[ -n $remote ]]; then
-  [[ $(git -C "$JOE" rev-parse "$remote~2") == "$base" &&
-  $(git -C "$JOE" show -s --format=%s "$remote") == "Reseal the release closure for sequence $seq" ]] ||
-    stop "existing coordinate is based on another main or has unexpected commits"
-  reuse "${files[@]}" release/closure.json scripts/check-release.mjs
-fi
 main_ci "$base"
 worktree "$clone" "$base"
 [[ $(jq -r .release_sequence release.json) == "$prior_seq" ]] || stop "sequence mismatch"
@@ -50,7 +40,14 @@ check node scripts/check-release.mjs
 evidence=$scratch/live.json
 jq -n --arg version "$JD_LIVE_VERSION" --arg at "$JD_LIVE_AT" '{version:$version,at:$at}' >"$evidence"
 utc=${JD_REPLAY_TIME:-$(date -u +%FT%TZ)}
-if [[ -n $remote ]]; then utc=$(git show "$remote:release/preparation.json" | jq -er .reservation.reserved_at); fi
+if [[ -n $remote ]]; then
+  # Treat this as untrusted input. Only reuse the UTC second, then verify
+  # both commits against the complete independent rebuild in publish().
+  utc=$(json api "repos/$repo/contents/release/preparation.json?ref=$remote" |
+    jq -er 'select(.type=="file" and .encoding=="base64") | .content | @base64d |
+      fromjson | .reservation.reserved_at | select(test("^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))')
+  [[ ! $utc > $(date -u +%FT%TZ) ]] || stop "future reservation"
+fi
 build_step node "$BIN/lib/coordinate.mjs" "$scratch" "$previous" "$prior_pr" "$utc" "$evidence"
 version=$(jq -er .version release.json)
 expect_files "$base" "${files[@]}"

@@ -1,14 +1,26 @@
 # JOED-149 — manual, paper-only. Decision Desk 3e2013c6-1509-4e8f-834f-e67e866e0edd.
-# OPS provisions full clones in repos/{joedesk,nixcfg} with HTTPS origins, local
-# Git identities and no stored credentials. Seed jobs/r<prevRelease>-chain.status
-# with verified "STATE LIVE <version> YYYY-MM-DD HH:MM:SS CET" (or CEST) evidence.
-# Install r<N>.json as root:joedesk-chain 0640 in manifestDir, for example
-# {"release":70,"prevRelease":69,"mergeSha":"<40 hex digits>","summary":"Paper trades"}
-# Start manually with systemctl start jd-chain@<N>. Async callers can use
-# systemctl start --no-block jd-chain@<N> and check jobs/r<N>-chain.status
-# and journalctl -u jd-chain@<N>. A status file blocks replay. OPS controls
-# jobs/nixcfg-main-free.flag during the pin hold. For OPS_SWITCH_MANUAL, switch
-# separately, verify /joe/healthz and append the verified STATE LIVE line.
+# OPS provisioning on hsb0, before the first manual start
+# 1. Enable the module for the dedicated joedesk-chain user and group. Both
+#    flake.lock's nixpkgs node (gh 2.101.0) and the root input nixpkgs_7
+#    (gh 2.105.0) predate the builders' gh >= 2.107 requirement. Override
+#    nixcfg.joedeskChain.ghPackage with a reviewed build before activation.
+# 2. Set githubTokenFile to the runtime agenix path of the two-repo PAT
+#    described below. Keep the source root-only. LoadCredential supplies
+#    github-token to the gh wrapper and HTTPS Git helper. No gh login.
+# 3. As joedesk-chain, provision full HTTPS clones of markus-barta/{joedesk,nixcfg}
+#    under /var/lib/joedesk-chain/repos with local Git user.name and user.email
+#    set to the approved identity. Leave no saved credentials or hooks.
+# 4. In /var/lib/joedesk-chain/jobs seed r<prevRelease>-chain.status with a
+#    verified final line "STATE LIVE <version> YYYY-MM-DD HH:MM:SS CET" (or CEST).
+#    Install r<N>.json as root:joedesk-chain 0640 under /etc/joedesk-chain
+#    (manifestDir, root:joedesk-chain 0750), for example
+#    {"release":70,"prevRelease":69,"mergeSha":"<40 hex digits>","summary":"Paper trades"}
+# 5. Start with systemctl start --no-block jd-chain@<N>. Follow jobs/r<N>-chain.status
+#    and journalctl -u jd-chain@<N>. A status file blocks replay. When OPS frees
+#    main for this pin, install an empty r<N>-nixcfg-main-free.flag alongside
+#    the manifest (root:joedesk-chain 0640). Remove it to revoke or after use.
+#    With opsMailboxUrl unset, handle OPS_SWITCH_MANUAL separately, verify
+#    /joe/healthz and append the verified STATE LIVE line.
 {
   config,
   lib,
@@ -18,6 +30,11 @@
 let
   cfg = config.nixcfg.joedeskChain;
   home = "/var/lib/joedesk-chain";
+  # Match JoeDesk test/package-lock.json. Only Nix fetches this dependency.
+  yamlTarball = pkgs.fetchurl {
+    url = "https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz";
+    hash = "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==";
+  };
   # Vendored from the 1221 JoeDesk builders. Only this package supplies code
   # to the service. In particular there is no per-release shell template.
   scripts = pkgs.runCommand "joedesk-chain" { } ''
@@ -64,7 +81,7 @@ in
       description = ''
         Runtime path for a fine-grained PAT restricted to markus-barta/joedesk
         and markus-barta/nixcfg. Contents (read/write), Pull requests (read/write),
-        Actions/Checks/Statuses (read-only). No Actions write, no Workflows write.
+        Actions (read-only) and Metadata (read-only). No Actions or Workflows write.
         With null the unit is installed but every fresh start fails closed.
       '';
     };
@@ -78,6 +95,11 @@ in
       type = lib.types.str;
       default = "/etc/joedesk-chain";
       description = "Dedicated root-owned directory for data-only r<N>.json manifests, outside service-writable state.";
+    };
+    opsHoldTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1800;
+      description = "Seconds to wait for the release-specific OPS approval before pin CI.";
     };
     opsMailboxUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -102,6 +124,7 @@ in
       group = "joedesk-chain";
       inherit home;
       createHome = false;
+      shell = "${pkgs.shadow}/bin/nologin";
     };
 
     systemd.tmpfiles.rules = [
@@ -140,6 +163,8 @@ in
         JD_GIT_CREDENTIAL_HELPER = gitCredential;
         JD_JOEDESK_DIR = "${home}/repos/joedesk";
         JD_NIXCFG_DIR = "${home}/repos/nixcfg";
+        JD_YAML_TARBALL = yamlTarball;
+        JD_OPS_HOLD_TIMEOUT = toString cfg.opsHoldTimeout;
         JD_STATE_DIR = "${home}/state";
         JD_TMP_ROOT = "${home}/tmp";
         JD_OPS_MAILBOX_URL = if cfg.opsMailboxUrl == null then "" else cfg.opsMailboxUrl;
@@ -158,6 +183,13 @@ in
         WorkingDirectory = "${home}/jobs";
         ExecStart = "${pkgs.util-linux}/bin/flock --nonblock --no-fork ${home}/state/chain.lock ${scripts}/bin/jd-chain-run %i";
         Restart = "no";
+        CPUQuota = "100%";
+        CPUWeight = 20;
+        MemoryHigh = "1536M";
+        MemoryMax = "2G";
+        TasksMax = 256;
+        Nice = 10;
+        IOSchedulingClass = "idle";
         UnsetEnvironment = [
           "GH_TOKEN"
           "GITHUB_TOKEN"
@@ -169,7 +201,10 @@ in
         StateDirectory = "joedesk-chain";
         StateDirectoryMode = "0700";
         ReadWritePaths = [ home ];
-        ReadOnlyPaths = [ cfg.manifestDir ];
+        ReadOnlyPaths = [
+          cfg.manifestDir
+          "/sys"
+        ];
         InaccessiblePaths = [
           "-/run/agenix"
           "-/run/secrets"
@@ -183,7 +218,12 @@ in
         LockPersonality = true;
         CapabilityBoundingSet = "";
         NoNewPrivileges = true;
-        ProtectKernelTunables = true;
+        # ProtectKernelTunables masks /proc/sys, /proc/irq, etc. On Linux
+        # 6.12 that makes a nested user namespace's procfs mount fail with
+        # EPERM. Keep /sys read-only and the service unprivileged. bwrap
+        # mounts a private PID namespace's /proc so same-UID host processes
+        # and their /proc/<pid>/root/run/credentials remain unreachable.
+        ProtectKernelTunables = false;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
         RestrictSUIDSGID = true;

@@ -3,7 +3,7 @@
 let
   evaluate =
     settings:
-    (import <nixpkgs/nixos/lib/eval-config.nix> {
+    import <nixpkgs/nixos/lib/eval-config.nix> {
       system = "x86_64-linux";
       modules = [
         ../modules/joedesk-chain
@@ -12,15 +12,16 @@ let
           nixcfg.joedeskChain = settings;
         }
       ];
-    }).config;
-  disabled = evaluate { };
+    };
+  disabled = (evaluate { }).config;
   render =
     githubTokenFile:
     let
-      cfg = evaluate {
+      system = evaluate {
         enable = true;
         inherit githubTokenFile;
       };
+      cfg = system.config;
       user = cfg.users.users.joedesk-chain;
       service = cfg.systemd.services."jd-chain@";
       unit = cfg.systemd.units."jd-chain@.service".text;
@@ -30,6 +31,7 @@ let
     in
     assert user.isSystemUser && !user.createHome && user.extraGroups == [ ];
     assert user.group == "joedesk-chain" && user.home == "/var/lib/joedesk-chain";
+    assert user.shell == "${system.pkgs.shadow}/bin/nologin";
     assert cfg.users.groups ? joedesk-chain;
     assert service.wantedBy == [ ] && service.requiredBy == [ ];
     assert !(service.environment ? GH_TOKEN || service.environment ? GITHUB_TOKEN);
@@ -52,7 +54,16 @@ let
       "LockPersonality=true"
       "CapabilityBoundingSet="
       "NoNewPrivileges=true"
-      "ProtectKernelTunables=true"
+      "ProtectKernelTunables=false"
+      "ReadOnlyPaths=/sys"
+      "CPUQuota=100%"
+      "CPUWeight=20"
+      "MemoryHigh=1536M"
+      "MemoryMax=2G"
+      "TasksMax=256"
+      "Nice=10"
+      "IOSchedulingClass=idle"
+      "Environment=\"JD_OPS_HOLD_TIMEOUT=1800\""
       "ProtectKernelModules=true"
       "ProtectControlGroups=true"
       "RestrictSUIDSGID=true"
@@ -66,6 +77,7 @@ let
       "Environment=\"JD_OPS_MAILBOX_URL=\""
     ];
     assert lib.hasInfix "/bin/jd-chain-run %i" unit;
+    assert lib.hasInfix "JD_YAML_TARBALL=/nix/store/" unit;
     assert lib.hasInfix "JD_GH=/nix/store/" unit;
     assert lib.hasInfix "JD_GIT_CREDENTIAL_HELPER=/nix/store/" unit;
     assert
