@@ -44,11 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 31155e9 (housekeeping follow-ups: PIXD-170 #123 the Pixoo recovery dialog names the
-  # right breaker count; PIXD-169 #124 retrying a failed frame-setting save sends it again even at its
-  # old value; PIXD-167 #125 a scene that leaves and comes back is sent to open pages again);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-31155e9@sha256:9c42bc7b27c9d0588c6a698f2c4e34a37ff0d2729de944b7dff8e4ef3f615757";
+  # pixdcon main 69da089 (PIXD-195 #140: OpenPaper delivery state model; paused frames never wake
+  # each minute or into the night, first picture never empty, one step per press, no redraw of an
+  # unchanged picture; 300-seed property suite); multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-69da089@sha256:b819aa1955288633ae5fc97c47308d83252cbbdf324d9492eb4790124bab76ee";
 in
 {
   services = {
@@ -87,6 +86,9 @@ in
       container_name = "pixdcon2-edge";
       network_mode = "host";
       restart = "unless-stopped";
+      # OPS-1119: PIXD-190 dither renders peak ~300 MB each; cap the container so a
+      # runaway hits only pixdcon, not hsb1's global OOM killer (INSPR-461).
+      mem_limit = "2g";
       environment = [
         "TZ=Europe/Vienna"
         "MQTT_PORT=1883"
@@ -130,6 +132,7 @@ in
       env_file = [
         "/run/agenix/hsb1-smarthome-env" # MQTT credentials
         "/run/agenix/hsb1-funkeykid-api-env" # ELEVENLABS_API_KEY + OPENROUTER_API_KEY
+        "/run/agenix/hsb1-funkeykid-vault-env" # FUNKEYKID_VAULT_KEY, vault master key (OPS-1123, FUNK-152)
       ];
       volumes = [
         "/home/mba/docker/mounts/funkeykid:/data" # one directory: atomic settings.json (rename), archive/ persists (FUNK-67, OPS-701)
@@ -491,7 +494,7 @@ in
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;

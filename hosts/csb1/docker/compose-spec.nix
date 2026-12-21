@@ -103,7 +103,7 @@ in
   services = {
     # NIX-422 / OPS-196: public pages required for production OAuth.
     barta-public = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       read_only = true;
       tmpfs = [
@@ -132,7 +132,7 @@ in
     # the private repo markus-barta/barta-iac (cloudflare/<zone>/).
     # Every path serves the page.
     bytepoets-memorial = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       read_only = true;
       tmpfs = [
@@ -167,7 +167,7 @@ in
     # closure. It lives on the host in /var/lib/csb1-docker/jhw22-wp (releases/<id>/ + a relative `current`
     # symlink that nginx follows per request), deployed by copy + atomic symlink swap (RUNBOOK).
     jhw22-wp = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       read_only = true;
       tmpfs = [
@@ -201,7 +201,7 @@ in
     # priority; stopping only hausv-org hands both hosts over without a gap.
     # Unlike jhw22-wp's copy deployments, the approved bytes live in the closure.
     hausv-pause = {
-      image = "nginx:stable-alpine@sha256:c59d1f8b1e0e42da75be973424cd72e23f7f8adfb54e982f4d1cd0216a5a5576";
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
       restart = "unless-stopped";
       user = "101:101";
       read_only = true;
@@ -258,7 +258,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261215205745.0.0-cli@sha256:8d0561fc668dc12b0aae9f2fafd75a76c213cdcd80079664a6c355c407fee1fd"; # release 164 Strong Shield (AEON-2855), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261217071020.0.0-cli@sha256:e570cad6bb50ddc7c27aeec69288084ba50cfa2ae32f04e7dba032305d8b5f42"; # release 165 Tinted Triode (AEON-2859), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
@@ -835,8 +835,8 @@ in
         "/home:/backup/home:ro"
         "/root:/backup/root:ro"
         "/etc:/backup/etc:ro"
-        # SSH private key from agenix: the shared sub1 key (OPS-918)
-        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
+        # OPS-1100: own key
+        "/run/agenix/csb1-restic-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_backup.sh:ro"
         "./restic-cron/hetzner/run_check.sh:/usr/local/bin/run_check.sh:ro"
@@ -847,7 +847,7 @@ in
       environment = {
         RESTIC_BACKUP_OPTIONS = "-r sftp:u387549-sub1@u387549.your-storagebox.de:/";
         # OPS-918: identity for key-rotation tooling and ad-hoc `restic` in the
-        # container (same value; the scripts keep passing -r explicitly).
+        # container (same value; the backup script also passes -r).
         RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:/";
         # OPS-175: Resend accepts From only on the verified barta.cm domain.
         MAIL_FROM = "fleet@barta.cm";
@@ -947,7 +947,7 @@ in
       # PHAROS-345: Pharos 2, read-only: CVEs, updates and reachability. Pin the
       # verified release index containing the linux/amd64 image and provenance.
       # Rollback needs the pharos_data backup too: runbook, Pharos 2 cutover.
-      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042";
       container_name = "pharosd";
       restart = "unless-stopped";
       init = true;
@@ -1046,7 +1046,7 @@ in
     # (uid 1000) to read the nixcfg checkout natively; git computes commits-behind.
     # (Interim container deploy; native musl Nix-module onboarding is PHAROS-6/7.)
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;

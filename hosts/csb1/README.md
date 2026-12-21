@@ -37,7 +37,7 @@
 | F00 | NixOS Base System | Stable foundation with generations    | T00  |
 | F01 | Docker Services   | Container orchestration (15 services) | T01  |
 | F04 | Traefik           | Reverse proxy with auto SSL           | T04  |
-| F05 | Backup System     | Restic to Hetzner (shared with csb0)  | T05  |
+| F05 | Backup System     | Restic to Hetzner                     | T05  |
 | F06 | SSH Access        | Hardened SSH on port 2222             | T06  |
 | F07 | ZFS Storage       | Reliable storage with compression     | T07  |
 | F08 | Paperless-ngx     | Document management                   | -    |

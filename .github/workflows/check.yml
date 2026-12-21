@@ -447,6 +447,11 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T136-nixcfg-secrets-access.sh
 
+      # Evaluates every host with the emergency login switched on, also those whose turn is still to come.
+      - name: Verify the emergency login on every host (OPS-1090)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p bash openssh python3 --run "bash tests/T140-emergency-login.sh"
+
       - name: Verify no ciphertext or local secrets paths in public nixcfg (OPS-846)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T137-no-ciphertext-in-nixcfg.sh
@@ -454,6 +459,10 @@ jobs:
       - name: Verify no IaC in public nixcfg (OPS-1040)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T138-no-iac-in-nixcfg.sh
+
+      - name: Verify own backup access per server (OPS-1100)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T142-own-backup-access.sh
 
       - name: Verify current-system Attic push contract (NIX-24)
         if: steps.pin.outputs.pin_only != 'true'

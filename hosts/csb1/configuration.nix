@@ -1228,7 +1228,23 @@ in
   # What makes this acceptable is the credential, not the setting: the password
   # is 1Password-generated and unique per host. If that ever stops being true,
   # this decision must be revisited.
-  services.openssh.settings.PasswordAuthentication = lib.mkForce true;
+  #
+  # OPS-1090 replaces this: with the emergency login on, passwords work from the tailnet only.
+  services.openssh.settings.PasswordAuthentication = lib.mkIf (!config.nixcfg.emergencyLogin.enable) (
+    lib.mkForce true
+  );
+
+  # OPS-1090: emergency user `sos` with a password of its own, tested every day.
+  # Off until this host's turn in the rollout; then set enable = true.
+  nixcfg.emergencyLogin = {
+    enable = false;
+    tailnetAddress = "100.64.0.4";
+    # `mba` keeps its password login here, limited to the same networks.
+    passwordUsers = [
+      "sos"
+      "mba"
+    ];
+  };
 
   # ============================================================================
   # PASSWORDLESS SUDO
@@ -1502,10 +1518,16 @@ in
     mode = "0400";
   };
 
-  # SSH private key for restic-cron: the Storage Box sub1 key shared with
-  # csb0/hsb0/hsb8/hsb9 (OPS-918, Markus Desk 663f1127 "shared", 2026-12-10).
-  # Replaces csb1-restic-cron-id-rsa (same key material). Root 0400: an SSH
+  # SSH private key for restic-cron, csb1's own (OPS-1100). Root 0400: an SSH
   # identity mounted into the root-run restic container.
+  age.secrets.csb1-restic-ssh-key = {
+    file = secretPath "csb1-restic-ssh-key.age";
+    owner = "root";
+    group = "root";
+    mode = "0400";
+  };
+
+  # The former key, mounted nowhere. Needed once more for OPS-1100, then it goes.
   age.secrets.restic-hetzner-ssh-key = {
     file = secretPath "restic-hetzner-ssh-key.age";
     owner = "root";

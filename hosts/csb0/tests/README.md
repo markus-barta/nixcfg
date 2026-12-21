@@ -11,7 +11,7 @@ Repeatable health checks for csb0. These tests can be run **anytime** and should
 | T02  | Node-RED        | Automation hub accessible      |
 | T03  | MQTT/Mosquitto  | Broker running (csb1 depends!) |
 | T04  | Traefik         | Reverse proxy, SSL certs       |
-| T05  | Backup System   | Restic (manages BOTH servers!) |
+| T05  | Backup System   | Restic (own repository)        |
 | T06  | SSH Access      | Key auth, sudo, hardening      |
 | T07  | ZFS Storage     | Pool health, compression       |
 
@@ -41,11 +41,11 @@ Each test has:
 
 ## ⚠️ Critical Services
 
-| Service  | Why Critical               |
-| -------- | -------------------------- |
-| MQTT     | csb1 depends on this!      |
-| Node-RED | Smart home automation      |
-| Backup   | Manages BOTH csb0 AND csb1 |
+| Service  | Why Critical          |
+| -------- | --------------------- |
+| MQTT     | csb1 depends on this! |
+| Node-RED | Smart home automation |
+| Backup   | Own repository        |
 
 ## Related
 

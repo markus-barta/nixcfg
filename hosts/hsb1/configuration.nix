@@ -839,6 +839,14 @@ in
       };
     };
 
+  # OPS-1090: emergency user `sos` with a password of its own, tested every day.
+  # The pilot of the rollout.
+  nixcfg.emergencyLogin = {
+    enable = true;
+    tailnetAddress = "100.64.0.7";
+    lanNetworks = [ "192.168.1.0/24" ]; # home
+  };
+
   # ============================================================================
   # 🚨 PASSWORDLESS SUDO - Lost when removing serverMba mixin
   # ============================================================================
@@ -989,6 +997,14 @@ in
   age.secrets.hsb1-funkeykid-api-env = {
     file = secretPath "hsb1-funkeykid-api-env.age";
     path = "/run/agenix/hsb1-funkeykid-api-env";
+    mode = "0400";
+    owner = "mba";
+  };
+  # OPS-1123 / FUNK-152: master key for funkeykid's AI-account vault. Never rotate without
+  # re-encrypting /data/.vault/ai-accounts.json; without it the vault stays locked.
+  age.secrets.hsb1-funkeykid-vault-env = {
+    file = secretPath "hsb1-funkeykid-vault-env.age";
+    path = "/run/agenix/hsb1-funkeykid-vault-env";
     mode = "0400";
     owner = "mba";
   };

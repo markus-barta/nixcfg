@@ -267,6 +267,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # OPS-582 / HNET-469: static HTML sheets; publish HTML first, sheets.json last by atomic rename.
     # Writers join hausnetz-sheets and publish 0640 files.
     sheetsDir = "/var/lib/hausnetz-sheets";
+    # OPS-1112 / HNET-883 (pin 132; capability review by MAC-LEAD 2026-12-18): Sheets "Copy link" builds the
+    # link from this tailnet address, so it works in the family tailnet only. Rollback: remove this line;
+    # a re-pin below 132 must remove it too (older modules lack the option).
+    shareOrigin = "http://100.64.0.6:8378";
     # OPS-1089 / HNET-871 (pin 127; Markus 2026-12-17 11:16, new capability; see the ticket): a private energy
     # store in hausnetz's own state directory, and the invoice reader: a root-owned socket (group
     # hausnetz-invoice) that starts one confined process per PDF, without network. No new port, outbound
@@ -1367,15 +1371,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     owner = "root";
   };
 
-  # Restic Hetzner secrets (shared sub1)
-  age.secrets.restic-hetzner-env = {
-    file = secretPath "restic-hetzner-env.age";
-    # World-readable until OPS-1100 replaces this file; T141 names the exception.
-    mode = "444";
+  # Restic Hetzner secrets (own account, OPS-1100)
+  age.secrets.hsb0-restic-env = {
+    file = secretPath "hsb0-restic-env.age"; # default 0400 root, Compose runs as root
   };
 
-  age.secrets.restic-hetzner-ssh-key = {
-    file = secretPath "restic-hetzner-ssh-key.age";
+  age.secrets.hsb0-restic-ssh-key = {
+    file = secretPath "hsb0-restic-ssh-key.age";
     # No explicit mode — agenix default 0400 (csb0's proven-working state).
     # The 2026-02-13 mode="444" made OpenSSH REFUSE the key inside the restic
     # container ("bad permissions") — private keys must not be world-readable.
@@ -1792,7 +1794,25 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # defence-in-depth recovery path. Pairs with the hashedPassword above.
   # See INSPR-80 for the longer-term keep-or-remove decision applying to
   # this and the equivalent csb0/csb1/msbp settings.
-  services.openssh.settings.PasswordAuthentication = lib.mkForce true;
+  #
+  # OPS-1090 replaces this: with the emergency login on, passwords work from the tailnet and the
+  # home LAN only.
+  services.openssh.settings.PasswordAuthentication = lib.mkIf (!config.nixcfg.emergencyLogin.enable) (
+    lib.mkForce true
+  );
+
+  # OPS-1090: emergency user `sos` with a password of its own, tested every day.
+  # Off until this host's turn in the rollout; then set enable = true.
+  nixcfg.emergencyLogin = {
+    enable = false;
+    tailnetAddress = "100.64.0.6";
+    lanNetworks = [ "192.168.1.0/24" ];
+    # `mba` keeps its password login here, limited to the same networks.
+    passwordUsers = [
+      "sos"
+      "mba"
+    ];
+  };
 
   # ============================================================================
   # INSPR-73 (2026-05-04) — Declarative SSH inbound trust (NixOS + HM)

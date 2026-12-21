@@ -603,8 +603,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `a5aa6be639cea44facea12f3126d2718bc8733bd`
-(`v261217114822.0.0`, HNET pin 128, release sequence 199; OPS-1103).
+The private flake input is pinned to `d905c18a6807d7c38f0039ff738f1692e009acb0`
+(`v261220133935.0.0`, HNET pin 135, release sequence 206; OPS-1124).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
@@ -2222,11 +2222,44 @@ ssh mba@192.168.1.99 'cat ~/.ssh/authorized_keys'
 
 ## Emergency Recovery
 
-### If SSH Fails
+### Emergency login `sos` (OPS-1090)
 
-1. Physical access to Mac mini required
-2. Connect keyboard and monitor
-3. Login as `mba` or `root`
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos hsb0`**, and on this host only. SSH accepts it from the
+tailnet and this house's LAN, never from the internet.
+
+No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb0 - system login`**, by SSH from the same networks and on the console.
+
+**Getting in, in this order**
+
+1. Key login as usual: `ssh mba@100.64.0.6`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -o PreferredAuthentications=password sos@100.64.0.6   # tailnet
+   ssh -o PreferredAuthentications=password sos@192.168.1.99   # in the house
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
+
+3. Screen and keyboard on the machine. Type `sos`, the password, then `sudo sh`.
+4. `sos` refused: the same with `mba` and its old password (1Password `hsb0 - system login`), by SSH (step 2) or here.
+5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu.
+   Generations from before `sos` know only `mba`.
+6. Does not boot: NixOS ISO on a USB stick.
+
+**Upkeep**
+
+| What                       | How                                                                                                                                                                                                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                       |
+| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.6 9108`, the first number is the last success (`date -d @NUMBER`) |
+| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                            |
+| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                 |
+| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                    |
+
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Fallback
 
@@ -3120,10 +3153,21 @@ budget on disk, and the background sender retries that published receipt.
 Verify health and Amy's inbox before re-arming again. Do not edit the ledger or
 evidence files.
 
-A post-publication intent-save error also returns HTTP 500 without replacing
-the visible claim or result. Retrying the same intent replays its stored `done`
-result, or returns HTTP 409 `uncertain` if only the claim was published; it never
-re-executes that intent automatically.
+Once the executor transmits a `place` bracket or attempts to send a `flatten`,
+`cancel` or amend-stop (`modify-stop`) request to the broker, the POST returns
+HTTP 409 `uncertain` if a later ledger save or final result audit fails.
+The response includes the bracket IDs for `place` or the closing order IDs
+for `flatten` when available.
+Before a send, a post-publication intent-save error still returns HTTP 500.
+
+`GET /v1/intents/<intentId>` reports the stored claim or result.
+Check GET first; 404 means nothing was stored and a retry will run.
+Retrying a stored intent replays its result or returns HTTP 409 `uncertain`
+if only the claim was published.
+
+On stderr, `place_save_failed` records the intent ID, error class, publication
+flag and stage (`plan`, `receipt` for foreign alerts, `acknowledgement` or
+`acknowledgement_retry`).
 
 Mailbox recovery alone does not re-arm an exhausted receipt. Capture
 degradation clears by itself only after a successful capture, catch-up and

@@ -376,8 +376,8 @@ in
         # cold pre-upgrade tarballs have no other copy.
         "/var/lib/joe-board:/backup/var/lib/joe-board:ro"
         "/var/lib/csb0-docker:/backup/var/lib/csb0-docker:ro"
-        # Use SSH key from agenix
-        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
+        # OPS-1100: own key, account and repository
+        "/run/agenix/csb0-restic-ssh-key:/root/.ssh/id_rsa:ro"
         # Recovered known_hosts
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         # BIND MOUNTS: Local scripts override container defaults
@@ -388,15 +388,16 @@ in
         "/var/lib/csb0-docker/pharos-backup-status:/pharos-backup-status"
       ];
       environment = {
-        RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:/";
+        RESTIC_REPOSITORY = "sftp:u387549-sub5@u387549.your-storagebox.de:/";
         # MAIL_SUBJECT removed (OPS-139): reporting is the Pharos status file
         # below; the mail path is retired on cloud hosts.
+        MAIL_TO = ""; # overrides the env file, csb0 has no mail relay
         CRON_BACKUP_EXPRESSION = "30 1 * * *";
         PHAROS_BACKUP_STATUS_FILE = "/pharos-backup-status/restic-cron-hetzner.json";
       };
       env_file = [
         # Load RESTIC_PASSWORD from agenix
-        "/run/agenix/restic-hetzner-env"
+        "/run/agenix/csb0-restic-env"
       ];
       labels = [
         (import ../../../lib/restic-bind-label.nix ./. volumes)
@@ -493,7 +494,7 @@ in
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;

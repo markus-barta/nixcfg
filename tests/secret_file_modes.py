@@ -14,7 +14,6 @@ import sys
 WORLD_READABLE = {
     ("hsb0", "static-leases-hsb0"): ("static-leases-hsb0.age", "DHCP device list, not a credential"),
     ("hsb8", "static-leases-hsb8"): ("static-leases-hsb8.age", "DHCP device list, not a credential"),
-    ("hsb0", "restic-hetzner-env"): ("restic-hetzner-env.age", "temporary: OPS-1100 replaces this file"),
 }
 # Files that a container or a person other than root reads: exactly this owner and
 # mode 0400. Docker keeps the numeric owner of a bind mount, so a wrong owner or a

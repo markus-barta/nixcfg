@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/1550507c164ca99a440e2cc4e3533e27b1ec9c5b";
+      url = "github:markus-barta/joedesk/a72f2d5b55db16683910d242cf4543e4d4e29389";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,26 +77,17 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=132b7adaa8470c6ef631201bbd40d10ea50281f8";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=40ef3677d46bfe94a9053c3dc0cc5aefc9a27b74";
       flake = false;
     };
-    # HNET pin 128: v261217114822.0.0 (sequence 199; hausnetz main a5aa6be6). Since 127, visible: "Check now" in the
-    # Inbox asks whether a found device answers at this moment (HNET-872), a device that says what it is gets its kind
-    # and picture by itself (HNET-873), the tray keeps the keyboard focus (HNET-869). Capability review by MAC-LEAD on
-    # 2026-12-17 covers exactly this commit (OPS-1103): one new route, POST /api/inbox/check, behind the same peer,
-    # host, origin, JSON and instance guards as the other Inbox writes; a request names one or two hardware addresses
-    # from the last finished scan or the saved site, the server looks up the IPv4 itself, drops anything outside the
-    # current scan targets and uses only the scanner's existing ping, neighbour table and opt-in ARP source; 4 KB body,
-    # 3 s, one check at a time, a pause per address; no state written, no addresses returned. No new listener, outbound
-    # host, credential, command or dependency; hausnetz's nix/, flake and go.mod are unchanged, so hsb0's rights here
-    # stay as they are. Markus approved the button on 2026-12-17. No hsb0 config change (lights.farbspiel,
-    # lights.farbspielLabel and allowedHosts as before; hostCheck = enforce since HNET-735 step 2). Manual switch by
-    # MAC-LEAD under standing approval (Desk 45df1430; OPS-1103). Rollback: previous generation (pin 127); the floor is
-    # pin 114.
+    # HNET pin 135: v261220133935.0.0 (sequence 206; hausnetz main d905c18a). Since 134: own pictures per device
+    # type (HNET-874 step 2, PR #708). internal/server, icons and backup change; no new capability, option, listener,
+    # outbound host or write path (capabilities.json unchanged). Manual switch by MAC-OPS under standing approval (Desk
+    # 45df1430; OPS-1124). Rollback: previous generation (pin 134; r134 reads r135 data).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=a5aa6be639cea44facea12f3126d2718bc8733bd";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d905c18a6807d7c38f0039ff738f1692e009acb0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,

@@ -41,9 +41,6 @@ ssh mba@152.53.64.166 -p 2222
 ║ • Docmost:     https://docmost.barta.cm                    ║
 ║ • Excalidraw:  https://draw.barta.cm                       ║
 ╠════════════════════════════════════════════════════════════╣
-║ ⚠️  CRITICAL DEPENDENCIES                                  ║
-║ • Cleanup → Managed by csb0 (not here!)                    ║
-╠════════════════════════════════════════════════════════════╣
 ║ 🚨 IF DOWN                                                 ║
 ║ 1. SSH check: ssh mba@cs1.barta.cm -p 2222                 ║
 ║ 2. VNC console via Netcup SCP (if SSH fails)               ║
@@ -372,7 +369,7 @@ same name. Preserve the GitHub registration.
 | csb1-traefik-1              | Reverse proxy                                                 |
 | csb1-hostdash-1             | HostDash service dashboard                                    |
 | csb1-docker-proxy-traefik-1 | Traefik proxy                                                 |
-| csb1-restic-cron-hetzner-1  | Backup (cleanup on csb0!)                                     |
+| csb1-restic-cron-hetzner-1  | Backup                                                        |
 | csb1-smtp-1                 | Mail relay                                                    |
 | csb1-excalidraw-1           | Whiteboard (draw.barta.cm)                                    |
 | ppm                         | PAIMOS PM (pm.barta.cm)                                       |
@@ -1155,17 +1152,50 @@ redirects to Aeon, so they stop too while the selector is off.
 
 ## Emergency Recovery
 
-### Access Priority
+### Emergency login `sos` (OPS-1090)
 
-1. **Primary**: SSH with key (`~/.ssh/id_rsa`)
-2. **Backup**: SSH with mba password (see 1Password: "csb0 csb1 recovery")
-3. **Emergency**: Netcup VNC console + mba password
-4. **Recovery**: Netcup control panel access (with 2FA)
+User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
+Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+The password is in 1Password, item **`sos csb1`**, and on this host only. SSH accepts it from the
+tailnet, never from the internet.
 
-### Recovery Password
+No such item, or `sos` refused: `mba` with its old password, 1Password **`csb1 - system login`**, by SSH from the same networks and on the console.
 
-The `mba` user has a `hashedPassword` set in `configuration.nix` for emergency
-VNC console access. Password stored in 1Password under "csb0 csb1 recovery".
+**Getting in, in this order**
+
+1. Key login as usual: `ssh -p 2222 mba@152.53.64.166`.
+2. Password login, then `sudo -s` (not `sudo -i`, root's login shell is fish):
+
+   ```bash
+   ssh -p 2222 -o PreferredAuthentications=password sos@100.64.0.4
+   ```
+
+   No Tailscale on your device, but a key: add `-J mba@89.58.63.96:2222`. The password stays on your device.
+
+3. Netcup console. `scripts/netcup-console.mjs` in the private `ops` repo types for you, also for an
+   agent on its own; `--help` there is the full procedure. Server id `646294`. By hand:
+   <https://www.servercontrolpanel.de/> → server → Screen, type `sos`, then the password. Never use the
+   page's paste button, it drops characters. Then `sudo sh`.
+4. `sos` refused: the same with `mba` and its old password (1Password `csb1 - system login`), by SSH (step 2) or here.
+5. No `login:` prompt, both refused or `sudo` broken: reset in the panel and choose an older
+   generation in the boot menu (5 seconds). Generations from before `sos` know only `mba`, and they accept
+   its password from the whole internet. Go back to a current one soon.
+6. Does not boot, or the older generation refuses too: NixOS ISO as virtual DVD
+   (hosts/csb0/docs/RUNBOOK.md § Disaster Recovery, with this server), or `init=/bin/sh` below.
+
+**Upkeep**
+
+| What                        | How                                                                                                                                                                                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                    | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                       |
+| Scheduled test              | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.4 9108`, the first number is the last success (`date -d @NUMBER`) |
+| Save the copy in 1Password  | `scripts/emergency-login-1password.sh csb1` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                            |
+| New password                | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                 |
+| Console test, every quarter | `scripts/netcup-console.mjs`, see its `--help`. It uses the account `sostest` with a throwaway password; `sos` is not touched                                                                                                                                                               |
+| A console test was cut off  | nothing to do: `sostest` is locked after 20 minutes or a reboot. At once: `sudo emergency-login drill-end`                                                                                                                                                                                  |
+| Rollback                    | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                    |
+
+Read `/var/emergency-login` only through these commands; never print it.
 
 ### Network Configuration
 
@@ -1179,15 +1209,10 @@ Gateway: `152.53.64.1` | DNS: `8.8.8.8`, `8.8.4.4`
 **Recovery:** Had to boot with `init=/bin/sh`, manually bring up `ens3` with `ip addr add` and `ip link set`, and then start `sshd -o UsePAM=no` to regain access and fix the configuration.
 **Fix:** Always define static networking declaratively for servers (`networking.interfaces.ens3...`) and set a `hashedPassword` for the `mba` user for VNC console recovery.
 
-### If SSH Fails
-
-1. Login to Netcup SCP (https://www.servercontrolpanel.de/SCP)
-2. Navigate to server, open VNC console
-3. Login as `mba` with recovery password (see 1Password)
-
 ### VNC Console Recovery (Netcup)
 
-⚠️ **Netcup VNC has German keyboard layout issues!**
+⚠️ **Netcup VNC has German keyboard layout issues!** (With `scripts/netcup-console.mjs` in `ops` all
+characters work, because it sends physical keys.)
 
 **Keys that WORK:**
 
@@ -1201,7 +1226,7 @@ Gateway: `152.53.64.1` | DNS: `8.8.8.8`, `8.8.4.4`
 - Hyphen `-` (critical for commands!)
 - Backslash `\`, Colon `:`, Pipe `|`
 
-**If login prompt works** → Use mba password from 1Password
+**If login prompt works** → § Emergency login `sos` above
 
 **If login broken** → Use `init=/bin/sh` recovery:
 
@@ -1259,11 +1284,11 @@ docker-compose up -d docmost
 
 ## Backup System
 
-### ⚠️ Shared Repository with csb0
+### Own repository
 
-- Both servers backup to the same Hetzner repository
-- Snapshots identified by hostname (csb0 vs csb1)
-- **Cleanup managed by csb0** (runs at 03:15 AM daily)
+- Since OPS-1100 csb1 has its own SSH key and cleans up and checks its repository itself.
+  Retention: newest 12, 7 daily, 5 weekly, 12 monthly, 3 yearly; `classic-final` is always kept.
+- Older repositories and total loss of csb1: PPM runbook `host-csb1` (project OPS).
 
 ### Schedule
 
@@ -1271,7 +1296,7 @@ docker-compose up -d docmost
 | --------------------- | ---------------------- | -------------------------------------- |
 | HAUSV PostgreSQL dump | 01:10 AM daily         | `hausv-postgres-backup-snapshot.timer` |
 | Backup                | 01:30 AM daily         | csb1-restic-cron-hetzner-1             |
-| Cleanup               | N/A (done on csb0)     | -                                      |
+| Cleanup               | 03:15 AM daily         | csb1-restic-cron-hetzner-1             |
 | Check                 | 05:30 AM monthly (1st) | csb1-restic-cron-hetzner-1             |
 
 ### Updating Restic files
@@ -1740,9 +1765,31 @@ sudo systemctl start garage-bot-watch.service
 journalctl -u garage-bot-watch.service --since "1 hour ago" --no-pager
 ```
 
-Recovery: the Node-RED flow has no message-age guard, so restarting it with
-queued commands can replay stale gate-open requests. **Never restart
-`csb0-nodered-1` before the queue reads 0.** The watcher only observes the queue;
+Age guard (OPS-603, OPS-1099): the Node-RED flow on csb0 (node `ops603-age-guard`)
+drops every command that is older than 58 s by Telegram's date (60 s minus 2 s for
+clock differences), has no valid date, is a duplicate, or was sent before the bot
+last began to poll, plus 2 s (container start, deploy, bot restart, failed poll,
+or a poll that hung for more than 15 s). A new bot's very first poll, which
+normally lasts up to 10 s, does not count as a known start, so commands it brings
+are refused as well. After a clock jump of more than 1 s on csb0, Telegram
+commands are refused for 60 s (the web route `/open` is not); after one on hsb1,
+everything from csb0 is refused for 60 s from the next command on, while buttons,
+HomeKit and the local gateway go on. A Node-RED restart ends this refusal early.
+csb0 answers the sender, in most cases with the request to send the command again.
+A known duplicate gets no answer. The list of known commands (kept for 10 minutes)
+survives a clean restart; after a crash its last 30 s can be missing. If Telegram
+then delivers the same message again, it is still dropped, but with an answer; a
+command somebody sends anew is a new message and may run again, after both checks,
+even if the first one already ran. Node-RED on hsb1 checks the age again before
+the gate, the door lock and the parking plug (node `ops1099-age-check`); it only
+logs and sends no answer, so nothing may happen after "Befehl wird bearbeitet".
+Both log `[age-guard] dropped …`; csb0 logs `[age-guard] polling works` after each
+start.
+
+Recovery by hand: the guard is the second line of defence, the empty queue stays
+the first, because a rolled-back or edited flow can be without the guard. **Never
+restart `csb0-nodered-1` by hand before the queue reads 0.** (The OPS-1099
+installer may, it checks the guards itself.) The watcher only observes the queue;
 it never consumes or drops updates.
 
 On csb1, run this Python heredoc as root to discard the stale updates. It reads
@@ -1818,7 +1865,8 @@ sudo docker restart csb0-nodered-1
 If the heredoc prints `failure`, do not restart: resolve the failure and rerun
 the drop-and-verify step until it prints `ok`. Minimize the gap before restarting;
 if new commands may have arrived, repeat the drop-and-verify step first. Then
-confirm the bot answers and the watcher reports an empty queue.
+confirm that `/start` brings back the list of commands; if it is refused, send
+it again after a minute. Also confirm that the watcher reports an empty queue.
 
 ### HAUSV Graceful Stop Budget
 

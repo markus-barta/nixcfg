@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034,SC2086
 #
 # T05: Backup System Test
-# Tests restic backup (CRITICAL - manages BOTH servers!)
+# Tests restic backup
 #
 
 set -euo pipefail
@@ -30,7 +30,6 @@ NC='\033[0m'
 
 echo "=== T05: Backup System Test ==="
 echo "Host: $HOST (port $SSH_PORT)"
-echo -e "${YELLOW}⚠️ CRITICAL: This manages backups for BOTH csb0 AND csb1!${NC}"
 echo
 
 FAILURES=0

@@ -85,6 +85,6 @@ Run: `./T06-ssh-access.sh`
 
 ## Notes
 
-- Recovery password in 1Password: "csb0 csb1 recovery"
+- Emergency login: user `sos`, RUNBOOK § Emergency login (OPS-1090)
 - VNC console available via Netcup SCP
 - External hokage keys blocked with `lib.mkForce`

@@ -42,7 +42,7 @@
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261217095242.0.0@sha256:9f1ca8a446e1beacfe86da444728e6c418424742b2cf7c490321224b7ed4a751";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;
@@ -168,7 +168,7 @@
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
-    # OPS-53/1057: Hetzner /hsb8, Pharos status only (OPS-137).
+    # OPS-53/1057: Hetzner, own account, Pharos status only (OPS-137).
     # Keep read-only backup roots in sync with hetzner/run_backup.sh.
     restic-cron-hetzner = rec {
       build = "./restic-cron";
@@ -183,7 +183,8 @@
         "/var/lib:/backup/var/lib:ro"
         "/home:/backup/home:ro"
         "/root:/backup/root:ro"
-        "/run/agenix/restic-hetzner-ssh-key:/root/.ssh/id_rsa:ro"
+        # OPS-1100: own key, account and repository
+        "/run/agenix/hsb8-restic-ssh-key:/root/.ssh/id_rsa:ro"
         "./restic-cron/ssh_known_hosts:/root/.ssh/known_hosts:ro"
         "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_backup.sh:ro"
         "./restic-cron/hetzner/run_check.sh:/usr/local/bin/run_check.sh:ro"
@@ -192,17 +193,17 @@
         "/var/lib/hsb8-docker/pharos-backup-status:/pharos-backup-status"
       ];
       environment = {
-        RESTIC_REPOSITORY = "sftp:u387549-sub1@u387549.your-storagebox.de:23/hsb8";
+        RESTIC_REPOSITORY = "sftp:u387549-sub4@u387549.your-storagebox.de:/";
         CRON_BACKUP_EXPRESSION = "30 2 * * *";
         PHAROS_BACKUP_STATUS_FILE = "/pharos-backup-status/restic-cron-hetzner.json";
         # OPS-661: family servers report via the Pharos status file only (OPS-137), no mail.
-        # The shared restic-hetzner-env sets MAIL_TO for the mail-reporting hosts; blank it here
+        # hsb8-restic-env sets MAIL_TO; blank it here
         # (compose environment overrides env_file) so the scripts skip their ssmtp attempt
         # instead of failing on "Cannot open smtp:25" (no relay on this host by design).
         MAIL_TO = "";
       };
       env_file = [
-        "/run/agenix/restic-hetzner-env"
+        "/run/agenix/hsb8-restic-env"
       ];
       labels = [
         (import ../../../lib/restic-bind-label.nix ./. volumes)
