@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # T144-compose-published-ports.sh [files | HOST...]
-# Description: no Compose service may publish a port beyond loopback and the
-# tailnet unless it is on the list in compose_published_ports.py (OPS-246).
+# Description: no Compose service may publish a port on all interfaces unless it
+# is on the list in compose_published_ports.py (OPS-246).
 # `files` runs the rule's own tests and checks the Compose YAML files (needs yq);
 # HOST checks what the evaluated host really deploys, host overrides included.
 

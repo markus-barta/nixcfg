@@ -1,9 +1,10 @@
-"""Rule behind T144: which Compose ports may be reachable beyond loopback and the tailnet (OPS-246).
+"""Rule behind T144: which Compose ports may be open on every interface (OPS-246).
 
 Docker's published ports bypass the NixOS firewall, so `ports = [ "5432:5432" ]` puts a
 database on every interface whatever networking.firewall says. This reads declarations
 only: no live listener, and no `network_mode: host` service, whose sockets do go through
-the firewall.
+the firewall. A port that names a loopback, tailnet or LAN address passes: that is a
+choice, not an accident. No address, 0.0.0.0, :: or a public address needs an exception.
 
 Usage: compose_published_ports.py HOST < {"compose/csb1": {"services": {...}}, ...}
        compose_published_ports.py files    (every Compose YAML file in the repository; needs yq)
@@ -18,7 +19,7 @@ import sys
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Every port that is published beyond loopback and the tailnet, with its reason:
+# Every port that is open on all interfaces, with its reason:
 # host (or path of a Compose YAML file) -> "service published:target/protocol".
 # An entry also fails once nothing publishes it any more.
 ALLOWED = {
@@ -56,7 +57,11 @@ ALLOWED = {
         "mosquitto 1883:1883/tcp": "MQTT broker for home automation, also open in the host firewall",
     },
 }
-TAILNET = [ipaddress.ip_network(net) for net in ("100.64.0.0/10", "fd7a:115c:a1e0::/48")]
+PRIVATE = [ipaddress.ip_network(net) for net in (
+    "127.0.0.0/8", "::1/128",  # loopback
+    "100.64.0.0/10", "fd7a:115c:a1e0::/48",  # tailnet (csb0 headscale config.yaml)
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",  # LAN
+)]
 # Copied by hand for a first setup (hosts/hsb8/tests/T15-docker-homeassistant.md); no host runs it from here.
 EXAMPLE = "hosts/hsb8/examples/docker-compose.yml"
 
@@ -81,7 +86,7 @@ def is_private(address):
         ip = ipaddress.ip_address(address)
     except ValueError:
         return False  # empty, or a ${VARIABLE} whose value is unknown here
-    return ip.is_loopback or any(ip in net for net in TAILNET)
+    return any(ip in net for net in PRIVATE)
 
 
 def problems(scope, specs):
@@ -102,8 +107,8 @@ def problems(scope, specs):
                 if f"{service} {port}" not in allowed:
                     found.append(
                         f"{scope}: {name}: {service} publishes {port} on {address or 'all interfaces'}, past the "
-                        "NixOS firewall. Bind it to 127.0.0.1 or the tailnet address, or add it with its reason to "
-                        "ALLOWED in tests/compose_published_ports.py"
+                        "NixOS firewall. Bind it to 127.0.0.1, the tailnet or the LAN address, or add it with its "
+                        "reason to ALLOWED in tests/compose_published_ports.py"
                     )
     for key in sorted(allowed.keys() - used):
         found.append(f"{scope}: nothing publishes {key!r} any more; remove it from ALLOWED")

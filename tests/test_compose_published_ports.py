@@ -42,12 +42,12 @@ class PublishedPortsTest(unittest.TestCase):
                 self.assertIn(f"db publishes {port} on ", check(entry)[0])
                 self.assertEqual(check(entry, [f"db {port}"]), [])
 
-    def test_other_addresses_fail(self):
-        for address in ["192.168.1.101", "203.0.113.7", "100.128.0.1", "[2001:db8::1]", "${ADDRESS}"]:
+    def test_public_and_unknown_addresses_fail(self):
+        for address in ["203.0.113.7", "100.128.0.1", "172.32.0.1", "[2001:db8::1]", "${ADDRESS}", "localhost"]:
             with self.subTest(address=address):
                 self.assertTrue(check(f"{address}:8080:80"))
 
-    def test_loopback_and_tailnet_pass(self):
+    def test_loopback_tailnet_and_lan_pass(self):
         for entry in [
             "127.0.0.1:5432:5432",
             "127.0.0.1:5432:5432/udp",
@@ -57,6 +57,7 @@ class PublishedPortsTest(unittest.TestCase):
             "::1:5432:5432",
             "100.64.0.4:8088:8080",
             "[fd7a:115c:a1e0::4]:8088:8080",
+            "192.168.1.100:8378:8378",
             {"target": 8080, "published": "8099", "host_ip": "100.64.0.4", "protocol": "tcp"},
         ]:
             with self.subTest(entry=entry):
