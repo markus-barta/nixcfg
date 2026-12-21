@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-AGE_BIN = os.environ["T143_AGE_BIN_DIR"]
+# T143-mac-pq-identity.sh puts bash >= 5 and age >= 1.3 first on PATH; commands are named, not configured.
 
 
 def locked(name):
@@ -33,7 +33,7 @@ class MacIdentity(unittest.TestCase):
         for path in (self.home / ".ssh", self.secrets / "agents/shared", self.secrets / "agents/host/mac", self.secrets / "aeon", tools):
             path.mkdir(parents=True)
         for name in ("age", "age-keygen"):
-            (tools / name).symlink_to(Path(AGE_BIN) / name)
+            (tools / name).symlink_to(shutil.which(name))
         for name in ("mkdir", "chmod", "mktemp", "mv", "rm", "grep", "find", "wc", "tr"):
             (tools / name).symlink_to(shutil.which(name))
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.home / ".ssh/id_ed25519")], check=True)
@@ -55,7 +55,7 @@ class MacIdentity(unittest.TestCase):
             (self.secrets / file).write_text("{\n" + "".join(f'  "{n}.age".publicKeys = [ ];\n' for n in names) + "}\n")
 
     def seal(self, name, recipient, value):
-        subprocess.run([f"{AGE_BIN}/age", "-r", recipient, "-o", str(self.secrets / f"{name}.age")], input=f"{name.split('/')[-1]}={value}\n".encode(), check=True)
+        subprocess.run(["age", "-r", recipient, "-o", str(self.secrets / f"{name}.age")], input=f"{name.split('/')[-1]}={value}\n".encode(), check=True)
 
     def evaluate(self, **more):
         args = {"nixpkgs": NIXPKGS, "publicSource": PUBLIC, "secretsDir": str(self.secrets), "home": str(self.home), "tools": str(self.root / "tools"), **more}
@@ -69,7 +69,7 @@ class MacIdentity(unittest.TestCase):
         script = "\n".join(evaluated["activation"][n]["data"] for n in names).replace("/usr/bin/tmutil", str(self.root / "tmutil"))
         (self.root / "tmutil").write_text(f'#!/bin/sh\necho "$@" >> {self.root}/tmutil.log\n')
         (self.root / "tmutil").chmod(0o755)
-        return subprocess.run([os.environ["T143_BASH"], "-c", "set -eu -o pipefail\n" + script + "\necho REACHED-THE-END"], capture_output=True, text=True,
+        return subprocess.run(["bash", "-c", "set -eu -o pipefail\n" + script + "\necho REACHED-THE-END"], capture_output=True, text=True,
                               env={"PATH": os.environ["PATH"], "HOME": str(self.home), **(environment or {})})
 
     def make_identity(self, evaluated):
@@ -144,7 +144,7 @@ class MacIdentity(unittest.TestCase):
         keygen = self.root / "tools/bin/age-keygen"
         keygen.unlink()
         for status in (0, 1):
-            keygen.write_text(f'#!/bin/sh\n[ "$1" = -pq ] && {{ echo rubbish > "$3"; exit {status}; }}\nexec {AGE_BIN}/age-keygen "$@"\n')
+            keygen.write_text(f'#!/bin/sh\n[ "$1" = -pq ] && {{ echo rubbish > "$3"; exit {status}; }}\nexec {shutil.which("age-keygen")} "$@"\n')
             keygen.chmod(0o755)
             p = self.run_steps(e, "homePqAgeIdentity")
             self.assertIn("hybrid identity step failed", p.stderr)
@@ -177,8 +177,8 @@ class MacIdentity(unittest.TestCase):
     def test_unreadable_consumer_key_keeps_the_old_one(self):
         e = self.evaluate()
         self.run_steps(e, "homePqAgeIdentity", "materializeAeonConsumerKeys")
-        foreign = subprocess.run([f"{AGE_BIN}/age-keygen", "-pq"], capture_output=True, text=True, check=True).stdout
-        other = subprocess.run([f"{AGE_BIN}/age-keygen", "-y"], input=foreign, capture_output=True, text=True, check=True).stdout.strip()
+        foreign = subprocess.run(["age-keygen", "-pq"], capture_output=True, text=True, check=True).stdout
+        other = subprocess.run(["age-keygen", "-y"], input=foreign, capture_output=True, text=True, check=True).stdout.strip()
         self.seal("aeon/worker", other, "foreign")
         p = self.run_steps(e, "materializeAeonConsumerKeys")
         self.assertNotIn("REACHED-THE-END", p.stdout)

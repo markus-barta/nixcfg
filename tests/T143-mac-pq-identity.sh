@@ -12,7 +12,11 @@ if ((BASH_VERSINFO[0] < 5)); then
   echo "T143: run with bash >= 5 (nix-shell -p bash python3)" >&2
   exit 1
 fi
-export T143_BASH="$BASH"
-export T143_AGE_BIN_DIR PYTHONDONTWRITEBYTECODE=1
+runner="$(mktemp -d)"
+trap 'unlink "${runner}/bash"; unlink "${runner}/age"; unlink "${runner}/age-keygen"; rmdir "${runner}"' EXIT
+ln -s "$BASH" "${runner}/bash"
+ln -s "${T143_AGE_BIN_DIR}/age" "${runner}/age"
+ln -s "${T143_AGE_BIN_DIR}/age-keygen" "${runner}/age-keygen"
+export PATH="${runner}:${PATH}" PYTHONDONTWRITEBYTECODE=1
 python3 "${repo}/tests/test_mac_pq_identity.py"
 echo "T143 ok"
