@@ -112,7 +112,8 @@ if run 'sudo sshd -T -C user=mba,addr=203.0.113.5,laddr=192.168.1.99,lport=22 | 
   run 'sudo sshd -T -C user=mba,addr=192.168.1.50,laddr=192.168.1.99,lport=22 | grep -qix "passwordauthentication yes"'; then
   echo -e "${GREEN}✅ PASS${NC}"
 else
-  echo -e "${YELLOW}⚠️  NOT HARDENED${NC}"
+  echo -e "${RED}❌ FAIL${NC} (password from outside tailnet/LAN, or not from the LAN)"
+  exit 1
 fi
 
 # Test 8: Root login disabled
