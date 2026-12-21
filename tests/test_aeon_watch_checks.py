@@ -904,10 +904,22 @@ class WebhookTest(unittest.TestCase):
 
     def test_exhausted_retries_page_although_every_delivery_is_accepted(self):
         # Release 130: GitHub saw 204 while ~90 % of the receipts gave up.
-        self.windows(4, self.ACCEPTED * 5 + webhook_gave_up() * 4 + webhook_gave_up("metrics"))
+        self.windows(39, self.ACCEPTED * 5 + webhook_gave_up() * 4 + webhook_gave_up("metrics"))
+        self.assertEqual(self.sent, [])
+        self.windows(3, self.ACCEPTED * 5 + webhook_gave_up() * 4 + webhook_gave_up("metrics"))
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("deliveries ran out of retries in 10 min (steps: projection 12, metrics 3; release", self.sent[0])
+        self.assertRegex(self.sent[0], r"2\d\d deliveries ran out of retries in 60 min \(steps: projection 1\d\d, metrics \d+; release")
         self.assertNotIn("5xx in", self.sent[0])
+
+    def test_bursts_of_give_ups_seen_on_csb1_never_page(self):
+        # 2026-12-18 22:30: 137 in ten minutes, 35 in the next ten. 2026-12-20: 48, 18, 26.
+        for name, bins in [("largest burst", (137, 35)), ("evening", (48, 18, 26))]:
+            with self.subTest(name):
+                for count in bins:
+                    self.window(self.ACCEPTED * 60 + webhook_gave_up() * count)
+                    self.windows(19, self.ACCEPTED)
+                self.windows(120, self.ACCEPTED)
+                self.assertEqual(self.sent, [])
 
     def test_single_failures_never_page(self):
         self.window(webhook_failure() + webhook_gave_up())
@@ -933,18 +945,23 @@ class WebhookTest(unittest.TestCase):
         refused = request_line(401, "POST /api/github/webhook", "POST") * 500
         for failed, accepted, gave_up, found in [
             (9, 0, 0, []), (10, 0, 0, ["failed"]), (10, 30, 0, ["failed"]), (10, 31, 0, []),
-            (0, 0, 9, []), (0, 50, 10, ["gave_up"]), (10, 0, 10, ["failed", "gave_up"]),
+            (0, 0, 199, []), (0, 50, 200, ["gave_up"]), (10, 0, 200, ["failed", "gave_up"]),
         ]:
             with self.subTest(failed=failed, accepted=accepted, gave_up=gave_up), \
                  tempfile.TemporaryDirectory() as directory, \
                  patch.object(checks, "STATE_PATH", directory + "/state.json"), \
                  patch.object(checks, "running_release", return_value="1.0.0"):
-                logs = webhook_failure() * failed + self.ACCEPTED * accepted + webhook_gave_up() * gave_up + refused
+                # Failures count only when at least three windows hold some.
+                spread = min(failed, 2)
+                for at in range(spread):
+                    self.assertEqual(checks.check_webhook(webhook_failure(), 940 + 30 * at), [])
+                logs = (webhook_failure() * (failed - spread) + self.ACCEPTED * accepted
+                        + webhook_gave_up() * gave_up + refused)
                 self.assertEqual([p.key for p in checks.check_webhook(logs, 1000)],
                                  [f"aeon:webhook:{kind}" for kind in found])
 
     def test_only_successful_deliveries_end_the_alert(self):
-        self.windows(3, webhook_failure() * 10)
+        self.windows(4, webhook_failure() * 10)
         self.assertEqual(len(self.sent), 1)
         # Silence, unreadable logs and a stopped container are no recovery.
         self.windows(25, "")
@@ -956,12 +973,37 @@ class WebhookTest(unittest.TestCase):
         self.assertIn("recovered:", self.sent[-1])
         self.assertIn("POST /api/github/webhook", self.sent[-1])
 
+    def test_one_burst_in_a_quiet_night_never_pages(self):
+        self.windows(20, "")
+        self.windows(2, webhook_failure() * 10)
+        self.windows(25, "")
+        self.assertEqual(self.sent, [])
+
+    def test_no_recovery_while_every_new_delivery_fails(self):
+        self.windows(4, webhook_failure() * 3)
+        self.window(self.ACCEPTED * 30)
+        self.assertEqual(len(self.sent), 1)
+        for _ in range(12):
+            self.window(webhook_failure())
+            self.windows(3, "")
+        self.assertEqual(len(self.sent), 1)
+        self.windows(25, self.ACCEPTED)
+        self.assertIn("recovered:", self.sent[-1])
+
+    def test_unreadable_logs_never_end_the_give_up_alert(self):
+        self.windows(3, webhook_gave_up() * 100)
+        self.assertEqual(len(self.sent), 1)
+        self.windows(130, OSError("raw diagnostic"))
+        self.assertFalse(any("recovered" in text for text in self.sent))
+        self.windows(3, self.ACCEPTED)
+        self.assertIn("ran out of retries", self.sent[-1])
+        self.assertIn("recovered:", self.sent[-1])
+
     def test_alert_and_state_hold_no_log_text(self):
-        self.window("not json\n[]\n" + webhook_failure("secret step: token") * 10 + webhook_gave_up(None) * 10)
-        self.window("")
-        self.assertIn("steps: unknown 10;", self.sent[0])
+        self.windows(4, "not json\n[]\n" + webhook_failure("secret step: token") * 10 + webhook_gave_up(None) * 200)
+        self.assertRegex("\n".join(self.sent), r"5xx in 10 min \(steps: unknown \d+;")
         written = self.state.with_name("webhook.json").read_text()
-        self.assertNotIn("secret", self.sent[0] + written)
+        self.assertNotIn("secret", "".join(self.sent) + written)
 
     def test_corrupt_state_is_reset_once_without_diagnostics(self):
         path = self.state.with_name("webhook.json")

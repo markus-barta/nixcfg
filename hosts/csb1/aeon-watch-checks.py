@@ -43,6 +43,12 @@ WEBHOOK = ("POST", "/api/github/webhook")
 WEBHOOK_WINDOW_SECONDS = 600
 WEBHOOK_FAILURES_THRESHOLD = 10
 WEBHOOK_FAILURE_PERCENT = 25
+# A release restart fits into two 30-second windows; an outage does not.
+WEBHOOK_FAILURE_WINDOWS = 3
+# Aeon gives up on deliveries in short bursts without any outage: 694 in the week
+# to 2026-12-22, at most 172 in one hour. Release 130 lost ~600 per hour.
+WEBHOOK_GAVE_UP_WINDOW_SECONDS = 3600
+WEBHOOK_GAVE_UP_THRESHOLD = 200
 DOCKER_TIMEOUT = 5
 PROBE_TIMEOUT = 5
 PROBE_COUNT = 3
@@ -281,27 +287,42 @@ def running_release() -> str:
     return release[1] if release else "unknown"
 
 
-def check_webhook(logs: str, now: float) -> list[Problem]:
-    """Page when GitHub deliveries keep failing or running out of retries (OPS-316)."""
+def check_webhook(logs: str | None, now: float) -> list[Problem]:
+    """Page when GitHub deliveries keep failing or running out of retries (OPS-316).
+
+    logs is None when they could not be read; that never ends an alert.
+    """
     path = Path(STATE_PATH).with_name("webhook.json")
     state = read_watch_state(path, {"samples": [], "active": []}, validate_webhook_state)
-    samples = [sample for sample in state["samples"] if 0 <= now - sample["at"] < WEBHOOK_WINDOW_SECONDS]
-    if counts := webhook_counts(logs):
+    samples = [sample for sample in state["samples"] if 0 <= now - sample["at"] < WEBHOOK_GAVE_UP_WINDOW_SECONDS]
+    if counts := webhook_counts(logs or ""):
         samples.append({"at": now, "counts": counts})
     total: Counter[str] = Counter()
     for sample in samples:
-        total.update(sample["counts"])
+        recent = now - sample["at"] < WEBHOOK_WINDOW_SECONDS
+        total.update({key: n for key, n in sample["counts"].items() if recent or key.startswith("gave_up")})
 
     failed, answered, gave_up = total["failed"], total["failed"] + total["ok"], total["gave_up"]
+    recent_answers = [
+        sample["counts"] for sample in samples
+        if now - sample["at"] < WEBHOOK_WINDOW_SECONDS and sample["counts"].keys() & {"ok", "failed"}
+    ]
+    failing_windows = sum("failed" in counts for counts in recent_answers)
+    high_rate = failed * 100 >= answered * WEBHOOK_FAILURE_PERCENT
     found = {}
     # Once found, a problem does not need the floor any more: a quiet hour with
-    # few or no deliveries is no recovery, only deliveries that succeed are.
-    if failed * 100 >= answered * WEBHOOK_FAILURE_PERCENT and (
-        failed >= WEBHOOK_FAILURES_THRESHOLD or "failed" in state["active"]
-    ):
-        found["failed"] = f"{failed}/{answered} deliveries answered 5xx"
-    if gave_up >= WEBHOOK_FAILURES_THRESHOLD or (gave_up and "gave_up" in state["active"]):
-        found["gave_up"] = f"{gave_up} deliveries ran out of retries"
+    # few or no deliveries is no recovery, only deliveries that succeed are. So
+    # the newest answers must be free of failures, too.
+    if "failed" in state["active"]:
+        still_failing = high_rate or not recent_answers or "failed" in recent_answers[-1]
+    else:
+        still_failing = (
+            high_rate and failed >= WEBHOOK_FAILURES_THRESHOLD and failing_windows >= WEBHOOK_FAILURE_WINDOWS
+        )
+    if still_failing:
+        found["failed"] = f"{failed}/{answered} deliveries answered 5xx in 10 min"
+    if gave_up >= WEBHOOK_GAVE_UP_THRESHOLD or ("gave_up" in state["active"] and (gave_up or logs is None)):
+        found["gave_up"] = f"{gave_up} deliveries ran out of retries in 60 min"
     engine.atomic_write_state(str(path), {"samples": samples, "active": sorted(found)})
     if not found:
         return []
@@ -312,7 +333,7 @@ def check_webhook(logs: str, now: float) -> list[Problem]:
         top = ", ".join(f"{step} {count}" for step, count in steps.most_common(3)) or "none logged"
         problems.append(Problem(
             f"aeon:webhook:{kind}",
-            f"aeon.barta.cm: {' '.join(WEBHOOK)}: {text} in 10 min (steps: {top}; release {release})",
+            f"aeon.barta.cm: {' '.join(WEBHOOK)}: {text} (steps: {top}; release {release})",
         ))
     return problems
 
@@ -329,7 +350,7 @@ def check_traffic(now: float, started_at: float, reachable: bool) -> list[Proble
         return [Problem(
             "aeon:traffic",
             f"aeon.barta.cm: container/logs unreadable ({type(error).__name__})",
-        )] + check_webhook("", now)
+        )] + check_webhook(None, now)
     # Docker preserves the container's two output streams; slog uses stderr.
     output = logs.stdout + "\n" + logs.stderr
     return (
@@ -407,7 +428,7 @@ def collect() -> list[Problem]:
         problems += check_traffic(now, started_at, reachable)
     else:
         check_request_log("", now, now, False)
-        problems += check_webhook("", now)
+        problems += check_webhook(None, now)
     return problems + probe_problems
 
 

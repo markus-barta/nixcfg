@@ -1645,13 +1645,14 @@ container is a problem on that run. Longer maintenance requires stopping the tim
 
 **GitHub webhook deliveries (OPS-316)** have their own check, because GitHub does
 not retry them by itself. It reads the same 30-second log windows, keeps only
-counts for 10 minutes in `/var/lib/aeon-watch/webhook.json`, and pages with the
+counts for 60 minutes in `/var/lib/aeon-watch/webhook.json`, and pages with the
 same two-run confirmation, naming the route, the failing steps and the release:
 
-- **Failed answers:** at least 10 deliveries answered 5xx in 10 minutes, and at
-  least 25% of the 2xx and 5xx answers. 4xx answers do not count.
-- **Exhausted retries:** at least 10 `GitHub webhook delivery gave up` lines in 10
-  minutes. This also covers deliveries GitHub saw as accepted (release 130, as far
+- **Failed answers:** at least 10 deliveries answered 5xx in 10 minutes, spread over
+  at least three 30-second windows, and at least 25% of the 2xx and 5xx answers. 4xx answers do not count.
+- **Exhausted retries:** at least 200 `GitHub webhook delivery gave up` lines in 60
+  minutes. Smaller bursts happen without an outage (694 lines in the week to
+  2026-12-22, at most 172 in one hour) and do not page. This also covers deliveries GitHub saw as accepted (release 130, as far
   as known). After an internal error the 12 attempts take about 6 hours, so this page
   comes late.
 
@@ -1661,11 +1662,10 @@ release restart takes about 21 seconds (release 132). That is 4 deliveries at th
 same rate, below the 10. At the busiest rate measured (2,400 per hour, AEON-1781)
 it is 14, but only 4% of the window. At a steady rate, all deliveries must fail for
 2.5 minutes to page.
-Not paged: a smaller share that keeps failing (AEON-1774: 13–15%, unless 10 give
-up within 10 minutes), and a total failure below about 60 deliveries per hour.
+Not paged: a smaller share that keeps failing (AEON-1774: 13–15%), and a total failure below about 60 deliveries per hour.
 
 The alert ends only when deliveries succeed again (exhausted retries: when none
-occurred for 10 minutes); a quiet night is not reported as recovery. GitHub keeps
+occurred for 60 minutes); a quiet night is not reported as recovery. GitHub keeps
 deliveries for redelivery for about 3 days. For the failed steps:
 
 ```bash
