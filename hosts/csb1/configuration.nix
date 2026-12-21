@@ -1211,6 +1211,7 @@ in
   # ============================================================================
   services.openssh.ports = [ 2222 ];
 
+  # This rationale applies only while emergency login is off.
   # SSH password auth: DELIBERATE, not temporary (INSPR-80, decided 2026-08-18).
   #
   # This was once a migration fallback with a TODO to remove it. That TODO is
@@ -1360,8 +1361,9 @@ in
   # NIX-351: 0440 root:users, deliberately NOT 0400 root:root — compose reads
   # env_file client-side, and next to the root-run reconcile/update units the
   # manual release path (hausv-org/scripts/deploy.sh) runs `docker compose up`
-  # as mba. Group `users` on csb1 holds only the two human logins (mba,
-  # markus); the pharos system user is excluded.
+  # as mba. Group `users` on csb1 includes mba, markus and the root-equivalent
+  # emergency accounts sos and sostest (both in wheel with passwordless sudo).
+  # sostest is locked outside console tests. The pharos system user is excluded.
   age.secrets.csb1-hausv-org-env =
     lib.mkIf (builtins.pathExists "${secretsDir}/csb1-hausv-org-env.age")
       {
