@@ -1527,14 +1527,6 @@ in
     mode = "0400";
   };
 
-  # The former key, mounted nowhere. Needed once more for OPS-1100, then it goes.
-  age.secrets.restic-hetzner-ssh-key = {
-    file = secretPath "restic-hetzner-ssh-key.age";
-    owner = "root";
-    group = "root";
-    mode = "0400";
-  };
-
   # Despite the name: watchtower is gone (OPS-129 ⑥, 2026-08-02). This env
   # feeds the pharosd alert webhook and the hausv alert poller (T34 asserts
   # both). Rename only together with a deliberate secret rotation.
