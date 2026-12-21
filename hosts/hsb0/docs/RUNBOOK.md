@@ -2225,7 +2225,7 @@ ssh mba@192.168.1.99 'cat ~/.ssh/authorized_keys'
 ### Emergency login `sos` (OPS-1090)
 
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
-Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+Manager and no `/home`. Enabled with the hsb0 rollout step (OPS-1090).
 The password is in 1Password, item **`sos hsb0`**, and on this host only. SSH accepts it from the
 tailnet and this house's LAN, never from the internet.
 

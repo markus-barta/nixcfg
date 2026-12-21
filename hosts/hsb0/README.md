@@ -45,7 +45,7 @@ hsb0 provides comprehensive DNS/DHCP infrastructure for the entire network:
 | F06 | DNS Rewrites (csb0 → cs0.barta.cm)    | Short names for cloud servers                          | T06  |
 | F07 | Web Management Interface (port 3000)  | Admin UI for DNS/DHCP management                       | T07  |
 | F08 | DNS Query Logging (90 days)           | Track DNS queries for troubleshooting                  | T08  |
-| F09 | SSH Remote Access + Security          | Secure SSH with key-only auth, passwordless sudo       | T09  |
+| F09 | SSH Remote Access + Security          | SSH keys, tailnet/LAN passwords for `sos` and `mba`    | T09  |
 | F10 | ZFS Storage (zroot pool)              | Reliable storage with compression & snapshots          | T10  |
 | F11 | ZFS Snapshots                         | Point-in-time backups for disaster recovery            | T11  |
 | F12 | APC UPS Monitoring + MQTT             | Power protection status published to home automation   | T16  |
