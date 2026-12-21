@@ -229,6 +229,7 @@ if [[ ${GITHUB_ACTIONS:-} != true ]]; then
   nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" csb1.checkAssertions
 fi
 python3 -B "${repo}/tests/csb1-postgres-backup.py"
+python3 -B "${repo}/hosts/csb1/scripts/test-aeon-backup.py"
 
 # OPS-1051: keep the hsb0 backup roots and read-only mounts in sync. A separate
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
