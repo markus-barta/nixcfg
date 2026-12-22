@@ -3924,7 +3924,7 @@ and refuses:
   everything below such a key (`api_tokens: {kitchen: ...}`);
 - a default in `!env_var NAME default`, under every key;
 - a number of four or more digits under a password, `pin` or `code` key (the scanner refuses any
-  number if the key ends in `password`). Every other number, time or switch (`max_tokens: 300`,
+  number if the key ends in `password`), except `device_code`, `postal_code` and `zip_code`. Every other number, time or switch (`max_tokens: 300`,
   `password_required: true`) passes, also in quotes.
 
 An object that only has such a name, for example the script `renew_token` or the blueprint input

@@ -1012,6 +1012,7 @@ class YamlTests(unittest.TestCase):
                            ("mqtt_password: {name: MQTT, <<: {default: x}}", 1),
                            # A number of four digits, under these keys only.
                            ("password_hash: 1234", 1), ("pin: 1234", 1), ('code: "0000"', 1), ("alarm_code_2: 1234", 1), ("doorCode: 123456", 1),
+                           ("device_pin: 1234", 1), ("devicePin: 1234", 1), ("device_passcode: 1234", 1), ("lock_device_code: 1234", 1),
                            ("homekit_pin: 031-45-154", 1), ("user_codes: {guest: 1234}", 1), ("door_code: {name: Door, default: 1234}", 1),
                            ("token_2: 0x1f2e3d4c", 1), ("pairing_token_2: 1234-5678", 1)):
             with self.subTest(text=text):
@@ -1025,7 +1026,8 @@ class YamlTests(unittest.TestCase):
                      # Numbers, times and switches.
                      "max_tokens: 300", "max_tokens: '300'", "token_limits: {input: 4096, output: 1.5}", "token_refresh: 12:30:00", "token_expires: 2026-12-31",
                      "sensor.max_tokens: {state: '300'}", "switch.token_sync: 'on'", "password_min_length: 12",
-                     "pin: 17", "status_code: 200", "code_format: number", "country_code: AT", "code_on: 1234567", "device_code: 1020", "spin: 1234", "barcode: 1234",
+                     "pin: 17", "status_code: 200", "code_format: number", "country_code: AT", "code_on: 1234567", "device_code: 1020", "deviceCode: 1020",
+                     "postal_code: 8010", "postcode: 8010", "zip_code: '8010'", "spin: 1234", "barcode: 1234",
                      # Objects that only have such a name.
                      "refresh_token: {url: 'https://example.invalid', method: post, content_type: text/plain}",
                      "reset_password: {sequence: [{action: light.turn_on, target: {entity_id: light.fixture}}]}",

@@ -36,8 +36,9 @@ AUTH_KEYS = {"adminAuth", "httpNodeAuth", "httpStaticAuth"}
 # Keys are compared in snake case. "pass" counts as a word (wifi_pass_2) or at the end: passive is no credential.
 PASSWORD_KEY = r"passw(?:or)?d|passphrase|(?<![a-z])pass(?![a-z])|pass$"
 CREDENTIAL_KEY = re.compile(PASSWORD_KEY + r"|secret|token|api[^a-z0-9]?key")
-# The one place where a number is a credential: four or more digits under such a key. device_code is an infrared model.
-PIN_KEY = re.compile(PASSWORD_KEY + r"|(?<![a-z])(?<!device_)(?:pin|(?:pin|pass)?code)s?(?:_?\d+)?$")
+# The one place where a number is a credential: four or more digits under such a key.
+PIN_KEY = re.compile(PASSWORD_KEY + r"|(?<![a-z])(?:pin|(?:pin|pass)?code)s?(?:_?\d+)?$")
+PUBLIC_CODES = {"device_code", "postal_code", "zip_code"}  # Whole keys only. SmartIR numbers its infrared models.
 # Numbers and times (max_tokens: 300, token_refresh: 00:05:00) and switches, also in quotes as Home Assistant writes them.
 PLAIN = re.compile(r"[-+]?\d[\d_.:]*|true|false|yes|no|on|off", re.I)
 # An object that only has such a name (script renew_token, helper wifi_password, blueprint input mqtt_password)
@@ -525,7 +526,7 @@ def yaml_findings(content):
                 inherits = not is_object or word in VALUE_KEYS
                 pending += [(key, False, False),
                             (value, CREDENTIAL_KEY.search(word) is not None or credential and inherits,
-                             PIN_KEY.search(word) is not None or pin and inherits)]
+                             word not in PUBLIC_CODES and PIN_KEY.search(word) is not None or pin and inherits)]
         elif isinstance(node, yaml.SequenceNode):
             pending.extend((item, credential, pin) for item in node.value)
         elif is_literal_credential(node, credential, pin):
