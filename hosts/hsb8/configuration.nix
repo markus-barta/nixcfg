@@ -84,6 +84,7 @@ in
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
+    ./pixdcon-tailnet.nix # OPS-1126 — who may open the picture page over Tailscale
     ./hausnetz.nix # OPS-506 — network map of the parents' house, own pin and state
     ../../modules/uzumaki # Consolidated module: fish, zellij, stasysmo
     # nixfleet-agent is now loaded via flake input (inputs.nixfleet.nixosModules.nixfleet-agent)
@@ -140,6 +141,9 @@ in
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [ "restic-cron-hetzner" ];
     # OPS-430 (eMudhra): Home Assistant's own certifi bundle still trusts "emSign ECC Root CA - G3"
     # (upstream image, certifi < 2026.10.19). Mount the system bundle, which no longer trusts the
     # OPS-424 eMudhra roots, read-only over it. The source is the bundle's immutable store path: a bundle change
