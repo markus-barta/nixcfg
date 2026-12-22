@@ -292,13 +292,18 @@ def check_guard(script):
             assert code == 0 and all(step == repaired for step in steps), steps
             code, steps = run(failed, fewer, fail="-D")
             assert code != 0 and all(dropped(steps[-1], s) for s in sources)
+            # A busy table is not "no DROP": the unit fails, stays closed, and the next success opens it.
+            code, steps = run(failed, fewer, fail="-C")
+            assert code != 0 and all(dropped(steps[-1], s) for s in sources), steps
+            code, steps = run(steps[-1], fewer)
+            assert code == 0 and {s for s in sources if not dropped(steps[-1], s)} == set(fewer), steps
 
 
 def check_guard_mutants(script):
     accept, drop = 'echo "-A $chain -s $device/32 -j RETURN"', 'echo "-A $chain -j DROP"'
     order = f"  for device; do\n    {accept}\n  done\n"
     closing = "trap '[ $? -eq 0 ] || ensure DROP' EXIT\n"
-    reopen = script[script.index('if "${raw[@]}" -C'):]
+    reopen = script[script.index("rc=0\n"):]
     for name, old, new in (
         ("drop missing", f"  {drop}\n", ""),
         ("order reversed", f"{order}  {drop}\n", f"  {drop}\n{order}"),
@@ -311,6 +316,7 @@ def check_guard_mutants(script):
         ("old list stays after an error", closing, ""),
         ("an error is no error", closing, "trap '[ $? -eq 0 ] || { ensure DROP; exit 0; }' EXIT\n"),
         ("closed for good after an error", reopen, ""),
+        ("busy table taken for no DROP", '[ "$rc" -eq 1 ] || exit "$rc"\n', ""),
         ("opened again before the new list is in place", "# One transaction", f"{reopen}\n# One transaction"),
         ("list emptied first, in a step of its own", "{\n  echo", 'printf "*raw\\n:pixdcon-tailnet - [0:0]\\nCOMMIT\\n" | iptables-restore -w 30 --noflush\n{\n  echo'),
         ("failure ignored", "set -euo pipefail", "set -u"),

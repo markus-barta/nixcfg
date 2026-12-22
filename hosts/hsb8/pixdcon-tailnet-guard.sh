@@ -36,7 +36,13 @@ trap '[ $? -eq 0 ] || ensure DROP' EXIT
 } | iptables-restore -w 30 --noflush
 ensure "$chain"
 
-# The new list is in place: take away the DROP of an earlier error.
-if "${raw[@]}" -C "${page[@]}" -j DROP 2>/dev/null; then
+# The new list is in place: take away the DROP of an earlier error. -C ends with 1 when
+# it is not there; anything else, such as a busy table, is an error and stays closed.
+rc=0
+while "${raw[@]}" -C "${page[@]}" -j DROP 2>/dev/null || {
+  rc=$?
+  false
+}; do
   "${raw[@]}" -D "${page[@]}" -j DROP
-fi
+done
+[ "$rc" -eq 1 ] || exit "$rc"
