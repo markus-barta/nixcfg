@@ -41,7 +41,7 @@ lvl_for() {
   mkdir -p "${pf%/*}"
   # OPS-573 (LEAD 2026-11-05, option 2): the swap rule is RED only on its second reading in a row (the first is YELLOW, as
   # mem <40 %); single readings at 36-38 % free during normal job peaks blocked mbp2606. All other RED rules stay immediate.
-  # Counted before the battery returns below, so no reading is skipped. A missing or broken state file counts from zero;
+  # Counted before the battery RED return below, so no reading is skipped. A missing or broken state file counts from zero;
   # if the state cannot be written, the rule stays immediate instead of never firing.
   local swf swred=0 swhit=0
   swf="$HOME/.local/share/ops-qa/state/swapred-$hn"
@@ -64,10 +64,9 @@ lvl_for() {
     echo RED
     return
   fi
-  if [ $falling = 1 ] && [ "${bp:--1}" -ge 0 ] && [ "$bp" -lt 40 ]; then
-    echo YELLOW
-    return
-  fi
+  # Battery YELLOW is decided with the other YELLOW rules below: returning here hid every RED rule (OPS-573 review).
+  local battlow=0
+  [ $falling = 1 ] && [ "${bp:--1}" -ge 0 ] && [ "$bp" -lt 40 ] && battlow=1
   # 2026-10-19 (LEAD ask): swap >8 GB is RED only while memory is also tight (<40 % free); otherwise it falls to YELLOW below
   # (OPS-602: YELLOW no longer blocks mbp2606 remote runs). mbp2606 12:40: swap 9.0 GB residual, mem 50 % free, load ~4 -> false RED.
   local sm=45
@@ -91,7 +90,7 @@ lvl_for() {
   # 2026-10-21 (LEAD): hysteresis on the swap rule. mbp2606 sat at 49-51 % free with 32 GB residual swap (another user's
   # idle session) and flapped YELLOW/GREEN every few minutes, restarting LEAD's start hold each time. Enter YELLOW below
   # 45 % free (from GREEN), leave only above 55 % (from YELLOW/RED). Other YELLOW/RED limits unchanged.
-  elif [ "$df" -lt 100 ] || [ "$mf" -lt 40 ] || { [ "$sw" -gt 4096 ] && [ "$mf" -lt $sm ] && [ "$act" = 1 ]; } || awk "BEGIN{exit !($l1 > $gl)}"; then echo YELLOW; else echo GREEN; fi
+  elif [ "$battlow" = 1 ] || [ "$df" -lt 100 ] || [ "$mf" -lt 40 ] || { [ "$sw" -gt 4096 ] && [ "$mf" -lt $sm ] && [ "$act" = 1 ]; } || awk "BEGIN{exit !($l1 > $gl)}"; then echo YELLOW; else echo GREEN; fi
 }
 while true; do
   A=$($S 2>&1)

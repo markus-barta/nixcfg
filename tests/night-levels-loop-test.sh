@@ -8,6 +8,7 @@
 #   mutant   the retired switch disabled in a copy of the script -> the retired expectations must FAIL.
 #   swap     OPS-573: swap >8 GB with <40 % free is RED only on the second reading in a row; missing or
 #            broken state counts from zero; all other RED rules fire on the first reading.
+#   battery  a falling battery between 15 and 39 % is YELLOW, but never hides a RED rule.
 set -euo pipefail
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
   printf '%s: bash %s is too old -- set -e does not abort on a failing [[ ]], so this test would FALSELY PASS. Run under bash 5: nix run nixpkgs#bash -- %s\n' \
@@ -126,15 +127,20 @@ mkdir -p "$swap_state" # a directory: the count can never be written
 expect RED "unwritable state keeps the immediate rule" "$tight"
 expect GREEN "unwritable state, normal reading" "$(reading 80 0)"
 fresh
-expect YELLOW "first reading during a battery YELLOW" "$(reading 36 9000 500 2.0 100 'batt_pct=30 batt_state=discharging')"
-expect RED "the reading before the battery return counted" "$tight"
+low='batt_pct=30 batt_state=discharging'
+expect YELLOW "first reading on a low battery" "$(reading 36 9000 500 2.0 100 "$low")"
+expect RED "second reading on a low battery" "$(reading 36 9000 500 2.0 100 "$low")"
 echo "ok swap: RED on the second reading in a row, state problems count from zero"
 
 for immediate in "$(reading 24 0)" "$(reading 80 0 49)" "$(reading 80 0 500 136.0)" "$(reading 80 0 500 2.0 99)" \
+  "$(reading 24 0 500 2.0 100 "$low")" "$(reading 80 0 49 2.0 100 "$low")" \
+  "$(reading 80 0 500 136.0 100 "$low")" "$(reading 80 0 500 2.0 99 "$low")" \
   "$(reading 80 0 500 2.0 100 'batt_pct=14 batt_state=discharging')" 'no reading'; do
   fresh
-  expect RED "immediate rule" "$immediate"
+  expect RED "immediate rule: $immediate" "$immediate"
 done
-echo "ok swap: free memory, disk, load, throttling, battery and a failed reading are RED at once"
+fresh
+expect YELLOW "low battery alone" "$(reading 80 0 500 2.0 100 "$low")"
+echo "ok swap: free memory, disk, load, throttling, battery and a failed reading are RED at once, also on a low battery"
 
 echo "night-levels loop test: PASS"
