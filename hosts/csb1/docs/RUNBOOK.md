@@ -1766,7 +1766,7 @@ because both are the same bot. A missing or unusable file pages as
 empty as long as the token comes from the alert target.
 
 Make the file once, before csb1's alerts get their own bot, otherwise this watch follows
-the alert bot:
+the alert bot (needs `--new-from-telegram` in the ops repository, ops #81):
 
 ```bash
 # from a checkout of ops; same value as today, only ciphertext leaves csb1; refuses an existing file
@@ -1857,8 +1857,10 @@ def alert_token():
 try:
     # A file that is named but unusable is a failure: the alert bot's queue is another one.
     own = Path("/etc/garage-bot-watch/token-file").read_text(encoding="utf-8").strip()
-    token = Path(own).read_text(encoding="utf-8").strip() if own else alert_token()
-    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
+    # Encoding and lengths as in garage-bot-watch-checks.py: what the watcher refuses is refused here.
+    text = Path(own).read_text(encoding="ascii") if own else alert_token()
+    token = text.strip()
+    if len(text) > 130 or len(token) > 128 or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise ValueError
 
     def call(method):

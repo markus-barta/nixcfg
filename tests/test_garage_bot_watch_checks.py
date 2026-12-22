@@ -435,7 +435,7 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
             found = files.get(str(path))
             if found is None or isinstance(found, Exception):
                 raise found or FileNotFoundError(str(path))
-            return found
+            return found.encode().decode(encoding)
 
         def http(request, *, timeout, context):
             self.requests.append(request.full_url)
@@ -484,10 +484,21 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
         self.assertEqual(self.requests, [f"https://api.telegram.org/bot{gate}/{call}" for call in ("deleteWebhook?drop_pending_updates=true", "getWebhookInfo")])
         self.requests.clear()
         # Named but missing, or unusable: no fallback to the alert bot, no "ok".
-        for own, source in ((None, self.OWN), ("", None), ("no token", None), (OSError(gate), None), (None, OSError("not deployed yet"))):
+        unusable = ("", "no token", f"{gate}\u00a0", gate.ljust(131), f"0:{'a' * 127}", f"{gate}\ntwo")
+        for own, source in ((None, self.OWN), *((text, None) for text in unusable), (OSError(gate), None), (None, OSError("not deployed yet"))):
             with self.subTest(own=own, source=source):
                 self.assertEqual(self.run_procedure([], own=own, source=source), 1)
                 self.assertEqual(self.requests, [])
+        # The watcher itself refuses the same files.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "token"
+            watcher = load_checks("", str(path))
+            for text in unusable:
+                path.write_text(text, encoding="utf-8")
+                self.assertIsNone(watcher.watched_token(TARGET), text)
+            path.write_text(gate.ljust(130))
+            self.assertEqual(watcher.watched_token(TARGET), gate)
+        self.assertEqual(self.run_procedure(good, own=gate.ljust(130)), 0)
 
     def test_failed_drop_stops_before_verification(self):
         for response in (
