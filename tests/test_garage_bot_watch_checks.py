@@ -119,7 +119,7 @@ class GarageBotWatchTest(unittest.TestCase):
         observable = self.output.getvalue() + repr(self.sent)
         if state_path.exists():
             observable += state_path.read_text()
-        for credential in (TOKEN, TARGET, API_URL, urllib.parse.quote(TOKEN, safe="")):
+        for credential in (TOKEN, TARGET, API_URL, urllib.parse.quote(TOKEN, safe=""), self.GATE, urllib.parse.quote(self.GATE, safe="")):
             self.assertNotIn(credential, observable)
 
     def test_zero_is_clean_and_only_observes_queue(self):
@@ -302,7 +302,7 @@ class GarageBotWatchTest(unittest.TestCase):
     def test_own_token_file_is_watched_and_the_alert_bot_reports(self):
         self.own_token_file(self.GATE.encode() + b"\n")
         self.confirm_polling_alarm()  # asks with GATE; http() proves that sendMessage uses TOKEN
-        self.assertNotIn(self.GATE, self.output.getvalue() + repr(self.sent) + Path(self.checks.STATE_PATH).read_text())
+        self.assert_redacted()
 
     def test_unusable_own_token_file_is_reported_not_replaced_by_the_alert_bot(self):
         for contents in (None, b"", b"no token\n", self.GATE.encode() + b" two\n", b"\xff\xfe", self.GATE.encode() + b"x" * 200, self.GATE.encode().ljust(130) + b"second line"):
@@ -315,6 +315,7 @@ class GarageBotWatchTest(unittest.TestCase):
                 self.assertEqual(self.cycle(), engine.EXIT_PROBLEMS)
                 self.assertEqual(len(self.sent), 1)
                 self.assertIn("csb1-garage-bot-token credential", self.sent[0])
+                self.assert_redacted()
                 self.assertFalse([r for r in self.requests if r.full_url.endswith("/getWebhookInfo")])
 
     def test_malformed_notification_files_do_not_crash_or_leak(self):
