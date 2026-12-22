@@ -3378,10 +3378,10 @@ saved locally at `/var/lib/joe-results-producer/equity-close-diagnostics.json`
 including dropped ones. Writes start only after outcomes evaluation, including
 failed publication attempts after evaluation; an evaluated empty list clears
 old warnings. Unchanged content is not rewritten. Startup removes only matching
-`<filename>.*.tmp` regular files in that directory, ignoring cleanup errors.
-A lost or corrupt diagnostics file is replaced by the next evaluated content;
-the writer does not read or preserve the previous copy. Preserve any corrupt
-copy manually before replacement if needed for investigation. Write failures
+`<filename>.<uuid>.tmp` regular files in that directory, ignoring cleanup errors.
+A missing diagnostics file is written again after the next evaluation. The
+writer never reads the file, so a corrupt one stays until the content changes
+or the service restarts; copy it first if an investigation needs it. Write failures
 log at most once per 15 minutes and do not stop Results publication.
 Private observations still fsync each tick.
 The side file contains only closes and clock evidence, no ledger or credentials.

@@ -294,6 +294,74 @@ test("OPS prunes only receipts older than 30 days", async (t) => {
   assert.equal(existsSync(path.join(state, "unrelated")), true);
 });
 
+test("a replayed unread message renews its receipt in both watchers, so it is not delivered again after 30 days", async (t) => {
+  const old = new Date(Date.now() - 29 * 86400000);
+  const receipt = (directory) => {
+    mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, id("a"));
+    writeFileSync(file, "seen\n", { mode: 0o600 });
+    utimesSync(file, old, old);
+    return file;
+  };
+  const renewed = (file) => Date.now() - statSync(file).mtimeMs < 60000;
+  const ops = fixture();
+  const seen = receipt(path.join(ops.env.MBX_ROOT, "watch-ops"));
+  writeFileSync(ops.stream, frame({ ...row(), from: "amy", to: "ops" }));
+  const result = await watchOps(t, ops, { args: ["--import", replayLoader(ops)] });
+  assert.equal(result.output.includes("MBX NEW for ops:"), false);
+  assert.ok(renewed(seen), result.errors);
+  const box = fixture();
+  const processed = receipt(path.join(box.env.AMY_MAILBOX_DIR, "processed"));
+  writeFileSync(box.stream, frame(row()));
+  assert.equal(amy(box).status, 1, "nothing new to deliver");
+  assert.deepEqual(readdirSync(path.join(box.env.AMY_MAILBOX_DIR, "inbox")), []);
+  assert.ok(renewed(processed));
+});
+
+test("OPS backs off while streams die young, and starts over after a stable one", async (t) => {
+  const ctx = fixture();
+  writeFileSync(ctx.stream, `: heartbeat\n\n${frame({ ...row(), from: "amy", to: "ops" })}`);
+  const loader = path.join(ctx.root, "lifetime-loader.mjs");
+  // Each stream delivers data, lives this many seconds and breaks. Waits run 100 times faster.
+  writeFileSync(loader, `import cp from "node:child_process";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { Readable } from "node:stream";
+const lifetimes = [120, 1, 1, 1, 1, 1, 1, 180, 1];
+const { now } = Date, { setTimeout } = globalThis;
+let passed = 0;
+Date.now = () => now() + passed;
+globalThis.setTimeout = (callback, ms) => setTimeout(callback, ms / 100);
+cp.spawn = () => {
+  const child = new EventEmitter();
+  child.stdout = Readable.from([readFileSync(process.env.MAILBOX_FIXTURE)]);
+  child.kill = () => {};
+  if (!lifetimes.length) process.kill(process.pid, "SIGTERM");
+  else child.stdout.once("end", () => { passed += lifetimes.shift() * 1000; child.emit("close", 18); });
+  return child;
+};
+syncBuiltinESMExports();
+`);
+  const { output, errors } = await watchOps(t, ctx, { args: ["--import", loader], stopOnError: false });
+  assert.deepEqual([...errors.matchAll(/retry in (\d+)s/g)].map(([, wait]) => Number(wait)), [1, 2, 4, 8, 16, 30, 30, 1, 2], errors);
+  assert.equal(output.split("\n").filter((line) => line.startsWith("MBX NEW for ops:")).length, 1);
+});
+
+test("OPS reads the envelope of a local file only above the first blank line", async (t) => {
+  const ctx = fixture();
+  const inbox = path.join(ctx.env.MBX_ROOT, "to-ops");
+  mkdirSync(inbox, { recursive: true });
+  // The body quotes another message, whose receipt already exists.
+  const quoted = `Ticket: OPS-1\nVia: hsb0 mailbox ${id("b")}`;
+  mkdirSync(path.join(ctx.env.MBX_ROOT, "watch-ops"));
+  writeFileSync(path.join(ctx.env.MBX_ROOT, "watch-ops", id("b")), "seen\n");
+  writeFileSync(path.join(inbox, "quote.txt"), `From: codex\n\n${quoted}\n`);
+  writeFileSync(ctx.stream, "");
+  const { output } = await watchOps(t, ctx, { args: ["--import", replayLoader(ctx)] });
+  assert.ok(output.includes(`MBX NEW for ops: quote.txt | from=codex ticket= | ${quoted.replace("\n", " ")}`), output);
+});
+
 const messagesUrl = "http://fixture.invalid/v1/messages";
 const incoming = (digit, body) => ({ ...row(digit, body), from: "amy", to: "ops" });
 

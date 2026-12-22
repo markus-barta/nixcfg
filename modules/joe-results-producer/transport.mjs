@@ -39,10 +39,23 @@ function resultsRejection(status, rejected, payload) {
   return error;
 }
 
+// Every code this service throws itself. Only a listed constant is logged: other
+// error text can hold data (a JSON error quotes its input, a file error its path).
+const FAILURE_CODES = new Set([
+  'source_not_authoritative', 'capture_history_regressed', 'capture_history_rewritten', 'executor_unavailable',
+  'clock_regressed', 'sequence_exhausted', 'contract_invalid', 'schema_unsupported', 'partial_day_missing',
+  'invalid_partial_reason', 'server_owned_header', 'journal_short_read', 'journal_corrupt', 'journal_entry_too_large',
+  'journal_torn_tail', 'journal_not_regular', 'journal_failed',
+  // Startup only.
+  'paper_only', 'invalid_settings_path', 'invalid_state_path', 'invalid_ingress_endpoint', 'executor_loopback_only',
+  'contract_regular_files_required', 'contract_pin_drift', 'contract_set_drift', 'contract_closure_drift', 'contract_bytes_drift',
+]);
+const SYSTEM_CODES = new Set(['ENOENT', 'EACCES', 'ELOOP', 'ENOSPC', 'EROFS', 'EIO']);
+
 export function failureDiagnostic(error) {
-  return error instanceof IngressError
-    ? { status: 'ingress_rejected', httpStatus: error.status, reason: error.reason, errors: error.errors }
-    : { status: 'source_not_authoritative' };
+  if (error instanceof IngressError) return { status: 'ingress_rejected', httpStatus: error.status, reason: error.reason, errors: error.errors };
+  if (FAILURE_CODES.has(error?.message)) return { status: error.message };
+  return { status: 'producer_failed', ...(SYSTEM_CODES.has(error?.code) && { reason: error.code }) };
 }
 
 // Raw token is read only by the running service from systemd's private copy.
