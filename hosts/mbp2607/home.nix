@@ -552,6 +552,29 @@ in
   # Enable fontconfig
   fonts.fontconfig.enable = true;
 
+  # OPS-305: left out of Time Machine, like the runner VMs on mbp2606 (OPS-303): package caches,
+  # agent worktrees and Codex's own state (Markus, 2026-10-11) change all day. The commits of a
+  # worktree are in its main checkout, which stays in the backup; changes not yet committed in a
+  # worktree are not saved. ~/.aeon stays in the backup.
+  home.activation.timeMachineExclusions = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    for dir in ${
+      lib.escapeShellArgs (
+        map (dir: "${config.home.homeDirectory}/${dir}") [
+          ".codex"
+          ".npm"
+          "Code/.worktrees"
+          "Code/aeon-worktrees"
+          "Code/nixcfg-worktrees"
+          "go"
+        ]
+      )
+    }; do
+      [ -d "$dir" ] || continue
+      run /usr/bin/tmutil addexclusion "$dir" \
+        || echo "time-machine: could not leave out $dir (continuing)"
+    done
+  '';
+
   # Install Hack Nerd Font for macOS
   home.activation.installMacOSFonts = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     echo "Installing Hack Nerd Font for macOS..."

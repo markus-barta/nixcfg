@@ -741,7 +741,7 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T90-nix-gc-home-manager.sh
 
-      - name: Verify that Nix programs on mbp2607 use the pinned root certificates (OPS-424)
+      - name: Verify root certificates and Time Machine exclusions on mbp2607 (OPS-424, OPS-305)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T148-mbp2607-ca-bundle.sh
 
