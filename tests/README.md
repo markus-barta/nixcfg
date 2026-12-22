@@ -330,15 +330,32 @@ python3 -B -m unittest discover -s tests -p 'test_joedesk_pin.py' -v
 `.github/workflows/check.yml` keeps the Pharos job reporting on every run. It
 also omits expensive shard steps when the complete merge-base-to-head diff replaces
 exactly the Aeon `image` line in `hosts/csb1/docker/compose-spec.nix`. Both lines
-must contain an Aeon calendar version and immutable SHA256 digest. Any additional
-line, file, service change, or mode change runs the full suite. Pin automation
-must leave the separate release header comment unchanged to qualify.
+must contain an Aeon calendar version, with or without `-cli` (the image with the
+matching CLI), and immutable SHA256 digest. Any additional line, file, service change, or mode
+change runs the full suite. Pin automation must leave the separate release header
+comment unchanged to qualify.
 
-The independent `aeon-pin-gate` job reports on every run. Exact pin replacements must
-resolve on public GHCR by both tag and digest, with matching manifest bytes and
-digest headers, and their release tag's commit must be reachable from paimos
-`main`. Other changes report `not_applicable`. Attestation verification remains
-deferred to AEON-407; it is not claimed by this gate. The repository's required
+The independent `aeon-pin-gate` job reports on every run. Every new Aeon pin, alone
+or among other changes, must resolve on public GHCR by both tag and digest, with
+matching manifest bytes and digest headers, and its release tag's commit must be
+reachable from paimos `main`. A pin in a form the gate does not know fails; only a
+diff that leaves the pin alone reports `not_applicable` (NIX-614).
+
+The gate reads text and evaluates no Nix. So on every run it first makes sure that
+the image of the `aeon` service is one plain string in `compose-spec.nix`, and that
+`hosts/csb1/configuration.nix` and `lib/hostdash-pharos.nix` cannot change it: they
+set no `image`, and `aeon` only as `spec.services.aeon // { ... };`. A second
+assignment, an `inherit`, one more `//` or a merge built differently fails and names
+the file; comments and whitespace do not matter. The `spec` it starts from must be
+`hostdashPharos.spec` with `compose-spec.nix` as its `baseSpec`, or that file itself.
+Any other source, such as a function that rewrites all images, fails: check the image
+by hand and update the gate. It cannot see an override in a further file that these
+import, in another module, a rewrite inside `lib/hostdash-pharos.nix` that names
+neither `image` nor `aeon`, or a function put around the finished stack. The gate
+protects ordinary pin pull requests, not a rebuild of this configuration: whoever
+changes how the stack is put together checks the Aeon image by hand.
+
+Attestation verification remains deferred to AEON-407; it is not claimed by this gate. The repository's required
 checks must include `aeon-pin-gate` when the workflow change lands.
 
 PRs use the checked-out merge commit; merge queues use the whole group against
