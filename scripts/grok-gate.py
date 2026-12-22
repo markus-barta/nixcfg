@@ -10,10 +10,10 @@ the project's own instruction files by itself, so it runs here
 - with file reading as its only ability: no shell, no edits, no web.
 `grok inspect` has to confirm the empty discovery before each run.
 
-DIR's export has no Git history, no submodules and none of the files in PERSONAL,
-so put a changed AGENTS.md into the brief if it needs a review. The change since
-the merge base with REF (default: origin's main, else the parent commit) is in
-GROK-GATE.diff. Uncommitted work is not reviewed.
+DIR's export is in code/. It has no Git history, no submodules and none of the
+files in PERSONAL, so put a changed AGENTS.md into the brief if it needs a review.
+The change since the merge base with REF (default: origin's main, else the parent
+commit) is in change/GROK-GATE.diff. Uncommitted work is not reviewed.
 
 Exit: 0 answered, 2 usage, 3 refused before anything was sent, 4 Grok failed.
 The first line of OUT names the model, the options and what was left out.
@@ -32,13 +32,16 @@ import time
 
 MODEL, EFFORT, TOOLS = "grok-4.7", "xhigh", "read_file,grep,list_dir"
 LIMIT = 3600  # seconds for the review; the lock is stale after 90 min
+WAIT = 3 * 3600  # seconds for the lock
 LOCK = Path("/tmp/grok-review.lock")  # shared with grok-run.sh and other sessions
 SANDBOX = "/usr/bin/sandbox-exec"
-DIFF = "GROK-GATE.diff"
-# Names that grok loads as instructions, rules, skills, hooks or MCP servers.
+DIFF = "change/GROK-GATE.diff"
+# Names that grok loads as instructions, rules, skills, hooks or MCP servers, and
+# the two nixcfg sources of the installed instructions.
 PERSONAL = re.compile(
     r"(^|/)((agents?|claude|claude\.local)\.md|\.cursorrules|\.mcp\.json"
-    r"|\.(agents|claude|cursor|grok)(/.*)?)$", re.I)
+    r"|\.(agents|claude|cursor|grok)(/.*)?"
+    r"|modules/uzumaki/(agent-kernel-private|personal-agreements)\.md)$", re.I)
 PROFILE = """(version 1)
 (allow default)
 (deny file-read-data file-write* (subpath "/Users") (subpath "/nix") (subpath "/opt")
@@ -62,18 +65,19 @@ def refuse(text):
     raise Stop(3, text)
 
 
-def export(cwd, base, target):
-    """Write HEAD without PERSONAL files plus the equally filtered diff to target."""
-    def git(*args, index=None, stdin=None, check=True):
-        extra = {"GIT_INDEX_FILE": str(index)} if index else {}
-        done = subprocess.run(["git", "-C", str(cwd), *args], input=stdin, capture_output=True,
-                              env={**os.environ, **objects, **extra})
+def export(cwd, base, work):
+    """Write HEAD without PERSONAL files to work/code and the equally filtered change to work/change."""
+    # No Git setting of the user or the caller may add to the export.
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    clean.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0")
+
+    def git(*args, repo=("-C", str(cwd)), index=None, stdin=None, check=True):
+        env = {**clean, "GIT_INDEX_FILE": str(index)} if index else clean
+        done = subprocess.run(["git", *repo, *args], input=stdin, capture_output=True, env=env)
         if check and done.returncode:
             refuse(f"git {args[0]}: {done.stderr.decode(errors='replace').strip()}")
         return done.stdout.decode(errors="surrogateescape").strip("\n") if done.returncode == 0 else None
 
-    objects = {}
-    top = git("rev-parse", "--show-toplevel")
     store = git("rev-parse", "--path-format=absolute", "--git-path", "objects")
     head = git("rev-parse", "HEAD")
     start = None
@@ -85,28 +89,35 @@ def export(cwd, base, target):
     if base and not start:
         refuse(f"--base {base} is HEAD itself, nothing to review")
     start = start or git("rev-parse", "-q", "--verify", "HEAD^", check=False)
-    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    dirty = bool(git("-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=no"))
 
-    # Filter both trees with one rule; new objects stay in the temporary folder.
-    cwd = top
-    scratch = target.parent / "git"
-    scratch.mkdir()
-    objects = {"GIT_OBJECT_DIRECTORY": str(scratch), "GIT_ALTERNATE_OBJECT_DIRECTORIES": store}
+    # A new repository that borrows the objects: DIR's own configuration does not apply here.
+    scratch, code = work.parent / "git", work / "code"
+    code.mkdir()
+    own = (f"--git-dir={scratch}", f"--work-tree={code}")
+    git("init", "-q", "--bare", "--template=", str(scratch), repo=())
+    (scratch / "objects/info").mkdir(exist_ok=True)
+    (scratch / "objects/info/alternates").write_text(store + "\n")
     trees, removed = [], set()
-    for name, commit in (("base", start), ("head", head)):
-        index = target.parent / f"{name}.index"
-        git("read-tree", *([commit] if commit else ["--empty"]), index=index)
-        out = [p for p in git("ls-files", "-z", index=index).split("\0") if PERSONAL.search(p)]
-        git("update-index", "--force-remove", "-z", "--stdin", index=index,
+    for name, commit in (("base", start), ("head", head)):  # one filter for both trees
+        index = scratch / f"{name}.index"
+        git("read-tree", *([commit] if commit else ["--empty"]), repo=own, index=index)
+        out = [p for p in git("ls-files", "-z", repo=own, index=index).split("\0") if PERSONAL.search(p)]
+        git("update-index", "--force-remove", "-z", "--stdin", repo=own, index=index,
             stdin="".join(p + "\0" for p in out).encode(errors="surrogateescape"))
         removed.update(out)
-        trees.append(git("write-tree", index=index))
-    git("checkout-index", "-a", f"--prefix={target}/", index=target.parent / "head.index")
-    diff = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", *trees)
-    (target / DIFF).write_bytes((diff + "\n").encode(errors="surrogateescape"))
-    left = [p for p in target.rglob("*") if PERSONAL.search(p.relative_to(target).as_posix())]
-    if left:
-        refuse(f"the export still holds {left[0].relative_to(target)}")
+        trees.append(git("write-tree", repo=own, index=index))
+    git("checkout-index", "-a", f"--prefix={code}/", repo=own, index=scratch / "head.index")
+    for path in code.rglob("*"):
+        name = path.relative_to(code).as_posix()
+        if PERSONAL.search(name):
+            refuse(f"the export still holds {name}")
+        if path.is_symlink() and not Path(os.path.realpath(path)).is_relative_to(code):
+            refuse(f"the link {name} leads out of the export")
+    # Without a work tree .gitattributes cannot hide a changed file from the reviewer.
+    diff = git("diff", "--no-color", "--submodule=short", "--no-ext-diff", "--no-textconv", *trees, repo=own[:1])
+    (work / DIFF).parent.mkdir()  # new, and outside the exported tree
+    (work / DIFF).write_bytes((diff + "\n").encode(errors="surrogateescape"))
     return {"head": head[:12], "base": (start or "empty")[:12], "dirty": dirty, "removed": sorted(removed)}
 
 
@@ -140,6 +151,8 @@ def preflight(root, auth, binary):
     try:
         done = subprocess.run(argv, cwd=root / "work", env=env, capture_output=True, text=True, timeout=60,
                               stdin=subprocess.DEVNULL)
+        if done.returncode:
+            raise ValueError(f"exit {done.returncode}: {done.stderr.strip()}")
         seen = json.loads(done.stdout)
         found = [key for key in ("projectInstructions", "hooks", "plugins", "mcpServers", "lspServers") if seen[key]]
         found += ["permissions"] if seen["permissions"]["sources"] else []
@@ -186,27 +199,44 @@ def review(root, auth, binary, brief):
 
 
 def take_lock(label):
+    """Take the shared lock within WAIT seconds and return the text of our owner file."""
+    deadline, told = time.monotonic() + WAIT, False
     while True:
         try:
             LOCK.mkdir()
             break
         except FileExistsError:
             pass
+        foreign = []
         try:
             if time.time() - LOCK.stat().st_mtime > 90 * 60:
-                print("grok-gate: stale lock, taking it", file=sys.stderr)
-                (LOCK / "owner").unlink(missing_ok=True)
-                LOCK.rmdir()
-                continue
+                foreign = sorted(p.name for p in LOCK.iterdir() if p.name != "owner")
+                if not foreign:
+                    print("grok-gate: stale lock, taking it", file=sys.stderr)
+                    (LOCK / "owner").unlink(missing_ok=True)
+                    LOCK.rmdir()
+                    continue
         except OSError:
             pass
+        why = f"{LOCK} is " + (f"stale but holds unknown files, look at them: {', '.join(foreign)}" if foreign else "in use")
+        if time.monotonic() >= deadline:
+            refuse(f"no lock within {WAIT // 60} min: {why}")
+        if foreign and not told:
+            print(f"grok-gate: {why}", file=sys.stderr)
+            told = True
         time.sleep(30)
-    (LOCK / "owner").write_text(f"grok-gate {datetime.now(timezone.utc):%FT%TZ} {label} pid {os.getpid()}\n")
+    mine = f"grok-gate {datetime.now(timezone.utc):%FT%TZ} {label} pid {os.getpid()}\n"
+    (LOCK / "owner").write_text(mine)
+    return mine
 
 
-def drop_lock():
-    (LOCK / "owner").unlink(missing_ok=True)
-    LOCK.rmdir()
+def drop_lock(mine):
+    try:
+        if (LOCK / "owner").read_text() == mine:  # else another session took it over as stale
+            (LOCK / "owner").unlink()
+            LOCK.rmdir()
+    except OSError as error:
+        print(f"grok-gate: lock not removed: {error}", file=sys.stderr)
 
 
 def main():
@@ -227,15 +257,14 @@ def main():
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(4))
     head = f"grok-gate: model {MODEL}, effort {EFFORT}, plan mode, tools {TOOLS}"
-    locked = False
+    lock = None
     try:
         binary = Path(os.environ.get("GROK_GATE_BIN") or Path.home() / ".npm-global/bin/grok").resolve()
         auth = Path(os.environ.get("GROK_AUTH_PATH") or Path.home() / ".grok/auth.json").resolve()
         for what, path in (("the macOS sandbox", Path(SANDBOX)), ("grok", binary), ("the grok sign-in", auth)):
             if not path.is_file():
                 refuse(f"{what} is missing: {path}")
-        take_lock(args.brief.name)
-        locked = True
+        lock = take_lock(args.brief.name)
         with tempfile.TemporaryDirectory(prefix="grok-gate.", dir="/tmp", ignore_cleanup_errors=True) as folder:
             root = Path(folder).resolve()
             for name in ("home/.grok", "tmp", "work"):
@@ -249,9 +278,9 @@ def main():
                 head += (f" + export of {facts['head']}, diff since {facts['base']}; left out: {left_out}"
                          + ("; WARNING: uncommitted changes in the worktree are not part of this review"
                             if facts["dirty"] else ""))
-                brief = (f"[Working folder: a clean export of commit {facts['head']} without Git history. The complete "
-                         f"change since {facts['base']} is in {DIFF}. You can only read, list and search files here, so "
-                         f"use {DIFF} and the files wherever the text below names Git commands. "
+                brief = (f"[Working folder: code/ is a clean export of commit {facts['head']} without Git history, and "
+                         f"{DIFF} is the complete change since {facts['base']}. Paths in the text below belong to code/. "
+                         f"You can only read, list and search files here, so use these wherever it names Git commands. "
                          f"Left out on purpose: {left_out}.]\n\n{brief}")
             head = head.replace("plan mode", f"plan mode, grok {preflight(root, auth, binary)}", 1)
             text, models = review(root, auth, binary, brief)
@@ -263,8 +292,8 @@ def main():
         print(f"grok-gate: {word}: {str(stop).splitlines()[0]}", file=sys.stderr)
         return stop.code
     finally:
-        if locked:
-            drop_lock()
+        if lock:
+            drop_lock(lock)
 
 
 if __name__ == "__main__":
