@@ -10,11 +10,80 @@
 # disks without SMART, and smartd fails to start when it finds no device at all.
 # Disks behind USB bridges are monitored only where the bridge passes SMART
 # through; smartd skips the others with a warning and keeps running.
-{ pkgs, ... }:
+#
+# HOW A WARNING REACHES SOMEBODY
+# ==============================
+# hsb8 and hsb9 can send nothing themselves (OPS-137: no mail, no Telegram there), so all hosts
+# take the same way: smartd's hook records the warning, a tailnet-only port answers with the
+# record, and `ops-alerts` on csb0 reads it every 15 minutes and sends each problem once to
+# Telegram, after two reads. A host that does not answer, or whose smartd is dead, is reported too.
+# The record is in memory: a failing disk cannot lose it, and a restart of smartd clears it.
+#
+# Test: smartd runs once more with its own configuration and sends a test warning per disk.
+#   sed 's/-M exec/-M test &/' "$(grep -o '/nix/store/[^ ]*smartd.conf' /etc/systemd/system/smartd.service)" |
+#     sudo smartd -q onecheck -c -
+# After the Telegram message: `sudo systemctl restart smartd`; csb0 then reports it as cleared.
+{
+  config,
+  pkgs,
+  ...
+}:
+let
+  address = config.nixcfg.emergencyLogin.tailnetAddress; # declared for every server
+  port = 9109; # read by hosts/csb0/ops-alerts.nix
+  warning = pkgs.writeShellApplication {
+    name = "smartd-warning";
+    runtimeInputs = [
+      pkgs.coreutils
+      config.systemd.package
+    ];
+    text = builtins.readFile ./smartd-warning.sh;
+  };
+in
 {
   services.smartd = {
     enable = true;
     autodetect = true;
+    # smartd's own hook. NixOS runs the "mailer" from it, with smartd's environment.
+    notifications.mail = {
+      enable = true;
+      mailer = "${warning}/bin/smartd-warning";
+    };
   };
+  systemd.services.smartd.serviceConfig.RuntimeDirectory = "smartd-warnings";
   environment.systemPackages = [ pkgs.smartmontools ];
+
+  systemd.sockets.smartd-warnings = {
+    description = "Disk warnings, tailnet only (OPS-485)";
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "${address}:${toString port}";
+      # tailscale0 may not exist yet when sockets.target is reached.
+      FreeBind = true;
+      Accept = true;
+      # hsb1 has no host firewall, so the port refuses everybody else by itself.
+      IPAddressAllow = [
+        "100.64.0.0/10"
+        "fd7a:115c:a1e0::/48"
+      ];
+      IPAddressDeny = "any";
+    };
+  };
+  systemd.services."smartd-warnings@" = {
+    description = "Report smartd's warnings (OPS-485)";
+    serviceConfig = {
+      StandardOutput = "socket";
+      ExecStart = "${warning}/bin/smartd-warning report";
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateDevices = true;
+      NoNewPrivileges = true;
+      RestrictAddressFamilies = [
+        "AF_UNIX"
+        "AF_INET"
+        "AF_INET6"
+      ];
+    };
+  };
+  networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ port ];
 }
