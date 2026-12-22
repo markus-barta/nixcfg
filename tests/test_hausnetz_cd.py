@@ -4134,6 +4134,41 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(path.read_text(), "fail\n")
         self.assertFalse(list(path.parent.glob(".acceptance-*")))
 
+    def test_backup_ack_is_never_visible_before_its_digest(self):
+        # OPS-1073: tee creates its destination before it writes. An executor
+        # poll in that window read an empty ack and refused a healthy release.
+        # Hold the ack writer there until the executor has polled again.
+        held, polled = self.f.root / "ack-held", self.f.root / "executor-polled"
+        self.configure_executor("import time\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
+                                + "def poll(_seconds):\n"
+                                + "    Path(" + repr(str(polled)) + ").touch()\n"
+                                + "    time.sleep(0.01)\n"
+                                + "execute.time = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=poll)")
+        writer = self.f.bin / "tee"
+        writer.write_text("#!" + sys.executable + "\nimport json, re, sys, time\nfrom pathlib import Path\n"
+                          + "held, polled = Path(" + repr(str(held)) + "), Path(" + repr(str(polled)) + ")\n"
+                          + "results = Path(" + repr(self.f.executor["state_dir"]) + ") / 'results'\n"
+                          + "ack = re.search(r'/\\.?ack-([0-9a-f]{32})', sys.argv[1])\n"
+                          + "def finished(): return json.loads((results / (ack[1] + '.json')).read_text())['phase'] == 'complete'\n"
+                          + "with open(sys.argv[1], 'w') as output:\n"
+                          # The first sleep may follow a check from before this
+                          # open; only the second proves a poll in the window.
+                          + "    for _ in range(2 if ack else 0):\n"
+                          + "        polled.unlink(missing_ok=True)\n"
+                          + "        while not polled.exists() and not finished(): time.sleep(0.01)\n"
+                          + "        held.touch()\n"
+                          + "    output.write(sys.stdin.read())\n")
+        writer.chmod(0o700)
+        self.f.tick("live")
+        self.assertTrue(held.exists(), "ack writer must reach the observed window")
+        result = self.f.terminal()
+        self.assertEqual((result["status"], result["reason"]), ("succeeded", None))
+        state = Path(self.f.executor["state_dir"])
+        ack = state / ("ack-" + result["run_id"])
+        self.assertEqual(ack.read_text(), result["export_sha256"] + "\n")
+        self.assertEqual(ack.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(list(state.glob(".ack-*")))
+
     def test_pending_alarm_survives_crash_and_delivers_once(self):
         from orchestrate import queue_alarm, deliver_alarms
         state = copy.deepcopy(self.f.live_state)
@@ -5315,8 +5350,7 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(len(self.f.events("alarm")), 1)  # one alarm per outage
         self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
         self.assertFalse(reservation.exists())
-        # A successful run uses the normal ack wait: the controller's tee
-        # creates the file before its digest is necessarily readable.
+        # A successful run uses the normal ack wait, not the expiring clock.
         self.f.executor_path.write_text(entrypoint)
         self.f.scenario.pop("data_read_fail")
         state = self.f.state()
@@ -6388,6 +6422,7 @@ def mutants(only=None, start_after=None):
         ("acceptance alarm never persisted", "orchestrate.py", [('state.setdefault("pending_alarms", {}).setdefault(key,', 'dict().setdefault(key,')], "test_acceptance_failure_alarm_recovers_exact_save_send_crash"),
         ("acceptance timeout kills without TERM", "common.py", [('cancel_group(signal.SIGTERM)', 'cancel_group(signal.SIGKILL)')], "test_acceptance_timeout_terms_adapter_before_kill"),
         ("acceptance decision exposes partial write", "orchestrate.py", [('printf \'%s\\n\' "$digest" | sudo -n tee "$temporary"', 'printf \'%s\\n\' "$digest" | sudo -n tee "$state/acceptance-$run_id"')], "test_acceptance_decision_rename_is_atomic"),
+        ("backup ack exposes partial write", "orchestrate.py", [('sudo -n tee "$partial"', 'sudo -n tee "$state/ack-$run_id"')], "test_backup_ack_is_never_visible_before_its_digest"),
         ("completed vm-test failure stays retryable", "orchestrate.py", [('return "failed", "vm_test_completed_" + str(latest.get("conclusion"))', 'return "manual", "vm_test_not_successful_or_unavailable"')], "test_completed_vm_test_failure_marks_pair_failed"),
         ("trial shares production report key", "orchestrate.py", [('("trial-" if config.get("manual_dry_run") else "")', '""')], "test_trial_report_and_outbox_survive_real_run"),
         ("executor trial first tombstone skip removed", "execute.py", [('if mode != "rehearse" and not trial and attempt.exists():\n        refuse', 'if mode != "rehearse" and attempt.exists():\n        refuse')], "test_trial_executor_skips_both_attempt_checks_and_write"),

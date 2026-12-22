@@ -113,8 +113,11 @@ case "$action" in
   export) sudo -n cat "$state/export" ;;
   ack)
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 2
-    printf '%s\n' "$digest" | sudo -n tee "$state/ack-$run_id" >/dev/null
-    sudo -n chmod 0600 "$state/ack-$run_id" || true
+    # The executor polls for this path and reads it once: publish it complete.
+    partial=$(sudo -n mktemp "$state/.ack-$run_id.XXXXXX")
+    printf '%s\n' "$digest" | sudo -n tee "$partial" >/dev/null
+    sudo -n chmod 0600 "$partial"
+    sudo -n mv -fT "$partial" "$state/ack-$run_id"
     ;;
   *) exit 2 ;;
 esac
