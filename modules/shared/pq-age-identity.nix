@@ -14,7 +14,8 @@
 # this host must decrypt. Nothing here encrypts or decrypts a secret by itself.
 #
 # Safety:
-# - an existing valid identity is never overwritten; an empty or malformed one
+# - an existing valid identity is never overwritten or moved, also not when age-keygen
+#   itself fails: every file sealed to it would be unreadable on this host; an empty or malformed one
 #   is renamed aside under a unique name (never deleted) and replaced;
 # - agenix reads only activePath, a copy on /run that is removed at the start
 #   of each activation and re-published only after validation, so a broken
@@ -91,6 +92,11 @@ in
           install -d -m 0700 -o root -g root "$(dirname "$_pq_active")" || exit 1
           rm -f "$_pq_active" "$_pq_active.new" || exit 1
           install -d -m 0755 -o root -g root "$_pq_dir" "$(dirname "$_pq_rcpt")" || exit 1
+          if [ -e "$_pq_id" ] && ! _pq_valid "$_pq_id"; then
+            # Maybe age-keygen failed (no memory, damaged store path), not the key: prove the
+            # tool on a throwaway key and look a second time before moving anything (OPS-905).
+            "$_pq_keygen" -pq 2>/dev/null | "$_pq_keygen" -y 2>/dev/null | grep -q '^age1pq1' || exit 1
+          fi
           if [ -e "$_pq_id" ] && ! _pq_valid "$_pq_id"; then
             # Keep it for inspection under a unique name, outside agenix's paths.
             _pq_bad="$(mktemp "$_pq_id.invalid-$(date +%s)-XXXXXX")" || exit 1

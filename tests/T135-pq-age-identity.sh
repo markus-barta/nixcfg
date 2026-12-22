@@ -107,6 +107,35 @@ if printf '%s' "$probe" | "$agedir/age" -R "$rc" | "$agedir/age" -d -i "$work/cl
   exit 1
 fi
 
+# age-keygen itself fails (no memory, damaged store path), once or on every call: the
+# identity is fine and must stay where it is, or every hybrid file of the host is lost (OPS-905).
+mkdir -p "$work/fakegen"
+for failing in 'once' 'always'; do
+  rm -f "$work/calls"
+  # shellcheck disable=SC2016 # the stand-in's own variables must stay literal
+  printf '#!%s\nif [ "$1" = -y ]; then echo x >>"%s"; { [ %s = always ] || [ "$(wc -l <"%s")" -eq 1 ]; } && exit 1; fi\nexec %s "$@"\n' \
+    "$(command -v bash)" "$work/calls" "$failing" "$work/calls" "$agedir/age-keygen" >"$work/fakegen/age-keygen"
+  chmod +x "$work/fakegen/age-keygen"
+  good="$snippet"
+  snippet="${snippet//"$agedir/age-keygen"/"$work/fakegen/age-keygen"}"
+  run >/dev/null 2>&1 || {
+    echo "FAIL activation failed when age-keygen failed ($failing)"
+    exit 1
+  }
+  snippet="$good"
+  now="$(sha256sum "$id" 2>/dev/null || shasum -a 256 "$id")"
+  moved=("$work"/etc/age/pq-identity.txt.invalid-*)
+  if [ "$now" != "$before" ] || [ -e "${moved[0]}" ]; then
+    echo "FAIL a valid identity was moved or replaced because age-keygen failed ($failing)"
+    exit 1
+  fi
+  [ -s "$work/calls" ] || {
+    echo "FAIL the stand-in for age-keygen was not used"
+    exit 1
+  }
+done
+run >/dev/null
+
 for bad in empty malformed; do
   chmod u+w "$id"
   if [ "$bad" = empty ]; then : >"$id"; else printf 'not an age identity\n' >"$id"; fi
