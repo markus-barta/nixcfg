@@ -136,6 +136,16 @@ nix eval "${NIX_FLAGS[@]}" --raw ".#homeConfigurations.\"${HOME_CONFIG}\".config
 expect_effective mbp2606 "hostkeyalias=mbp2606.local hostname=mbp2606.lan port=22 user=mba"
 expect_effective ci@mbp2606 "hostkeyalias=mbp2606.local hostname=mbp2606.lan port=22 user=ci"
 
+# The alias may rename the host key, never weaken its check: same options as the other entries.
+host_key_check() {
+  ssh -G -F "$RENDERED" "$1" | grep -E '^(stricthostkeychecking|userknownhostsfile|globalknownhostsfile|knownhostscommand) '
+}
+if [[ "$(host_key_check mbp2606)" == "$(host_key_check hsb1)" ]]; then
+  pass "mbp2606 keeps the host key check and known hosts file of hsb1"
+else
+  fail "mbp2606 changes the host key check: $(host_key_check mbp2606 | paste -sd' ' -)"
+fi
+
 # ── Regression guard (OPS-146) ────────────────────────────────────────────────
 # MagicDNS is OFF by permanent decision, so *.ts.barta.cm resolves to nothing.
 # Aliases pointing there fail confusingly and hid for a long time because the
