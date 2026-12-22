@@ -126,6 +126,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ./lg-devmode-renew.nix # OPS-309 — daily webOS Developer Mode renewal
     ./fritz-guest-uplink.nix # OPS-401 — transit uplink for the 7530's guest network (wallboxes)
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/ib-gateway-session # HOSTD-58 — paper Gateway session supervisor
     ../../modules/paper-desk-executor # OPS-266 — tailnet paper desk executor
