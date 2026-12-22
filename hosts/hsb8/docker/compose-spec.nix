@@ -168,6 +168,42 @@
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
+    # OPS-1126: picture page for an e-paper frame in this LAN. No pixel displays and no MQTT
+    # (no password, so it stays off), hence no env file. RUNBOOK § pixdcon.
+    pixdcon = {
+      # The pin, same build as hsb1. The weekly update can only fetch this digest again; a new image needs a PR.
+      image = "ghcr.io/markus-barta/pixdcon2:sha-0d47fcb@sha256:720bed1945774711d17d80da6c942e0a57ebc700a6e0d5c86f77bbcffcac80d3";
+      container_name = "pixdcon";
+      restart = "unless-stopped";
+      read_only = true;
+      cap_drop = [
+        "ALL"
+      ];
+      security_opt = [
+        "no-new-privileges:true"
+      ];
+      # Idle 37 MB. It refuses its large picture renders below 600 MiB free, and one render peaks at 334 MiB.
+      # hsb8 has 7.7 GiB, 4.9 GiB of it available (2026-12-22).
+      mem_limit = "1g";
+      tmpfs = [
+        "/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"
+      ];
+      # The page has no login: only the LAN address, never the tailnet address or a wildcard. Docker forwards
+      # exactly this address past the NixOS firewall, which keeps 8080 closed on every other one.
+      ports = [
+        "192.168.1.100:8080:8080"
+      ];
+      environment = [
+        "TZ=Europe/Vienna"
+        "WEB_PORT=8080"
+        "PIXDCON_CONFIG_PATH=/data/config.json"
+        "PIXDCON2_INSTANCE=pixdcon-hsb8"
+      ];
+      volumes = [
+        # The directory, not config.json: the program replaces that file. ../configuration.nix creates both.
+        "/var/lib/pixdcon:/data"
+      ];
+    };
     # OPS-53/1057: Hetzner, own account, Pharos status only (OPS-137).
     # Keep read-only backup roots in sync with hetzner/run_backup.sh.
     restic-cron-hetzner = rec {

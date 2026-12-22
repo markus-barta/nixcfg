@@ -507,6 +507,68 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 - Data lives under `/srv/hsb8/mounts/` (NIX-236 moved it off `/home/gb`).
   `/home/gb/docker/` is **retired and gone** — if a doc still points there, it is stale.
 
+### pixdcon (OPS-1126)
+
+Picture page for an e-paper frame in this LAN: it mirrors one shared photo album
+and renders the pictures that the frame fetches. No pixel displays, no MQTT.
+
+| Item         | Value                                                                              |
+| ------------ | ---------------------------------------------------------------------------------- |
+| **Page**     | <http://192.168.1.100:8080/>, no login                                             |
+| **Reach**    | this LAN only: port 8080 is published on 192.168.1.100, not on the tailnet address |
+| **Data**     | `/var/lib/pixdcon`, `/data` in the container, root only                            |
+| **Outgoing** | HTTPS to Apple, every 15 minutes                                                   |
+| **Memory**   | limit 1 GB; it uses about 40 MB when idle                                          |
+| **Pin**      | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it   |
+
+`frames/` under the data directory holds everything entered on the page: the
+album link (`album/source.json`), paired frames with their token hashes
+(`clients.json`) and the mirrored photos. Whoever has the link sees the album, so
+nothing from there goes into Git, a ticket or a chat. `config.json` is for pixel
+displays and stays empty. The system creates it when it is missing and never
+overwrites it.
+
+Do not open 8080 in the NixOS firewall: Docker forwards the LAN address past it.
+After a switch, check both sides:
+
+```bash
+curl -sS -m 5 http://192.168.1.100:8080/api/health # on hsb8 or in its LAN: "status":"ok"
+curl -sS -m 5 http://100.64.0.3:8080/              # from the tailnet: must fail
+ssh mba@192.168.1.100 "docker ps --filter name=pixdcon --format '{{.Status}}'" # (healthy)
+```
+
+**Stop for now.** `docker stop pixdcon`, and `docker start pixdcon` to bring it
+back. A boot, the weekly update or a switch that changes the compose stack also
+starts it again; other switches leave it stopped.
+
+**Take it out.** Remove the `pixdcon` service from `docker/compose-spec.nix`, its
+two tmpfiles rules from `configuration.nix` and its test
+(`tests/hsb8-pixdcon.py`, called in T37), then switch: `removeOrphans` removes
+the container. The data stays in `/var/lib/pixdcon` until someone deletes it, and
+in the backups for as long as they are kept.
+
+**Restore `frames/`.** Paired frames and the album link come back with it. Not
+between 02:30 and 04:00, when backup and cleanup run. `latest` is last night's
+state; `docker exec restic-cron-hetzner restic snapshots` lists older ones. In
+bash or zsh on a workstation:
+
+```bash
+ssh mba@192.168.1.100 'sudo bash -euo pipefail -s' <<'EOF'
+new=$(mktemp -d /var/lib/pixdcon-restore.XXXXXX)
+docker exec restic-cron-hetzner restic dump latest /backup/var/lib/pixdcon/frames |
+  tar -xp -C "$new" --strip-components 4
+test -s "$new/frames/clients.json" || test -s "$new/frames/album/source.json"
+docker stop pixdcon
+if [ -e /var/lib/pixdcon/frames ]; then mv /var/lib/pixdcon/frames "$new/frames.before"; fi
+mv "$new/frames" /var/lib/pixdcon/frames
+docker start pixdcon
+echo "previous state: $new"
+EOF
+```
+
+If a step before `docker stop` fails, nothing has changed. Remove the directory
+with the previous state once the page is right; Restic would keep saving it.
+
 ### Home Assistant (Deployed 2025-12-21)
 
 | Item                    | Value                                  |
@@ -529,6 +591,7 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 # - hsb8-home (HostDash nginx)
 # - pharos-beacon (fleet reporting, outbound only)
 # - restic-cron-hetzner (backups)
+# - pixdcon (picture page for an e-paper frame, LAN only)
 #
 # NOT watchtower. It was retired and is actively reaped by
 # composeStack removeOrphans = true. If it ever reappears, something

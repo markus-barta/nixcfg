@@ -580,6 +580,32 @@ PY
   ' >/dev/null
 )
 
+# OPS-1126: hsb8's picture page has no login. Merged host: it is published on the
+# host's own LAN address only, 8080 stays closed in the NixOS firewall, only a PR
+# changes the image, and /data is a directory of its own that Restic reads.
+(
+  cd "$repo"
+  nix eval --impure --json --file tests/compose-stack-eval.nix hsb8 --apply '
+    host: {
+      service = host.renderedSpec.services.pixdcon;
+      lan = map (ip: ip.address) host.interfaces.enp2s0f0.ipv4.addresses;
+      restic = host.renderedSpec.services.restic-cron-hetzner.volumes;
+      firewall = {
+        inherit (host.firewall) allowedTCPPorts allowedTCPPortRanges interfaces;
+      };
+      inherit (host) tmpfiles;
+      # What the rule copies to config.json; the unit test compares the content.
+      start = builtins.concatMap (
+        rule:
+        let
+          source = builtins.match "C /var/lib/pixdcon/config.json .* (/nix/store/[^ ]+)" rule;
+        in
+        if source == null then [ ] else [ (builtins.readFile (builtins.head source)) ]
+      ) host.tmpfiles;
+    }
+  ' | python3 -B "${repo}/tests/hsb8-pixdcon.py"
+)
+
 # NIX-385: hsb8 intentionally has no host notification transport. Keep the
 # operational decision visible both on its dashboard and in the runbook until a
 # reviewed fleet-wide transport exists; do not silently regress to an implied
