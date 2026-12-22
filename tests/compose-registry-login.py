@@ -14,7 +14,7 @@ import tempfile
 UNREACHABLE = 'Error response from daemon: Get "https://first.example/v2/": context deadline exceeded'
 DENIED = 'Error response from daemon: Get "https://first.example/v2/": denied: denied'
 
-attempt = Path(sys.argv[1], "modules/shared/compose-stack/registry-attempt.sh").resolve()
+attempt = Path(__file__).resolve().parents[1] / "modules/shared/compose-stack/registry-attempt.sh"
 script = json.load(sys.stdin)["twoLogins"]
 
 # first login: (error, status), second login: (error, status), expected status, expected marker

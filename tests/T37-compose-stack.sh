@@ -209,7 +209,7 @@ assert "ops297-unknown-service" in contract["rejected"][0]["message"]
 print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK")
 ' <<<"${csb1_contract}"
   # OPS-789: run the generated login step for two registries with a stub docker.
-  python3 "${repo}/tests/compose-registry-login.py" "${repo}" <<<"${csb1_contract}"
+  python3 "${repo}/tests/compose-registry-login.py" <<<"${csb1_contract}"
   # NIX-384: once the pull token exists, both root-run units must log in to
   # ghcr.io before compose touches the private inspr-auth image.
   # OPS-846: the ciphertext lives in the private nixcfg-secrets input. Resolve it in a
