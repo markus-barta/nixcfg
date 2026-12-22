@@ -13,6 +13,8 @@ from pathlib import Path
 HSB8 = Path(__file__).resolve().parent.parent / "hosts/hsb8"
 TAILNET = "100.64.0.3"
 GUARD = "pixdcon-tailnet-guard.service"
+# The approved devices, on purpose a second time: nobody gets access by a change of the list alone.
+DEVICES = ["100.64.0.14", "100.64.0.2"]
 # Docker must not create the source: without the guard's directory the container does not start.
 GUARD_MOUNT = {"type": "bind", "source": "/run/pixdcon-tailnet-guard", "target": "/run/tailnet-guard",
                "read_only": True, "bind": {"create_host_path": False}}
@@ -64,8 +66,8 @@ def problems(host):
     guard, unit = host["guard"], host["guard"]["serviceConfig"]
     program, *devices = unit["ExecStart"].split(" ")
     require(program.endswith("/bin/pixdcon-tailnet-guard"), "the guard's program")
-    require(devices and len(set(devices)) == len(devices) and all(map(is_device, devices)),
-            "the list holds single tailnet addresses of devices: no range, no server")
+    require(devices == DEVICES, "the list must be exactly the approved devices (DEVICES in this test)")
+    require(all(map(is_device, devices)), "the list holds single tailnet addresses of devices: no range, no server")
     require(unit["Type"] == "oneshot" and unit["RemainAfterExit"] is True and guard["wantedBy"] == ["multi-user.target"],
             "the guard is a service of every boot, and done only when its rules are in place")
     require("docker.service" in guard["before"], "dockerd restarts the container at boot, so the guard comes before it")
@@ -132,9 +134,10 @@ def mutants(host):
         command = " ".join([program, *change(listed)])
         return mutant(unit(ExecStart=command, ExecReload=command))
 
-    for address in ("100.64.0.0/10", "100.64.0.14/31", "0.0.0.0/0", "100.64.0.4", TAILNET, "192.168.1.14", "phone"):
+    for address in ("100.64.0.9", "100.64.0.0/10", "100.64.0.14/31", "0.0.0.0/0", "100.64.0.4", TAILNET, "192.168.1.14", "phone"):
         yield f"list widened by {address}", devices(lambda listed: [*listed, address])
     yield "empty list", devices(lambda listed: [])
+    yield "another device instead", devices(lambda listed: [listed[0], "100.64.0.9"])
     yield "another program", mutant(unit(ExecStart="/bin/true 100.64.0.14", ExecReload="/bin/true 100.64.0.14"))
     for key in ("requires", "after"):
         yield f"guard missing in {key} of compose", mutant(lambda h: h["compose"][key].remove(GUARD))
@@ -187,10 +190,10 @@ if action == "restore":
             table[chain].append(rule)
 else:
     chain, rule = args[5], " ".join(args[6:])
-    assert args[2:4] == ["-t", "raw"] and action in ("-C", "-I"), args
+    assert args[2:4] == ["-t", "raw"] and action in ("-C", "-I", "-D"), args
     if action == "-C":
         sys.exit(rule not in table[chain])
-    table[chain].insert(0, rule)
+    table[chain].insert(0, rule) if action == "-I" else table[chain].remove(rule)
 with open(root / "steps", "a") as log:
     log.write(json.dumps(table) + "\\n")
 '''
@@ -260,15 +263,42 @@ def check_guard(script):
             code, steps = run(before)
             assert code == 0
             closed(steps[-1], listed)
-        # A failed call fails the unit, so compose does not run; rules that were there stay.
+        # A failed call fails the unit, so compose does not run at boot.
         assert all(run(boot, fail=action)[0] != 0 for action in ("restore", "-I"))
-        code, steps = run(active, (*listed, "100.64.0.9"), fail="restore")
-        assert code != 0 and steps == [active]
+
+        def refuses_all(table):
+            """Nobody on the tailnet, listed or not; the LAN and the other rules are untouched."""
+            assert all(dropped(table, s) for s in sources), table
+            assert not dropped(table, "192.168.1.14", interface="enp2s0f0") and not dropped(table, listed[0], port="8378")
+            assert table["PREROUTING"][0] == "-i tailscale0 -p tcp --dport 8080 -j DROP" and table["PREROUTING"][-2:] == others
+
+        # The list cannot be replaced, at boot or while a removed device could still get in: closed for
+        # everybody, and a second failure changes nothing. The next success opens it for the new list only,
+        # after that list is in place. One more run changes nothing either.
+        fewer = listed[:1]
+        for before in (boot, active):
+            code, steps = run(before, fewer, fail="restore")
+            assert code != 0
+            refuses_all(steps[-1])
+            failed = steps[-1]
+            code, steps = run(failed, fewer, fail="restore")
+            assert code != 0 and steps == [failed]
+            code, steps = run(failed, fewer)
+            assert code == 0
+            closed(steps[-1], fewer)
+            assert all(dropped(step, listed[1]) for step in steps), steps
+            repaired = steps[-1]
+            code, steps = run(repaired, fewer)
+            assert code == 0 and all(step == repaired for step in steps), steps
+            code, steps = run(failed, fewer, fail="-D")
+            assert code != 0 and all(dropped(steps[-1], s) for s in sources)
 
 
 def check_guard_mutants(script):
     accept, drop = 'echo "-A $chain -s $device/32 -j RETURN"', 'echo "-A $chain -j DROP"'
     order = f"  for device; do\n    {accept}\n  done\n"
+    closing = "trap '[ $? -eq 0 ] || ensure DROP' EXIT\n"
+    reopen = script[script.index('if "${raw[@]}" -C'):]
     for name, old, new in (
         ("drop missing", f"  {drop}\n", ""),
         ("order reversed", f"{order}  {drop}\n", f"  {drop}\n{order}"),
@@ -277,7 +307,11 @@ def check_guard_mutants(script):
         ("every interface", "-i tailscale0 ", ""),
         ("another port", "--dport 8080", "--dport 8378"),
         ("other rules flushed", "-w 30 --noflush", "-w 30"),
-        ("one more jump per call", 'iptables -w 30 -t raw -C "${jump[@]}" 2>/dev/null ||\n', ""),
+        ("one more rule per call", '"${raw[@]}" -C "${page[@]}" -j "$1" 2>/dev/null || ', ""),
+        ("old list stays after an error", closing, ""),
+        ("an error is no error", closing, "trap '[ $? -eq 0 ] || { ensure DROP; exit 0; }' EXIT\n"),
+        ("closed for good after an error", reopen, ""),
+        ("opened again before the new list is in place", "# One transaction", f"{reopen}\n# One transaction"),
         ("list emptied first, in a step of its own", "{\n  echo", 'printf "*raw\\n:pixdcon-tailnet - [0:0]\\nCOMMIT\\n" | iptables-restore -w 30 --noflush\n{\n  echo'),
         ("failure ignored", "set -euo pipefail", "set -u"),
     ):

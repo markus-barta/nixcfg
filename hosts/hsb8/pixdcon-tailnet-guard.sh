@@ -12,9 +12,19 @@
 set -euo pipefail
 
 chain=pixdcon-tailnet
+raw=(iptables -w 30 -t raw)
+page=(PREROUTING -i tailscale0 -p tcp --dport 8080)
 
-# One transaction: nobody ever meets a half-filled chain, and on an error the old
-# one stays. --noflush keeps the other rules of the table and empties this chain.
+ensure() { # <target>: first rule for the page, never twice
+  "${raw[@]}" -C "${page[@]}" -j "$1" 2>/dev/null || "${raw[@]}" -I "${page[@]}" -j "$1"
+}
+
+# After any error the old list may still name a removed device. So nobody gets in
+# over the tailnet until a later run succeeds.
+trap '[ $? -eq 0 ] || ensure DROP' EXIT
+
+# One transaction: nobody ever meets a half-filled chain. --noflush keeps the other
+# rules of the table and empties this chain.
 {
   echo "*raw"
   echo ":$chain - [0:0]"
@@ -24,7 +34,9 @@ chain=pixdcon-tailnet
   echo "-A $chain -j DROP"
   echo "COMMIT"
 } | iptables-restore -w 30 --noflush
+ensure "$chain"
 
-jump=(PREROUTING -i tailscale0 -p tcp --dport 8080 -j "$chain")
-iptables -w 30 -t raw -C "${jump[@]}" 2>/dev/null ||
-  iptables -w 30 -t raw -I "${jump[@]}"
+# The new list is in place: take away the DROP of an earlier error.
+if "${raw[@]}" -C "${page[@]}" -j DROP 2>/dev/null; then
+  "${raw[@]}" -D "${page[@]}" -j DROP
+fi

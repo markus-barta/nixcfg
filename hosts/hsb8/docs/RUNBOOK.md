@@ -544,17 +544,25 @@ ssh mba@100.64.0.3 sudo iptables -t raw -vnL pixdcon-tailnet # one RETURN per de
 ```
 
 **Who may open it over Tailscale.** Only the addresses in `devices` in
-`hosts/hsb8/pixdcon-tailnet.nix`. To add a device, add one line with its address
-from `tailscale status`, merge and switch. That reloads
+`hosts/hsb8/pixdcon-tailnet.nix`. To add or change a device, change two lines:
+the list and `DEVICES` in `tests/hsb8-pixdcon.py`, with the address from
+`tailscale status`. Then merge and switch. That reloads
 `pixdcon-tailnet-guard.service` and restarts nothing. The tailnet policy is wider
 and does not protect this page: it lets the user devices and the servers reach
 every port here.
 
 The guard drops TCP 8080 from `tailscale0` for everyone else, before Docker and
 Tailscale accept it. Its rules stay when the service stops, until the next boot.
-The container mounts `/run/pixdcon-tailnet-guard`, which exists only while the
-guard is active, so after a failed guard the page does not start at all, in the
-LAN neither. Look at `journalctl -u pixdcon-tailnet-guard`, then:
+Look at `journalctl -u pixdcon-tailnet-guard` when it fails:
+
+- **On a changed list** it closes the page for every tailnet device, so that a
+  removed one does not stay in. The LAN is not affected. Once the cause is gone,
+  `sudo systemctl reload pixdcon-tailnet-guard` opens it for the new list.
+- **At boot** the page does not start at all, in the LAN neither: the container
+  mounts `/run/pixdcon-tailnet-guard`, which exists only while the guard is
+  active. Repair with the command below. The restart of `compose-hsb8` also
+  recreates `hsb8-home`, so the front page and hausnetz on 8378 are away for a
+  few seconds.
 
 ```bash
 sudo systemctl restart pixdcon-tailnet-guard && sudo systemctl restart compose-hsb8

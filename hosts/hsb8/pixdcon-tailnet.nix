@@ -3,6 +3,7 @@
 { pkgs, ... }:
 let
   # The list: one line per device with its tailnet IPv4 address (`tailscale status`). Never a range.
+  # DEVICES in tests/hsb8-pixdcon.py names the approved ones and needs the same line.
   devices = [
     "100.64.0.14" # the owner's Mac
     "100.64.0.2" # the owner's phone
