@@ -1375,6 +1375,8 @@ reservation of that nixcfg main on hsb0
   repeat neither gates nor an attended ack request. A second stop during the ack
   wait of that attempt does not change this: no deploy at that main. A later main
   with the same hausnetz pair can proceed, in attended mode after a fresh ack.
+  None of this applies if the stopped run ended in a real failure: then the pair
+  stays blocked until `--clear-failed`.
 - **There is none**: the stop landed while idle, during the gates or the startup
   preflight, or while awaiting ack; or it met an executor that ended with
   `lock_busy`, `preflight_refused`, `live_disabled` or a recovery after

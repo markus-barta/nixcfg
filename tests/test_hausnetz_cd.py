@@ -582,21 +582,24 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.f.save()
         clone = Path(self.f.orchestrator["cache_dir"]) / "hausnetz"
         original = orchestrate.cache_repo
-        for available in (False, True):
+        for failure, reason in ((Manual("command_unavailable_or_timeout"), "command_unavailable_or_timeout"),
+                                (OSError("fixture path text"), "input_error"), (None, None)):
             def fetch(*args, **kwargs):
                 if kwargs.get("worktree"):
+                    self.assertEqual(args[2:], (self.f.old_hnet, self.f.new_hnet))  # checker, then target
                     # The pause is recorded and sent before this slower step.
                     self.assert_g1_retryable("G1_extra_change")
                     self.assertEqual(len(self.f.events("alarm")), 1)
-                    if not available:
-                        raise Manual("command_unavailable_or_timeout")
+                    if failure:
+                        raise failure
                 return original(*args, **kwargs)
-            with self.subTest(available=available), mock.patch.dict(os.environ, self.f.env), \
+            with self.subTest(reason=reason), mock.patch.dict(os.environ, self.f.env), \
                     mock.patch("orchestrate.cache_repo", side_effect=fetch), \
                     redirect_stdout(io.StringIO()) as output:
                 tick(self.f.orchestrator)
-                self.assertEqual("reason=command_unavailable_or_timeout" in output.getvalue(), not available)
-                self.assertEqual(clone.exists(), available)
+                logged = [line for line in output.getvalue().splitlines() if "commits not fetched" in line]
+                self.assertEqual([line.split(" reason=")[1] for line in logged], [reason] if failure else [])
+                self.assertEqual(clone.exists(), failure is None)
                 self.assert_g1_retryable("G1_extra_change")
                 self.assert_g1_notifications("G1_extra_change", 1)
                 self.assertFalse(self.f.events("prepare"))
@@ -6366,7 +6369,7 @@ def mutants(only=None, start_after=None):
         ("OPS806 G4 git error passes", "common.py", [('require(code == 0, "command_failed")', 'pass')], "test_g4_flake_and_lock_changes_are_manual"),
         ("OPS806 G1 pause fetch", "orchestrate.py", [('if result.get("g1_retryable"):\n                # An acceptance', 'if False:\n                # An acceptance')], "test_g1_pause_fetches_checker_and_target"),
         ("OPS806 stop after the deadline", "orchestrate.py", [('if pending.get("phase") == "awaiting_ack" and merge_disable(config, state):', 'if False:')], "test_stop_past_deadline_while_awaiting_ack_is_no_unknown"),
-        ("G4 flake and lock", "common.py", [('"--", "nix/", "flake.nix", "flake.lock")', '"--", "nix/")')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("G4 flake and lock", "common.py", [('"--", "nix/", "flake.nix", "flake.lock"], return_status=True)', '"--", "nix/"], return_status=True)')], "test_g4_flake_and_lock_changes_are_manual"),
         ("G3 unit allowlist", "common.py", [('all(unit in allowed[action] for unit in units)', 'True')], "test_g3_extra_unit_on_stderr"),
         ("G3 closure allowlist", "common.py", [('name in {"hausnetz", "etc", "etc-json", "etc-pharos-deployment-evidence.json",\n                         "pharos-deployment-evidence"}', 'True')], "test_g3_extra_closure"),
         ("shared deploy lock", "execute.py", [('fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)', 'pass')], "test_lock_busy_is_skip_and_can_retry"),
@@ -6429,10 +6432,10 @@ def mutants(only=None, start_after=None):
         ("G3 strip all escapes", "common.py", [('r"\\x1b\\[[0-9;]*m"', 'r"\\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\\x07]*(?:\\x07|\\x1b\\\\)|.)"')], "test_g3_other_escapes_and_controls_fail"),
         ("G3 controls rejected", "common.py", [('all(char == "\\n" or char.isprintable() for char in text)', 'True')], "test_g3_other_escapes_and_controls_fail"),
         ("G3 raw control bytes preserved", "execute.py", [('timeout=G3_COMMAND_TIMEOUT, binary=True).decode("utf-8")', 'timeout=G3_COMMAND_TIMEOUT)')], "test_g3_control_bytes_are_not_normalized_away"),
-        ("pre-pair SSH failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_unchanged_pin_and_evidence_ssh_failure_across_two_commits"),
-        ("pre-pair old source failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_missing_old_source_retries_without_tombstone"),
+        ("pre-pair SSH failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return\n        state.pop("pre_pair_failure", None)', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return\n        state.pop("pre_pair_failure", None)')], "test_unchanged_pin_and_evidence_ssh_failure_across_two_commits"),
+        ("pre-pair old source failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return\n        state.pop("pre_pair_failure", None)', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return\n        state.pop("pre_pair_failure", None)')], "test_missing_old_source_retries_without_tombstone"),
         ("OPS786 skipped tick phase", "orchestrate.py", [('source_phase = "generation"', 'pass')], "test_skipped_tick_line_names_time_phase_and_reason"),
-        ("OPS786 foreign exception text in the log", "orchestrate.py", [('(str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)', 'str(exc), flush=True)')], "test_skipped_tick_line_names_time_phase_and_reason"),
+        ("OPS786 foreign exception text in the log", "orchestrate.py", [('" reason=" + (str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)', '" reason=" + str(exc), flush=True)')], "test_skipped_tick_line_names_time_phase_and_reason"),
         ("executor gated baseline", "execute.py", [('require(old_rev == gated_running,', 'require(True,')], "test_executor_rejects_changed_gated_baseline"),
         ("G2 running release checker", "common.py", [('git(repo, "checkout", "--quiet", "--detach", old)', 'git(repo, "checkout", "--quiet", "--detach", new)')], "test_prepare_exact_command"),
         ("G2 independent ancestry", "common.py",
