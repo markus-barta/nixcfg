@@ -1356,10 +1356,12 @@ test("OPS-318 FIFO follows the instants of the fills, not the text of their time
   const second = [["a.1", "BOT", 100, "20261215 10:00:00"], ["b.1", "BOT", 101, "2026-12-15T15:00:00.900Z"], sold];
   for (const trades of [second, [...second].reverse()]) assert.deepEqual(pnl(trades), [3, 3, "complete", null]);
   // An evening fill belongs to its New York day, also when its text shows the next UTC day.
-  const evening = [["a.1", "BOT", 100, "20261215-15:00:00"], ["b.1", "SLD", 103, "20261216-00:10:00"]];
+  const evening = [["a.1", "BOT", 100, "20261215-15:00:00"], ["b.1", "SLD", 103, "20261216-00:10:00.123"]];
   assert.deepEqual(pnl(evening), [3, 0, "complete", null]);
-  const snapshot = publicSnapshot({ account: ACCOUNT, positions: [], openOrders: [], errors: [], executions: rowsOf(evening) });
-  assert.deepEqual(snapshot.executions.map((row) => row.execution.execId), ["a.1", "b.1"]);
+  // The recon answer lists it as today's, and a fill without a readable time too, marked as such.
+  const listed = [...evening, ["c.1", "BOT", 100, "20261214 11:00:00 Nowhere/Zone"], ["d.1", "BOT", 100, "20261214 11:00:00 US/Eastern"], ["e.1", "BOT", 100, "2026-12-16T00:10:00Z"], ["f.1", "BOT", 100, "2026-12-15T00:10:00Z"]];
+  const snapshot = publicSnapshot({ account: ACCOUNT, positions: [], openOrders: [], errors: [], executions: rowsOf(listed) });
+  assert.deepEqual(snapshot.executions.map((row) => [row.execution.execId, row.timeUnreadable]), [["a.1", undefined], ["b.1", undefined], ["c.1", true], ["e.1", undefined]]);
   // Without a readable time nobody knows which lot a sale closed.
   assert.deepEqual(pnl([retained, ["a.1", "BOT", 101, "20261215 11:00:00 Nowhere/Zone"], sold]), [null, null, "unavailable", "execution times unavailable"]);
 });

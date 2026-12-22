@@ -615,7 +615,7 @@ absence remains uncertain. A partial outcome still blocks the same thesis.
 explicit fill evidence for each closing order.
 
 Recon reports KEEP-flagged positions, desk tags, open order legs, today's
-executions, gateway status, FX observation time and FIFO PnL by desk in native
+executions (one without a readable time is listed with `timeUnreadable: true`), gateway status, FX observation time and FIFO PnL by desk in native
 currency. Missing commissions, execution prices or fresh marks produce explicit
 unavailable PnL values. The container uses the pinned pusher runtime, runs as
 UID/GID 1000, and has read-only code and pusher-state mounts, writable executor

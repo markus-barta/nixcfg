@@ -950,7 +950,8 @@ export function publicSnapshot(state, { executions = state.executions, ownership
     ownershipComplete,
     marks: Object.entries(state.marks || {}).map(([conId, mark]) => ({ conId: Number(conId), ...mark, dataAgeSeconds: markDataAgeSeconds(mark) })),
     openOrders: state.openOrders.map((row) => ({ ...row, ...attribution(row), keep: KEEP.includes(row.symbol), legs: state.openOrders.filter((leg) => leg.parentId === (row.parentId || row.orderId)).map((leg) => ({ ...leg, ...attribution(leg) })) })),
-    executions: mergeExecutions(state.executions).filter((row) => newYorkExecutionDay(row.execution.time, timeCache) === newYorkDay()).map((row) => ({ ...row, ...attribution(known.get(row.execution.execId) || row), orderRef: row.execution.orderRef || null })),
+    // Today's fills. One without a readable time may be from today, so it is listed and says so.
+    executions: mergeExecutions(state.executions).map((row) => ({ row, day: newYorkExecutionDay(row.execution.time, timeCache) })).filter(({ day }) => day === null || day === newYorkDay()).map(({ row, day }) => ({ ...row, ...attribution(known.get(row.execution.execId) || row), orderRef: row.execution.orderRef || null, ...(day === null ? { timeUnreadable: true } : {}) })),
     pnlPerDesk: pnlPerDesk(executions, state.commissions || [], state.marks || {}, ownership, executorClientId, ownershipComplete, config, state),
     errors: state.errors,
   };
@@ -963,11 +964,12 @@ function executionDay(time) {
   return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
 }
 
-// The New York day on which a fill happened, whatever the format of its time:
-// a day read from the text is a UTC day in IB's hyphen format.
+// The New York day on which a fill happened, whatever the format of its time;
+// null if the time cannot be read. The day in the text proves nothing: IB's
+// hyphen format shows the UTC day.
 function newYorkExecutionDay(time, timeCache) {
   const at = executionTimeMs(time, timeCache);
-  return Number.isFinite(at) ? newYorkDay(at) : executionDay(time);
+  return Number.isFinite(at) ? newYorkDay(at) : null;
 }
 
 function markDataAgeSeconds(mark, now = Date.now()) {

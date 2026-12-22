@@ -417,7 +417,7 @@ function executionSecond(value, cache) {
   let epoch = NaN;
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(source)) epoch = Date.parse(source);
   else {
-    const match = source.match(/^(\d{4})(\d{2})(\d{2})([ -]+)(\d{2}):(\d{2}):(\d{2})(?:\s+(.+))?$/);
+    const match = source.match(/^(\d{4})(\d{2})(\d{2})([ -]+)(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:\s+(.+))?$/);
     if (match) {
       const expected = [match[1], match[2], match[3], match[5], match[6], match[7]].map(Number);
       // IB's hyphen format is UTC; unzoned legacy gateway times are New York local.

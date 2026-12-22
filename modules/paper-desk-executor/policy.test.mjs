@@ -322,7 +322,7 @@ test("pusher and live duplicates merge economic identity and retain live ownersh
 });
 
 test("duplicate times normalize ISO offsets, fractional seconds and IB UTC formats", () => {
-  for (const time of ["2026-10-06T11:41:49-04:00", "2026-10-06T15:41:49.999Z", "20261006-15:41:49", "20261006 15:41:49 UTC", "20261006 11:41:49"]) {
+  for (const time of ["2026-10-06T11:41:49-04:00", "2026-10-06T15:41:49.999Z", "20261006-15:41:49", "20261006-15:41:49.123", "20261006 15:41:49 UTC", "20261006 11:41:49"]) {
     const live = liveFill(); live.execution.time = time;
     assert.equal(mergeExecutions([pusherFill()], [live]).length, 1, time);
   }
@@ -338,6 +338,9 @@ test("execution seconds agree across fresh caller caches, including DST gaps and
     [new Date(-1), -1000],
     ["20261217-14:55:38", winter],
     ["20261217 14:55:38 UTC", winter],
+    ["20261217-14:55:38.999", winter],
+    ["20261217 09:55:38.5 US/Eastern", winter],
+    ["20261217-14:55:38.", NaN],
     ["  20261217  09:55:38 US/Eastern\t", winter],
     ["20261217 09:55:38 America/New_York", winter],
     ["20261217 09:55:38", winter],
