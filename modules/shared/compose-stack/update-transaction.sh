@@ -19,6 +19,7 @@ shift 8
 # OPS-789: colon-separated lock files that a system switch or deploy holds.
 IFS=: read -r -a deploy_locks <<<"${COMPOSE_UPDATE_DEPLOY_LOCKS:-}"
 lock_table="${COMPOSE_UPDATE_LOCK_TABLE:-/proc/locks}"
+unreachable_stamp="${STATE_DIRECTORY:?}/registry-unreachable"
 
 expected_resolved="$(readlink -e -- "$expected_compose")" || {
   echo "compose update refused: expected compose file is unavailable" >&2
@@ -51,15 +52,24 @@ skip_during_deploy() {
   done
 }
 
-# Nothing has been converged while images are pulled, so an unreachable registry (exit 75,
-# see registry-attempt.sh for the exact errors) only skips this run. Other errors fail it.
+# Nothing has been converged at login or while images are pulled, so an unreachable registry
+# (exact errors: registry-attempt.sh) may skip one run. The next one in a row fails, or a dead
+# registry would disable the update without a signal. Only a run that gets past the pull
+# removes the stamp.
+registry_unreachable() {
+  if [[ -e "$unreachable_stamp" ]]; then
+    echo "compose update failed: registry not reachable in two or more runs in a row, no container was changed" >&2
+    exit 1
+  fi
+  touch -- "$unreachable_stamp"
+  echo "compose update skipped: registry not reachable, no container was changed; the next run fails if it still is"
+  exit 0
+}
+
 pull_images() {
   local status=0
   registry-attempt "$compose_bin" "${compose_args[@]}" pull --quiet "$@" || status=$?
-  if ((status == 75)); then
-    echo "compose update skipped: registry not reachable, no container was changed"
-    exit 0
-  fi
+  ((status != 75)) || registry_unreachable
   return "$status"
 }
 
@@ -71,6 +81,11 @@ skip_during_deploy
 if ! generation_is_current; then
   echo "compose update skipped: a newer compose generation is active"
   exit 0
+fi
+
+# Left by the unit's registry login.
+if [[ -n "${DOCKER_CONFIG:-}" && -e "$DOCKER_CONFIG/registry-unreachable" ]]; then
+  registry_unreachable
 fi
 
 compose_args=(-p "$project" -f "$expected_resolved")
@@ -104,6 +119,7 @@ targets)
   exit 64
   ;;
 esac
+rm -f -- "$unreachable_stamp"
 
 # Activation can replace /etc while a registry pull is in flight. Check again
 # while retaining the lock; if this closure became stale, the new reconcile

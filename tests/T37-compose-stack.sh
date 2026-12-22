@@ -159,9 +159,20 @@ if [ -z "$(git -C "${repo}" status --porcelain 2>/dev/null)" ]; then
       invalid = host.extendModules {
         modules = [{ nixcfg.composeStack.autoUpdate.excludeFromPull = [ "ops297-unknown-service" ]; }];
       };
+      twoLogins = host.extendModules {
+        modules = [{
+          nixcfg.composeStack.registryLogins = host.pkgs.lib.mkForce (map (registry: {
+            inherit registry;
+            username = "ops789";
+            passwordFile = "/ops789-password";
+          }) [ "first.example" "second.example" ]);
+        }];
+      };
     in {
       script = cfg.systemd.services."compose-csb1-update".script;
       locks = cfg.systemd.services."compose-csb1-update".environment.COMPOSE_UPDATE_DEPLOY_LOCKS;
+      state = cfg.systemd.services."compose-csb1-update".serviceConfig.StateDirectory;
+      twoLogins = twoLogins.config.systemd.services."compose-csb1-update".preStart;
       services = builtins.mapAttrs (_: service: {
         hasImage = service ? image;
         profiles = service.profiles or [];
@@ -182,6 +193,7 @@ command = words[next(i for i, word in enumerate(words)
                      if word.endswith("/bin/compose-update-transaction")):]
 assert command[8] == "targets", "csb1 must use targeted pulls"
 assert contract["locks"] == "/run/nixos/switch-to-configuration.lock", "a switch must hold off the updater (OPS-789)"
+assert contract["state"] == "compose-csb1-update", "the updater must remember an unreachable registry (OPS-789)"
 targets = command[9:]
 services = contract["services"]
 assert contract["composeProfiles"] == "", "enabled Compose profiles need pull-set coverage"
@@ -196,6 +208,8 @@ assert len(contract["rejected"]) == 1, "unknown exclusion did not fail its asser
 assert "ops297-unknown-service" in contract["rejected"][0]["message"]
 print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK")
 ' <<<"${csb1_contract}"
+  # OPS-789: run the generated login step for two registries with a stub docker.
+  python3 "${repo}/tests/compose-registry-login.py" "${repo}" <<<"${csb1_contract}"
   # NIX-384: once the pull token exists, both root-run units must log in to
   # ghcr.io before compose touches the private inspr-auth image.
   # OPS-846: the ciphertext lives in the private nixcfg-secrets input. Resolve it in a
@@ -222,12 +236,6 @@ print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK"
         ;;
       esac
     done
-    # shellcheck disable=SC2016 # literal text of the generated unit script
-    grep -Fq 'if [ -e "$DOCKER_CONFIG/registry-unreachable" ]' <<<"${update_script}" ||
-      {
-        echo "FAIL: csb1 weekly updater ignores an unreachable registry at login (OPS-789)"
-        exit 1
-      }
   fi
 else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"

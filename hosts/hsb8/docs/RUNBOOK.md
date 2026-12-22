@@ -679,8 +679,9 @@ journalctl -u compose-hsb8-update.service --since '2 weeks ago' | tail -40
 > systemd unit; it is not converted into success. Two cases change nothing and
 > end as `compose update skipped: …` with exit 0 (OPS-789): a running switch or
 > deploy, and a registry that is not reachable (exact list:
-> `modules/shared/compose-stack/registry-attempt.sh`). Check the unit journal
-> after the Saturday run.
+> `modules/shared/compose-stack/registry-attempt.sh`). A second run in a row
+> without the registry fails the unit. Check the unit journal after the Saturday
+> run.
 
 Revisit this decision when a reviewed fleet-wide host-alert transport exists,
 or before increasing the update cadence. At that point, add failure-only

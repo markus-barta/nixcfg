@@ -46,7 +46,7 @@ if [[ "$*" == *"pull --quiet"* && -n "${DEPLOY_STARTS:-}" ]]; then
 fi
 if [[ -n "${FAIL_ON:-}" && "$*" == *"$FAIL_ON"* ]]; then
   printf '%s\n' "$FAIL_TEXT" >&2
-  exit 18
+  exit "${FAIL_STATUS:-18}"
 fi
 EOF
 chmod +x "$fake_compose"
@@ -58,6 +58,11 @@ chmod +x "${work}/bin/registry-attempt"
 export PATH="${work}/bin:${PATH}"
 
 export COMPOSE_LOG="$log" COMPOSE_LOCK="$lock" ACTIVE_COMPOSE="$active"
+
+# systemd passes the unit's StateDirectory like this (OPS-789).
+export STATE_DIRECTORY="${work}/state"
+mkdir "$STATE_DIRECTORY"
+stamp="${STATE_DIRECTORY}/registry-unreachable"
 
 # A normal current-generation update preserves every compose argument and
 # performs one pull followed by one converge under the transaction.
@@ -222,6 +227,7 @@ real_errors=(
 progress=$'time="2026-11-30T07:51:51+01:00" level=warning msg="The \\"X\\" variable is not set. Defaulting to a blank string."\n Image redis:7 Pulling \n Image nginx:1 Pulled \n ncps Skipped No image to be pulled\n Image db:18 Interrupted \n'
 export FAIL_ON="pull --quiet"
 for text in "${unreachable[@]}"; do
+  rm -f "$stamp"
   # Compose prints a progress event for the failed image and then the error itself.
   export FAIL_TEXT="${progress} Image redis:7 Error ${text#"$daemon"}"$'\n'"$text"
   run_update
@@ -229,8 +235,9 @@ for text in "${unreachable[@]}"; do
     echo "FAIL: not treated as an unreachable registry: $text" >&2
     exit 1
   }
-  [[ "$output" == "$FAIL_TEXT"$'\n'"compose update skipped: registry not reachable, no container was changed" ]]
+  [[ "$output" == "$FAIL_TEXT"$'\n'"compose update skipped: registry not reachable, no container was changed;"* ]]
 done
+rm -f "$stamp"
 for text in "${real_errors[@]}"; do
   export FAIL_TEXT="${progress}${text}"
   run_update
@@ -239,6 +246,47 @@ for text in "${real_errors[@]}"; do
     exit 1
   }
 done
+
+# A command's own status 75 is not the "unreachable" signal.
+export FAIL_STATUS=75
+run_update
+unset FAIL_STATUS
+[[ $status -eq 1 && ${#calls[@]} -eq 1 && "$output" != *skipped* && ! -e "$stamp" ]]
+
+# One skip is allowed; the registry must answer in the next run or the unit fails, every time.
+export FAIL_TEXT="${unreachable[0]}"
+run_update
+[[ $status -eq 0 && -e "$stamp" ]]
+for _ in second third; do
+  run_update
+  [[ $status -eq 1 && ${#calls[@]} -eq 1 && -e "$stamp" ]]
+  [[ "$output" == *"compose update failed: registry not reachable in two or more runs in a row"* ]]
+done
+
+# The unit's registry login left its marker: same rule, same stamp, and no pull is tried.
+export DOCKER_CONFIG="${work}/docker-auth"
+mkdir "$DOCKER_CONFIG"
+touch "${DOCKER_CONFIG}/registry-unreachable"
+run_update
+[[ $status -eq 1 && ${#calls[@]} -eq 0 && "$output" == "compose update failed: "* ]]
+rm -f "$stamp"
+run_update
+[[ $status -eq 0 && ${#calls[@]} -eq 0 && -e "$stamp" && "$output" == "compose update skipped: registry not reachable"* ]]
+
+# A skip for a deploy neither sets nor clears the stamp.
+export COMPOSE_UPDATE_DEPLOY_LOCKS="$deploy_lock" COMPOSE_UPDATE_LOCK_TABLE="$held"
+run_update
+[[ $status -eq 0 && "$output" == *"a switch or deploy is running"* && -e "$stamp" ]]
+rm -f "$stamp"
+run_update
+[[ $status -eq 0 && "$output" == *"a switch or deploy is running"* && ! -e "$stamp" ]]
+unset COMPOSE_UPDATE_DEPLOY_LOCKS COMPOSE_UPDATE_LOCK_TABLE DOCKER_CONFIG
+
+# A run that gets through the pull clears it, so a later outage may skip once again.
+touch "$stamp"
+unset FAIL_ON
+run_update
+[[ $status -eq 0 && ${#calls[@]} -eq 2 && ! -e "$stamp" ]]
 
 # Once converging has started, even an unreachable registry is a failure.
 export FAIL_ON="up -d" FAIL_TEXT="${unreachable[0]}"

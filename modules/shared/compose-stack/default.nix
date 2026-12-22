@@ -112,11 +112,11 @@ let
     let
       dir = "compose-${cfg.stackName}${suffix}-docker-auth";
       docker = "${config.virtualisation.docker.package}/bin/docker";
-      # OPS-789: only the weekly update may skip an unreachable registry; its script
+      # OPS-789: only the weekly update may skip an unreachable registry; its transaction
       # looks for this marker. The runtime directory disappears with the unit's run.
       isUpdate = suffix == "-update";
       attempt = lib.optionalString isUpdate "${registryAttempt}/bin/registry-attempt ";
-      onUnreachable = lib.optionalString isUpdate " || { test $? -eq 75 && touch /run/${dir}/registry-unreachable; }";
+      onUnreachable = lib.optionalString isUpdate " || { rc=$?; [ $rc -eq 75 ] || exit $rc; touch /run/${dir}/registry-unreachable; }";
     in
     lib.mkIf (cfg.registryLogins != [ ]) {
       environment.DOCKER_CONFIG = "/run/${dir}";
@@ -479,6 +479,8 @@ in
               );
               serviceConfig = {
                 Type = "oneshot";
+                # Remembers that the last run did not reach the registry (OPS-789).
+                StateDirectory = "compose-${cfg.stackName}-update";
                 # Pulls across a whole stack on a slow uplink can take a while.
                 TimeoutStartSec = "1800";
               };
@@ -509,13 +511,7 @@ in
                   pullArguments = lib.optionals (pullMode == "targets") pullTargets;
                   projectDirectory = if cfg.projectDirectory == null then "" else toString cfg.projectDirectory;
                 in
-                lib.optionalString (cfg.registryLogins != [ ]) ''
-                  if [ -e "$DOCKER_CONFIG/registry-unreachable" ]; then
-                    echo "compose update skipped: registry not reachable at login, no container was changed"
-                    exit 0
-                  fi
                 ''
-                + ''
                   ${composeUpdateTransaction}/bin/compose-update-transaction \
                     ${lib.escapeShellArg "/etc/compose/${cfg.stackName}/docker-compose.yml"} \
                     ${lib.escapeShellArg composeFile} \

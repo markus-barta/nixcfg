@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # OPS-789: run one registry command (docker login, compose pull) and pass its output through.
 # Exit 75 when it failed and every error line says the registry was not reachable;
-# otherwise exit with the command's own status.
+# otherwise exit with the command's own status (1 if that happens to be 75).
 #
 # "Not reachable" is exactly this list, for an https registry or token URL:
 #   - the request timed out (Client.Timeout, context deadline, TLS handshake timeout)
@@ -19,6 +19,7 @@ output="$("$@" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
   printf '%s\n' "$line" >&2
 done)" || status=$?
 ((status != 0)) || exit 0
+((status != 75)) || status=1
 
 no_route='(i/o timeout|connect: (connection timed out|connection refused|network is unreachable|no route to host))'
 no_dns='(server misbehaving|Temporary failure in name resolution|(dial|read) udp .*(i/o timeout|connection refused|network is unreachable|no route to host))'
