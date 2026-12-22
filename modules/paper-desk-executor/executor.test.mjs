@@ -539,7 +539,7 @@ test("place blocks only the incident contract until admin assigns or acknowledge
   assert.equal((await h.run(intent(), saved.load(), context)).status, "ok");
   assert.ok(h.broker.placed.every((row) => row.contract.symbol === "AAPL"));
   const applied = saved.reattribute({ execId: cover.execution.execId, ...(disposition === "external" ? { disposition } : { desk: "joe" }), actor: "ops-test", reason: "Test incident cover", dryRun: false }, { config: attributionConfig(h.config), peer: "100.64.0.14" });
-  if (disposition === "external") assert.deepEqual(applied.after.pnlPerDesk, applied.before.pnlPerDesk);
+  if (disposition === "external") for (const field of ["realized", "grossRealized"]) assert.equal(applied.after.pnlPerDesk.joe[field], applied.before.pnlPerDesk.joe[field]);
   assert.equal((await h.run(nvdaIntent(), saved.load(), context)).status, "ok");
   assert.equal(h.broker.placed.filter((row) => row.contract.symbol === "NVDA").length, 2);
   assert.deepEqual(h.broker.cancelled, []);
@@ -1287,6 +1287,28 @@ test("recon includes tagged positions, order legs, FX time, executions and desk 
   assert.deepEqual(result.deskPositions[0].orderRefs, [ref()]);
   assert.equal(result.openOrders[0].legs.length, 1); assert.equal(result.executions[0].desk, "j");
   assert.equal(result.pnlPerDesk.j.realized, 1.8); assert.equal(result.pnlPerDesk.j.unrealized, 1);
+});
+
+test("OPS-318 a confirmed flat retires the lots of desk PnL like those of desk positions", async () => {
+  const tagged = (execId, desk, side, shares, price, hour) => fill({ execId, orderRef: ref(desk), side, shares, price, time: `${newYorkDay().replaceAll("-", "")} ${hour}:00:00` });
+  // joe's sale closes j's last share: the account is flat, but no desk sold its own lot.
+  const closed = [tagged("a.1", "j", "BOT", 2, 100, "10"), tagged("b.1", "j", "SLD", 1, 102, "11"), tagged("c.1", "joe", "SLD", 1, 103, "12")];
+  const reopened = [...closed, tagged("d.1", "joe", "BOT", 3, 100, "13")];
+  const recon = (rows, position) => harness({ history: rows, executions: rows, commissions: rows.map((row) => ({ execId: row.execution.execId, commission: 0.1, currency: "USD" })), positions: position ? [{ ...contract(), position }] : [] }).run(intent("recon"));
+  const book = ({ grossRealized, unrealized, status }) => [grossRealized, unrealized, status];
+
+  const flat = await recon(closed, 0);
+  assert.deepEqual(flat.deskPositions, []);
+  assert.deepEqual([book(flat.pnlPerDesk.j), book(flat.pnlPerDesk.joe)], [[2, 0, "complete"], [0, 0, "complete"]]);
+
+  const held = await recon(reopened, 3);
+  assert.deepEqual(held.deskPositions.map((row) => [row.desk, row.quantity]), [["joe", 3]]);
+  assert.deepEqual([book(held.pnlPerDesk.j), book(held.pnlPerDesk.joe)], [[2, 0, "complete"], [0, 3, "complete"]]);
+
+  // Without the broker's confirmation the full history stays, as for positions.
+  const unconfirmed = await recon(reopened, 2);
+  assert.deepEqual(unconfirmed.deskPositions.map((row) => [row.desk, row.quantity]), [["j", 1], ["joe", 2]]);
+  assert.deepEqual([book(unconfirmed.pnlPerDesk.j), book(unconfirmed.pnlPerDesk.joe)], [[2, 1, "complete"], [3, 2, "complete"]]);
 });
 
 function executorHttp(t, h) {

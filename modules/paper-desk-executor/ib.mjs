@@ -950,7 +950,7 @@ export function publicSnapshot(state, { executions = state.executions, ownership
     marks: Object.entries(state.marks || {}).map(([conId, mark]) => ({ conId: Number(conId), ...mark, dataAgeSeconds: markDataAgeSeconds(mark) })),
     openOrders: state.openOrders.map((row) => ({ ...row, ...attribution(row), keep: KEEP.includes(row.symbol), legs: state.openOrders.filter((leg) => leg.parentId === (row.parentId || row.orderId)).map((leg) => ({ ...leg, ...attribution(leg) })) })),
     executions: mergeExecutions(state.executions).filter((row) => executionDay(row.execution.time) === newYorkDay()).map((row) => ({ ...row, ...attribution(known.get(row.execution.execId) || row), orderRef: row.execution.orderRef || null })),
-    pnlPerDesk: pnlPerDesk(executions, state.commissions || [], state.marks || {}, ownership, executorClientId, ownershipComplete, config),
+    pnlPerDesk: pnlPerDesk(executions, state.commissions || [], state.marks || {}, ownership, executorClientId, ownershipComplete, config, state),
     errors: state.errors,
   };
 }
@@ -1036,12 +1036,16 @@ export async function freshMarks(session, { conId, lastOrCloseOnly = false } = {
   }
 }
 
-export function pnlPerDesk(executions, commissions, marks, ownership, clientId, ownershipComplete = true, attribution = {}) {
+export function pnlPerDesk(executions, commissions, marks, ownership, clientId, ownershipComplete = true, attribution = {}, snapshot) {
   if (!ownershipComplete) return Object.fromEntries(DESKS.map((desk) => [desk, { realized: null, unrealized: null, status: "unavailable", reason: "complete ownership history unavailable" }]));
   const fees = new Map(commissions.map((row) => [row.execId, row]));
   const today = newYorkDay();
+  // The flat rule of deskPositions: fills up to a broker-confirmed flat keep
+  // their realized result, but a lot they leave open is not held any more.
+  const sinceFlat = new Set(ownershipSinceFlat(executions, snapshot, ACCOUNT, clientId, attribution).map((row) => row.execution.execId));
   return Object.fromEntries(DESKS.map((desk) => {
     const lots = new Map();
+    const settled = new Map();
     const currencies = new Set();
     let realized = 0;
     let dayFees = 0;
@@ -1054,7 +1058,8 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
       currencies.add(contract.currency);
       const price = Number(execution.price);
       if (!Number.isFinite(price) || price <= 0) { pricesComplete = false; continue; }
-      const book = lots.get(contract.conId) || [];
+      const books = sinceFlat.has(execution.execId) ? lots : settled;
+      const book = books.get(contract.conId) || [];
       const sign = ["BOT", "BUY"].includes(execution.side) ? 1 : -1;
       let quantity = Number(execution.shares) * sign;
       while (quantity && book.length && Math.sign(book[0].quantity) !== sign) {
@@ -1066,7 +1071,7 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
         if (Math.abs(lot.quantity) < 1e-9) book.shift();
       }
       if (quantity) book.push({ quantity, price });
-      lots.set(contract.conId, book);
+      books.set(contract.conId, book);
       if (executionDay(execution.time) === today) {
         const fee = fees.get(execution.execId);
         if (!fee || fee.currency !== contract.currency || !Number.isFinite(Number(fee.commission))) feesComplete = false;

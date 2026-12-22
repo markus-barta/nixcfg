@@ -211,14 +211,17 @@ test("admin refuses unknown, owned, invalid, non-paper and KEEP executions witho
   }
 });
 
-test("external disposition previews without writes, clears the execution gate, and changes no desk PnL", () => {
+test("external disposition previews without writes, clears the execution gate, and changes no realized desk PnL", () => {
   const { ledger, state } = fixture();
   const change = { execId: outside().execution.execId, disposition: "external", actor: "ops-test", reason: "Acknowledge an external cover" };
   const before = readFileSync(ledger.statePath, "utf8");
   const preview = ledger.reattribute(change, { config });
   assert.equal(preview.dryRun, true);
   assert.equal(preview.to, "external");
-  assert.deepEqual(preview.after.pnlPerDesk, preview.before.pnlPerDesk);
+  // The confirmed flat retires joe's lot from the positions and from the open PnL alike (OPS-318).
+  const { joe, ...others } = preview.before.pnlPerDesk;
+  assert.equal(joe.unrealized, 4);
+  assert.deepEqual(preview.after.pnlPerDesk, { ...others, joe: { ...joe, unrealized: 0 } });
   assert.deepEqual(preview.after.deskPositions, []);
   assert.equal(preview.after.foreignPositions[0].needsAttribution, false);
   assert.equal(readFileSync(ledger.statePath, "utf8"), before);
@@ -226,7 +229,7 @@ test("external disposition previews without writes, clears the execution gate, a
   assert.throws(() => ledger.reattribute({ ...change, desk: "joe" }, { config }), /cannot assign a desk/);
   assert.throws(() => ledger.reattribute({ ...change, disposition: "unknown" }, { config }), /disposition/);
   const applied = ledger.reattribute({ ...change, dryRun: false }, { config, peer: "100.64.0.14" });
-  assert.deepEqual(applied.after.pnlPerDesk, preview.before.pnlPerDesk);
+  assert.deepEqual(applied.after.pnlPerDesk, preview.after.pnlPerDesk);
   const saved = ledger.load(), journal = saved.attributionJournal[0];
   assert.equal(journal.disposition, "external"); assert.equal(journal.to, "external");
   assert.equal(journal.actor, "ops-test"); assert.equal(journal.peer, "100.64.0.14");

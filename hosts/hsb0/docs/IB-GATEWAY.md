@@ -552,8 +552,9 @@ span to now count as complete only with the recon session's fresh, completed,
 paper-account execution snapshot (the pusher's ~30 s live polls leave such a
 gap between its ~15 min official receipts). A loaded ledger whose snapshot
 check fails refuses the placement and reports recon history unavailable.
-Their desk positions and concurrency counts use the same account-flat reset;
-FIFO PnL continues to use the full attributed history. An account flat at history
+Their desk positions, concurrency counts and FIFO PnL use the same account-flat
+reset. Fills up to the flat keep their realized result; a lot they leave open is
+retired from the unrealized PnL. An account flat at history
 end leaves no desk ownership when the broker agrees and the closing fill group
 is executor-tagged or admin-assigned. An unassigned foreign close retains the
 desk's lots; a legacy opening closed by an executor-tagged flatten does not.
@@ -647,8 +648,8 @@ are required; use an operator role in the actor field. Apply requires explicit
 desk/external and reason, preserves the broker execution, and recalculates positions,
 flatness and FIFO PnL through the existing book functions. External disposition
 sets `desk: null, method: "external", needsAttribution: false`; it assigns no
-desk and leaves every desk's FIFO PnL unchanged. A broker-confirmed flat
-boundary may then retire retained desk positions. Its journal event is
+desk and leaves every desk's realized FIFO PnL unchanged. A broker-confirmed flat
+boundary may then retire retained desk positions and their unrealized PnL. Its journal event is
 `execution_acknowledged_external`, with actor, peer, time, execId and reason.
 Missing ownership
 history retains empty desk positions and unavailable PnL; missing economic

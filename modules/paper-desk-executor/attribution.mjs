@@ -171,7 +171,7 @@ export function planReattribution(state, request, { peer, config = attributionCo
   const book = (executions) => ({
     deskPositions: state.ownershipComplete === true ? deskPositions(executions, config.ownership, config.executorClientId, state.ownershipSnapshot, config) : [],
     foreignPositions: foreignPositions(executions, config),
-    pnlPerDesk: pnlPerDesk(executions, state.commissions || [], state.marks || {}, config.ownership, config.executorClientId, state.ownershipComplete === true, config),
+    pnlPerDesk: pnlPerDesk(executions, state.commissions || [], state.marks || {}, config.ownership, config.executorClientId, state.ownershipComplete === true, config, state.ownershipSnapshot),
   });
   const before = book(rows), after = book(candidate.executions);
   Object.assign(candidate, after);
