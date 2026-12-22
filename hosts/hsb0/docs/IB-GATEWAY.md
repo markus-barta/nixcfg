@@ -521,6 +521,9 @@ Recon receipts, including interrupted read-only claims, expire after 48 hours.
 fractional hours rounded to milliseconds. The 16-minute minimum covers the
 15-minute validity window plus 60 seconds of accepted future clock skew;
 invalid or out-of-range values fail clearly at evaluation/startup.
+When retention removes rows, the container log has one line
+`ledger_retention_pruned` with `intents` (of which `reconIntents`), `placements`
+and `intentsKept`; a lower intent count without that line is not retention.
 State-changing intents retain their full results for the existing 14 days, and unresolved state-changing
 claims remain retained. Recon has a separate 5000-claim budget: exhausting it
 refuses another recon while preserving admission for state-changing intents.

@@ -159,11 +159,21 @@ function pruneRetainedState(state, now, reconRetentionMs) {
   pruneForeignAlerts(state, undefined, now);
   state.intents = dictionary(state.intents, "intentId");
   rememberFirstOrders(state);
+  const pruned = { intents: 0, reconIntents: 0, placements: state.placements.length };
   for (const [id, row] of state.intents) {
     const recon = row.action === "recon";
-    if ((recon || !["claimed", "uncertain"].includes(row.status)) && now - Date.parse(row.finishedAt || row.claimedAt) > (recon ? reconRetentionMs : RETENTION_MS)) state.intents.delete(id);
+    if ((recon || !["claimed", "uncertain"].includes(row.status)) && now - Date.parse(row.finishedAt || row.claimedAt) > (recon ? reconRetentionMs : RETENTION_MS)) {
+      state.intents.delete(id);
+      pruned.intents++;
+      if (recon) pruned.reconIntents++;
+    }
   }
   state.placements = state.placements.filter((row) => ["reserved", "uncertain", "partial"].includes(row.status) || row.stopHistory?.some((change) => ["reserved", "uncertain"].includes(change.status)) || now - Date.parse(row.reservedAt || `${row.day}T00:00:00Z`) <= RETENTION_MS);
+  pruned.placements -= state.placements.length;
+  if (!pruned.intents && !pruned.placements) return;
+  // One line, so that a smaller ledger explains itself (OPS-460).
+  try { console.warn(JSON.stringify({ event: "ledger_retention_pruned", ...pruned, intentsKept: state.intents.size })); }
+  catch { /* A log failure must not refuse an intent. */ }
 }
 
 export function pruneState(state, now = Date.now(), { reconRetentionMs = reconRetention(), beforePrune } = {}) {

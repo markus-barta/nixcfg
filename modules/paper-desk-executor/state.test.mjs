@@ -257,6 +257,26 @@ test("48-hour recon retention preserves the replay window and leaves full state-
   assert.doesNotThrow(() => openLedger("/unused", { reconRetentionMs: 16 * 60_000 }));
 });
 
+test("OPS-460 retention logs one line with the counts when it prunes, and nothing otherwise", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const expired = (ms) => new Date(Date.now() - ms - 1000).toISOString();
+  for (const beforePrune of [undefined, () => {}]) {
+    warn.mock.resetCalls();
+    const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops460-prune-")), { beforePrune });
+    const state = ledger.load();
+    for (const [id, action, ms] of [["recon-old-1", "recon", RECON_RETENTION_MS], ["recon-old-2", "recon", RECON_RETENTION_MS], ["place-old", "place", RETENTION_MS], ["place-kept", "place", RECON_RETENTION_MS]]) state.intents.set(id, { action, status: "done", claimedAt: expired(ms) });
+    state.placements.push({ desk: "j", symbol: "AAPL", status: "filled", reservedAt: expired(RETENTION_MS) });
+    ledger.save(state);
+    assert.deepEqual([...ledger.load().intents.keys()], ["place-kept"]);
+    ledger.save(ledger.load());
+    assert.deepEqual(warn.mock.calls.map((call) => JSON.parse(call.arguments[0])), [{ event: "ledger_retention_pruned", intents: 3, reconIntents: 2, placements: 1, intentsKept: 1 }]);
+  }
+  warn.mock.mockImplementation(() => { throw new Error("no log"); });
+  const state = { intents: { "place-old": { action: "place", status: "done", claimedAt: expired(RETENTION_MS) } }, placements: [], executions: [] };
+  pruneState(state);
+  assert.equal(state.intents.size, 0);
+});
+
 test("recon retention environment accepts finite fractional hours and rejects invalid or out-of-range values clearly", (t) => {
   const previous = process.env.PAPER_DESK_RECON_RETENTION_HOURS;
   t.after(() => {
