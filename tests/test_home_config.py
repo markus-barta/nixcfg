@@ -1039,7 +1039,8 @@ class YamlTests(unittest.TestCase):
 
     def test_what_cannot_be_judged_is_a_finding(self):
         for text, line in (("a: 1\npassword_hash: 'x", 2), ("a: 1\n\tb: x", 2), ("a: 1\na: b: x", 2), ("a: 1\nb: *x", 2), ("{{ x }}: 1", 1),
-                           ("[" * 100_000, 1), ("a: \0x", 0)):
+                           # Too deep for the parser, or no text at all: there is no line to name.
+                           ("[" * 100_000, 0), ("a: \0x", 0)):
             with self.subTest(text=text[:20]):
                 self.assertEqual(self.findings(text), [("yaml-unreadable", line)])
         self.assertEqual(list(implementation.yaml_findings(b"a: \xff")), [("home-config-yaml-unreadable", 0)])
