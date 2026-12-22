@@ -46,5 +46,19 @@ if holds <"${folder}/ca-certificates.crt"; then fail "nixpkgs trusts the withdra
   pem 76 | sed 's/$/\r/'
 } | holds || fail "not found with other line ends"
 if holds </dev/null; then fail "found in nothing"; fi
+# A Java key store holds the certificate itself between other bytes.
+{
+  printf 'key store \000'
+  pem 64 | openssl x509 -outform der
+  printf 'more'
+} | java_holds || fail "not found in a key store"
+if openssl x509 -in "${folder}/root-001.pem" -outform der | java_holds; then fail "found in another certificate"; fi
+
+# Containers that cannot be read are never "ok".
+docker() { return 1; }
+running="broken"
+state=0
+said="$(check broken)" || state=$?
+[ "$state" = 2 ] && [[ "$said" == "broken UNKNOWN"* ]] || fail "an unreadable container counts as checked: $said"
 
 echo "T146 ok: ${roots} root certificates"
