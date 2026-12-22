@@ -216,6 +216,8 @@ def reject_dirty_config(cfg):
 
 
 BASELINE = evaluate(legacy=True)
+# OPS-1137 changes Grok's file for every host; T130 proves its content.
+BASELINE["files"][".grok/AGENTS.md"] = evaluate()["files"][".grok/AGENTS.md"]
 verify_disabled(evaluate(), BASELINE)
 verify_disabled(evaluate(enabled=False, self_rev=None), BASELINE)
 ENABLED = evaluate(enabled=True)

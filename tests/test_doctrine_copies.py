@@ -50,6 +50,9 @@ STANDARD = MARKER + b"\n\n" + KERNEL + b"\n\n" + PERSONAL
 CODEX_PERSONAL = MARKER + b"\n\n" + PERSONAL
 WORKER = MARKER + b"\n\n" + KERNEL + b"\n\n" + BUILDER
 GATE_PAYLOAD = MARKER + b"\n\n" + KERNEL
+# OPS-1137: the only copy without the operator's name and mail address is Grok's.
+IDENTITY = re.search(rb"\*\*User\*\*: (?P<name>[^`]+?) \xe2\x80\x94 `(?P<mail>[^`@]+@[^`]+)` \xe2\x80\x94 ", Path(PRIVATE).read_bytes())
+ANONYMOUS = STANDARD.replace(IDENTITY[0], b"**User**: ")
 
 
 def evaluate(enabled=None, legacy=False, module=None, host=None, kernel_overrides=None, reject=False):
@@ -86,8 +89,17 @@ def manifest(cfg):
     return json.loads(match[2])
 
 
+def verify_grok(cfg, expected):
+    payload = asset(cfg["files"][GROK]["source"], "inspr-doctrine-grok.md").encode()
+    assert payload == expected, "Grok's file differs from the shared one by more than name and mail address"
+    assert IDENTITY["name"] not in payload and not re.search(rb"[\w.+-]+@[\w-]+\.\w+", payload), "Grok's file names the operator"
+
+
 def verify_disabled(cfg):
-    assert cfg == BASELINE, "default/explicit OFF changed the legacy files or activation"
+    verify_grok(cfg, KERNEL.replace(IDENTITY[0], b"**User**: "))
+    files = {name: file for name, file in cfg["files"].items() if name != GROK}
+    legacy = {name: file for name, file in BASELINE["files"].items() if name != GROK}
+    assert {**cfg, "files": files} == {**BASELINE, "files": legacy}, "default/explicit OFF changed the legacy files or activation"
     assert "insprDoctrineCopies" not in cfg["activation"]
 
 
@@ -97,9 +109,9 @@ def verify_enabled(cfg):
     assert cfg["markerHarnesses"] == BASELINE["markerHarnesses"]
     assert cfg["activation"]["insprAgentKernelMarkers"] == BASELINE["activation"]["insprAgentKernelMarkers"], "marker payloads changed"
     assert set(cfg["files"]) == set(BASELINE["files"])
-    for name in (PI, GROK):
-        payload = asset(cfg["files"][name]["source"], "inspr-doctrine-personal.md").encode()
-        assert payload == STANDARD, "personal doctrine missing or out of order"
+    payload = asset(cfg["files"][PI]["source"], "inspr-doctrine-personal.md").encode()
+    assert payload == STANDARD, "personal doctrine missing or out of order"
+    verify_grok(cfg, ANONYMOUS)
     for name in set(BASELINE["files"]) - {PI, GROK}:
         assert cfg["files"][name] == BASELINE["files"][name]
     activation = cfg["activation"]["insprDoctrineCopies"]
@@ -629,6 +641,9 @@ with tempfile.TemporaryDirectory(prefix="ops754-mutants-", dir=REPO / "tests") a
         ("wrong source order", "doctrine-copies.nix", "[ kernel.source ] ++ kernel.extraSources", "kernel.extraSources ++ [ kernel.source ]", verify_enabled, True),
         ("personal agreements missing", "doctrine-copies.nix", 'generate "personal" [ ./personal-agreements.md ]', 'generate "personal" [ ./builder-home-agreements.md ]', verify_enabled, True),
         ("canonical agreements added to builder homes", "doctrine-copies.nix", 'generate "worker" [ ./builder-home-agreements.md ]', 'generate "worker" [ ./personal-agreements.md ]', verify_enabled, True),
+        ("Grok gets name and mail address", "doctrine-copies.nix", "lib.concatMapStringsSep \"\\n\" clean lines;", "text;", verify_enabled, True),
+        ("Grok gets name and mail address without the option", "doctrine-copies.nix", "lib.concatMapStringsSep \"\\n\" clean lines;", "text;", verify_disabled, None),
+        ("upstream file kept for Grok", "doctrine-copies.nix", "lib.mkIf kernel.enable {", "lib.mkIf (kernel.enable && cfg.enable) {", verify_disabled, None),
         ("agentone gets builder text", "doctrine-copies.nix", "agentone = gate;", "agentone = worker;", verify_installation, True),
         ("Cowork symlink instead of regular file", "doctrine-copies.py", "os.replace(temporary, destination)", "temporary.unlink()\n        destination.symlink_to(source)", verify_installation, True),
         ("foreign file overwritten without backup", "doctrine-copies.py", "os.link(destination, backup)", "pass  # mutant discards the foreign file", verify_installation, True),
