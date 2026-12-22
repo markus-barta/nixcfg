@@ -3432,6 +3432,32 @@ class SocketIsolationTests(unittest.TestCase):
                 self.assertEqual(engine.calls, [], "test reached the listening source default")
 
 
+class OrderWrapperTests(unittest.TestCase):
+    def test_one_failing_order_fails_t115_whenever_it_ends(self):
+        orders = ("discovery", "random", "reverse")
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            for name in ("tests", "bin"): (root / name).mkdir()
+            script = root / "tests/T115-docker-image-gc.sh"
+            shutil.copy(REPO / "tests/T115-docker-image-gc.sh", script)
+            stub = root / "bin/python3"
+            stub.write_text('#!/bin/sh\n'
+                            'case "$*" in *"--order $BAD_ORDER "*) bad=1 ;; *) bad=0 ;; esac\n'
+                            'case "$bad$ENDS" in 1first | 0last) ;; *) sleep .2 ;; esac\n'
+                            'exit "$bad"\n')
+            stub.chmod(0o755)
+            for bad, ends in [(order, ends) for order in orders for ends in ("first", "last")] + [("none", "last")]:
+                with self.subTest(bad=bad, ends=ends):
+                    # Sourced from bash -c: only there does bash 5.2 forget the
+                    # status of a pipeline that ended before its wait.
+                    result = subprocess.run(["bash", "-c", '. "$1"', "T115", str(script)], capture_output=True, text=True, timeout=60,
+                                            env={**os.environ, "PATH": f"{root}/bin:{os.environ['PATH']}", "BAD_ORDER": bad, "ENDS": ends})
+                    self.assertEqual(re.findall(r"T115 FAILED: (\w+) order", result.stderr), [] if bad == "none" else [bad])
+                    # Without a failure the script goes on to the Nix files, which this copy lacks.
+                    self.assertEqual("docker-image-gc.nix" in result.stderr, bad == "none", result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
+
+
 class RunnerPathTests(unittest.TestCase):
     OPTIONS = ("root", "compose-lock-dir", "instance-lock", "switch-lock", "keep-dir",
                "store", "engine-socket", "source", "worker")

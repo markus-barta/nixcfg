@@ -8,7 +8,12 @@ cd "${repo}"
 orders=(discovery random reverse)
 pids=()
 for order in "${orders[@]}"; do
-  python3 -B tests/docker-image-gc-unit-orders.py --order "${order}" --seed 32706 2>&1 | sed -u "s/^/[${order}] /" &
+  # One subshell per order, so that each PID carries the pipefail status. Under
+  # bash -c, bash 5.2 otherwise keeps only the status of sed for an early end.
+  (
+    set -o pipefail
+    python3 -B tests/docker-image-gc-unit-orders.py --order "${order}" --seed 32706 2>&1 | sed -u "s/^/[${order}] /"
+  ) &
   pids+=("$!")
 done
 failed=0
