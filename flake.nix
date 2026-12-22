@@ -90,9 +90,10 @@
       url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, one accepted release behind hsb0, so a bump of
-    # the pin above never changes hsb8. Pin 134: v261219081440.0.0 (hausnetz main bcafd4cc). hsb8 has no key for the
-    # private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
+    # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
+    # It only gets a release that hsb0 already had on main, in a pull request of its own (T143).
+    # Pin 134: v261219081440.0.0 (hausnetz main bcafd4cc). hsb8 has no key for the private repository: seed the source
+    # before a build there (hsb8 RUNBOOK, "hausnetz").
     hausnetz-hsb8 = {
       url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=bcafd4cc0c8db7bce230b1f9d9bf83383993338f";
       inputs.nixpkgs.follows = "nixpkgs";
