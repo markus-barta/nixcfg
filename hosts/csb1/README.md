@@ -211,6 +211,11 @@ Restic's `Fatal:` and `error:` lines. Email and Pharos show summaries only.
 | `/var/lib/csb1-docker/aeon-files`                    | Attachments (`AEON_FILES_DIR=/data/files`), 0750, distroless nonroot UID/GID 65532 | covered by the daily restic run (01:30)            |
 | `/var/lib/csb1-docker/aeon-postgres-backup-snapshot` | Validated `pg_dump -Fc` of the aeon database plus `SNAPSHOT-CREATED-UTC`           | `aeon-postgres-backup-snapshot.timer`, 00:50 daily |
 
+The dump has 14 minutes, ended inside the container, and waits at most 60 s for a table lock. If a run
+fails or is stopped, the unit ends its own leftover session (`application_name` `aeon-postgres-backup-snapshot`)
+and no other. `fleet-backup-watch` checks hourly and sends a Telegram alert when two checks in a row see a
+failed run or a dump older than 26 hours (OPS-936).
+
 Files and database are separate recovery points: restore the dump, then the files directory; `aeon files verify` reports referenced files that are missing or corrupt.
 
 Caveat until AEON-557 ships (code audit AEON-545, finding S1-001): the inventory behind `aeon files verify` only knows attachment rows. It cannot see avatars (`personal_profiles`), quote confirmation PDFs (`quote_confirmation_receipts`) or quote document profile assets, so a clean result does **not** prove those files are present. Never run `aeon files gc --apply` on csb1 (or any instance) until AEON-557 ships: it would delete exactly those files once they are 7+ days old. Nothing schedules the GC; do not add a timer for it.
