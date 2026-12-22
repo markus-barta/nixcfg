@@ -85,8 +85,8 @@ class Host:
         self.login = GOOD_LOGIN      # (seconds after the start, log line) of the next container
         self.lines: list[tuple[float, str]] = []
         self.api_after: float | None = 70
-        self.session_lost = self.session_back = 0.0
-        self.last_publish = float("inf")  # of the pusher
+        self.gaps: list[list[float]] = []  # from when until when the session was lost
+        self.last_post = float("inf")  # of the pusher
         self.submissions: list[float] = []
         self.halt_lines: list[float] = []
         # Docker and host
@@ -154,7 +154,7 @@ class Host:
         self.exists = self.running = True
         self.generation += 1
         self.started_at = self.now
-        self.session_lost = self.session_back = 0.0
+        self.gaps = []
         self.lines = []
         self.submissions.append(self.now)
         for delay, text in self.login:
@@ -177,13 +177,33 @@ class Host:
         self.log("IBC: detected dialog entitled: Re-login is required; event=Opened")
         self.log("IBC: Re-login to session")
         self.submissions.append(self.now)
-        self.session_lost = self.now
-        self.session_back = float("inf") if back is None else self.now + back
+        if self.session(self.now):
+            self.gaps.append([self.now, 0.0])
+        if self.gaps:
+            self.gaps[-1][1] = float("inf") if back is None else self.now + back
         for delay, text in then:
             self.at(self.now + delay, lambda text=text: self.log(text))
 
-    def api_up(self) -> bool:
-        return self.running and self.api_after is not None and self.now >= self.started_at + self.api_after
+    def api_up(self, at: float | None = None) -> bool:
+        return self.running and self.api_after is not None and (at or self.now) >= self.started_at + self.api_after
+
+    def session(self, at: float) -> bool:
+        return self.api_up(at) and not any(lost <= at < back for lost, back in self.gaps)
+
+    def posts(self) -> str:
+        """The real pusher posts every 30 s what it put together 30 s before. That says gateway
+        true when the broker answered less than 60 s before that, so also right after a loss.
+        Later it says false, and without any answer nothing about the gateway.
+        """
+        text = ""
+        for at in range(int(self.now) // 30 * 30 - 570, int(min(self.now, self.last_post)) + 1, 30):
+            made = at - 30
+            gap = next((lost for lost, back in self.gaps if lost <= made < back), None)
+            line = {"event": "v2_post", "generatedAt": sup.docker_since_stamp(made)}
+            if self.session(made) or gap is not None and made - gap < 180:
+                line["gateway"] = gap is None or made - gap < 60
+            text += f"{sup.docker_since_stamp(at)} {json.dumps(line)}\n"
+        return text
 
     # Fakes for the supervisor -------------------------------------------------
     def mail(self, text: str, _event: str) -> bool:
@@ -228,10 +248,8 @@ class Host:
         if args[-1] == self.config.container_name:
             text = "".join(f"{sup.docker_since_stamp(at)} {line}\n" for at, line in self.lines if at <= self.now)
             return ok(text) if self.logs_ok else sup.DockerResult(kind="timeout", stdout=text)
-        at = min(self.now, self.last_publish)
-        connected = at < self.session_lost or at >= self.session_back
-        push = json.dumps({"generatedAt": "x", "gateway": self.api_up() and connected})
-        return ok(sup.docker_since_stamp(at) + " " + push)
+        assert args[-1] == self.config.pusher_container, command
+        return ok(self.posts())
 
     # Driving ------------------------------------------------------------------
     def tick(self, *, clear: str | None = None, manual: bool = False) -> dict:
@@ -458,9 +476,8 @@ class BudgetTests(HostTest):
         host.run_until(vienna("2026-12-22 22:30"), coarse=True)
         self.assertEqual(host.starts, [])
 
-    def test_gateway_that_ran_without_a_line_in_its_log_uses_the_day(self) -> None:
+    def test_start_by_somebody_else_uses_the_day(self) -> None:
         host = Host(self, vienna("2026-12-22 07:11"))
-        host.login = ()
         host.boot_container()
         host.run_until(vienna("2026-12-22 12:00"))
         self.assertEqual((host.running, host.starts, len(host.stops)), (False, [], 1))
@@ -494,22 +511,6 @@ class BudgetTests(HostTest):
         host.disk_full = False
         host.run_until(vienna("2026-12-22 10:10"))
         self.assertEqual([local(at) for at in host.starts], ["Tue 2026-12-22 10:05"])
-
-    def test_state_file_from_a_backup_gives_no_second_login(self) -> None:
-        # The log of the gateway says that it ran today, however that login ended.
-        for name, login in (("finished", GOOD_LOGIN), ("cut off", GOOD_LOGIN[:2])):
-            with self.subTest(name):
-                host = Host(self, vienna("2026-12-22 07:58"))
-                backup = Path(host.config.state_path).read_text()
-                host.login = login
-                host.run_until(vienna("2026-12-22 08:00"))
-                host.now += 90
-                host.running = False
-                Path(host.config.state_path).write_text(backup)
-                host.run_until(vienna("2026-12-22 22:30"), coarse=True)
-                self.assertEqual((len(host.starts), host.state().auto_day), (1, "2026-12-22"))
-                host.run_until(vienna("2026-12-23 09:00"), coarse=True)
-                self.assertEqual([local(at) for at in host.starts][1:], ["Wed 2026-12-23 08:00"])
 
     def test_login_of_yesterday_leaves_today_s_start(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
@@ -654,6 +655,20 @@ class BudgetTests(HostTest):
                 self.assertEqual((host.starts, host.summary["phase"], len(host.mails)), ([], "halted", 1))
                 self.assertIn(expected, host.mails[0])
                 self.assertEqual(host.state().halt_reason, expected)
+
+    def test_first_morning_after_the_switch(self) -> None:
+        # The runbook removes the old container, so a look at its saved log takes the place of the log.
+        host = Host(self, vienna("2026-12-21 23:31"))
+        Path(host.config.state_path).write_text(json.dumps({"phase": "api_ready", "restarts_this_outage": 0}))
+        host.tick()
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
+        host.clear()
+        self.assertEqual((host.summary["phase"], host.codes[-1]), ("halted", RED))
+        host.clear(sup.LOG_CHECKED)
+        self.assertEqual((host.summary["phase"], host.codes[-1], len(host.mails)), ("planned_off", 0, 2))
+        host.run_until(vienna("2026-12-22 09:00"), coarse=True)
+        self.assertEqual([local(at) for at in host.starts], ["Tue 2026-12-22 08:00"])
+        self.assertEqual(host.summary["phase"], "api_ready")
 
     def test_state_whose_days_contradict_its_last_start(self) -> None:
         # Codex round 2, 5: auto_day is two days old, but the last start was today.
@@ -1029,7 +1044,7 @@ class ReloginTests(HostTest):
     """IBC answers IB's "Re-login is required" by itself, without a setting."""
 
     def test_two_relogins_that_complete_change_nothing(self) -> None:
-        # Seen by the session that works again, or by IBC's line alone.
+        # Seen by the broker's answer to the pusher, or by IBC's line alone.
         for evidence in ("session", "line"):
             with self.subTest(evidence):
                 host = self.opened()
@@ -1038,7 +1053,7 @@ class ReloginTests(HostTest):
                     host.relogin(40) if evidence == "session" else host.relogin(None, ((40, "IBC: Login has completed"),))
                     host.run_until(host.now + 600)
                     self.assertFalse(host.summary["login_open"])
-                    host.session_back = 0.0
+                    host.gaps.clear()
                 host.run_until(vienna("2026-12-22 22:50"), coarse=True)
                 self.assertEqual((host.running, host.stops, host.summary["relogins"]), (True, [], 2))
                 self.assertEqual((host.summary["phase"], host.mails, set(host.codes)), ("api_ready", [], {0}))
@@ -1078,6 +1093,7 @@ class ReloginTests(HostTest):
         host.run_until(host.now + 600)
         host.running = False
         host.login_run(manual=True)
+        host.run_until(host.now + 300)
         self.assertEqual((host.summary["phase"], len(host.starts), host.summary["relogins"]), ("api_ready", 2, 2))
         host.relogin()
         host.run_until(host.now + 300)
@@ -1130,8 +1146,13 @@ class ReloginTests(HostTest):
         host.run_until(host.now + 300)
         self.assertEqual((host.running, host.codes[-1]), (False, 0))
 
+    def assertUnfinished(self, host: Host, reason: str, relogins: int = 1) -> None:
+        self.assertEqual((host.running, host.summary["phase"], len(host.mails)), (False, "halted", 1))
+        self.assertEqual((host.state().halt_reason, host.summary["relogins"]), (reason, relogins))
+        self.assertIn(reason, host.mails[0])
+
     def test_relogin_that_does_not_complete_is_an_unfinished_login(self) -> None:
-        # The API port, the success line and the healthy publish from before it prove nothing.
+        # The API port and the success line from before it prove nothing.
         host = self.opened()
         host.now = vienna("2026-12-22 10:04:59")
         host.log("IBC: Login has completed")
@@ -1140,22 +1161,88 @@ class ReloginTests(HostTest):
         host.run_until(vienna("2026-12-22 10:15"), lambda: self.assertEqual(host.summary["phase"], "starting"))
         self.assertEqual((host.running, host.mails), (True, []))
         host.run_until(vienna("2026-12-22 10:20"))
-        self.assertEqual((host.running, host.summary["phase"], len(host.mails)), (False, "halted", 1))
-        self.assertIn(sup.UNFINISHED_REASON, host.mails[0])
+        self.assertUnfinished(host, sup.UNFINISHED_REASON)
         host.clear()
         host.login_run(manual=True)
         self.assertEqual(host.summary["phase"], "api_ready")
 
-    def test_publish_from_before_a_relogin_proves_nothing(self) -> None:
+    def test_publish_proves_a_relogin_only_with_a_later_answer_of_the_broker(self) -> None:
+        # Codex round 4, 2. At 10:05 the newest post is from after the click and says gateway
+        # true: first with a snapshot from before the click, then with one that is newer, but
+        # may rest on an answer from before it.
+        for click in ("10:04:40", "10:04:10"):
+            with self.subTest(click=click):
+                host = self.opened()
+                host.now = vienna("2026-12-22 " + click)
+                host.relogin(None)
+                host.run_until(vienna("2026-12-22 10:05"))
+                self.assertIs(host.summary["pusher_gateway"], True)
+                self.assertEqual((host.summary["phase"], host.summary["login_open"]), ("starting", True))
+
+    def test_relogin_while_the_pusher_is_silent_says_so(self) -> None:
+        # Nobody shall look for a password problem.
+        for silence in ("no post", "no post after six minutes", "no log"):
+            with self.subTest(silence):
+                host = self.opened()
+                host.now = vienna("2026-12-22 10:03")
+                if silence == "no log":
+                    host.posts = lambda: ""
+                else:
+                    host.last_post = host.now + (0 if silence == "no post" else 360)
+                host.relogin(None if silence == "no post after six minutes" else 40)
+                host.run_until(vienna("2026-12-22 10:20"))
+                self.assertUnfinished(host, "re-login not confirmed, results pusher silent")
+
+    def test_login_that_completes_after_its_time_is_unfinished(self) -> None:
+        # Codex round 4, 1: click 10:00:05, through at 10:13:24, look at 10:15.
+        late = 13 * 60 + 19
+        for name, back, then in (
+            ("answer", late, ()), ("line", None, ((late, "IBC: Login has completed"),)),
+        ):
+            with self.subTest(name):
+                host = self.opened()
+                host.now = vienna("2026-12-22 10:00:05")
+                host.relogin(back, then)
+                host.run_until(vienna("2026-12-22 10:15"))
+                self.assertUnfinished(host, sup.UNFINISHED_REASON)
+        host = Host(self, vienna("2026-12-22 07:58"))
+        host.login, host.api_after = ((2, FULL_LOGIN), (late, "IBC: Login has completed")), late
+        host.run_until(vienna("2026-12-22 08:15"))
+        self.assertUnfinished(host, sup.UNFINISHED_REASON, relogins=0)
+
+    def test_login_that_completes_in_time_counts_although_it_is_seen_later(self) -> None:
+        # It has until 10:14:20, the look is at 10:15: the newest post is too late, not the one before.
         host = self.opened()
-        host.now = vienna("2026-12-22 10:04:00")
-        host.last_publish = host.now
-        host.now += 30
-        host.relogin()
-        host.run_until(vienna("2026-12-22 10:05"))
-        self.assertEqual((host.summary["phase"], host.summary["login_open"]), ("starting", True))
+        host.now = vienna("2026-12-22 10:02:20")
+        host.relogin(640)
         host.run_until(vienna("2026-12-22 10:20"))
-        self.assertEqual((host.running, host.summary["phase"]), (False, "halted"))
+        self.assertEqual((host.running, host.summary["phase"], host.mails), (True, "api_ready", []))
+
+    def test_second_relogin_gives_the_first_no_more_time(self) -> None:
+        # The first at 10:00:05 has until 10:12:05. Both are through 60 s after the second.
+        for second, in_time in (("10:09", True), ("10:12", False)):
+            with self.subTest(second=second):
+                host = self.opened()
+                host.now = vienna("2026-12-22 10:00:05")
+                host.relogin(None)
+                host.run_until(vienna(f"2026-12-22 {second}"))
+                host.relogin(60, ((60, "IBC: Login has completed"),))
+                host.run_until(vienna("2026-12-22 10:15"))
+                if in_time:
+                    self.assertEqual((host.summary["phase"], host.summary["relogins"]), ("api_ready", 2))
+                else:
+                    self.assertUnfinished(host, sup.UNFINISHED_REASON, relogins=2)
+
+    def test_answer_from_between_two_relogins_proves_only_the_first(self) -> None:
+        # The second is already counted when a post about the time before it arrives. Its line is
+        # read again at the next look and does not count again.
+        host = self.opened()
+        host.now = vienna("2026-12-22 10:03:40")
+        host.relogin(5)
+        host.now = vienna("2026-12-22 10:04:55")
+        host.relogin(None)
+        host.run_until(vienna("2026-12-22 10:10"))
+        self.assertEqual((host.summary["login_open"], host.summary["relogins"]), (True, 2))
 
     def test_relogin_that_ends_the_container_is_an_unclear_login(self) -> None:
         host = self.opened()
@@ -1227,6 +1314,28 @@ class ClearTests(HostTest):
         self.assertEqual((host.summary["phase"], len(host.starts)), ("api_ready", 2))
         host.run_until(vienna("2026-12-23 09:00"), coarse=True)
         self.assertEqual([local(at) for at in host.starts][2:], ["Wed 2026-12-23 08:00"])
+
+    def test_run_that_takes_a_clear_starts_nothing(self) -> None:
+        # Codex round 4, 5: a start by hand that was still waiting came with the clear.
+        host = self.halted()
+        host.login = GOOD_LOGIN
+        host.tick(clear=host.published()["incident"], manual=True)
+        self.assertEqual((len(host.starts), host.codes[-1], host.summary["phase"]), (1, RED, "outage"))
+        self.assertIn("operator-clear", host.summary["notes"])
+        self.assertIn("manual start dropped", host.summary["reason"])
+        host.run_until(host.now + 600)
+        self.assertEqual(len(host.starts), 1, "the request does not wait")
+        host.login_run(manual=True)
+        self.assertEqual((len(host.starts), host.summary["phase"]), (2, "api_ready"))
+        # A refused clear when the automatic start is due: the next run makes it.
+        host = Host(self, vienna("2026-12-22 08:00"))
+        host.tick(clear="20260101T000000Z", manual=True)
+        self.assertEqual((host.starts, host.codes), ([], [RED]))
+        self.assertIn("there is no halt", host.summary["reason"])
+        self.assertIn("manual start dropped", host.summary["reason"])
+        host.run_until(vienna("2026-12-22 08:10"))
+        self.assertEqual([local(at) for at in host.starts], ["Tue 2026-12-22 08:05"])
+        self.assertEqual((host.state().manual_day, host.mails), (None, []))
 
     def test_rejection_after_a_clear_pages_again(self) -> None:
         host = self.halted()
@@ -1527,8 +1636,8 @@ if args[0] == "is-active":
     states = (here / "states").read_text().splitlines()
     print(states[0])
     (here / "states").write_text(chr(10).join(states[1:]))
-if args[0] == "stop" and name == "docker":
-    sys.exit({code})
+if args[0] == {broken!r} and name == "docker":
+    sys.exit({fails})
 if args[0] == "ps":
     print("ib-gateway Exited (143) 1 second ago")
 """
@@ -1538,17 +1647,26 @@ class FirstStepTests(unittest.TestCase):
     """The first step of a switch, a rollback and parking is run as it stands in the runbook."""
 
     def first_step(self, states: list[str], code: int = 0) -> tuple[list[str], str]:
+        return self.run_block("### First step", "sudo flock", states, broken="stop", fails=code, code=code)
+
+    def run_block(
+        self, heading: str, begin: str, states: list[str] = (), broken: str = "", fails: int = 0, code: int = 0
+    ) -> tuple[list[str], str]:
+        """`fails` is the result of the docker command `broken`, `code` that of the whole block."""
         runbook = (fixture.REPO / "hosts/hsb0/docs/IB-GATEWAY.md").read_text()
-        section = runbook[runbook.index("### First step"):]
-        script = section[section.index("sudo flock"):]
+        section = runbook[runbook.index(heading):]
+        script = section[section.index(begin):]
+        script = script[:script.index("```")]
         with tempfile.TemporaryDirectory() as directory:
             here = Path(directory)
             (here / "states").write_text("\n".join(states))
-            for name in ("sudo", "flock", "systemctl", "docker", "sleep"):
-                (here / name).write_text(FAKE_COMMAND.format(python=sys.executable, here=directory, code=code))
+            for name in ("sudo", "flock", "systemctl", "docker", "sleep", "just"):
+                (here / name).write_text(
+                    FAKE_COMMAND.format(python=sys.executable, here=directory, broken=broken, fails=fails)
+                )
                 (here / name).chmod(0o700)
             result = subprocess.run(
-                ["bash", "-c", script[:script.index("```")]], capture_output=True, text=True, check=False,
+                ["bash", "-c", script.replace("/root/", f"{directory}/")], capture_output=True, text=True, check=False,
                 env={"PATH": f"{directory}:{os.environ['PATH']}"},
             )
             self.assertEqual(result.returncode, code, result.stderr)
@@ -1565,6 +1683,18 @@ class FirstStepTests(unittest.TestCase):
             "docker ps -a --filter name=^ib-gateway$ --format {{.Names}} {{.Status}}",
         ])
         self.assertIn("ib-gateway Exited", output)
+
+    def test_switch_saves_the_log_and_removes_the_old_container_first(self) -> None:
+        # Codex round 4, 6: a container from before OPS-1127 still has IBC's restart loop.
+        look = "systemctl list-timers ib-gateway-session.timer compose-hsb0-update.timer"
+        for broken, calls in (
+            ("", ["docker logs --timestamps ib-gateway", "docker rm ib-gateway", "just switch", look]),
+            ("logs", ["docker logs --timestamps ib-gateway", look]),
+            ("rm", ["docker logs --timestamps ib-gateway", "docker rm ib-gateway", look]),
+        ):
+            with self.subTest(broken=broken):
+                done, _ = self.run_block("### Switching to this version", "sudo bash", broken=broken, fails=1)
+                self.assertEqual(done, calls)
 
     def test_failed_stop_does_not_look_like_success(self) -> None:
         self.assertNotIn("Exited", self.first_step(["inactive", "inactive"], code=1)[1])

@@ -46,6 +46,7 @@ grep -Fq 'fsync_directory' "${helper}"
 grep -Fq '/proc/1/stat' "${helper}"
 grep -Fq 'ib-gateway-session/operator-clear' "${docs}"
 grep -Fq 'ib-gateway-session/manual-start' "${docs}"
+grep -Fq 'docker rm ib-gateway' <<<"$(sed -n '/^### Switching to this version/,/^### /p' "${docs}")"
 # One first step stops all that can start the gateway; test_ib_gateway_planned_off.py runs it.
 for section in Switching Park Rollback; do
   grep -Fq '**first step**' <<<"$(sed -n "/^### ${section}/,/^### /p" "${docs}")"

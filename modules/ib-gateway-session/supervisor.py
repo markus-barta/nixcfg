@@ -86,6 +86,7 @@ CORRUPT_REASON = "supervisor state missing or unreadable"
 UNCLEAR_REASON = "the last login attempt ended without a result"
 GONE_REASON = "the container is gone and took the end of its log with it"
 UNFINISHED_REASON = "the login did not complete within the startup time"
+SILENT_REASON = "re-login not confirmed, results pusher silent"
 RELOGINS_REASON = "IB asked for a new login more than twice today; stopped for the rest of the day"
 CLEARED_BLIND = "operator-clear-without-log"
 # IBC answers IB's "Re-login is required" by itself, without a setting. One line drop is
@@ -96,7 +97,9 @@ NEW_YORK = "America/New_York"
 VIENNA = "Europe/Vienna"
 STATE_VERSION = 2
 
-PUSH_LINE_KEYS = frozenset({"generatedAt", "gateway"})
+# A publish says gateway true for a broker reply less than this before its generatedAt
+# (GATEWAY_CHECK_MAX_AGE_MS of the pusher).
+BROKER_REPLY_MAX_AGE_SEC = 60
 HISTORY_MARKERS = frozenset(
     {
         "identities",
@@ -152,10 +155,8 @@ class PusherView:
     gateway: bool
     generated_at: float | None
     generated_at_raw: str | None
-    source: str
-    last_error: str | None = None
-    observed_at: float | None = None
-    observed_at_raw: str | None = None
+    observed_at: float | None
+    observed_at_raw: str | None
 
 
 @dataclass(frozen=True)
@@ -165,16 +166,17 @@ class Observation:
     container_started_at: float | None = None
     relay_open: bool | None = None
     api_listening: bool | None = None
-    login_completed_at: float | None = None
-    # When IBC clicked "Re-login", oldest first.
+    # When a login was seen to work: at the earliest, at the latest.
+    completions: tuple[tuple[float, float], ...] = ()
+    # When IBC clicked "Re-login".
     relogins: tuple[float, ...] = ()
-    # The newest line of the log.
-    log_end: float | None = None
     # Halt lines in the log as (time, reason), oldest first.
     halts: tuple[tuple[float, str], ...] = ()
     # Set when the log was read completely up to that time.
     logs_until: float | None = None
     pusher: PusherView | None = None
+    # The newest publish of any kind, also one that says nothing about the gateway.
+    pusher_posted_at: float | None = None
     clock_ok: bool = False
     clear_id: str | None = None
     clear_checked: bool = False
@@ -192,7 +194,7 @@ class SupervisorState:
     manual_day: str | None = None
     # Set by a reservation or a re-login, until the login is seen completed or a halt is latched.
     attempt_open: bool = False
-    # When that attempt began: the last start, or a later re-login.
+    # When that attempt began. A re-login while it is open does not move it.
     last_login_at: float | None = None
     # The times of today's re-logins by IBC.
     relogins: list[float] = field(default_factory=list)
@@ -369,9 +371,8 @@ def start_epoch_from_proc(btime: int, start_ticks: int, ticks_per_sec: int | Non
     return float(btime) + (float(start_ticks) / float(hz))
 
 
-def parse_iso_seconds(value: str | None, now: float | None = None) -> float | None:
+def parse_iso_seconds(value: object) -> float | None:
     """Parse an ISO-8601 timestamp. Returns None instead of inventing now()."""
-    del now
     if not isinstance(value, str) or not value.strip():
         return None
     raw = value.strip()
@@ -422,8 +423,7 @@ class LogScan:
 
     halts: list[tuple[float, str]] = field(default_factory=list)
     relogins: list[float] = field(default_factory=list)
-    login_completed_at: float | None = None
-    end: float | None = None
+    completed: list[float] = field(default_factory=list)
 
 
 def scan_login_log(text: str, since: float) -> LogScan:
@@ -434,105 +434,39 @@ def scan_login_log(text: str, since: float) -> LogScan:
         if at is None or at < since:
             continue
         body = match.group(2)
-        scan.end = max(scan.end or 0.0, at)
         scan.halts += [(at, reason) for regex, reason in HALT_PATTERNS if regex.search(body)][:1]
         if RELOGIN_RE.search(body):
             scan.relogins.append(at)
         if LOGGED_IN_RE.search(body):
-            scan.login_completed_at = at
+            scan.completed.append(at)
     return scan
 
 
-def parse_pusher_published_state(payload: str) -> PusherView | None:
-    """Accept live pusher push lines. Reject history ledgers.
+def parse_pusher_log(text: str) -> tuple[list[PusherView], float | None]:
+    """The publishes that speak about the gateway, oldest first, and the time of the last of any kind.
 
-    generatedAt is the financial snapshot. Publication time is the docker
-    `--timestamps` prefix, not generatedAt. Ungtimestamped lines are kept with
-    observed_at=None and cannot prove a recent publish.
+    A line has two times: Docker's is when it was published, generatedAt is when the pusher put
+    its snapshot together, which can be a round earlier. History ledgers are no publishes.
     """
-    if not payload or not payload.strip():
-        return None
     views: list[PusherView] = []
-    for observed_at, observed_raw, chunk in _timestamped_json_blobs(payload):
-        view = _pusher_view_from_obj(chunk)
-        if view is None:
-            continue
-        views.append(
-            replace(view, observed_at=observed_at, observed_at_raw=observed_raw)
-        )
-    if not views:
-        return None
-    return views[-1]
-
-
-def _timestamped_json_blobs(payload: str) -> list[tuple[float | None, str | None, dict]]:
-    blobs: list[tuple[float | None, str | None, dict]] = []
-    text = payload.strip()
-    try:
-        loaded = json.loads(text)
-        if isinstance(loaded, dict):
-            return [(None, None, loaded)]
-        if isinstance(loaded, list):
-            return [(None, None, item) for item in loaded if isinstance(item, dict)]
-    except json.JSONDecodeError:
-        pass
-    for line in text.splitlines():
-        raw = line.strip()
-        observed_at = None
-        observed_raw = None
-        match = DOCKER_TS_RE.match(raw)
-        if match:
-            observed_raw = match.group(1)
-            observed_at = parse_iso_seconds(observed_raw)
-            raw = match.group(2).strip()
-        if not raw.startswith("{"):
-            continue
+    posted_at = None
+    for raw in text.splitlines():
+        match = DOCKER_TS_RE.match(raw.strip())
         try:
-            loaded = json.loads(raw)
+            line = json.loads(match.group(2)) if match else None
         except json.JSONDecodeError:
             continue
-        if isinstance(loaded, dict):
-            blobs.append((observed_at, observed_raw, loaded))
-    return blobs
-
-
-def _pusher_view_from_obj(obj: dict) -> PusherView | None:
-    keys = set(obj)
-    if keys & HISTORY_MARKERS:
-        return None
-    if obj.get("schema") == "inspr.joe.household.v1":
-        safety = obj.get("safety") if isinstance(obj.get("safety"), dict) else {}
-        gateway_obj = safety.get("gateway") if isinstance(safety.get("gateway"), dict) else {}
-        status = gateway_obj.get("status")
-        gateway = status == "ok"
-        generated_raw = obj.get("generatedAt") if isinstance(obj.get("generatedAt"), str) else None
-        last_error = None
-        if not gateway:
-            last_error = gateway_obj.get("detail") if isinstance(gateway_obj.get("detail"), str) else None
-        return PusherView(
-            gateway=gateway,
-            generated_at=parse_iso_seconds(generated_raw),
-            generated_at_raw=generated_raw,
-            source="household_snapshot",
-            last_error=last_error,
-        )
-    if not PUSH_LINE_KEYS <= keys:
-        return None
-    if not isinstance(obj.get("gateway"), bool):
-        return None
-    generated_raw = obj.get("generatedAt") if isinstance(obj.get("generatedAt"), str) else None
-    last_error = obj.get("lastError") if isinstance(obj.get("lastError"), str) else None
-    return PusherView(
-        gateway=bool(obj.get("gateway")),
-        generated_at=parse_iso_seconds(generated_raw),
-        generated_at_raw=generated_raw,
-        source="live_push_log",
-        last_error=last_error,
-    )
+        if not isinstance(line, dict) or "generatedAt" not in line or set(line) & HISTORY_MARKERS:
+            continue
+        posted_at = parse_iso_seconds(match.group(1))
+        if isinstance(line.get("gateway"), bool):
+            generated = parse_iso_seconds(line["generatedAt"])
+            views.append(PusherView(line["gateway"], generated, line["generatedAt"], posted_at, match.group(1)))
+    return views, posted_at
 
 
 def pusher_publish_is_current(obs: Observation, cfg: Config) -> bool:
-    """Recent docker-log publish after this Gateway init. generatedAt may be still.
+    """Recent docker-log publish after this Gateway init.
 
     Requires the exact /proc start epoch. Never guess from rounded docker ps age.
     """
@@ -551,8 +485,7 @@ def pusher_publish_is_current(obs: Observation, cfg: Config) -> bool:
 def session_healthy(obs: Observation, cfg: Config) -> bool:
     """API 4002 listening AND a recent pusher publish with gateway true.
 
-    generatedAt may stay still on a quiet book. A pre-start or untimestamped
-    gateway:true proves nothing. Unknown probes are not health.
+    A pre-start gateway:true proves nothing. Unknown probes are not health.
     """
     if obs.probe_unknown or obs.container_running is not True or obs.api_listening is not True:
         return False
@@ -591,7 +524,9 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
             persist.unhealthy_since = None
         elif persist.unhealthy_since is None:
             persist.unhealthy_since = obs.now
-        if obs.manual_request and action != ACTION_START:
+        if obs.manual_request and obs.clear_id is not None:
+            refused.append("manual start dropped: a run that takes a clear starts nothing; ask again after it")
+        elif obs.manual_request and action != ACTION_START:
             refused.append(
                 "manual start refused: it needs a stopped gateway, a synchronised clock, a time "
                 "between 02:00 New York and 22:45 Vienna, and today no halt, no earlier manual "
@@ -607,29 +542,29 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
     last_login = day_of(persist.last_login_at) if schedule and persist.last_login_at else ""
     if max(last_login, persist.manual_day or "") > (persist.auto_day or ""):
         persist.corrupt = True  # any start spends the automatic one, so this record is wrong
-    # A gateway that runs today, or left a line of today in its log, was started today, also
-    # when the state file does not know it: it can come from a backup.
-    if running:
+    if running:  # so it was started today, whoever did it
         spend(obs.now)
-    if obs.log_end is not None:
-        spend(obs.log_end)
-
-    if running:
         persist.confirmed_off = False
     elif running is False and obs.logs_until is not None:
         persist.confirmed_off = True
 
-    # A re-login is another login attempt. What was seen before it proves nothing about it.
-    for at in obs.relogins:
-        if at > (persist.last_login_at or 0.0):
-            persist.last_login_at, persist.attempt_open = at, True
+    # A start or a re-login has to be seen to work within its own time. A further re-login
+    # counts too, but gives an open one no more time.
+    clicks = [(at, at, True) for at in obs.relogins]
+    for at, latest, clicked in sorted([*clicks, *((*seen, False) for seen in obs.completions)]):
+        if at <= max([persist.last_login_at or 0.0, *persist.relogins]):
+            continue  # known, or from before the newest login
+        if clicked:
             persist.relogins = [*persist.relogins, at]
-    persist.relogins = [at for at in persist.relogins if day_of(at) == day]
+            if not persist.attempt_open:
+                persist.last_login_at, persist.attempt_open = at, True
+        elif latest <= (persist.last_login_at or 0.0) + cfg.startup_grace_sec:
+            persist.attempt_open = False
     last = persist.last_login_at or 0.0
-    healthy = session_healthy(obs, cfg) and obs.pusher.observed_at > last
+    relogin_open = persist.attempt_open and last in persist.relogins
+    persist.relogins = [at for at in persist.relogins if day_of(at) == day]
     worn_out = len(persist.relogins) > RELOGINS_PER_DAY
-    # A session that is stopped for its re-logins is not asked how the last one ended.
-    if (obs.login_completed_at or 0.0) > last or healthy or worn_out:
+    if worn_out:  # a session that is stopped for its re-logins is not asked how the last one ended
         persist.attempt_open = False
 
     # Evidence outranks startup time, apparent health and later success lines.
@@ -683,6 +618,9 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
     if worn_out and not closed:
         action = ACTION_NONE if running is False else ACTION_STOP
         return replace(verdict(PHASE_OUTAGE, RELOGINS_REASON, action), incident="relogins")
+    if obs.clear_id is not None and running is False:
+        # Whoever clears looks at the result first. The next run decides about a start.
+        return verdict(PHASE_PLANNED_OFF if closed else PHASE_OUTAGE, "a run that takes a clear starts nothing")
 
     auto_due = schedule is not None and schedule.morning and (persist.auto_day or "") < day
     manual_due = (
@@ -706,13 +644,14 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
         return verdict(
             PHASE_STARTING if fresh else PHASE_OUTAGE, obs.probe_reason or "docker probe unknown"
         )
-    if healthy:
+    if session_healthy(obs, cfg) and not persist.attempt_open:
         return verdict(PHASE_API_READY, "paper API 4002 listening and recent pusher publish reports gateway true")
     if running and obs.now - max(obs.container_started_at or 0.0, last) < cfg.startup_grace_sec:
         return verdict(PHASE_STARTING, "ib-gateway is inside its login time")
     if running and persist.attempt_open:
-        latch(UNFINISHED_REASON, last)
-        return verdict(PHASE_HALTED, UNFINISHED_REASON, ACTION_STOP)
+        silent = obs.now - (obs.pusher_posted_at or 0.0) > 120  # it posts every 30 s
+        latch(SILENT_REASON if relogin_open and silent else UNFINISHED_REASON, last)
+        return verdict(PHASE_HALTED, persist.halt_reason, ACTION_STOP)
     if running:
         if not obs.api_listening:
             reason = "paper API 4002 is not listening"
@@ -1190,6 +1129,8 @@ def observe_runtime(cfg: Config, state: SupervisorState, now: float | None = Non
     pusher_logs = docker_command(
         cfg, ["logs", "--timestamps", "--since", "20m", "--tail", "80", cfg.pusher_container]
     )
+    publishes, posted_at = parse_pusher_log(pusher_logs.stdout if pusher_logs.kind == "ok" else "")
+    proofs = [view.generated_at for view in publishes if view.gateway and view.generated_at is not None]
     # The probes take seconds. What is decided now must use the time now.
     return replace(
         seen,
@@ -1197,12 +1138,14 @@ def observe_runtime(cfg: Config, state: SupervisorState, now: float | None = Non
         container_started_at=started_at,
         probe_unknown=bool(unknown),
         probe_reason="; ".join(unknown) or None,
-        login_completed_at=scan.login_completed_at,
-        relogins=tuple(sorted(scan.relogins)),
-        log_end=scan.end,
+        completions=(
+            *((at, at) for at in scan.completed), *((at - BROKER_REPLY_MAX_AGE_SEC, at) for at in proofs),
+        ),
+        relogins=tuple(scan.relogins),
         halts=tuple(sorted(scan.halts)),
         logs_until=logs_until if login_logs.kind == "ok" else None,
-        pusher=parse_pusher_published_state(pusher_logs.stdout) if pusher_logs.kind == "ok" else None,
+        pusher=publishes[-1] if publishes else None,
+        pusher_posted_at=posted_at,
     )
 
 

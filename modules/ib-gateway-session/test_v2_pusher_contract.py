@@ -32,6 +32,8 @@ for (const gateway of [
   { apiSessionReady: true, checkedAt: at },
   { apiSessionReady: false, checkedAt: at, reason: 'clock_regressed' },
   undefined,
+  { apiSessionReady: true, checkedAt: '2026-10-22T04:23:00.001Z' },
+  { apiSessionReady: true, checkedAt: '2026-10-22T04:23:00.000Z' },
 ]) {
   const snapshot = buildCandidate(7, at, { apiReplyCheckedAt: at });
   snapshot.safety.gateway = gateway;
@@ -51,7 +53,7 @@ for (const gateway of [
         cls.lines = emitted.stdout.splitlines()
 
     def test_timestamped_v2_post_carries_gateway_and_rejects_history(self):
-        self.assertEqual(len(self.lines), 3)
+        self.assertEqual(len(self.lines), 5)
         timestamp = "2026-10-22T04:24:01.123456Z"
         for line, gateway, last_error in zip(
             self.lines[:2], (True, False), (None, "clock_regressed")
@@ -63,25 +65,25 @@ for (const gateway of [
                     "event", "status", "seq", "generatedAt", "receivedAt",
                     "recordedAt", "bodySha256", "outcome", "gateway",
                 } | ({"lastError"} if last_error else set()))
-                view = sup.parse_pusher_published_state(timestamp + " " + line)
-                self.assertIsNotNone(view)
-                self.assertEqual(view.source, "live_push_log")
+                (view,), _posted_at = sup.parse_pusher_log(timestamp + " " + line)
                 self.assertIs(view.gateway, gateway)
-                self.assertEqual(view.last_error, last_error)
                 self.assertEqual(view.generated_at_raw, event["generatedAt"])
                 self.assertEqual(view.generated_at, sup.parse_iso_seconds(event["generatedAt"]))
                 self.assertEqual(view.observed_at_raw, timestamp)
                 self.assertEqual(view.observed_at, sup.parse_iso_seconds(timestamp))
                 for marker in sup.HISTORY_MARKERS:
                     history = {**event, marker: {}}
-                    self.assertIsNone(sup.parse_pusher_published_state(
-                        timestamp + " " + json.dumps(history)
-                    ))
+                    self.assertEqual(sup.parse_pusher_log(timestamp + " " + json.dumps(history)), ([], None))
         skipped = {"event": "v2_post_skipped", "reason": "committed_pair_or_post_state_unavailable"}
-        self.assertIsNone(sup.parse_pusher_published_state(timestamp + " " + json.dumps(skipped)))
+        self.assertEqual(sup.parse_pusher_log(timestamp + " " + json.dumps(skipped)), ([], None))
+
+    def test_gateway_true_means_a_broker_answer_less_than_60_s_before(self):
+        """OPS-1127: so a post proves a re-login only with a generatedAt 60 s or more after it."""
+        self.assertEqual(sup.BROKER_REPLY_MAX_AGE_SEC, 60)
+        self.assertEqual([json.loads(line)["gateway"] for line in self.lines[3:]], [True, False])
 
     def test_timestamped_v2_post_without_gateway_is_an_outage_without_action(self):
-        self.assertEqual(len(self.lines), 3)
+        self.assertEqual(len(self.lines), 5)
         line = self.lines[2]
         event = json.loads(line)
         self.assertEqual(event["event"], "v2_post")
@@ -90,9 +92,9 @@ for (const gateway of [
             "recordedAt", "bodySha256", "outcome",
         })
         timestamp = "2026-10-22T04:24:01.123456Z"
-        view = sup.parse_pusher_published_state(timestamp + " " + line)
-        self.assertIsNone(view)
+        views, posted_at = sup.parse_pusher_log(timestamp + " " + line)
         now = sup.parse_iso_seconds(timestamp)
+        self.assertEqual((views, posted_at), ([], now))
         self.assertIsNotNone(now)
         observation = sup.Observation(
             now=now,
@@ -100,7 +102,7 @@ for (const gateway of [
             container_started_at=now - 3 * 3600,
             relay_open=True,
             api_listening=True,
-            pusher=view,
+            pusher=None,
             clock_ok=True,
             logs_until=now,
         )

@@ -121,8 +121,6 @@ def pusher(
         gateway=gateway,
         generated_at=sup.parse_iso_seconds(generated),
         generated_at_raw=generated,
-        source="live_push_log",
-        last_error=None if gateway else "broker upstream_lost (code 2110)",
         observed_at=observed_at,
         observed_at_raw=observed_at_raw,
     )
@@ -144,24 +142,24 @@ class ParseHelpers(unittest.TestCase):
         self.assertNotIn(4002, ports)
 
     def test_history_generated_at_is_rejected(self) -> None:
-        self.assertIsNone(sup.parse_pusher_published_state(HISTORY))
+        self.assertEqual(sup.parse_pusher_log("2026-05-25T12:26:40.000000Z " + HISTORY), ([], None))
 
-    def test_live_push_line_is_accepted(self) -> None:
-        view = sup.parse_pusher_published_state(PUSH_DOWN)
-        self.assertIsNotNone(view)
-        self.assertFalse(view.gateway)
-        self.assertEqual(view.generated_at_raw, "2026-09-12T03:48:00+02:00")
-        self.assertEqual(view.source, "live_push_log")
-        self.assertIsNone(view.observed_at)
+    def test_pusher_log(self) -> None:
+        def at(second: int) -> str:
+            return f"2026-05-25T12:26:{second}.000000Z"
 
-    def test_timestamped_quiet_book_keeps_still_generated_at(self) -> None:
-        line = "2026-05-25T12:26:40.000000Z " + PUSH_UP
-        view = sup.parse_pusher_published_state(line)
-        self.assertIsNotNone(view)
-        self.assertTrue(view.gateway)
-        self.assertEqual(view.generated_at_raw, "2026-09-12T03:48:00+02:00")
-        self.assertEqual(view.observed_at_raw, "2026-05-25T12:26:40.000000Z")
-        self.assertIsNotNone(view.observed_at)
+        first = sup.parse_iso_seconds(at(40))
+        views, posted_at = sup.parse_pusher_log("\n".join((
+            f"{at(40)} {PUSH_DOWN}", f'{at(41)} {{"event":"ib_notice"}}', f"{at(42)} {PUSH_UP}", f"{at(43)} [1]",
+            f'{at(44)} {{"event":"v2_post","generatedAt":"2026-05-25T12:26:14.000Z"}}', PUSH_DOWN,
+            f'{at(46)} {{"generatedAt":', f"{at(47)} starting",
+        )))
+        self.assertEqual([(view.gateway, view.observed_at) for view in views], [(False, first), (True, first + 2)])
+        self.assertEqual({view.observed_at_raw for view in views}, {at(40), at(42)})
+        self.assertEqual({view.generated_at_raw for view in views}, {"2026-09-12T03:48:00+02:00"})
+        self.assertEqual({view.generated_at for view in views}, {sup.parse_iso_seconds("2026-09-12T01:48:00Z")})
+        self.assertEqual(posted_at, first + 4, "also a post that says nothing about the gateway")
+        self.assertEqual(sup.parse_pusher_log(""), ([], None))
 
     def test_parse_proc1_startticks_and_btime_epoch(self) -> None:
         stat = fake_proc1_stat(424242)
@@ -182,19 +180,18 @@ class LoginLogTests(unittest.TestCase):
         stamped = [line if line[:2] == "20" else "2026-05-28T12:00:01.5Z " + line for line in lines]
         return sup.scan_login_log("\n".join(stamped), self.SINCE)
 
-    def test_completion_relogins_and_the_end_of_the_log(self) -> None:
+    def test_completions_and_relogins(self) -> None:
         flood = ["socat[7] N opening connection"] * 90
         done = self.scan("Login attempt: 1", "2026-05-28T12:00:02Z IBC: Login has completed", *flood)
-        self.assertEqual((done.login_completed_at, done.relogins, done.end), (self.SINCE + 2, [], self.SINCE + 2))
+        self.assertEqual((done.completed, done.relogins), ([self.SINCE + 2], []))
         # Three lines of one dialog are one click, and the title alone is none.
         again = self.scan(
             "IBC: detected dialog entitled: Re-login is required; event=Activated",
             "IBC: detected dialog entitled: Re-login is required; event=Opened", "IBC: Re-login to session",
-            "2026-05-28T12:00:09Z IBC: Re-login to session", "2026-05-28T12:00:30Z socat[7] N closing",
+            "2026-05-28T12:00:09Z IBC: Re-login to session",
         )
-        self.assertEqual((again.relogins, again.end), ([self.SINCE + 1.5, self.SINCE + 9], self.SINCE + 30))
-        self.assertIsNone(again.login_completed_at)
-        self.assertIsNone(self.scan("IBC: Login has not completed: exiting immediately").login_completed_at)
+        self.assertEqual((again.relogins, again.completed), ([self.SINCE + 1.5, self.SINCE + 9], []))
+        self.assertEqual(self.scan("IBC: Login has not completed: exiting immediately").completed, [])
 
     def test_lines_before_the_start_or_without_a_time_do_not_count(self) -> None:
         scan = self.scan(
@@ -298,11 +295,15 @@ class DecisionMatrix(unittest.TestCase):
             decision = sup.decide(observation, persist, self.cfg)
             self.assertObservedOnly(decision, phase)
 
-    def test_working_session_closes_the_attempt(self) -> None:
-        healthy = obs(api_listening=True, pusher=pusher(gateway=True))
-        decision = sup.decide(healthy, state(last_login_at=NOW - 60, attempt_open=True), self.cfg)
-        self.assertObservedOnly(decision, sup.PHASE_API_READY)
-        self.assertFalse(decision.persist.attempt_open)
+    def test_only_proof_from_within_its_time_closes_an_attempt(self) -> None:
+        begun, limit = NOW - 780, NOW - 60
+        for earliest, latest, phase in (
+            (begun + 1, limit, sup.PHASE_API_READY), (begun, limit, sup.PHASE_HALTED),
+            (begun + 1, limit + 1, sup.PHASE_HALTED),
+        ):
+            healthy = obs(api_listening=True, pusher=pusher(gateway=True), completions=((earliest, latest),))
+            decision = sup.decide(healthy, state(last_login_at=begun, attempt_open=True), self.cfg)
+            self.assertEqual((decision.phase, decision.persist.attempt_open), (phase, False))
 
     def test_unfinished_own_login_stops_after_the_startup_time(self) -> None:
         started = NOW - 13 * 60
@@ -372,7 +373,7 @@ class DockerProbes(unittest.TestCase):
             self.assertEqual(self.since, sup.docker_since_stamp(max(self.STARTED, logs_from)))
         self.assertEqual((observation.container_started_at, observation.logs_until), (self.STARTED, NOW))
         self.assertTrue(observation.api_listening and observation.relay_open)
-        self.assertEqual((observation.login_completed_at, observation.probe_unknown), (NOW - 600, False))
+        self.assertEqual((observation.completions, observation.probe_unknown), (((NOW - 600, NOW - 600),), False))
 
     def test_observe_stopped_container(self) -> None:
         line = f"{sup.docker_since_stamp(NOW - 10)} Unrecognized Username or Password"
