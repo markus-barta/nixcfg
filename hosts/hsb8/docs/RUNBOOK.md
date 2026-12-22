@@ -264,9 +264,11 @@ The upstream store template contains no users. After upstream preStart and the
 existing static-leases hook, the injector runs as DynamicUser, reads the private
 systemd credential and atomically replaces runtime YAML (0600, same ownership).
 No root merge or sandbox relaxation is used. `LoadCredential` and agenix are
-only declared when the ciphertext exists. An empty `SetCredential` fallback
-lets a missing runtime source reach the injector instead of failing in systemd.
-Missing or malformed users cause a fresh random bcrypt user and loopback-only
+only declared when the ciphertext exists. There is no fallback for a missing
+runtime source (OPS-812): without `/run/agenix/<host>-adguard-users` systemd does
+not start AdGuard (`status=243/CREDENTIALS`) and DNS/DHCP are down; roll back as
+above. systemd retries every 10 seconds and starts AdGuard once the file is back.
+Malformed users cause a fresh random bcrypt user and loopback-only
 HTTP binding, preserving DNS/DHCP settings. The unknown password is discarded;
 the runtime marker causes the minute health check to fail visibly. Restoring a
 valid secret and restarting recopies the template, restores the configured HTTP
@@ -674,8 +676,12 @@ journalctl -u compose-hsb8-update.service --since '2 weeks ago' | tail -40
 > Pharos status file, while the Telegram bot is owned remotely by csb0. Reusing
 > either path here would widen secret access or couple this family server to a
 > different host. A failed update remains durable and visible as a failed
-> systemd unit; it is not converted into success. Check the unit journal after
-> the Saturday run.
+> systemd unit; it is not converted into success. Two cases change nothing and
+> end as `compose update skipped: …` with exit 0 (OPS-789): a running switch or
+> deploy, and a registry that is not reachable (exact list:
+> `modules/shared/compose-stack/registry-attempt.sh`). A second run in a row
+> without the registry fails the unit. Check the unit journal after the Saturday
+> run.
 
 Revisit this decision when a reviewed fleet-wide host-alert transport exists,
 or before increasing the update cadence. At that point, add failure-only

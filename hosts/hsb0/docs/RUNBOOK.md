@@ -264,9 +264,11 @@ The upstream store template contains no users. After upstream preStart and the
 existing static-leases hook, the injector runs as DynamicUser, reads the private
 systemd credential and atomically replaces runtime YAML (0600, same ownership).
 No root merge or sandbox relaxation is used. `LoadCredential` and agenix are
-only declared when the ciphertext exists. An empty `SetCredential` fallback
-lets a missing runtime source reach the injector instead of failing in systemd.
-Missing or malformed users cause a fresh random bcrypt user and loopback-only
+only declared when the ciphertext exists. There is no fallback for a missing
+runtime source (OPS-812): without `/run/agenix/<host>-adguard-users` systemd does
+not start AdGuard (`status=243/CREDENTIALS`) and DNS/DHCP are down; roll back as
+above. systemd retries every 10 seconds and starts AdGuard once the file is back.
+Malformed users cause a fresh random bcrypt user and loopback-only
 HTTP binding, preserving DNS/DHCP settings. The unknown password is discarded;
 the runtime marker causes the minute health check to fail visibly. Restoring a
 valid secret and restarting recopies the template, restores the configured HTTP
@@ -1024,6 +1026,8 @@ on hsb0 only, including the entire cleanup/GC body. They wait up to 900 seconds
 and fail closed if busy or if the hostname cannot be determined. Before the module has
 created the lock file, they print `no hsb0 deploy lock yet` and proceed.
 The root-owned lock is 0644 so mba can open it; the executor preserves its mode.
+While the lock is held, the weekly `compose-hsb0-update.service` ends without a
+change (`compose update skipped`, exit 0, OPS-789).
 The weekly `nh clean` GC runs without the deploy lock. This is safe because the
 executor's old-system indirect GC root and new-system build output root protect
 both systems throughout the transaction and remain after completion.
