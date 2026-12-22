@@ -1,14 +1,16 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 import fs, { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { runClient } from "./client/paper-intent.mjs";
+import { parseIntent as clientParseIntent, runClient, validateKey as clientValidateKey } from "./client/paper-intent.mjs";
 
-import { DESKS, digest, parseIntent } from "./policy.mjs";
+import { DESKS, KEEP, LIMITS, digest, parseIntent, validateKey } from "./policy.mjs";
 import { createServer, createResultsSampler } from "./server.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { createFxSampler } from "./fx-sampler.mjs";
@@ -549,6 +551,135 @@ test("client rejects unknown flags, reserved identifiers, and path input before 
     assert.notEqual(code, 0);
   }
   assert.equal(calls, 0);
+});
+
+test("a copied client runs without the paper account and beside a foreign policy.mjs", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
+  t.after(() => removeTemp(root));
+  fs.mkdirSync(path.join(root, "bin"));
+  writeFileSync(path.join(root, "policy.mjs"), "export {};\n");
+  const copy = path.join(root, "bin", "paper-intent.mjs");
+  fs.copyFileSync(new URL("./client/paper-intent.mjs", import.meta.url), copy);
+  const node = (...argv) => spawnSync(process.execPath, argv, { cwd: root, encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 20000 });
+
+  const help = node(copy, "--help");
+  assert.equal(help.status, 2, help.stderr);
+  assert.match(JSON.parse(help.stdout).reason, /^usage: paper-intent /);
+
+  const place = ["place", "--desk", "J", "--intent-id", "j-copied-client", "--symbol", "aapl", "--side", "buy", "--quantity", "2", "--limit", "100", "--stop", "99"];
+  const run = node("--input-type=module", "-e", `
+    const { runClient } = await import(${JSON.stringify(pathToFileURL(copy).href)});
+    process.exitCode = await runClient(${JSON.stringify(place)}, {
+      fetch: async (_url, request) => { console.log(request.body); return new Response('{"status":"ok"}'); }, write: () => {},
+    });`);
+  assert.equal(run.status, 0, run.stderr);
+  const sent = JSON.parse(run.stdout);
+  assert.deepEqual(parseIntent(sent), sent, "the executor accepts the body unchanged");
+  assert.deepEqual(sent.order, { symbol: "AAPL", side: "BUY", quantity: 2, limitPrice: 100, stopPrice: 99, currency: "USD" });
+
+  const executor = node("--input-type=module", "-e", `await import(${JSON.stringify(new URL("./policy.mjs", import.meta.url).href)});`);
+  assert.equal(executor.status, 1);
+  assert.match(executor.stderr, /IB_DESK_ACCOUNT must configure a paper account/, "the executor's own check stays");
+});
+
+for (const node24 of [true, false]) test(`client runs when started through a symlink and stays silent when imported (${node24 ? "import.meta.main" : "older Node"})`, (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
+  t.after(() => removeTemp(root));
+  const original = fileURLToPath(new URL("./client/paper-intent.mjs", import.meta.url));
+  const client = node24 ? original : path.join(root, "older", "paper-intent.mjs");
+  if (!node24) {
+    const source = readFileSync(original, "utf8").replace("import.meta.main ??", "undefined ??");
+    assert.match(source, /undefined \?\? startedDirectly/);
+    fs.mkdirSync(path.dirname(client));
+    writeFileSync(client, source, { mode: 0o755 });
+  }
+  const link = path.join(root, "paper-intent"), linkedDir = path.join(root, "bin"), importer = path.join(root, "importer.mjs");
+  fs.symlinkSync(client, link);
+  fs.symlinkSync(path.dirname(client), linkedDir);
+  writeFileSync(importer, `import ${JSON.stringify(pathToFileURL(link).href)};\n`);
+  const node = (...argv) => spawnSync(process.execPath, argv, { cwd: root, encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 20000 });
+  assert.equal(fs.statSync(client).mode & 0o111, 0o111, "a link in a bin directory must be executable");
+  for (const argv of [[client], [link], [path.join(linkedDir, "paper-intent.mjs")], ["--preserve-symlinks-main", path.join(linkedDir, "paper-intent.mjs")]]) {
+    const run = node(...argv, "--help");
+    assert.equal(run.status, 2, `${argv.join(" ")}: ${run.stderr}`);
+    assert.match(JSON.parse(run.stdout).reason, /^usage: paper-intent /);
+  }
+  const load = `import ${JSON.stringify(pathToFileURL(client).href)};`;
+  const wrapper = "await import(process.argv[1]);"; // argv[1] names the client, but nobody started it
+  for (const argv of [[importer, "--help"], ["--input-type=module", "-e", load], ["--input-type=module", "-e", load, "no-such-file", "--help"], ["--input-type=module", "-e", wrapper, client, "--help"], ["--input-type=module", "-e", wrapper, link, "--help"]]) {
+    const run = node(...argv);
+    assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""], argv.join(" "));
+  }
+});
+
+test("client validation is identical to the executor's policy", () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
+  const declarations = (source) => new Map([...source.matchAll(/^(?:export )?(function (\w+)\((?:.*\}|[\s\S]*?^\})|const (\w+) = .*)$/gm)].map((match) => [match[2] || match[3], match[1]]));
+  const client = declarations(read("./client/paper-intent.mjs")), policy = declarations(read("./policy.mjs"));
+  // fail() maps to exit codes in the client; LIMITS carries only the one it needs.
+  const mirrored = [...client.keys()].filter((name) => policy.has(name) && !["fail", "LIMITS"].includes(name));
+  assert.deepEqual(mirrored.toSorted(), ["DESKS", "KEEP", "RESERVED_KEYS", "SCHEMA", "exactKeys", "instant", "newYorkDay", "normalizeOrderRef", "object", "parseIntent", "positive", "text", "validateKey"]);
+  for (const name of mirrored) assert.equal(client.get(name), policy.get(name), `${name} differs: copy it from policy.mjs`);
+  assert.deepEqual([...new Set([...client.get("parseIntent").matchAll(/LIMITS\.(\w+)/g)].map((match) => match[1]))], ["minStopFraction"], "copy every limit that parseIntent uses");
+  assert.equal(client.get("LIMITS"), `const LIMITS = Object.freeze({ minStopFraction: ${LIMITS.minStopFraction} });`);
+
+  const outcome = (call) => { try { return { value: call() }; } catch (error) { return { error: error.message }; } };
+  const now = Date.now();
+  const at = (offset) => new Date(now + offset).toISOString();
+  const order = { symbol: "AAPL", side: "BUY", quantity: 2, limitPrice: 100, stopPrice: 99, currency: "USD" };
+  const place = { schema: "barta.paper-desk-intent.v2", intentId: "j-parity-0001", desk: "j", action: "place", createdAt: at(-1000), expiresAt: at(300000), order };
+  const bare = { ...place, order: undefined };
+  const accepted = [
+    place, { ...place, desk: "JOE" }, { ...place, orderRef: "J|261222|Thesis" },
+    { ...place, order: { ...order, stopPrice: 99.5 } }, { ...place, order: { ...order, side: "SELL", stopPrice: 101 } },
+    { ...place, order: { ...order, entryType: "STP_LMT", triggerPrice: 99.9 } },
+    { ...bare, action: "recon" }, { ...bare, action: "flatten" }, { ...bare, action: "flatten", symbol: "KO" },
+    { ...bare, action: "cancel", orderId: 30 }, { ...bare, action: "cancel", orderRef: "j|261222|thesis" },
+    { ...bare, action: "modify-stop", symbol: "KO", orderId: 30, order: { stopPrice: 100 } },
+    { ...bare, action: "modify-stop", symbol: "KO", orderId: 30, order: { breakeven: true } },
+  ];
+  const rejected = [
+    null, [], { ...place, schema: "barta.paper-desk-intent.v1" }, { ...place, account: "other" }, { ...place, desk: "j9" },
+    { ...place, intentId: "short" }, { ...place, action: "buy" }, { ...place, createdAt: at(120000) }, { ...place, expiresAt: at(-1) },
+    { ...place, expiresAt: at(900000) }, { ...place, orderRef: "joe|261222|thesis" }, { ...place, orderId: 30 }, { ...place, symbol: "KO" },
+    ...KEEP.flatMap((symbol) => [{ ...place, order: { ...order, symbol } }, { ...bare, action: "flatten", symbol }]),
+    ...[{ side: "HOLD" }, { quantity: 1.5 }, { quantity: 0 }, { limitPrice: -1 }, { stopPrice: 99.6 }, { stopPrice: 101 }, { currency: "EUR" }, { entryType: "MKT" }, { triggerPrice: 100 }, { entryType: "STP_LMT", triggerPrice: 101 }, { tif: "GTC" }].map((change) => ({ ...place, order: { ...order, ...change } })),
+    { ...bare, action: "recon", orderRef: "j|261222|thesis" }, { ...bare, action: "cancel" }, { ...bare, action: "cancel", orderId: 30, orderRef: "j|261222|thesis" },
+    { ...bare, action: "modify-stop", orderId: 30, order: { stopPrice: 100 } }, { ...bare, action: "modify-stop", symbol: "KO", orderId: 30, order: { stopPrice: 100, breakeven: true } },
+  ];
+  for (const [rows, field] of [[accepted, "value"], [rejected, "error"]]) for (const raw of rows) {
+    const expected = outcome(() => parseIntent(raw, now));
+    assert.ok(Object.hasOwn(expected, field), `${field} expected for ${JSON.stringify(raw)}: ${JSON.stringify(expected)}`);
+    assert.deepEqual(outcome(() => clientParseIntent(raw, now)), expected);
+  }
+  for (const kind of ["intentId", "desk", "symbol", "orderRef", "other"]) for (const key of ["j", "J", "AAPL", "aapl", "BRK.B", "j-parity-0001", "J|261222|Thesis", "j|261222|constructor", "zz|261222|thesis", "__proto__", "", 7]) {
+    assert.deepEqual(outcome(() => clientValidateKey(key, kind)), outcome(() => validateKey(key, kind)), `${kind} ${key}`);
+  }
+});
+
+test("client validation errors exit 2 before any request; refusals and transport errors exit 1", async () => {
+  let calls = 0, output;
+  const run = (args, fetch = async () => { calls++; return new Response('{"status":"ok"}'); }) => runClient(args, { fetch, write: (line) => { output = JSON.parse(line); } });
+  const id = ["--intent-id", "j-exit-code"];
+  const place = (change = {}) => ["place", ...Object.entries({ desk: "j", "intent-id": "j-exit-code", symbol: "AAPL", side: "BUY", quantity: "2", limit: "100", stop: "99", ...change }).flatMap(([key, value]) => [`--${key}`, value])];
+  assert.equal(await run(place()), 0);
+  assert.equal(calls, 1);
+  for (const [args, reason] of [
+    [place({ stop: "101" }), /stopPrice must protect/], [place({ stop: "99.9" }), /at least 0\.5%/], [place({ symbol: "TSLA" }), /KEEP/],
+    [place({ side: "HOLD" }), /side must be/], [place({ currency: "EUR" }), /only USD/], [place({ desk: "j9" }), /desk is invalid/],
+    [place({ "order-ref": "joe|261222|other" }), /another desk/], [place({ "entry-type": "STP_LMT" }), /triggerPrice/],
+    [["flatten", "--desk", "j", ...id, "--symbol", "SXR8"], /KEEP/], [["cancel", "--desk", "j", ...id], /exactly one/],
+    [["recon", "--desk", "j", ...id, "--order-ref", "j|261222|thesis"], /orderRef is allowed only/],
+    [["modify-stop", "--desk", "j", ...id, "--symbol", "KO", "--breakeven"], /exactly one/],
+    [["status", "--intent-id", "short"], /intentId is invalid/],
+  ]) {
+    assert.equal(await run(args), 2, args.join(" "));
+    assert.equal(output.status, "rejected");
+    assert.match(output.reason, reason);
+  }
+  assert.equal(calls, 1, "nothing was sent");
+  assert.equal(await run(place(), async () => new Response('{"status":"rejected","reason":"HALT"}', { status: 422 })), 1);
+  assert.equal(await run(place(), async () => { throw new TypeError("fetch failed"); }), 1);
 });
 
 test("client pins the origin and paths and permits only a validated environment override", async () => {
