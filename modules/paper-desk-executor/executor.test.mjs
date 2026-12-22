@@ -11,7 +11,7 @@ import { Readable } from "node:stream";
 import { createExecutorAttribution } from "../../hosts/hsb0/docker/joe-board-pusher/executor-attribution.mjs";
 import { createServer } from "./server.mjs";
 import { executeIntent } from "./executor.mjs";
-import { deskPositions, flattenOwned, freshMarks, openSession, pnlPerDesk, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
+import { deskPositions, flattenOwned, freshMarks, openSession, pnlPerDesk, publicSnapshot, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
 import { brakeUsage, digest, parseIntent, newYorkDay } from "./policy.mjs";
 import { runClient } from "./client/paper-intent.mjs";
 import { openLedger } from "./state.mjs";
@@ -1336,6 +1336,32 @@ test("OPS-318 every confirmed flat starts a new FIFO book, not only the latest",
   // A position callback behind the last fill changes nothing for desks that close their own lots.
   assert.deepEqual(pnl([["j", "BOT", 100], ["j", "SLD", 102], ["joe", "SLD", 109], ["joe", "BOT", 108], ["j", "BOT", 110]]), [[2, 5, "complete"], [1, 0, "complete"]]);
   assert.deepEqual(pnl([["j", "BOT", 100], ["j", "SLD", 102]], 1), [[2, 0, "complete"], [0, 0, "complete"]]);
+});
+
+test("OPS-318 FIFO follows the instants of the fills, not the text of their times", (t) => {
+  // 19:30 in New York, already the next day in UTC.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-16T00:30:00Z") });
+  const rowsOf = (trades) => trades.map(([execId, side, price, time]) => fill({ execId, side, shares: 1, price, time }));
+  const pnl = (trades) => {
+    const rows = rowsOf(trades);
+    const { realized, unrealized, status, reason } = pnlPerDesk(rows, rows.map((row) => ({ execId: row.execution.execId, commission: 0, currency: "USD" })), { [contract().conId]: { price: 104 } }, { j: [] }, 705).j;
+    return [realized, unrealized, status, reason];
+  };
+  // A retained broker fill, then a corrected pusher fill: the share at 100 is sold first.
+  const retained = ["b.1", "BOT", 100, "20261215 10:00:00 US/Eastern"], sold = ["c.1", "SLD", 103, "20261215-17:00:00"];
+  for (const time of ["2026-12-15T16:00:00Z", "20261215-16:00:00", "20261215 11:00:00", "2026-12-15T11:00:00-05:00"]) {
+    assert.deepEqual(pnl([retained, ["a.2", "BOT", 101, time], sold]), [3, 3, "complete", null], time);
+  }
+  // Within one second the execution ID decides, whatever the format or the order of delivery.
+  const second = [["a.1", "BOT", 100, "20261215 10:00:00"], ["b.1", "BOT", 101, "2026-12-15T15:00:00.900Z"], sold];
+  for (const trades of [second, [...second].reverse()]) assert.deepEqual(pnl(trades), [3, 3, "complete", null]);
+  // An evening fill belongs to its New York day, also when its text shows the next UTC day.
+  const evening = [["a.1", "BOT", 100, "20261215-15:00:00"], ["b.1", "SLD", 103, "20261216-00:10:00"]];
+  assert.deepEqual(pnl(evening), [3, 0, "complete", null]);
+  const snapshot = publicSnapshot({ account: ACCOUNT, positions: [], openOrders: [], errors: [], executions: rowsOf(evening) });
+  assert.deepEqual(snapshot.executions.map((row) => row.execution.execId), ["a.1", "b.1"]);
+  // Without a readable time nobody knows which lot a sale closed.
+  assert.deepEqual(pnl([retained, ["a.1", "BOT", 101, "20261215 11:00:00 Nowhere/Zone"], sold]), [null, null, "unavailable", "execution times unavailable"]);
 });
 
 function executorHttp(t, h) {

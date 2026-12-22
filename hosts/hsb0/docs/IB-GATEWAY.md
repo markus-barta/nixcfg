@@ -593,7 +593,9 @@ gap between its ~15 min official receipts). A loaded ledger whose snapshot
 check fails refuses the placement and reports recon history unavailable.
 Their desk positions, concurrency counts and FIFO PnL use the same account-flat
 reset. FIFO starts anew at every confirmed flat, and results realized before it
-stay. A lot still open at the flat was closed outside its desk: it leaves the
+stay. Fills are ordered by instant, whatever the format of their time, and within one
+second by execution ID; a fill without a readable time makes the desk's PnL
+`unavailable`. A lot still open at the flat was closed outside its desk: it leaves the
 unrealized PnL, and its result is in no desk. On the New York day of that flat
 the desks with such a lot therefore read `unavailable` with that reason, next to
 their own realized result. If the fills show such a flat but the broker's position
