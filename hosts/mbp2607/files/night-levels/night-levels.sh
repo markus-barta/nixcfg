@@ -2,7 +2,7 @@
 # OPS night protocol (Markus 2026-10-11): mbp2607 + mbp2606 levels every 180 s; writes changes to AEON-LEAD's host-level.sh.
 # WEEKEND MODE (Markus 2026-10-11 08:30 via AEON-LEAD, until Mon 2026-10-12 07:00): RED at load>${RED_LOAD:-28}; set RED_LOAD=22 for the normal night protocol.
 # OPS-602 (2026-11-16): the weekend POLICY rule (maxload ${RED_LOAD:-28}, block only on RED) now applies every day; see the OPS-300 block below.
-# GREEN load<=14 (<=12 after YELLOW/RED), mem>=40%, disk>=100GB, swap<=4GB (or <60% mem) | RED load>22, mem<25%, disk<50GB, swap>8GB with mem<40%, throttled, unreachable.
+# GREEN load<=14 (<=12 after YELLOW/RED), mem>=40%, disk>=100GB, swap<=4GB (or <60% mem) | RED load>22, mem<25%, disk<50GB, swap>8GB with mem<40% twice in a row, throttled, unreachable.
 # OPS-595: vendored into nixcfg; launchd sets NL_MAC_HEALTH / NL_UNGUARDED to store paths; SSH server-alive probes end a silent peer/network within ~30-45 s (not a remote command hanging while sshd still answers; the stale watcher's kickstart covers that).
 S=${NL_MAC_HEALTH:-$HOME/.local/share/ops-qa/mac-health.sh}
 # NL_LEAD_DIR / NL_ONCE exist for tests/night-levels-loop-test.sh only; launchd sets neither.
@@ -39,6 +39,17 @@ lvl_for() {
   hn=${L%% *}
   pf="$HOME/.local/share/ops-qa/state/batt-$hn"
   mkdir -p "${pf%/*}"
+  # OPS-573 (LEAD 2026-11-05, option 2): the swap rule is RED only on its second reading in a row (the first is YELLOW, as
+  # mem <40 %); single readings at 36-38 % free during normal job peaks blocked mbp2606. All other RED rules stay immediate.
+  # Counted before the battery returns below, so no reading is skipped. A missing or broken state file counts from zero;
+  # if the state cannot be written, the rule stays immediate instead of never firing.
+  local swf swred=0 swhit=0
+  swf="$HOME/.local/share/ops-qa/state/swapred-$hn"
+  if [ "$sw" -gt 8192 ] && [ "$mf" -lt 40 ]; then
+    swhit=1
+    [ "$(cat "$swf" 2>/dev/null)" = 1 ] && swred=1
+  fi
+  { echo "$swhit" >"$swf"; } 2>/dev/null || swred=$swhit
   # 2026-11-02 (Markus via LEAD, OPS-535): "i have 18 cores. load 100-135 seems fine". mbp2607 only: load up to 135 blocks nothing,
   # with no lower recovery threshold. mbp2606 and its guard keep RED_LOAD and the 14/12 limits.
   local rl=${RED_LOAD:-28}
@@ -71,7 +82,7 @@ lvl_for() {
   sp=$(cat "$sf" 2>/dev/null)
   [ "${so:--1}" -ge 0 ] && echo "$so" >"$sf"
   if [ "${so:--1}" -ge 0 ] && [ -n "$sp" ] && [ "$so" -ge "$sp" ] && [ $((so - sp)) -le 4096 ]; then act=0; fi
-  if [ "$df" -lt 50 ] || [ "$mf" -lt 25 ] || { [ "$sw" -gt 8192 ] && [ "$mf" -lt 40 ]; } || awk "BEGIN{exit !($l1 > $rl)}" || [ "$th" -lt 100 ]; then
+  if [ "$df" -lt 50 ] || [ "$mf" -lt 25 ] || [ "$swred" = 1 ] || awk "BEGIN{exit !($l1 > $rl)}" || [ "$th" -lt 100 ]; then
     echo RED
   # 2026-10-18: swap >4 GB alone is YELLOW only while memory is also tight (<60 % free). macOS keeps residual swap for hours
   # after a load peak (mbp2606 17:29Z: swap 4.6 GB, mem 79 % free, load 1.3, pool idle -> false YELLOW stopped all starts).

@@ -6,6 +6,8 @@
 #   control  NL_RETIRED unset   -> the loop does ssh to mbp2606 and prints the policy-write WARN
 #            (proves the stub sees ssh, so "zero calls" in the retired case means something).
 #   mutant   the retired switch disabled in a copy of the script -> the retired expectations must FAIL.
+#   swap     OPS-573: swap >8 GB with <40 % free is RED only on the second reading in a row; missing or
+#            broken state counts from zero; all other RED rules fire on the first reading.
 set -euo pipefail
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
   printf '%s: bash %s is too old -- set -e does not abort on a failing [[ ]], so this test would FALSELY PASS. Run under bash 5: nix run nixpkgs#bash -- %s\n' \
@@ -35,15 +37,16 @@ exit 255
 STUB
 cat >"$work/mac-health.sh" <<'STUB'
 #!/usr/bin/env bash
-echo 'mbp2607 cores=18 data_free_gb=500 mem_free_pct=80 swap_used_mb=0 load="2.0 2.0 2.0" cpu_speed_limit=100 swapouts=0'
+echo "${NL_TEST_READING:-mbp2607 cores=18 data_free_gb=500 mem_free_pct=80 swap_used_mb=0 load=\"2.0 2.0 2.0\" cpu_speed_limit=100 swapouts=0}"
 STUB
 : >"$work/unguarded.sh"
 chmod +x "$work/bin/ssh" "$work/mac-health.sh"
 
 # Runs one cycle of $1 (script path) with NL_RETIRED=$2; leaves results in $case_dir.
+# $3 keeps an existing case directory (state of the previous cycle), $4 replaces the healthy mbp2607 reading.
 run_cycle() {
   local script=$1 retired=$2
-  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  case_dir=${3:-$(mktemp -d "$work/case.XXXXXX")}
   mkdir -p "$case_dir/home" "$case_dir/lead"
   printf 'mbp2607 GREEN\nmbp2606 RED\n' >"$case_dir/lead/HOST-LEVEL"
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s/hl.log"\n' "$case_dir" >"$case_dir/lead/host-level.sh"
@@ -53,6 +56,7 @@ run_cycle() {
     HOME="$case_dir/home" NL_LEAD_DIR="$case_dir/lead" NL_ONCE=1 \
     NL_MAC_HEALTH="$work/mac-health.sh" NL_UNGUARDED="$work/unguarded.sh" \
     NL_RETIRED="$retired" NL_TEST_SSH_LOG="$case_dir/ssh.log" RED_LOAD=28 \
+    NL_TEST_READING="${4:-}" \
     bash "$script" >"$case_dir/out.log" 2>&1 || fail "loop exited non-zero: $(cat "$case_dir/out.log")"
 }
 
@@ -86,5 +90,51 @@ sed 's/\*" mbp2606 "\*) retired6=1 ;;/*" mbp2606 "*) retired6=0 ;;/' "$loop" >"$
 run_cycle "$mutant" mbp2606
 if retired_ok; then fail "mutant: retired expectations passed with the switch disabled"; fi
 echo "ok mutant: switch disabled -> $(ssh_calls) ssh calls, retired expectations fail as they must"
+
+# 4. swap rule (OPS-573). Every reading is its own process, as after a restart of the loop.
+# reading FREE_PCT SWAP_MB [DISK_GB] [LOAD] [CPU_LIMIT] [BATTERY]
+reading() {
+  printf 'mbp2607 cores=18 data_free_gb=%s mem_free_pct=%s swap_used_mb=%s load="%s 2.0 2.0" cpu_speed_limit=%s %s swapouts=0' \
+    "${3:-500}" "$1" "$2" "${4:-2.0}" "${5:-100}" "${6:-batt_pct=100 batt_state=charged}"
+}
+# expect LEVEL LABEL READING: next reading in $swap_dir (set by fresh)
+fresh() {
+  swap_dir=$(mktemp -d "$work/swap.XXXXXX")
+  swap_state="$swap_dir/home/.local/share/ops-qa/state/swapred-mbp2607"
+}
+expect() {
+  run_cycle "$loop" mbp2606 "$swap_dir" "$3"
+  [[ "$(heartbeat)" == *" mbp2607=$1 "* ]] || fail "swap: $2: expected $1, got '$(heartbeat)' $(cat "$case_dir/out.log")"
+}
+tight=$(reading 36 9000)
+
+fresh
+expect YELLOW "first reading" "$tight"
+expect RED "second reading in a row" "$tight"
+expect RED "third reading in a row" "$tight"
+expect GREEN "normal reading" "$(reading 80 9000)"
+expect YELLOW "count restarts after a normal reading" "$tight"
+trash "$swap_state" 2>/dev/null || mv "$swap_state" "$swap_dir/moved-state"
+expect YELLOW "missing state counts from zero" "$tight"
+for broken in '' 'x y' $'1\n1' '-1' '99999999999999999999'; do
+  printf '%s' "$broken" >"$swap_state"
+  expect YELLOW "broken state '$broken' counts from zero" "$tight"
+  expect RED "second reading after broken state '$broken'" "$tight"
+done
+fresh
+mkdir -p "$swap_state" # a directory: the count can never be written
+expect RED "unwritable state keeps the immediate rule" "$tight"
+expect GREEN "unwritable state, normal reading" "$(reading 80 0)"
+fresh
+expect YELLOW "first reading during a battery YELLOW" "$(reading 36 9000 500 2.0 100 'batt_pct=30 batt_state=discharging')"
+expect RED "the reading before the battery return counted" "$tight"
+echo "ok swap: RED on the second reading in a row, state problems count from zero"
+
+for immediate in "$(reading 24 0)" "$(reading 80 0 49)" "$(reading 80 0 500 136.0)" "$(reading 80 0 500 2.0 99)" \
+  "$(reading 80 0 500 2.0 100 'batt_pct=14 batt_state=discharging')" 'no reading'; do
+  fresh
+  expect RED "immediate rule" "$immediate"
+done
+echo "ok swap: free memory, disk, load, throttling, battery and a failed reading are RED at once"
 
 echo "night-levels loop test: PASS"
