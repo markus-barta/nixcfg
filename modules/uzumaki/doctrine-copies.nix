@@ -1,6 +1,8 @@
 # OPS-754: regular-file doctrine for Cowork and existing Codex worker homes.
 # Only mbp2607 opts in. pi/grok share this payload; the Codex marker harness
 # gets canonical personal text after its upstream-owned kernel block.
+# OPS-1137, on every host: the grok CLI sends its global file with each request,
+# so the copy for Grok leaves out the operator's name and mail address.
 # Creates ~/Claude when absent: it is the configured Cowork workspace.
 # Disabling leaves generated files in place. Edits retaining the marker are
 # overwritten without a backup; foreign entries are preserved before replacement.
@@ -26,11 +28,23 @@ let
   markedSources = lib.filter (
     source: lib.any (line: lib.hasInfix line (builtins.readFile source)) kernelMarkers
   ) (sources ++ [ ./personal-agreements.md ]);
-  generate =
-    name: agreements:
-    pkgs.writeText "inspr-doctrine-${name}.md" (
-      marker + "\n\n" + lib.concatStringsSep "\n\n" (map builtins.readFile (sources ++ agreements))
-    );
+  join = files: lib.concatStringsSep "\n\n" (map builtins.readFile files);
+  compose = agreements: marker + "\n\n" + join (sources ++ agreements);
+  generate = name: agreements: pkgs.writeText "inspr-doctrine-${name}.md" (compose agreements);
+  # "- **User**: NAME — `MAIL` — rest" becomes "- **User**: rest". A reworded line fails evaluation.
+  withoutIdentity =
+    text:
+    let
+      lines = lib.splitString "\n" text;
+      identity = builtins.match "(- \\*\\*User\\*\\*: ).* — `[^`]+@[^`]+` — (.*)";
+      clean = line: if identity line == null then line else lib.concatStrings (identity line);
+    in
+    assert lib.assertMsg (lib.count (line: identity line != null) lines == 1)
+      "Grok's AGENTS.md: expected exactly one User line with name and mail address in the kernel (OPS-1137).";
+    lib.concatMapStringsSep "\n" clean lines;
+  grok = pkgs.writeText "inspr-doctrine-grok.md" (
+    withoutIdentity (if cfg.enable then compose [ ./personal-agreements.md ] else join sources)
+  );
   standard = generate "personal" [ ./personal-agreements.md ];
   codexPersonal = pkgs.writeText "inspr-doctrine-codex-personal.md" (
     marker + "\n\n" + builtins.readFile ./personal-agreements.md
@@ -79,6 +93,11 @@ in
 {
   options.inspr.doctrineCopies.enable = lib.mkEnableOption "doctrine copies for Cowork, Codex workers, pi and grok";
 
+  # With or without the option: replaces the upstream harness file for Grok.
+  imports = [
+    { home.file = lib.mkIf kernel.enable { ".grok/AGENTS.md" = lib.mkForce { source = grok; }; }; }
+  ];
+
   config = lib.mkIf cfg.enable {
     assertions = [
       {
@@ -96,10 +115,7 @@ in
       }
     ];
 
-    home.file = {
-      ".pi/agent/AGENTS.md".source = standard;
-      ".grok/AGENTS.md".source = standard;
-    };
+    home.file.".pi/agent/AGENTS.md".source = standard;
     home.activation.insprDoctrineCopies =
       lib.hm.dag.entryAfter
         [

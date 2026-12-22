@@ -44,6 +44,8 @@ creates `~/Claude/CLAUDE.md` in the configured Cowork workspace, even when
 public and private kernels plus their existing builder agreements; agentone
 receives only the kernels because it previously had no `AGENTS.md`. Missing
 Codex homes are skipped. Pi and Grok share the personal-agreements payload.
+On every host Grok's copy leaves out the operator's name and mail address,
+because the grok CLI sends the file with each request (OPS-1137).
 After the upstream marker activation, `~/.codex/AGENTS.md` receives only the
 canonical personal agreements after the kernel END line; all preceding bytes
 stay intact. Everything after the END line is generated: text added there is
