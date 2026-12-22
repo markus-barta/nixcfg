@@ -4,8 +4,8 @@
 let
   # The list: one line per device with its tailnet IPv4 address (`tailscale status`). Never a range.
   devices = [
-    "100.64.0.14" # Markus's Mac
-    "100.64.0.2" # Markus's phone
+    "100.64.0.14" # the owner's Mac
+    "100.64.0.2" # the owner's phone
   ];
 
   guard = pkgs.writeShellApplication {
