@@ -8,6 +8,7 @@
 #   mutant   the retired switch disabled in a copy of the script -> the retired expectations must FAIL.
 #   swap     OPS-573: swap >8 GB with <40 % free is RED only on the second reading in a row; missing or
 #            broken state counts from zero; all other RED rules fire on the first reading.
+#   hosts    OPS-573: mbp2607 and mbp2606 count separately, and a failed probe breaks the row.
 #   battery  a falling battery between 15 and 39 % is YELLOW, but never hides a RED rule.
 set -euo pipefail
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
@@ -28,12 +29,17 @@ fail() {
   exit 1
 }
 
-# Stubs. ssh records every call and behaves like an unreachable host.
+# Stubs. ssh records every call and behaves like an unreachable host; with NL_TEST_READING6 set, only the
+# health probe (stdin is mac-health.sh) answers, with that reading.
 mkdir -p "$work/bin"
 cat >"$work/bin/ssh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$NL_TEST_SSH_LOG"
-cat >/dev/null 2>&1 || true
+input=$(cat 2>/dev/null || true)
+if [ -n "${NL_TEST_READING6:-}" ] && [ "$input" = "$(cat "$NL_MAC_HEALTH")" ]; then
+  echo "$NL_TEST_READING6"
+  exit 0
+fi
 exit 255
 STUB
 cat >"$work/mac-health.sh" <<'STUB'
@@ -44,7 +50,8 @@ STUB
 chmod +x "$work/bin/ssh" "$work/mac-health.sh"
 
 # Runs one cycle of $1 (script path) with NL_RETIRED=$2; leaves results in $case_dir.
-# $3 keeps an existing case directory (state of the previous cycle), $4 replaces the healthy mbp2607 reading.
+# $3 keeps an existing case directory (state of the previous cycle), $4 replaces the healthy mbp2607 reading,
+# $5 is the mbp2606 reading (empty: unreachable).
 run_cycle() {
   local script=$1 retired=$2
   case_dir=${3:-$(mktemp -d "$work/case.XXXXXX")}
@@ -57,7 +64,7 @@ run_cycle() {
     HOME="$case_dir/home" NL_LEAD_DIR="$case_dir/lead" NL_ONCE=1 \
     NL_MAC_HEALTH="$work/mac-health.sh" NL_UNGUARDED="$work/unguarded.sh" \
     NL_RETIRED="$retired" NL_TEST_SSH_LOG="$case_dir/ssh.log" RED_LOAD=28 \
-    NL_TEST_READING="${4:-}" \
+    NL_TEST_READING="${4:-}" NL_TEST_READING6="${5:-}" \
     bash "$script" >"$case_dir/out.log" 2>&1 || fail "loop exited non-zero: $(cat "$case_dir/out.log")"
 }
 
@@ -131,6 +138,26 @@ low='batt_pct=30 batt_state=discharging'
 expect YELLOW "first reading on a low battery" "$(reading 36 9000 500 2.0 100 "$low")"
 expect RED "second reading on a low battery" "$(reading 36 9000 500 2.0 100 "$low")"
 echo "ok swap: RED on the second reading in a row, state problems count from zero"
+
+# expect_both MBP2607_LEVEL MBP2606_LEVEL LABEL MBP2607_READING MBP2606_READING
+expect_both() {
+  run_cycle "$loop" "" "$swap_dir" "$4" "$5"
+  [[ "$(heartbeat)" == *" mbp2607=$1 mbp2606=$2" ]] || fail "hosts: $3: expected $1/$2, got '$(heartbeat)' $(cat "$case_dir/out.log")"
+}
+normal=$(reading 80 0)
+tight6=${tight/mbp2607/mbp2606}
+normal6=${normal/mbp2607/mbp2606}
+fresh
+expect_both YELLOW YELLOW "first reading on both" "$tight" "$tight6"
+expect_both RED GREEN "mbp2606 back to normal, mbp2607 second in a row" "$tight" "$normal6"
+expect_both GREEN YELLOW "mbp2607 back to normal, mbp2606 first again" "$normal" "$tight6"
+expect_both GREEN RED "mbp2606 second in a row" "$normal" "$tight6"
+fresh
+expect_both YELLOW YELLOW "first reading before the failed probes" "$tight" "$tight6"
+expect_both RED RED "both probes fail" "no reading" ""
+expect_both YELLOW YELLOW "a failed probe breaks the row" "$tight" "$tight6"
+expect_both RED RED "second reading after the failed probes" "$tight" "$tight6"
+echo "ok hosts: separate counts, a failed probe breaks the row"
 
 for immediate in "$(reading 24 0)" "$(reading 80 0 49)" "$(reading 80 0 500 136.0)" "$(reading 80 0 500 2.0 99)" \
   "$(reading 24 0 500 2.0 100 "$low")" "$(reading 80 0 49 2.0 100 "$low")" \

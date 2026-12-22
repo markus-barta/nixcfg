@@ -17,9 +17,12 @@ p7=$(awk '$1=="mbp2607"{print $2}' "$LD/HOST-LEVEL" 2>/dev/null)
 p7=${p7:-GREEN}
 p6=$(awk '$1=="mbp2606"{print $2}' "$LD/HOST-LEVEL" 2>/dev/null)
 p6=${p6:-GREEN}
+# lvl_for READING LAST_LEVEL HOST: HOST names the state files, because a failed probe carries no host name.
 lvl_for() {
-  local L="$1" last="$2"
+  local L="$1" last="$2" hn="$3"
+  local swf="$HOME/.local/share/ops-qa/state/swapred-$hn"
   case "$L" in *cores=*) ;; *)
+    { echo 0 >"$swf"; } 2>/dev/null # a failed probe breaks the row of the swap rule below
     echo RED
     return
     ;;
@@ -35,16 +38,14 @@ lvl_for() {
   bp=$(echo "$L" | sed -nE 's/.*batt_pct=(-?[0-9]+).*/\1/p')
   bs=$(echo "$L" | sed -nE 's/.*batt_state=([a-z]+).*/\1/p')
   # Battery: falling charge counts even when pmset says AC (weak charger under load, 2026-10-11 mbp2606).
-  local hn pf pb falling=0
-  hn=${L%% *}
+  local pf pb falling=0
   pf="$HOME/.local/share/ops-qa/state/batt-$hn"
   mkdir -p "${pf%/*}"
   # OPS-573 (LEAD 2026-11-05, option 2): the swap rule is RED only on its second reading in a row (the first is YELLOW, as
   # mem <40 %); single readings at 36-38 % free during normal job peaks blocked mbp2606. All other RED rules stay immediate.
   # Counted before the battery RED return below, so no reading is skipped. A missing or broken state file counts from zero;
   # if the state cannot be written, the rule stays immediate instead of never firing.
-  local swf swred=0 swhit=0
-  swf="$HOME/.local/share/ops-qa/state/swapred-$hn"
+  local swred=0 swhit=0
   if [ "$sw" -gt 8192 ] && [ "$mf" -lt 40 ]; then
     swhit=1
     [ "$(cat "$swf" 2>/dev/null)" = 1 ] && swred=1
@@ -95,7 +96,7 @@ lvl_for() {
 while true; do
   A=$($S 2>&1)
   obs7=$(date +%s)
-  l7=$(lvl_for "$A" "$p7")
+  l7=$(lvl_for "$A" "$p7" mbp2607)
   # Hold (2026-10-31): ~/.hold-mbp2607 reserves this Mac (e.g. gaming); same meaning. The 10-31 20:04 leak: a local ci-static ran here because mbp2607 still read GREEN.
   [ -e "$HOME/.hold-mbp2607" ] && l7=RED
   if [ "$retired6" = 1 ]; then
@@ -103,7 +104,7 @@ while true; do
     l6=RED
   else
     B=$(ssh -o ConnectTimeout=8 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -o HostKeyAlias=mbp2606.local mba@100.64.0.13 'bash -s' <"$S" 2>&1 | tail -1)
-    l6=$(lvl_for "$B" "$p6")
+    l6=$(lvl_for "$B" "$p6" mbp2606)
     # Hold (2026-10-12): ~mba/.hold-mbp2606 means the machine is reserved (e.g. Mailina gaming); report RED until released.
     ssh -o ConnectTimeout=8 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -o HostKeyAlias=mbp2606.local mba@100.64.0.13 "test -e .hold-mbp2606" </dev/null 2>/dev/null && l6=RED
     # OPS-300: mirror the mbp2606 policy for its host-side remote-run guard (~mba/.aeon-remote-policy; stale after 900 s).
