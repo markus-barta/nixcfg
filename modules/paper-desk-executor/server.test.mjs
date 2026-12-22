@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseIntent as clientParseIntent, runClient, validateKey as clientValidateKey } from "./client/paper-intent.mjs";
 
-import { DESKS, KEEP, LIMITS, digest, evaluatePlacement, parseIntent, validateKey } from "./policy.mjs";
+import { DESKS, KEEP, LIMITS, assertSideEffect, digest, evaluatePlacement, parseIntent, validateKey } from "./policy.mjs";
 import { createServer, createResultsSampler } from "./server.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { createFxSampler } from "./fx-sampler.mjs";
@@ -840,6 +840,20 @@ test("OPS-816 the 422 answer, its replay and the 400 answer name the rule with i
   const invalid = await post(ctx.url, valid({ order: { ...valid().order, quantity: 0 } }));
   assert.equal(invalid.status, 400);
   assert.deepEqual(invalid.body, { status: "rejected", code: "invalid_intent", reason: "intent validation failed", rule: "quantity", detail: "quantity must be a positive integer", quantity: 0 });
+});
+
+test("OPS-816 a HALT names its rule alike before and during a placement", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const ctx = await start(t, { execute: async (intent, _state, { getHalt }) => {
+    openLedger(ctx.stateDir).setHalt("test");
+    assertSideEffect(intent, { getHalt });
+  } });
+  const halt = { status: "rejected", desk: "j", action: "place", code: "invalid_intent", rule: "halt", detail: "HALT is active: new orders are refused" };
+  for (const [intentId, reason] of [["j-halt-during", "intent validation failed"], ["j-halt-before", halt.detail]]) {
+    const { status, body: { observedAt: _observedAt, ...body } } = await post(ctx.url, valid({ intentId }));
+    assert.equal(status, 422);
+    assert.deepEqual(body, { ...halt, intentId, reason });
+  }
 });
 
 test("OPS-816 a rule never names itself once an order was sent or the error is internal", async (t) => {

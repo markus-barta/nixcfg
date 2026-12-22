@@ -457,13 +457,17 @@ export function createServer(options) {
           });
           const halt = currentHalt();
           if (intent.action === "place" && halt.active) {
+            const reason = "HALT is active: new orders are refused";
             const result = {
               status: "rejected",
               intentId: intent.intentId,
               desk: intent.desk,
               action: "place",
               observedAt: new Date().toISOString(),
-              reason: "HALT is active: new orders are refused",
+              code: "invalid_intent",
+              reason,
+              rule: "halt",
+              detail: reason,
             };
             finish(state, intent, "rejected", result);
             ledger.save(state);
