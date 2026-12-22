@@ -125,8 +125,11 @@ on_exit() {
   local status=$?
   trap - ERR
   cleanup || [ "$status" -ne 0 ] || status=1
+  # Reported here, after the cleanup. Empty when a signal ends the script early.
+  [ "$status" -ne 0 ] || [ -z "$passed" ] || printf '%s\n' "$passed"
   exit "$status"
 }
+passed=""
 trap on_exit EXIT
 
 mkdir -p "$work/dynamic" "$work/acme"
@@ -368,4 +371,4 @@ if [ -s "$work/acme/acme.json" ] && grep -Eq '"Certificates"|certificate' "$work
   exit 1
 fi
 
-printf 'csb1_traefik_3713_isolated=passed version=3.7.20 index_digest=%s\n' "$TRAEFIK_INDEX_DIGEST"
+passed="csb1_traefik_3713_isolated=passed version=3.7.20 index_digest=$TRAEFIK_INDEX_DIGEST"
