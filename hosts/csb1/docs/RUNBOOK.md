@@ -802,6 +802,7 @@ sudo nix-env --profile /nix/var/nix/profiles/system --set "$T"
 sudo systemd-run --unit=aeon-back --collect "$T/bin/switch-to-configuration" switch
 sudo journalctl -fu aeon-back                                                            # Ctrl-C does not stop it
 readlink -f /run/current-system; echo "$T"                                               # equal
+sudo systemctl start compose-csb1; systemctl is-active compose-csb1                      # active: the reconcile ran, not only the switch
 docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"             # equal
 ```
 
