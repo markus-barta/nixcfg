@@ -219,7 +219,9 @@ including failed stages; legacy prefix packages are untouched. Installed version
 follow the launch links, not `npm list -g` against the legacy prefix. Use
 `python3 scripts/update-ai-clis.py --check` to inspect version drift without
 installing. Both update entry points share a process lock; an interrupted
-update leaves each CLI on a complete old or new version.
+update leaves each CLI on a complete old or new version. A host that keeps its
+CLIs under another npm prefix passes it as an absolute path, for example
+`just update-ai-clis ~/.local`; the default stays `~/.npm-global`.
 
 Before publication, the updater prints a rollback receipt path. From this
 checkout, `python3 scripts/update-ai-clis.py --rollback RECEIPT` atomically

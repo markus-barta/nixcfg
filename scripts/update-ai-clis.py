@@ -460,7 +460,10 @@ def main():
     modes.add_argument("--check", action="store_true", help="resolve versions and report without installing")
     modes.add_argument("--rollback", type=Path, help="restore links recorded by this updater, without npm")
     args = parser.parse_args()
-    prefix = args.prefix.absolute()
+    # `just update-ai-clis prefix=~/.local` passes the literal text; never install below the checkout.
+    if not args.prefix.is_absolute():
+        parser.error(f"--prefix must be an absolute path: {args.prefix}")
+    prefix = args.prefix
     old_umask = os.umask(0o022)
     try:
         if args.check:
