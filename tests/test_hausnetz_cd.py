@@ -41,7 +41,7 @@ mutant = os.environ.get("HAUSNETZ_CD_SOURCE")
 if mutant is not None:
     SOURCE = mutant_source(mutant)
 sys.path.insert(0, str(SOURCE))
-from common import (Manual, EXECUTOR_BUDGET, POLL_BUDGET, POLL_INTERVAL, SSH_RETRY_TIMEOUT,
+from common import (ACCEPTANCE_TIMEOUT, Manual, EXECUTOR_BUDGET, POLL_BUDGET, POLL_INTERVAL, SSH_RETRY_TIMEOUT,
                     UNIT_RUNTIME_MAX, coordinate, gate_closures, gate_g1, gate_g2, gate_g4, gate_units,
                     parse_export, prepare_result, strict_json)
 from orchestrate import REMOTE, ledger, save_state, tick, validate_result
@@ -172,7 +172,9 @@ class Fixture:
             "ssh_retry_timeout": 0.4, "backup_preflight_budget": 0.1, "backup_copy_budget": 0.1, "backup_ack_margin": 0.05,
             "acceptance_command": [str(self.bin / "acceptance"), "{trusted_rev}", "just", "acceptance",
                                    "{url}", "{version}", "{caps_sha256}"],
-            "acceptance_url": "http://fixture.invalid", "acceptance_timeout": 2,
+            # OPS-964: the full production budget, so no live tick judges the fixture's checker by the speed of the
+            # machine; tick() still bounds a hang. A test about this deadline sets its own short one.
+            "acceptance_url": "http://fixture.invalid", "acceptance_timeout": ACCEPTANCE_TIMEOUT,
             "alarm_command": [str(self.bin / "alarm")],
             "secondary_telegram_command": [str(self.bin / "ssh"), "-T", "-o", "BatchMode=yes",
                                            "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=yes",
@@ -382,28 +384,6 @@ class TestCD(unittest.TestCase):
         entrypoint = self.f.executor_path.read_text()
         self.assertEqual(entrypoint.count("execute.main()"), 1)
         self.f.executor_path.write_text(entrypoint.replace("execute.main()", setup + "\nexecute.main()"))
-
-    def logical_acceptance_clock(self):
-        # These cap tests need the real checker's infra verdict, independent
-        # of process scheduling. Only its subprocess timeout sees logical time;
-        # tick() still bounds the whole controller with a real 36s timeout.
-        entrypoint = self.f.orchestrator_path.read_text()
-        self.assertEqual(entrypoint.count("orchestrate.main()"), 1)
-        setup = '''
-from types import FunctionType
-from unittest import mock
-original = orchestrate.acceptance
-real_run = original.__globals__["run"]
-def checker_run(*args, **kwargs):
-    # Keep command execution, output, exit status and classification real.
-    # The fixture checker consumes zero logical seconds even under CPU load.
-    with mock.patch("subprocess._time", return_value=0):
-        return real_run(*args, **kwargs)
-orchestrate.acceptance = FunctionType(original.__code__, dict(original.__globals__, run=checker_run),
-                                     original.__name__, original.__defaults__, original.__closure__)
-orchestrate.acceptance.__kwdefaults__ = original.__kwdefaults__
-'''
-        self.f.orchestrator_path.write_text(entrypoint.replace("orchestrate.main()", setup + "\norchestrate.main()"))
 
     def expire_backup_wait_after_decision(self):
         # A real short timeout can finish before the controller's rejection,
@@ -3302,7 +3282,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(self.f.terminal()["status"], "succeeded")
 
     def test_two_post_switch_infra_failures_tombstone(self):
-        self.logical_acceptance_clock()
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
             "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
             "infra":"unavailable", "reason":"guest_unavailable"}))
@@ -3344,7 +3323,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertFalse(state["failed"])
 
     def test_post_switch_infra_cap_survives_moving_main(self):
-        self.logical_acceptance_clock()
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
             "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
             "infra":"unavailable", "reason":"guest_unavailable"}))
@@ -3375,9 +3353,7 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         from orchestrate import finish
         # Exercise cap/clear/alarm receipts with completed executor results,
         # like test_post_switch_infra_new_pair_resets_counter. Four full
-        # transactions made this test depend on unrelated wall-clock budgets:
-        # a slow checker could miss its 2s deadline and become a real failure
-        # before post_switch_infra existed. Switch/rollback and classification
+        # transactions add nothing here: switch/rollback and classification
         # remain covered by test_infra_after_switch_rolls_back_retryable; the
         # real two-failure tombstone stays covered end to end by
         # test_two_post_switch_infra_failures_tombstone.
@@ -3486,7 +3462,8 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
 
     def acceptance_bad(self, **scenario):
         self.f.scenario.update(scenario)
-        self.f.orchestrator["acceptance_timeout"] = 0.2 if scenario.get("acceptance_hang") else 2
+        if scenario.get("acceptance_hang"):
+            self.f.orchestrator["acceptance_timeout"] = 0.2
         self.f.tick("live")
         self.assertEqual(self.f.terminal()["status"], "failed")
         self.assertEqual(self.f.terminal()["rollback"], "succeeded")
@@ -3496,6 +3473,10 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertIn("ACCEPTANCE FAILED", self.f.events("mailbox")[0]["text"])
         self.assertIn("generation=" + str(self.f.root / "system-2-link"), self.f.events("mailbox")[0]["text"])
         self.assertIn("reason=acceptance_failed_or_timeout", self.f.events("mailbox")[0]["text"])
+
+    def test_checker_deadline_is_opt_in(self):
+        # A short default turns a loaded machine into a red checker (OPS-964).
+        self.assertEqual(self.f.orchestrator["acceptance_timeout"], ACCEPTANCE_TIMEOUT)
 
     def test_acceptance_red_rolls_back(self):
         self.acceptance_bad(acceptance_output='{"schema":"hausnetz.acceptance.v1","ok":false}')
@@ -5322,7 +5303,8 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         release.write_text('import os,sys,time\nfrom pathlib import Path\n'
                            'root = Path(__file__).parent\n'
                            'assert sys.argv[1:] == ["--release"]\n'
-                           '(root / "release-ready").write_text(str(os.getpid()))\n'
+                           '(root / "ready.part").write_text(str(os.getpid()))\n'
+                           '(root / "ready.part").rename(root / "release-ready")  # never seen empty\n'
                            'while not (root / "controller-killed").exists(): time.sleep(0.02)\n'
                            '(root / "release-done").touch()\n')
         config = {**self.f.orchestrator, "acceptance_command": [sys.executable, str(release),
@@ -5334,15 +5316,19 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
                                       env=self.f.env, start_new_session=True)
         ready, done = self.f.root / "release-ready", self.f.root / "release-done"
         try:
-            deadline = time.monotonic() + 5
+            # Hang guards only: a slow machine must not look like a dead release.
+            deadline = time.monotonic() + 60
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertTrue(ready.exists())
             os.killpg(controller.pid, signal.SIGTERM)
-            controller.wait(timeout=3)
+            controller.wait(timeout=30)
             (self.f.root / "controller-killed").touch()
-            deadline = time.monotonic() + 2
             while not done.exists() and time.monotonic() < deadline:
+                try:
+                    os.kill(int(ready.read_text()), 0)
+                except ProcessLookupError:
+                    break  # gone: finished with its marker, or died with the group
                 time.sleep(0.02)
             self.assertTrue(done.exists(), "release died with the controller process group")
         finally:
