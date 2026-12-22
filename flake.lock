@@ -468,6 +468,27 @@
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
     },
+    "hausnetz-hsb8": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797672756,
+        "narHash": "sha256-RQOTohBnIfpGAWStzheDu09AFB+wHpKdP0lSsKDA3rs=",
+        "ref": "refs/heads/main",
+        "rev": "bcafd4cc0c8db7bce230b1f9d9bf83383993338f",
+        "revCount": 3161,
+        "type": "git",
+        "url": "ssh://git@github.com/inspr-at/hausnetz"
+      },
+      "original": {
+        "rev": "bcafd4cc0c8db7bce230b1f9d9bf83383993338f",
+        "type": "git",
+        "url": "ssh://git@github.com/inspr-at/hausnetz"
+      }
+    },
     "helium-nix": {
       "inputs": {
         "flake-compat": "flake-compat_2",
@@ -1221,6 +1242,7 @@
         "disko": "disko",
         "git-hooks": "git-hooks",
         "hausnetz": "hausnetz",
+        "hausnetz-hsb8": "hausnetz-hsb8",
         "helium-nix": "helium-nix",
         "home-manager": "home-manager_2",
         "hostdash": "hostdash",

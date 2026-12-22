@@ -90,6 +90,13 @@
       url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d905c18a6807d7c38f0039ff738f1692e009acb0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, one accepted release behind hsb0, so a bump of
+    # the pin above never changes hsb8. Pin 134: v261219081440.0.0 (hausnetz main bcafd4cc). hsb8 has no key for the
+    # private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
+    hausnetz-hsb8 = {
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=bcafd4cc0c8db7bce230b1f9d9bf83383993338f";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
     # disabled) still names this engine package; the input goes with that module.
     janus = {

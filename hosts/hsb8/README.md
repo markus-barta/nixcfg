@@ -21,6 +21,7 @@
 | **Network Interface** | `enp2s0f0`                                                                 |
 | **SSH Access**        | `ssh mba@192.168.1.100` or `ssh mba@hsb8.lan`                              |
 | **HostDash**          | `http://hsb8.lan/` or `http://192.168.1.100/`                              |
+| **hausnetz**          | `http://192.168.1.100:8378/`, see [RUNBOOK](./docs/RUNBOOK.md)             |
 | **Location**          | Currently at jhw22 (Markus' home), deployment target: ww87 (parents' home) |
 | **Users**             | `mba` (admin), `gb` (Gerhard)                                              |
 | **ZFS Host ID**       | `cdbc4e20`                                                                 |
