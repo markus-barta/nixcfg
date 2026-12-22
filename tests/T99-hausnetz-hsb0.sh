@@ -82,8 +82,8 @@ assert "/etc/hsb0-home-hausnetz-redirect.conf:/etc/nginx/hostdash-extra/hausnetz
 assert "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro" in home["volumes"]
 assert "/var/lib/videos:/srv/videos:ro" in home["volumes"]  # OPS-380
 assert "/etc/hsb0-home-videos.conf:/etc/nginx/hostdash-extra/videos.conf:ro" in home["volumes"]
-assert "/var/lib/pharosfleet:/srv/pharosfleet:ro" in home["volumes"]  # OPS-508
-assert "/etc/hsb0-home-pharosfleet.conf:/etc/nginx/hostdash-extra/pharosfleet.conf:ro" in home["volumes"]
+assert "/var/lib/pharosfleet:/srv/fleet:ro" in home["volumes"]  # OPS-508/509
+assert "/etc/hsb0-home-fleet.conf:/etc/nginx/hostdash-extra/fleet.conf:ro" in home["volumes"]
 assert c["proxySource"].endswith("/hosts/hsb0/docker/hsb0-home-hausnetz.conf")
 assert c["hasFrontPageOverride"] is False
 assert c["redirectSource"].endswith("/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf")
@@ -96,7 +96,7 @@ assert c["hosts"]["192.168.1.99"] == ["hsb0", "hsb0.lan", "hausnetz.lan", "hausn
 for name in ("hausnetz.lan", "hausnetz"):
     assert [ip for ip, names in c["hosts"].items() if name in names] == ["192.168.1.99"]
 assert "15 text lan" in c["dhcpOptions"]
-for snippet in ("hsb0-home-hausnetz-redirect.conf", "hsb0-home-hausnetz.conf", "hsb0-home-inflight.conf", "hsb0-home-videos.conf", "hsb0-home-pharosfleet.conf"):
+for snippet in ("hsb0-home-hausnetz-redirect.conf", "hsb0-home-hausnetz.conf", "hsb0-home-inflight.conf", "hsb0-home-videos.conf", "hsb0-home-fleet.conf"):
     assert any(t.endswith("/hosts/hsb0/docker/" + snippet) for t in c["restartTriggers"]), snippet
 ssh = c["ssh"]
 assert "Match host github.com localuser root" in ssh["extraConfig"]
@@ -170,7 +170,7 @@ fixture = {
         'hsb0-home-hausnetz-redirect.conf': {'source': '/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf'}}},
     'nixcfg': {'composeStack': {'extraRestartTriggers': [
         '/hosts/hsb0/docker/hsb0-home-hausnetz.conf', '/hosts/hsb0/docker/hsb0-home-inflight.conf',
-        '/hosts/hsb0/docker/hsb0-home-videos.conf', '/hosts/hsb0/docker/hsb0-home-pharosfleet.conf',
+        '/hosts/hsb0/docker/hsb0-home-videos.conf', '/hosts/hsb0/docker/hsb0-home-fleet.conf',
         '/modules/files/hostdash-nginx.conf', '/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf']}},
 }
 

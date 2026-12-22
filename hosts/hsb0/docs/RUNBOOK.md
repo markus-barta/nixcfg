@@ -404,7 +404,7 @@ preserving the remaining escaped path and query; other methods return 404.
 A HostDash root hint is optional follow-up
 for P-OPS. HostDash assets and
 `/status/status.json` now live at `/`, with `/inflight/`, `/videos/` and
-`/pharosfleet/` retaining their aliases and policies. OPS-780: `curl -I http://hsb0.lan/hostdash/`
+`/fleet/` retaining their aliases and policies. OPS-780: `curl -I http://hsb0.lan/hostdash/`
 and `curl -I http://hsb0.lan/hostdash` must return 301 with `Location: /`;
 queries are dropped, other methods and deeper paths return 404 on HostDash only.
 The local HostDash package override sets the hausnetz card to
@@ -506,7 +506,7 @@ curl --noproxy '*' -sI -H 'Host: hsb0' http://192.168.1.99/ops
 # HEAD: 301, Location: http://hausnetz.lan/
 curl --noproxy '*' -sS -D - -o /dev/null -X POST -H 'Host: hsb0' http://192.168.1.99/ops/
 # POST on the default site: 404, no Location header.
-for path in /config.js /status/status.json /inflight/ /videos/ /pharosfleet/; do
+for path in /config.js /status/status.json /inflight/ /videos/ /fleet/; do
   curl --noproxy '*' -fsS -H 'Host: hsb0' "http://192.168.1.99$path"
 done
 # In a LAN browser, open http://hausnetz.lan/ and perform an audited action.
@@ -711,7 +711,7 @@ Repeat the same root-build-before-switch sequence. Retain `/var/lib/private/haus
 download a state backup from `GET /api/export` (legacy `GET /ops/api/export` redirects) on the LAN before activation;
 reverting a source pin does not undo imported data. The nginx snippets
 (`hsb0-home-hausnetz.conf`, `hsb0-home-hausnetz-redirect.conf`,
-`hsb0-home-inflight.conf`, `hsb0-home-videos.conf`, `hsb0-home-pharosfleet.conf`
+`hsb0-home-inflight.conf`, `hsb0-home-videos.conf`, `hsb0-home-fleet.conf`
 and the shared `modules/files/hostdash-nginx.conf`) are compose restart
 triggers, so a normal switch recreates `hsb0-home` when any of them changes.
 
@@ -1689,7 +1689,7 @@ the Chromium acceptance invocation.
 Check `GET /ops/api/meta?check=a%2Fb&check=two` returns a 301 Location of
 `/api/meta?check=a%2Fb&check=two`, and `/ops/?check=1#/devices` reaches
 `/?check=1#/devices` on hausnetz. On `http://hsb0/`, verify `/`, `/config.js`,
-`/status/status.json`, `/inflight/`, `/videos/` and `/pharosfleet/`, plus both
+`/status/status.json`, `/inflight/`, `/videos/` and `/fleet/`, plus both
 `/hausnetz` redirect entrypoints.
 Confirm both root and old-prefix app requests are refused off-LAN and direct
 LAN connections to port 8377 still fail. POST an invalid `application/zip`
@@ -1728,19 +1728,23 @@ dotfiles return 404. Push atomically:
 scp -q index.html mba@100.64.0.6:/var/lib/videos/.index.html.tmp && ssh mba@100.64.0.6 'mv -f /var/lib/videos/.index.html.tmp /var/lib/videos/index.html'
 ```
 
-### Pharos fleet overview page (OPS-508)
+### Fleet overview page (OPS-508, OPS-509)
 
-**URL**: http://100.64.0.6/pharosfleet/ (tailnet) or http://hsb0.lan/pharosfleet/ (home). Never public: hsb0 has no port forward.
+**URL**: http://100.64.0.6/fleet/ (tailnet) or http://hsb0.lan/fleet/ (home). Never public: hsb0 has no port forward.
+The address before OPS-509, `/pharosfleet` and everything below it, answers 301 to `/fleet/` with the rest of the path and the query.
 
-The Pharos fleet overview: one self-contained `index.html`, regenerated from `fleet.json` in the ops repo.
+The fleet overview: one self-contained `index.html`, regenerated from `fleet.json` in the ops repo.
 Same pattern as the Video overview page: `/var/lib/pharosfleet` (mba, 0755, tmpfiles), mounted
-read-only at `/srv/pharosfleet`, location from `docker/hsb0-home-pharosfleet.conf` through the
+read-only at `/srv/fleet`, location from `docker/hsb0-home-fleet.conf` through the
 HostDash include point, same headers, dotfiles return 404. From mbp2607, mba publishes atomically
 (scp to `.index.html.tmp`, then mv) by running this in the ops repo:
 
 ```bash
 scripts/pharosfleet/publish.sh --apply
 ```
+
+The data directory keeps the old name on purpose (OPS-509): the page stays up across the switch, a rollback
+finds the same files, and the publisher needs no change at the same moment.
 
 **Rollback**: re-run `scripts/pharosfleet/publish.sh --apply` from an earlier ops commit;
 the page is regenerated from that commit's `fleet.json`.
