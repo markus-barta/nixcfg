@@ -13,6 +13,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -33,6 +34,7 @@ def load_checks(store_path: str):
     for k, v in {
         "@NOTIFICATION_ENV@": "/nonexistent/notify.env",
         "@STORE_PATH@": store_path,
+        "@SYSTEMCTL_BIN@": str(Path(store_path).with_name("systemctl")),
     }.items():
         source = source.replace(k, v)
     module = types.ModuleType("fleet_backup_watch_checks")
@@ -321,6 +323,77 @@ class BackupWatchTest(unittest.TestCase):
         self.assertIn("hsb8", sent[0])
         self.write([host("hsb8", obs(success=NOW - HOUR))])
         engine.run_cycle(state, NOW + 2 * HOUR, self.checks.collect, self.checks.render, lambda t, _i: sent.append(t) or True)
+        self.assertEqual(len(sent), 2)
+        self.assertIn("Cleared", sent[1])
+
+    # OPS-936: csb1's own AEON dump, judged next to what Pharos reports.
+
+    def dump(self, active="inactive", result="success", age=7 * HOUR, exit_code=0):
+        """The unit state systemctl reports, and the age of the published dump."""
+        fake = Path(self.tmp.name) / "systemctl"
+        fake.write_text("#!/bin/sh\n"
+                        '[ "$*" = "show --property=ActiveState,Result aeon-postgres-backup-snapshot.service" ] || exit 9\n'
+                        f"printf 'Result={result}\\nActiveState={active}\\n'\nexit {exit_code}\n")
+        fake.chmod(0o755)
+        stamp = Path(self.tmp.name) / "SNAPSHOT-CREATED-UTC"
+        stamp.write_text(time.strftime("%Y-%m-%dT%H:%M:%SZ\n", time.gmtime(NOW - age)))
+        self.checks.AEON_DUMP_STAMP = str(stamp)
+        return stamp
+
+    def dump_keys(self):
+        return [p.key for p in self.checks.aeon_dump()]
+
+    def test_aeon_dump_fresh_and_successful_is_silent(self):
+        self.dump(age=25 * HOUR)
+        self.assertEqual(self.checks.aeon_dump(), [])
+
+    def test_aeon_dump_failed_run_pages_with_its_reason(self):
+        self.dump(active="failed", result="timeout")
+        problems = self.checks.aeon_dump()
+        self.assertEqual([p.key for p in problems], ["aeon-dump:run"])
+        self.assertIn("failed (timeout)", problems[0].text)
+
+    def test_aeon_dump_missing_run_pages_on_age(self):
+        # Timer off, unit gone or host down at 00:50: systemd reports no failure.
+        self.dump(age=26.5 * HOUR)
+        problems = self.checks.aeon_dump()
+        self.assertEqual([p.key for p in problems], ["aeon-dump:age"])
+        self.assertIn("26.5 h old (limit 26 h)", problems[0].text)
+
+    def test_aeon_dump_unreadable_evidence_is_a_problem(self):
+        stamp = self.dump(exit_code=1)
+        self.assertEqual(self.dump_keys(), ["aeon-dump:run"])
+        self.dump()
+        stamp.write_text("yesterday\n")
+        self.assertEqual(self.dump_keys(), ["aeon-dump:age"])
+        stamp.unlink()
+        (Path(self.tmp.name) / "systemctl").unlink()
+        self.assertEqual(self.dump_keys(), ["aeon-dump:run", "aeon-dump:age"])
+
+    def test_aeon_dump_paths_match_the_dump_unit(self):
+        source = (REPO / "hosts/csb1/configuration.nix").read_text()
+        checks = load_checks(self.store)
+        folder, name = checks.AEON_DUMP_STAMP.rsplit("/", 1)
+        self.assertIn(f"snapshot_dir={folder}\n", source)
+        self.assertIn(f'>"$staging_dir/{name}"', source)
+        self.assertIn(f"systemd.services.{checks.AEON_DUMP_UNIT.removesuffix('.service')} = {{", source)
+
+    def test_aeon_dump_alert_through_main(self):
+        """Failure pages once, survives the next run in progress, clears on success."""
+        sent = []
+        self.write([host("hsb8", obs())])
+        self.checks.engine = types.SimpleNamespace(**{
+            **vars(engine), "env_file_value": lambda *_: "target",
+            "shoutrrr_telegram_sender": lambda _: lambda text, _i: sent.append(text) or True})
+        self.dump(active="failed", result="exit-code")
+        self.assertEqual([self.checks.main() for _ in range(3)], [1, 1, 1])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("AEON database dump failed (exit-code)", sent[0])
+        self.dump(active="activating")
+        self.checks.main()
+        self.assertEqual(len(sent), 1)
+        self.dump()
+        self.assertEqual(self.checks.main(), 0)
         self.assertEqual(len(sent), 2)
         self.assertIn("Cleared", sent[1])
 

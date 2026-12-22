@@ -23,12 +23,18 @@ backup observation, for every host that reports one:
 No host list: Pharos is the inventory. One rule guards recovery (collect()):
 an announced problem clears only when this run re-judged exactly its evidence.
 Missing or malformed evidence keeps it open next to a loud "unwatched" problem.
+
+OPS-936 adds csb1's nightly AEON database dump, which Pharos does not report
+(aeon_dump()): restic succeeds with an old dump, so its status hides a missing one.
 """
 
 from __future__ import annotations
 
 import json
+import subprocess
 import time
+from datetime import datetime
+from pathlib import Path
 
 import engine
 from engine import Problem
@@ -36,6 +42,9 @@ from engine import Problem
 STATE_PATH = "/var/lib/fleet-backup-watch/state.json"
 NOTIFICATION_ENV = "@NOTIFICATION_ENV@"
 STORE_PATH = "@STORE_PATH@"
+SYSTEMCTL = "@SYSTEMCTL_BIN@"
+AEON_DUMP_UNIT = "aeon-postgres-backup-snapshot.service"
+AEON_DUMP_STAMP = "/var/lib/csb1-docker/aeon-postgres-backup-snapshot/SNAPSHOT-CREATED-UTC"
 # A nightly job plus two hours of slack for a slow run or a late cron.
 DEFAULT_MAX_AGE_HOURS = 26
 MAX_AGE_HOURS = {"daily": 26, "weekly": 8 * 24}
@@ -177,6 +186,41 @@ def collect() -> list[Problem]:
     return found
 
 
+def aeon_dump() -> list[Problem]:
+    """csb1's AEON dump: `run` is the last run's result, `age` the published dump.
+
+    Unreadable evidence is a problem under the same key, so it never reads as a
+    recovery. While a run is in progress, systemd has already reset the last
+    result: an announced `run` problem stays open until the new run ends.
+    """
+    found: list[Problem] = []
+    key = "aeon-dump:run"
+    try:
+        shown = subprocess.run([SYSTEMCTL, "show", "--property=ActiveState,Result", AEON_DUMP_UNIT],
+                               capture_output=True, text=True, timeout=10, check=True).stdout
+        unit = dict(line.split("=", 1) for line in shown.splitlines())
+        active, result = unit["ActiveState"], unit["Result"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        found.append(Problem(key, f"csb1: the state of {AEON_DUMP_UNIT} is unreadable ({type(error).__name__})."))
+    else:
+        if active in ("activating", "deactivating"):
+            found += [Problem(key, text) for open_key, text in announced().items() if open_key == key]
+        elif result != "success":
+            found.append(Problem(key, f"csb1: the nightly AEON database dump failed ({result}); the previous dump "
+                                      f"is kept. Check: journalctl -u {AEON_DUMP_UNIT}"))
+    key = "aeon-dump:age"
+    try:
+        made = datetime.strptime(Path(AEON_DUMP_STAMP).read_text().strip(), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (OSError, ValueError) as error:
+        found.append(Problem(key, f"csb1: the AEON database dump has no readable timestamp ({type(error).__name__})."))
+    else:
+        age_hours = (time.time() - made) / 3600.0
+        if age_hours > DEFAULT_MAX_AGE_HOURS:
+            found.append(Problem(key, f"csb1: the newest AEON database dump is {age_hours:.1f} h old "
+                                      f"(limit {DEFAULT_MAX_AGE_HOURS} h). Check: systemctl status {AEON_DUMP_UNIT}"))
+    return found
+
+
 def render(announced: list[str], cleared: list[str]) -> str:
     lines: list[str] = []
     if announced:
@@ -196,7 +240,7 @@ def main() -> int:
     except ValueError as error:
         print(f"notification target unusable: {error}")
         return engine.EXIT_UNDELIVERED
-    return engine.run_cycle(STATE_PATH, time.time(), collect, render, sender)
+    return engine.run_cycle(STATE_PATH, time.time(), lambda: collect() + aeon_dump(), render, sender)
 
 
 if __name__ == "__main__":

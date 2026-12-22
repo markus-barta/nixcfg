@@ -136,6 +136,26 @@ for relative, services in targets:
         lines[index] = f'      image = "{replacement}";\n'
     pending.append((path, lines))
 
+# T80 repeats the csb1 pharosd pin as literal text, so that stepping the manifest
+# and every compose pin back together still fails CI. Move it with the others.
+relative = "tests/T80-shared-flow-activation.sh"
+path = os.path.join(root, relative)
+if not os.path.isfile(path):
+    raise SystemExit(f"pharos_release_update=failed reason=test_missing path={relative}")
+with open(path, encoding="utf-8") as handle:
+    lines = handle.readlines()
+image_lines = [i for i, line in enumerate(lines) if 'image = "ghcr.io/inspr-at/pharos/pharosd:' in line]
+if len(image_lines) != 1:
+    raise SystemExit(f"pharos_release_update=failed reason=unexpected_image_count path={relative}")
+index = image_lines[0]
+pin = re.fullmatch(r"""grep -Fq 'image = "([^"]+)"' "\$compose"\n""", lines[index])
+if pin is None:
+    raise SystemExit(f"pharos_release_update=failed reason=unexpected_image_line path={relative}")
+if pin[1] != current_reference:
+    raise SystemExit(f"pharos_release_update=failed reason=existing_pin_manifest_mismatch path={relative}")
+lines[index] = f"""grep -Fq 'image = "{replacement}"' "$compose"\n"""
+pending.append((path, lines))
+
 with open(normalized, encoding="utf-8") as handle:
     pending.append((release_file, handle.readlines()))
 

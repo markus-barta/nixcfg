@@ -1,9 +1,12 @@
-"""OPS-1056. Evaluate csb1 and run its dump and Restic scripts on synthetic data."""
+"""OPS-1056. Evaluate csb1 and run its dump and Restic scripts on synthetic data.
+
+OPS-936 adds the time slot of the AEON dump (AEON-73)."""
 
 import configparser
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +34,7 @@ let
       writeShellScript = name: text: text;
       docker = ".";
       postgresql_16 = ".";
+      postgresql_18 = ".";
       coreutils = ".";
     };
   };
@@ -63,6 +67,11 @@ assert builtins.elem "./restic-cron/hetzner/run_backup.sh:/usr/local/bin/run_bac
 {
   mounts = builtins.filter (v: builtins.match ".+:/backup/.*" v != null) backup.volumes;
   jobs = map snapshot [ "docmost" "paperless" "zitadel" ];
+  aeon = {
+    service = host.systemd.services.aeon-postgres-backup-snapshot.serviceConfig;
+    timer = host.systemd.timers.aeon-postgres-backup-snapshot.timerConfig;
+    hausv = host.systemd.timers.hausv-postgres-backup-snapshot.timerConfig.OnCalendar;
+  };
 }
 '''
 
@@ -154,6 +163,29 @@ python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' 
                         self.assertFalse((folder / "stale").exists())
                         self.assertFalse(staging.exists())
                         self.assertFalse(folder.with_name(f".{folder.name}.previous").exists())
+
+    def test_aeon_dump_ends_before_hausv(self):
+        aeon = self.contract["aeon"]
+        service = aeon["service"]
+        # No AccuracySec or RandomizedDelaySec: systemd's default accuracy is one minute.
+        self.assertEqual(set(aeon["timer"]), {"OnCalendar", "Persistent", "Unit"})
+
+        def second(calendar):
+            hours, minutes, seconds = re.fullmatch(r"\*-\*-\* (\d\d):(\d\d):(\d\d)", calendar).groups()
+            return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
+
+        start_limit, stop_limit = int(service["TimeoutStartSec"]), int(service["TimeoutStopSec"])
+        # Each stop phase has its own TimeoutStopSec: stop-sigterm, stop-sigkill,
+        # stop-post, final-sigterm and final-sigkill.
+        latest_end = second(aeon["timer"]["OnCalendar"]) + 60 + start_limit + 5 * stop_limit
+        self.assertLess(latest_end, second(aeon["hausv"]))
+        # The container ends pg_dump before systemd ends only its docker client.
+        kill_after, limit = map(int, re.search(
+            r"timeout --kill-after=(\d+) (\d+) \\\n\s+pg_dump ", service["ExecStart"]).groups())
+        self.assertLess(limit + kill_after, start_limit)
+        # The hook looks for the session name that the dump sets.
+        name = re.search(r"--env PGAPPNAME=(\S+) ", service["ExecStart"]).group(1)
+        self.assertIn(f"application_name = '{name}'", service["ExecStopPost"])
 
     def test_restic(self):
         self.assertCountEqual(self.contract["mounts"], [f"{p}:/backup{p}:ro" for p in ROOTS])

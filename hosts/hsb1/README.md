@@ -301,7 +301,7 @@ leftovers are archived (OPS-830); see the
 
 Interactive system that plays sounds when keys are pressed on the ACME BK03 Bluetooth keyboard.
 
-**Hardware**: ACME BK03 (MAC: `20:73:00:04:21:4F`) at `/dev/input/event0`
+**Hardware**: ACME BK03 (MAC: `<KEYBOARD_MAC>`) at `/dev/input/event0`
 
 **Setup**:
 
