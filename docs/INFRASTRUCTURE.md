@@ -318,8 +318,10 @@ scheme, monotonic release sequence, source commit, immutable image digest, and
 the v0.2.0 legacy-to-calendar anchor. The workflow accepts the legacy release
 only at that recorded anchor. Calendar releases require a signed
 `release-set.json` plus its `release-set.sigstore.json` Sigstore bundle, a real
-long-form UTC `YY.MM.DD.hh.mm.ss` coordinate, and a strictly increasing
-sequence; missing, ambiguous, short-form, or malformed metadata fails closed.
+UTC `YYMMDDhhmmss.0.0` coordinate, and a strictly increasing sequence; missing,
+ambiguous, or malformed metadata fails closed. New releases declare
+`inspr-calver-3` (INSPR-CalVer3). Records of earlier schemes stay readable as
+history, but a release that declares one after CalVer3 is refused (NIX-587).
 The signed set also binds the Cargo projection, source-lock digest, version and
 source-tag OCI references, OCI index, linux/amd64 image, SPDX artifact, cosign
 signature manifest, provenance/SBOM manifests and layers, and the exact v0.2.0
