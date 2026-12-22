@@ -634,6 +634,7 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
             ("/pharosfleet//evil.invalid/", "/fleet//evil.invalid/"),
             ("/pharosfleet/%0d%0aX-Injected:%201", "/fleet/%0d%0aX-Injected:%201"),
             ("/%70harosfleet/index.html", "/fleet/"), ("//pharosfleet/", "/fleet/"),
+            ("//pharosfleet/index.html?x=1", "/fleet/index.html?x=1"),
         ):
             for host in ("hsb0", "100.64.0.6"):
                 for method in ("GET", "HEAD"):
