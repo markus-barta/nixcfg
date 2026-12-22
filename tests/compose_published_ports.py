@@ -133,12 +133,14 @@ def is_compose(spec):
 
 
 def host_specs(files):
-    """Pick the Compose specs out of a host's files: {name: evaluated spec, or the text of a file in /etc}."""
+    """Pick the Compose specs out of a host's files: {name: evaluated spec, text of a file in /etc, or its source}."""
     specs = {}
     for name, content in files.items():
-        if content is None:  # built from a derivation: only its name is known here
-            if "compose" in name:
-                sys.exit(f"{name} is not declared as text, so its ports cannot be checked")
+        if isinstance(content, dict) and "fromSource" in content:
+            # A file of this repository is read by the run for "files"; a built one cannot be read here.
+            tracked = re.search(r"-source/(.+)$", content["fromSource"])
+            if "compose" in name and not (tracked and tracked[1] in compose_files()):
+                sys.exit(f"{name} is a built file, so its ports cannot be checked; declare it as text")
             continue
         if isinstance(content, str):
             try:

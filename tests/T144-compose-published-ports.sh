@@ -24,7 +24,15 @@ for host in "$@"; do
       stack = "compose/${config.nixcfg.composeStack.stackName}/docker-compose.yml";
       isOther = name: name != stack && builtins.match "compose/.*|.*[.](ya?ml|json)" name != null;
       others = builtins.filter isOther (builtins.attrNames config.environment.etc);
-      read = name: { inherit name; value = config.environment.etc.${name}.text; };
+      read =
+        name:
+        let
+          file = config.environment.etc.${name};
+        in
+        {
+          inherit name;
+          value = if file.text != null then file.text else { fromSource = toString file.source; };
+        };
     in
     builtins.listToAttrs (map read others) // { ${stack} = config.nixcfg.composeStack.renderedSpec; }
   ')

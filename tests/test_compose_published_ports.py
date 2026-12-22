@@ -76,9 +76,10 @@ class PublishedPortsTest(unittest.TestCase):
         self.assertFalse(rule.is_compose({"include": ["other.yml"], "stages": ["build"]}))
         db = {"services": {"db": {"ports": ["5432:5432"]}}}
         files = {"compose/x/docker-compose.yml": db, "docker-compose/relay.yml": json.dumps(db), "stack.json": json.dumps(db),
-                 "app/settings.json": "{}", "app/list.yml": "a: 1\n", "app/generated.yml": None}
+                 "app/settings.json": "{}", "app/list.yml": "a: 1\n", "app/generated.yml": {"fromSource": "/nix/store/x-generated.yml"},
+                 "hausv-next/compose.yml": {"fromSource": "/nix/store/x-source/hosts/csb1/docker/hausv-next/compose.yml"}}
         self.assertEqual(list(rule.host_specs(files)), ["compose/x/docker-compose.yml", "docker-compose/relay.yml", "stack.json"])
-        for name, content in {"relay.yml": "services:\n  db: {}\n", "docker-compose/relay.yml": None}.items():
+        for name, content in {"relay.yml": "services:\n  db: {}\n", "docker-compose/relay.yml": {"fromSource": "/nix/store/x-relay.yml"}}.items():
             with self.assertRaises(SystemExit):
                 rule.host_specs({name: content})
 
