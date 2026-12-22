@@ -35,12 +35,13 @@ class GrokGate(unittest.TestCase):
         self.brief, self.out = self.root / "brief.md", self.root / "out.txt"
         self.brief.write_text("BRIEF-TEXT: review it\n")
         self.out.write_text("VERDICT: ok (old answer)\n")
-        self.grok = self.root / "bin/grok"
+        self.grok = self.home / ".npm-global/bin/grok"
         self.fake()
         # Linux CI has no sandbox-exec: a stand-in that hides files from the self-check and runs grok unconfined.
         self.stub = self.root / "sandbox"
         self.script(self.stub, 'while [ "$1" != -p ]; do shift; done; shift 2; [ "$1" = /bin/cat ] && exit 1; exec "$@"')
-        environment = {"HOME": str(self.home), "GROK_GATE_BIN": str(self.grok), "XAI_API_KEY": "MARKER-KEY", "GROK_AUTH_PATH": ""}
+        # The caller's own choice of a program or a sign-in file must change nothing.
+        environment = {"HOME": str(self.home), "XAI_API_KEY": "MARKER-KEY", "GROK_GATE_BIN": "/bin/echo", "GROK_AUTH_PATH": str(self.brief)}
         for change in (patch.dict(os.environ, environment), patch.object(gate, "LOCK", self.root / "lock"),
                        patch.object(gate, "SANDBOX", gate.SANDBOX if MAC else str(self.stub))):
             change.start()

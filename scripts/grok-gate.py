@@ -259,8 +259,9 @@ def main():
     head = f"grok-gate: model {MODEL}, effort {EFFORT}, plan mode, tools {TOOLS}"
     lock = None
     try:
-        binary = Path(os.environ.get("GROK_GATE_BIN") or Path.home() / ".npm-global/bin/grok").resolve()
-        auth = Path(os.environ.get("GROK_AUTH_PATH") or Path.home() / ".grok/auth.json").resolve()
+        # Fixed places: no variable of the caller chooses the program or the sign-in file.
+        binary = (Path.home() / ".npm-global/bin/grok").resolve()
+        auth = (Path.home() / ".grok/auth.json").resolve()
         for what, path in (("the macOS sandbox", Path(SANDBOX)), ("grok", binary), ("the grok sign-in", auth)):
             if not path.is_file():
                 refuse(f"{what} is missing: {path}")
