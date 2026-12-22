@@ -71,7 +71,8 @@ ALLOWED = {
 DOCKER_POOL = "172.16.0.0/12"
 # The setting that an address belongs to is the last one before it: --mqtt-host X, "host": "X", HOSTS=a,X
 # In argparse the option comes before its default: "--mqtt-host", default="X"
-SETTING = re.compile(r"""(?<![\w-])(--?[\w-]+)["']?[= ,]|(?!default\b)\b([\w.-]+)(?:["']?\s*=|["']\s*:|:\s)""")
+# The limit of 200 characters keeps the search linear on long runs of dashes.
+SETTING = re.compile(r"""(?<![\w-])(--?[\w-]{1,200})["']?[= ,]|(?!default\b)\b([\w.-]{1,200})(?:["']?\s*=|["']\s*:|:\s)""")
 # A bare name such as hsb1 is an address only in such a setting, with a port or in a URL: HOSTNAME=hsb1 is a label.
 ADDRESS = re.compile(r"(?:^-h|host|broker|server|address|addr|url|endpoint)$", re.I)
 # Settings with addresses that the unit itself answers on, or that it lets in.
@@ -193,7 +194,7 @@ def own_address_problems(scope, specs, own, units):
             blocked = blocked_ports(specs, address, allowed)
             for text in files.values() if blocked else []:
                 # Generated files come as their derivation, which escapes quotes and line ends.
-                text = re.sub(r"\\+n", "\n", text).replace("\\", "")
+                text = text.replace("\\n", "\n").replace("\\", "")
                 for setting, used, port in address_uses(text, [address, *names]):
                     if port and int(port) not in blocked:
                         continue
