@@ -359,7 +359,7 @@ test("OPS reads the envelope of a local file only above the first blank line", a
   writeFileSync(path.join(inbox, "quote.txt"), `From: codex\n\n${quoted}\n`);
   writeFileSync(ctx.stream, "");
   const { output } = await watchOps(t, ctx, { args: ["--import", replayLoader(ctx)] });
-  assert.ok(output.includes(`MBX NEW for ops: quote.txt | from=codex ticket= | ${quoted.replace("\n", " ")}`), output);
+  assert.ok(output.includes(`MBX NEW for ops: quote.txt | from=codex ticket= | ${quoted.replaceAll("\n", " ")}`), output);
 });
 
 const messagesUrl = "http://fixture.invalid/v1/messages";
