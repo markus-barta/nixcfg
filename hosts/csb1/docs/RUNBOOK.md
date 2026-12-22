@@ -822,12 +822,16 @@ docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"    
 
 **7. Finish**, on every way back
 
-Role files, only if `aeon-live.refs` still names the bad release: live becomes the old release, previous the one before it.
+Role files: live becomes the old release, previous the one before it. The block may run twice, and it also repairs a kit that stopped between the two files. If `aeon-previous.pre-$V` does not exist, the kit had not touched them: skip it.
 
 ```bash
 sudo flock -w 300 /run/lock/compose-csb1.lock bash -ec "
-  grep -qF ':$V' $K/aeon-live.refs; grep -qF '$OLD' $K/aeon-previous.refs; test -s $K/aeon-previous.pre-$V
-  cp $K/aeon-previous.refs $K/.aeon-live.tmp; mv $K/.aeon-live.tmp $K/aeon-live.refs
+  test -s $K/aeon-previous.pre-$V
+  if grep -qF ':$V' $K/aeon-live.refs; then
+    grep -qF '$OLD' $K/aeon-previous.refs
+    cp $K/aeon-previous.refs $K/.aeon-live.tmp; mv $K/.aeon-live.tmp $K/aeon-live.refs
+  fi
+  grep -qF '$OLD' $K/aeon-live.refs
   cp $K/aeon-previous.pre-$V $K/.aeon-previous.tmp; mv $K/.aeon-previous.tmp $K/aeon-previous.refs"
 sudo head -1 $K/aeon-live.refs $K/aeon-previous.refs
 ```
