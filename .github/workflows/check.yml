@@ -1016,7 +1016,7 @@ jobs:
           deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
           trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
-      - name: Verify Pharos host preferences and correlated outcomes
+      - name: Verify Pharos host preferences
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T08-pharos-host-preferences.sh
 
@@ -1082,6 +1082,10 @@ jobs:
       - name: Verify HostDash host-side HTTP status evidence (NIX-343)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T52-hostdash-http-status.sh
+
+      - name: Verify the generated hsb8 HostDash manifest (NIX-277)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T05-hostdash-manifest.sh
 
       - name: Verify published routing-edge pin and inactive csb1 consumer (NIX-447)
         if: steps.pin.outputs.pin_only != 'true'

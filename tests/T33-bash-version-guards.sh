@@ -79,28 +79,17 @@ ruby - "$repo_root/.github/workflows" "${checked[@]}" <<'RUBY'
 require "psych"
 
 workflow_dir = ARGV.shift
-# This existing contract belongs to its specialized workflow; moving it into
-# check.yml would expand the suite rather than shard it.
-specialized = {
-  "T05-hostdash-manifest.sh" => "pharos-host-settings.yml",
-}
 locations = Hash.new { |hash, name| hash[name] = [] }
 t125_modes = []
-["check.yml", *specialized.values].each do |filename|
-  Psych.load_file(File.join(workflow_dir, filename)).fetch("jobs").each do |job_id, job|
-    job.fetch("steps", []).each_with_index do |step, index|
-      if filename == "check.yml"
-        step.fetch("run", "").scan(%r{\btests/T125-hausnetz-cd\.sh\b(?:\s+([a-z0-9-]+))?}).each do |mode|
-          t125_modes << [job_id, mode.first]
-        end
-      end
-      # T91 is executed and then shellchecked in the same run block. Count
-      # wiring once per step, so lint arguments are not duplicate executions.
-      step.fetch("run", "").scan(%r{\btests/(T[\w.-]+\.(?:sh|py|mjs))\b}).flatten.uniq.each do |name|
-        next unless filename == specialized.fetch(name, "check.yml")
-
-        locations[name] << "#{filename}:#{job_id}:#{index + 1}"
-      end
+Psych.load_file(File.join(workflow_dir, "check.yml")).fetch("jobs").each do |job_id, job|
+  job.fetch("steps", []).each_with_index do |step, index|
+    step.fetch("run", "").scan(%r{\btests/T125-hausnetz-cd\.sh\b(?:\s+([a-z0-9-]+))?}).each do |mode|
+      t125_modes << [job_id, mode.first]
+    end
+    # T91 is executed and then shellchecked in the same run block. Count
+    # wiring once per step, so lint arguments are not duplicate executions.
+    step.fetch("run", "").scan(%r{\btests/(T[\w.-]+\.(?:sh|py|mjs))\b}).flatten.uniq.each do |name|
+      locations[name] << "check.yml:#{job_id}:#{index + 1}"
     end
   end
 end
@@ -114,7 +103,7 @@ failures = ARGV.map do |name|
   end
   next if wired.length == 1
 
-  "#{name}: expected exactly one #{specialized.fetch(name, 'check.yml')} step, found #{wired.length} (#{wired.join(', ')})"
+  "#{name}: expected exactly one check.yml step, found #{wired.length} (#{wired.join(', ')})"
 end.compact
 abort "suite_runnability=failed\n#{failures.join("\n")}" unless failures.empty?
 RUBY

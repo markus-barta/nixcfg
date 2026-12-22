@@ -305,7 +305,7 @@ assert node['locked']['revCount'] == 3176  # git rev-list --count of the pin (pi
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
-workflows = ('check', 'pharos-system-update', 'pharos-host-settings', 'update-flake-lock', 'pharos-release-rollout')
+workflows = ('check', 'pharos-system-update', 'update-flake-lock', 'pharos-release-rollout')
 for name in workflows:
     text = Path(f'.github/workflows/{name}.yml').read_text()
     # OPS-911: allow only the GitHub App helper in a step env isolated from hausnetz.
@@ -341,8 +341,6 @@ for name in workflows:
                           if name.startswith('pharos-contracts-') and 'uses: ./.github/actions/hausnetz-input' in job]
         assert "if: steps.pin.outputs.pin_only != 'true'\n        uses: ./.github/actions/hausnetz-input" in jobs[private_shard]
         assert all('hausnetz-input' not in job for name, job in jobs.items() if name not in ('check', private_shard))
-    if name == 'pharos-host-settings':
-        assert "if: inputs.host == 'hsb0'\n        uses: ./.github/actions/hausnetz-input" in text
 
 # Only T38 gets the SSH override; later hsb0 evals reuse its stored locked source.
 # The private key is cleaned up in the next step even when T38 fails.

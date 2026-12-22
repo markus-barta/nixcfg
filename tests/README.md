@@ -72,8 +72,8 @@ It runs the generated status script with stubs (OPS-562, OPS-772) and
 evaluates a synthetic exporter host (NIX-613); `tests/hostdash-export-vm.sh`
 boots that host on a VM (Linux with KVM only, own CI workflow) and starts the
 exporter before and after tmpfiles.
-`tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest and its
-csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
+`tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest, but
+evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,
 HTTP serving and authentication still require post-deployment checks.
 

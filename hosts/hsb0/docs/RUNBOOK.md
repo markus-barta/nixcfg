@@ -322,7 +322,6 @@ The action precedes flake consumers in these workflows/jobs:
   Nix installation. The matrix has no Nix cache. Exact image-only pin
   replacements still skip the four contract shards.
 - `pharos-system-update.yml` / `propose`: host discovery, update and fleet
-  evaluation; `pharos-host-settings.yml` / `update-and-merge`: hsb8 manifest and target
   evaluation; `pharos-release-rollout.yml` / `propose`: release contracts.
 - `update-flake-lock.yml` / `update-and-merge`: selected lock updates.
   Both this weekly updater and the Pharos system updater exclude `hausnetz`
