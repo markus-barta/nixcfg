@@ -704,17 +704,60 @@ class BudgetTests(HostTest):
         host.run_until(vienna("2026-12-22 22:30"), coarse=True)
         self.assertEqual([local(at) for at in host.starts], ["Tue 2026-12-22 08:10"])
 
-    def test_cleared_corrupt_state_leaves_only_a_manual_start_that_day(self) -> None:
-        host = Host(self, vienna("2026-12-22 07:31"))
-        Path(host.config.state_path).write_text('{"phase": "api_ready", "restarts_this_outage": 0}')
+    def test_lost_state_leaves_no_login_that_day(self) -> None:
+        # Codex round 5, 1: both starts were used, and the log of the last one shows a success.
+        def missing(host):
+            Path(host.config.state_path).unlink()
+
+        def unreadable(host):
+            Path(host.config.state_path).write_text("{")
+
+        def contradictory(host):
+            sup.save_supervisor_state(host.config.state_path, sup.SupervisorState(last_login_at=host.now))
+
+        for breaks in (missing, unreadable, contradictory):
+            for checked in ("", sup.LOG_CHECKED):
+                with self.subTest(breaks=breaks.__name__, checked=checked):
+                    host = self.opened()
+                    host.running = False
+                    host.now = vienna("2026-12-22 10:01")
+                    host.login_run(manual=True)
+                    self.assertEqual((len(host.starts), host.summary["phase"]), (2, "api_ready"))
+                    host.running = False
+                    breaks(host)
+                    host.run_until(host.now + 300)
+                    self.assertEqual((host.summary["phase"], host.summary["relogins"]), ("halted", 2))
+                    host.clear(checked)
+                    self.assertEqual((host.summary["phase"], host.codes[-1]), ("outage", 0))
+                    host.tick(manual=True)
+                    self.assertEqual((len(host.starts), host.codes[-1]), (2, RED))
+                    self.assertIn("lost state file", host.summary["reason"])
+                    host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+                    self.assertEqual([local(at) for at in host.starts][2:], ["Wed 2026-12-23 08:00"])
+
+    def test_day_after_a_lost_state_has_its_own_budget(self) -> None:
+        # Found before 06:00, so all of the day before is used. The clear at 07:31 uses up the
+        # automatic start, the one by hand is left.
+        host = Host(self, vienna("2026-12-22 05:51"))
+        Path(host.config.state_path).unlink()
         host.tick()
-        self.assertEqual((host.summary["phase"], host.codes), ("halted", [RED]))
+        host.now = vienna("2026-12-22 07:31")
         host.clear(sup.LOG_CHECKED)
-        self.assertEqual((host.summary["phase"], host.codes[-1]), ("planned_off", 0))
         host.run_until(vienna("2026-12-22 09:00"))
-        self.assertEqual(host.starts, [], "it may have started that day already")
+        self.assertEqual(host.starts, [])
         host.login_run(manual=True)
-        self.assertEqual((len(host.starts), host.summary["phase"]), (1, "api_ready"))
+        self.assertEqual((len(host.starts), host.summary["phase"], host.summary["relogins"]), (1, "api_ready", 0))
+
+    def test_switch_after_six_leaves_no_login_that_day(self) -> None:
+        host = Host(self, vienna("2026-12-22 06:01"))
+        Path(host.config.state_path).write_text(json.dumps({"phase": "api_ready", "restarts_this_outage": 0}))
+        host.tick()
+        host.clear(sup.LOG_CHECKED)
+        host.run_until(vienna("2026-12-22 09:00"))
+        host.tick(manual=True)
+        self.assertEqual((host.starts, host.codes[-1]), ([], RED))
+        host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+        self.assertEqual([local(at) for at in host.starts], ["Wed 2026-12-23 08:00"])
 
     def test_corrupt_state_leaves_a_running_gateway_alone_until_the_off_time(self) -> None:
         host = self.opened()
@@ -1122,16 +1165,20 @@ class ReloginTests(HostTest):
         host.tick(manual=True)
         self.assertEqual((len(host.starts), host.codes[-1]), (1, RED))
 
-    def test_third_relogin_ends_a_session_with_a_corrupt_state(self) -> None:
-        host = self.opened()
-        Path(host.config.state_path).write_text("{")
-        host.run_until(host.now + 300)
-        self.assertTrue(host.running)
-        for _ in range(3):
-            host.now += 1
-            host.relogin()
-        host.run_until(host.now + 300)
-        self.assertEqual((host.running, host.summary["phase"], len(host.mails)), (False, "halted", 1))
+    def test_any_relogin_ends_a_session_whose_state_was_lost(self) -> None:
+        for in_log in (0, 1):
+            with self.subTest(in_log=in_log):
+                host = self.opened()
+                if in_log:
+                    host.relogin()
+                    host.run_until(host.now + 600)
+                Path(host.config.state_path).write_text("{")
+                host.run_until(host.now + 300)
+                self.assertEqual((host.running, host.summary["relogins"]), (True, 2))
+                host.now += 1
+                host.relogin()
+                host.run_until(host.now + 300)
+                self.assertEqual((host.running, host.summary["phase"], len(host.mails)), (False, "halted", 1))
 
     def test_third_relogin_whose_stop_fails(self) -> None:
         host = self.opened()
@@ -1650,7 +1697,8 @@ class FirstStepTests(unittest.TestCase):
         return self.run_block("### First step", "sudo flock", states, broken="stop", fails=code, code=code)
 
     def run_block(
-        self, heading: str, begin: str, states: list[str] = (), broken: str = "", fails: int = 0, code: int = 0
+        self, heading: str, begin: str, states: list[str] = (), broken: str = "", fails: int = 0, code: int = 0,
+        marker: bool = False,
     ) -> tuple[list[str], str]:
         """`fails` is the result of the docker command `broken`, `code` that of the whole block."""
         runbook = (fixture.REPO / "hosts/hsb0/docs/IB-GATEWAY.md").read_text()
@@ -1660,13 +1708,17 @@ class FirstStepTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             here = Path(directory)
             (here / "states").write_text("\n".join(states))
+            if marker:
+                (here / "old-generation-gone").touch()
             for name in ("sudo", "flock", "systemctl", "docker", "sleep", "just"):
                 (here / name).write_text(
                     FAKE_COMMAND.format(python=sys.executable, here=directory, broken=broken, fails=fails)
                 )
                 (here / name).chmod(0o700)
+            for path in ("/root/", "/run/old-generation-gone"):
+                script = script.replace(path, path.replace(path[:path.rindex("/")], directory))
             result = subprocess.run(
-                ["bash", "-c", script.replace("/root/", f"{directory}/")], capture_output=True, text=True, check=False,
+                ["bash", "-c", script], capture_output=True, text=True, check=False,
                 env={"PATH": f"{directory}:{os.environ['PATH']}"},
             )
             self.assertEqual(result.returncode, code, result.stderr)
@@ -1695,6 +1747,14 @@ class FirstStepTests(unittest.TestCase):
             with self.subTest(broken=broken):
                 done, _ = self.run_block("### Switching to this version", "sudo bash", broken=broken, fails=1)
                 self.assertEqual(done, calls)
+
+    def test_second_rollback_in_the_same_boot_is_blocked_too(self) -> None:
+        # Codex round 5, 3: parking after the first one left the marker that lifts the block.
+        for marker in (False, True):
+            with self.subTest(marker=marker):
+                calls, output = self.run_block("### Rollback to a generation", "sudo bash", marker=marker)
+                self.assertEqual([call.split()[1] for call in calls], ["edit", "show"])
+                self.assertEqual(output.splitlines()[-1], "no marker")
 
     def test_failed_stop_does_not_look_like_success(self) -> None:
         self.assertNotIn("Exited", self.first_step(["inactive", "inactive"], code=1)[1])

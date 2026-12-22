@@ -121,7 +121,7 @@ off when anything is in doubt**.
 | Stop                           | 22:55 Vienna, clean, at most 90 s, confirmed by Docker. A stop that fails or cannot be confirmed always pages. Backup: the gateway's own auto logoff at 23:00.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Automatic start                | 02:00 New York. After downtime once until noon New York. The schedule follows New York: in the weeks between the American and the European clock changes the gateway is off from 22:55 to 07:00 Vienna instead of 08:00.                                                                                                                                                                                                                                                                                                                                                    |
 | Weekend                        | Off from Friday 22:55 to Monday's start. Switch: `nixcfg.ibGatewaySession.weekendOff`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Budget                         | At most two starts per New York day: the automatic one, and one by hand. Any start and any clear of a halt uses up the automatic one, so a second start always has a person behind it. Written to disk before the start and never given back. The state file is not in the backup: an old copy could allow another login, a missing file is a halt.                                                                                                                                                                                                                         |
+| Budget                         | At most two starts per New York day: the automatic one, and one by hand. Any start and any clear of a halt uses up the automatic one, so a second start always has a person behind it. Written to disk before the start and never given back. The state file is not in the backup: an old copy could allow another login. A missing or unreadable file is a halt and uses up both starts and both re-logins of that day: no clear gives them back, the next login is possible the next day.                                                                                 |
 | One Java start per container   | `ib-gateway-once.sh` is the container's entry script. It lets IBC's restart loop run once, so Java starts, and types the password, at most once: a refused login, a timeout or an own restart ends in a stopped container instead of the next password login. It also deletes saved login tokens. It starts nothing if the image holds another `ibcstart.sh`, or if the same container is started again.                                                                                                                                                                    |
 | Re-logins in a running session | When IB ends the session, IBC clicks "Re-login" by itself. No setting turns that off, and whether it sends the password or a session token is unknown. So each click counts as a login: two per New York day are fine if each is seen to work within 12 minutes. A further click while one is open counts too, but gives the open one no more time. At the third the supervisor stops the gateway for the rest of that day, with one page and without a halt; a start by hand is refused too. It looks every five minutes, so there can be more than three before the stop. |
 | During the day                 | No automatic restart, whatever happens. An outage pages after ten minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -186,7 +186,8 @@ journalctl -u ib-gateway-session -n 1 -o cat    # notes: operator-clear, or why 
 
 **A clear starts nothing.** For the rest of that New York day (06:00 to 06:00 Vienna) the
 gateway starts only by hand, if that start is still unused; the next automatic start is the
-next day's. The run that takes a clear, also a refused one, never starts anything: a start by
+next day's. On the day on which the state file was found missing or unreadable there is no start
+at all. The run that takes a clear, also a refused one, never starts anything: a start by
 hand that was still waiting is dropped, so ask for it after the clear. Log lines from before the
 clear do not count again.
 
@@ -271,7 +272,11 @@ anything came between. If you cannot go on, leave it like this: the gateway stay
 
 ### Switching to this version, and the first evening
 
-1. Build first, then switch between 22:55 and 06:00 Vienna, or the gateway misses one opening.
+1. Build first, then switch between 22:55 and 06:00 Vienna, 🔴 with the first run after it
+   before 06:00: that run finds no usable state file, which uses up every login of its New York day
+   (06:00 to 06:00 Vienna). After 06:00 the gateway stays off until the next day's start, and
+   nothing supervised can start it before.
+
    Do the **first step** above. Then save the log of the old container, remove it, because it
    still has IBC's restart loop, and switch at once:
 
@@ -291,10 +296,14 @@ anything came between. If you cannot go on, leave it like this: the gateway stay
 2. The first run after the switch pages a halt and fails, because the old state file has another
    format: `halted before: …` with the reason of a halt that was open, else
    `supervisor state missing or unreadable`. That is expected. The container is gone, so the
-   clear needs `log-checked`, and the saved log takes the place of the check at IBKR: if its last
-   login completed and nothing was refused after that, MAC-OPS may clear, otherwise
-   🔴 **only Markus**. The clear pages too. Do it before 06:00 if the gateway shall start that
-   morning.
+   clear needs `log-checked`, and the saved log takes the place of the check at IBKR.
+   🔴 **Only Markus** clears if there is no saved log, if its last login did not complete, or if
+   its last 24 hours hold any refusal, lock or second-factor line (`HALT_PATTERNS` in
+   `supervisor.py`), also when a success follows it. Otherwise MAC-OPS may. The clear pages too.
+
+   Clear before 06:00, and the first supervised start is the automatic one at 02:00 New York.
+   Clear later that day, and it is the one start by hand (`manual-start`, above).
+
 3. After the first supervised start, check the login and the saved settings:
 
    ```bash
@@ -330,14 +339,21 @@ healthy, and may then restart the gateway unattended.
 So **park** instead. If the host itself needs the old generation:
 
 1. Do the **first step** above, then block the three services until the next reboot (untested on
-   hsb0, so the second line counts):
+   hsb0, so the output counts). The marker file lifts the block; one from an earlier rollback in
+   the same boot is moved aside first:
 
    ```bash
-   printf '[Unit]\nConditionPathExists=/run/old-generation-gone\n' | sudo systemctl edit --runtime --stdin ib-gateway-session.service compose-hsb0-update.service compose-hsb0.service
-   systemctl show -P DropInPaths ib-gateway-session.service compose-hsb0-update.service compose-hsb0.service
+   sudo bash -ec '
+     marker=/run/old-generation-gone
+     if [ -e $marker ]; then mv $marker $marker.$(date +%s); fi
+     units="ib-gateway-session.service compose-hsb0-update.service compose-hsb0.service"
+     printf "[Unit]\nConditionPathExists=$marker\n" | systemctl edit --runtime --stdin $units
+     systemctl show -P DropInPaths $units
+     [ ! -e $marker ] && echo "no marker"'
    ```
 
-   🔴 Go on only when all three show `/run/systemd/system/….service.d/override.conf`.
+   🔴 Go on only when all three show `/run/systemd/system/….service.d/override.conf` and the last
+   line is `no marker`.
 
 2. Switch to the old generation, and at once do the **first step** again, because the switch
    started the old timers. The rollback ends here: gateway `Exited`, old supervisor timer off. 🔴 No

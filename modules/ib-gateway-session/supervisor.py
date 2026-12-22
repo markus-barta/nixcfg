@@ -529,8 +529,8 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
         elif obs.manual_request and action != ACTION_START:
             refused.append(
                 "manual start refused: it needs a stopped gateway, a synchronised clock, a time "
-                "between 02:00 New York and 22:45 Vienna, and today no halt, no earlier manual "
-                f"start and no more than {RELOGINS_PER_DAY} re-logins"
+                "between 02:00 New York and 22:45 Vienna, and today no halt, no lost state file, no "
+                f"earlier manual start and no more than {RELOGINS_PER_DAY} re-logins"
             )
         return Decision(
             phase, action, "; ".join([reason, *refused]), persist, schedule,
@@ -540,8 +540,12 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
 
     day = day_of(obs.now)
     last_login = day_of(persist.last_login_at) if schedule and persist.last_login_at else ""
+    lost = persist.corrupt and persist.halt_at is None  # found in this run, not before
     if max(last_login, persist.manual_day or "") > (persist.auto_day or ""):
-        persist.corrupt = True  # any start spends the automatic one, so this record is wrong
+        persist.corrupt = lost = True  # any start spends the automatic one, so this record is wrong
+    if lost:  # nobody knows what is left of today's budget: nothing, also after a clear
+        spend(obs.now)
+        persist.manual_day = day
     if running:  # so it was started today, whoever did it
         spend(obs.now)
         persist.confirmed_off = False
@@ -563,6 +567,8 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
     last = persist.last_login_at or 0.0
     relogin_open = persist.attempt_open and last in persist.relogins
     persist.relogins = [at for at in persist.relogins if day_of(at) == day]
+    if lost:  # used up, and a click still on its way into the log is one more
+        persist.relogins += [obs.now - 60] * (RELOGINS_PER_DAY - len(persist.relogins))
     worn_out = len(persist.relogins) > RELOGINS_PER_DAY
     if worn_out:  # a session that is stopped for its re-logins is not asked how the last one ended
         persist.attempt_open = False
