@@ -3915,8 +3915,26 @@ are joined with AND. Other paths, other key patterns and all other rules remain
 gated, including literal credentials or query tokens containing the same value.
 The unquoted-YAML rule covers compound keys such as `wifi_password`,
 `client_secret`, `api_password` and `access_token`, including inline mappings.
-YAML `!secret`/`!env_var` references are excluded from that rule. Scanner failure
-aborts too. This rule only scans `.yaml`/`.yml` files, so JavaScript expressions
+YAML `!secret`, `!env_var`, `!input` and `!include` are excluded from that rule. After the
+scanner the service reads every YAML file with the parser that Home Assistant uses (OPS-679)
+and refuses:
+
+- a literal under a key that contains `password`, `passwd`, `passphrase`, `secret`, `token`,
+  `api_key`, or `pass` as a word, also with a suffix (`password_hash`), quoted or dotted, and
+  everything below such a key (`api_tokens: {kitchen: ...}`);
+- a default in `!env_var NAME default`, under every key;
+- a number of four or more digits under a password, `pin` or `code` key (the scanner refuses any
+  number if the key ends in `password`), except `device_code`, `postal_code` and `zip_code`. Every other number, time or switch (`max_tokens: 300`,
+  `password_required: true`) passes, also in quotes.
+
+An object that only has such a name, for example the script `renew_token` or the blueprint input
+`mqtt_password`, is judged by its `default`, `initial`, `value` and `state`; its texts and actions
+are judged by their own keys. The lists are `OBJECT_KEYS` and `VALUE_KEYS` in
+`home-config-snapshot.py`. The journal names `rule=home-config-yaml-key` with file and line,
+or `rule=home-config-yaml-unreadable` for a file that the parser cannot read (line 0: not
+text, or no line known). One such file stops every snapshot, like every finding: repair it,
+or replace the literal by `!secret`. Scanner failure
+aborts too. The unquoted-YAML rule only scans `.yaml`/`.yml` files, so JavaScript expressions
 inside Node-RED function nodes are accepted; quoted literal credentials remain
 covered by the other rules. A failed pre-scan leaves history unchanged and
 creates no Git objects. File I/O failures identify a validated path and errno;
@@ -3939,11 +3957,14 @@ Git ref lock is left by interruption. Reserved stale runtime directories and
 temporary refs are cleared at the next full run; unknown operator files, shared
 indexes and conventional ref locks are preserved and cause refusal.
 An unborn HEAD is accepted only while there is no `snapshot-success` marker and
-the Git object store contains no files. A missing `main` after history exists
+the Git object store contains no files, apart from `info/packs`, which `git gc` also writes for
+an empty store. Until the first successful snapshot the weekly GC does nothing and
+reports `maintenance skipped` (OPS-679). A missing `main` after history exists
 refuses snapshots and GC without refreshing the success marker; the existing
 freshness witness then pages. Preserve the object store and backups for an
 explicit operator recovery rather than starting a new root history. An
-interrupted first snapshot that already wrote objects also requires review.
+interrupted first snapshot that already wrote objects also requires review:
+see "Empty history" below.
 Commit messages list
 the source (`nodered`/`homeassistant`) and changed paths; the author is
 `hsb1-home-config <root@hsb1>`. The sandbox makes sources read-only, denies
@@ -3998,6 +4019,26 @@ modified or staged operator work, the service preserves it and stops; inspect
 it privately before retrying. Do not commit directly in this repository:
 `mba` has read access, and the snapshot service owns the commit gate.
 
+**Empty history.** If the journal says `snapshot HEAD missing from existing history` and no
+snapshot has ever succeeded, the history holds at most leftovers of a failed first run. Check
+that first: the marker must be reported as `No such file or directory`, and the list may name
+`blob` and `tree`, but no `commit`:
+
+```bash
+sudo ls /home/mba/home-config/.git/snapshot-success
+sudo git -C /home/mba/home-config cat-file --batch-all-objects --batch-check='%(objecttype)' | sort | uniq -c
+```
+
+Only then move the repository aside (never delete it) and start the service, which creates a new one:
+
+```bash
+sudo mv /home/mba/home-config/.git "/home/mba/home-config-empty-$(date +%F)"
+sudo systemctl start hsb1-home-config.service
+```
+
+If the marker or a commit exists, history was lost: change nothing and recover `main` from the
+objects or the restic backup.
+
 To restore a file **by hand**, first export it to a private review directory:
 
 ```bash
@@ -4016,8 +4057,8 @@ restic backup, not this filtered history.
 
 To add an input, change the positive rules in `home-config-snapshot.py`, add a
 source watch in `home-config.nix` when appropriate, and extend the fixtures and
-eval assertions. Validate with `nix-shell -p bash python3 git gitleaks --run
-"bash tests/T121-home-config.sh"` (evaluation only, no NixOS build). Apply via
+eval assertions. Validate with `nix-shell -p bash 'python3.withPackages (ps: [ ps.pyyaml ])' git
+gitleaks --run "bash tests/T121-home-config.sh"` (evaluation only, no NixOS build). Apply via
 the normal reviewed nixcfg deployment. Never broaden this into copying an
 entire source directory.
 
