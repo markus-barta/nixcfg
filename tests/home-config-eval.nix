@@ -88,10 +88,6 @@ assert builtins.elem ../hosts/hsb1/home-config.nix host.imports;
     witness = cfg.systemd.units."home-config-watch.service".text;
     witnessTimer = cfg.systemd.units."home-config-watch.timer".text;
   };
-  command =
-    (builtins.head (
-      builtins.filter (package: package.name or "" == "hsb1-home-config") cfg.environment.systemPackages
-    )).text;
   tmpfiles = cfg.systemd.tmpfiles.rules;
   readers = cfg.users.groups.home-config.members;
   readerConfig = cfg.environment.etc.gitconfig.text;

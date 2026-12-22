@@ -753,6 +753,55 @@ class SnapshotTests(unittest.TestCase):
                 self.assertFalse(self.head())
                 self.assertFalse(self.git("cat-file", "--batch-all-objects", "--batch-check"))
 
+    def test_scanner_and_yaml_judge_agree_on_references_numbers_and_objects(self):
+        """The whole service path: a normal file may stop at neither of the two checks."""
+        put(self.ha, "packages/normal.yaml", """
+- {password: !input mqtt_password, token: !include private.yaml, secret: !include_dir_merge_named more}
+- password: !input mqtt_password
+  client_secret: !include private.yaml  # comment
+  api_key: !env_var FIXTURE_KEY
+- {max_token: 300, token: 5, password_required: true, bypass: off}
+- max_token: 300  # upper limit
+  bypass: true
+  token: null
+- max_token: '300'
+  bypass: "on"
+- variables: {max_tokens: 300, token_limit: "4096", token_refresh: 00:05:00}
+""")
+        put(self.ha, "scripts.yaml", """
+renew_token:
+  alias: Renew the token
+  description: Fixture text
+  fields: {token_type: {name: Type, description: Fixture text, selector: {text: {type: password}}}}
+  sequence:
+    - {action: rest_command.renew_token, data: {max_tokens: 300}}
+""")
+        put(self.ha, "blueprints/automation/fixture.yaml", """
+blueprint:
+  name: Fixture
+  domain: automation
+  input:
+    mqtt_password: {name: MQTT password, description: Fixture text, selector: {text: {type: password}}}
+    door_code: {name: Door code, default: ''}
+""")
+        self.run_snapshot()
+        self.assertTrue({"homeassistant/packages/normal.yaml", "homeassistant/scripts.yaml",
+                         "homeassistant/blueprints/automation/fixture.yaml"} <= self.tree())
+        head = self.head()
+        put(self.ha, "packages/normal.yaml", """
+- api_tokens: {kitchen: @}
+- blueprint: {input: {mqtt_password: {name: MQTT password, default: @}}}
+- headers: {Authorization: !env_var HA_AUTH @}
+- alarm_code: 1234
+- password: 12
+- password: "123"
+""".replace("@", self.planted_value))
+        output = self.run_snapshot(ok=False)
+        for line in range(2, 8):
+            with self.subTest(line=line):
+                self.assertRegex(output, rf"rule=home-config-[a-z-]+ file=homeassistant/packages/normal\.yaml line={line}\n")
+        self.assertEqual(self.head(), head)
+
     def test_known_settings_template_comments_and_ha_include_shapes_pass(self):
         bcrypt = "$" + "2b$08$" + "A" * 53
         put(self.nr, "settings.js", 'module.exports = {\ncredentialSecret: "' + self.setting_value + '",\n'
@@ -952,7 +1001,19 @@ class YamlTests(unittest.TestCase):
                            ('{"password": x}', 1), ("mqtt.password: x", 1), ("mqtt.password.old: x", 1), ("mqtt password: x", 1),
                            ("api.key: x", 1), ('"pass\\x77ord": x', 1), ("a: 1\n---\npassword_hash: x", 3), ("? password\n: x", 2),
                            ("password:\n  x", 2), ("password_hash:\n  - - x", 2), ("a: &alias x\npassword_hash: *alias", 1),
-                           ("password: !env_var MQTT_PASSWORD x", 1), ('password_hash: !env_var "MQTT_PASSWORD x"', 1)):
+                           ("password: !env_var MQTT_PASSWORD x", 1), ('password_hash: !env_var "MQTT_PASSWORD x"', 1),
+                           # A default in !env_var, under every key and in every place.
+                           ("Authorization: !env_var HA_AUTH x", 1), ("- !env_var HA_AUTH x", 1), ("!env_var HA_AUTH x", 1),
+                           ("a: {b: !env_var PORT 8123}", 1), ("? !env_var HA_AUTH x\n: 1", 1),
+                           # What is below a credential key.
+                           ("api_tokens: {kitchen: x}", 1), ("api_tokens:\n  kitchen:\n    - left: x", 3), ("passwords: [{kitchen: x}]", 1),
+                           ("base: &base {kitchen: x}\napi_tokens:\n  <<: *base", 1),
+                           ("mqtt_password:\n  name: MQTT\n  default: x", 3), ("input_text:\n  wifi_password: {icon: mdi:wifi, initial: x}", 2),
+                           ("mqtt_password: {name: MQTT, <<: {default: x}}", 1),
+                           # A number of four digits, under these keys only.
+                           ("password_hash: 1234", 1), ("pin: 1234", 1), ('code: "0000"', 1), ("alarm_code_2: 1234", 1), ("doorCode: 123456", 1),
+                           ("homekit_pin: 031-45-154", 1), ("user_codes: {guest: 1234}", 1), ("door_code: {name: Door, default: 1234}", 1),
+                           ("token_2: 0x1f2e3d4c", 1), ("pairing_token_2: 1234-5678", 1)):
             with self.subTest(text=text):
                 self.assertEqual(self.findings(text), [("yaml-key", line)])
 
@@ -960,7 +1021,17 @@ class YamlTests(unittest.TestCase):
         for text in ("password_hash: !secret fixture_hash", "mqtt.password: !env_var MQTT_PASSWORD", "'token_id': !input fixture_token",
                      "secrets_extra: !include extra.yaml", "password_required: true", "password_hint:", "token_name: ''",
                      "password_old: [REDACTED]", 'token_old: "[REDACTED]"', "passive: 1", "isPassive: 1", "passenger_count: 2",
-                     "token_card:\n  name: Fixture", "loop: &loop\n  again: *loop", "# only a comment", ""):
+                     "token_card:\n  name: Fixture", "loop: &loop\n  again: *loop", "# only a comment", "",
+                     # Numbers, times and switches.
+                     "max_tokens: 300", "max_tokens: '300'", "token_limits: {input: 4096, output: 1.5}", "token_refresh: 12:30:00", "token_expires: 2026-12-31",
+                     "sensor.max_tokens: {state: '300'}", "switch.token_sync: 'on'", "password_min_length: 12",
+                     "pin: 17", "status_code: 200", "code_format: number", "country_code: AT", "code_on: 1234567", "device_code: 1020", "spin: 1234", "barcode: 1234",
+                     # Objects that only have such a name.
+                     "refresh_token: {url: 'https://example.invalid', method: post, content_type: text/plain}",
+                     "reset_password: {sequence: [{action: light.turn_on, target: {entity_id: light.fixture}}]}",
+                     "wifi_password: {name: WLAN, icon: mdi:wifi, min: 8, max: 63, pattern: '[a-z]*'}",
+                     "sensor.token_age: {friendly_name: Token age, unit_of_measurement: h}",
+                     "mqtt_password: {name: MQTT, default: !secret fixture, selector: {text: {type: password}}}"):
             with self.subTest(text=text):
                 self.assertEqual(self.findings(text), [])
 
@@ -1145,7 +1216,12 @@ def mutation_checks():
         "count-info-packs-as-history": (' and path != objects / "info/packs"', ''),
         "drop-yaml-judge": ('for rule, line in yaml_findings(path.read_bytes()):', 'for rule, line in []:'),
         "accept-unreadable-yaml": ('yield "home-config-yaml-unreadable", mark.line + 1 if mark else 0', 'pass'),
-        "accept-env-var-default": ('return len(node.value.split()) < 2', 'return True'),
+        "accept-env-var-default": ('return len(node.value.split()) > 1', 'return False'),
+        "env-var-default-only-under-credentials": ('return len(node.value.split()) > 1', 'return credential and len(node.value.split()) > 1'),
+        "forget-the-parent-key": ('credential and inherits', 'False'),
+        "stop-at-named-objects": ('not is_object or word in VALUE_KEYS', 'True'),
+        "accept-pin": ('.sub(r"[ ._:-]", "", node.value)) and pin', '.sub(r"[ ._:-]", "", node.value)) and False'),
+        "refuse-numbers": ('return credential and not PLAIN.fullmatch(node.value)', 'return credential'),
         "allow-unborn-existing-history": ('if success.exists() or success.is_symlink() or populated:', 'if False:'),
         "allow-unsafe-git-config": ('if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()\n'
                                     '                or stat.S_IMODE(info.st_mode) != 0o640):', 'if False:'),
@@ -1164,6 +1240,7 @@ def mutation_checks():
               "SnapshotTests.test_gc_does_nothing_before_the_first_successful_snapshot",
               "SnapshotTests.test_empty_history_after_an_old_gc_can_publish_its_first_root",
               "SnapshotTests.test_yaml_judgement_refuses_the_snapshot_and_names_no_value", "YamlTests",
+              "SnapshotTests.test_scanner_and_yaml_judge_agree_on_references_numbers_and_objects",
               "SnapshotTests.test_restrict_suid_sgid_covers_first_repeat_changed_gc_and_verify",
               "SettingsTests.test_hash_gate_detects_other_copy_and_escaped_source_spelling",
               "SettingsTests.test_hash_gate_also_decodes_differently_escaped_duplicate"]

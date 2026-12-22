@@ -3915,16 +3915,26 @@ are joined with AND. Other paths, other key patterns and all other rules remain
 gated, including literal credentials or query tokens containing the same value.
 The unquoted-YAML rule covers compound keys such as `wifi_password`,
 `client_secret`, `api_password` and `access_token`, including inline mappings.
-YAML `!secret`/`!env_var` references are excluded from that rule. After the scanner
-the service reads the keys of every YAML file with the parser that Home Assistant
-uses (OPS-679). It refuses a literal under a key that contains `password`, `passwd`,
-`passphrase`, `secret`, `token` or `api_key`, or `pass` as a word: with a suffix
-(`password_hash`), quoted, dotted, or as the default in `!env_var NAME default`. Switches (`true`),
-empty values, `[REDACTED]`, `!secret`, `!input` and `!include` pass. The journal then names
-`rule=home-config-yaml-key` with file and line, or `rule=home-config-yaml-unreadable`
-for a file that the parser cannot read (line 0: not text, or no line known). Such a file
-stops the snapshot like every finding; repair it, or replace the literal by `!secret`. Scanner failure
-aborts too. This rule only scans `.yaml`/`.yml` files, so JavaScript expressions
+YAML `!secret`, `!env_var`, `!input` and `!include` are excluded from that rule. After the
+scanner the service reads every YAML file with the parser that Home Assistant uses (OPS-679)
+and refuses:
+
+- a literal under a key that contains `password`, `passwd`, `passphrase`, `secret`, `token`,
+  `api_key`, or `pass` as a word, also with a suffix (`password_hash`), quoted or dotted, and
+  everything below such a key (`api_tokens: {kitchen: ...}`);
+- a default in `!env_var NAME default`, under every key;
+- a number of four or more digits under a password, `pin` or `code` key (the scanner refuses any
+  number if the key ends in `password`). Every other number, time or switch (`max_tokens: 300`,
+  `password_required: true`) passes, also in quotes.
+
+An object that only has such a name, for example the script `renew_token` or the blueprint input
+`mqtt_password`, is judged by its `default`, `initial`, `value` and `state`; its texts and actions
+are judged by their own keys. The lists are `OBJECT_KEYS` and `VALUE_KEYS` in
+`home-config-snapshot.py`. The journal names `rule=home-config-yaml-key` with file and line,
+or `rule=home-config-yaml-unreadable` for a file that the parser cannot read (line 0: not
+text, or no line known). One such file stops every snapshot, like every finding: repair it,
+or replace the literal by `!secret`. Scanner failure
+aborts too. The unquoted-YAML rule only scans `.yaml`/`.yml` files, so JavaScript expressions
 inside Node-RED function nodes are accepted; quoted literal credentials remain
 covered by the other rules. A failed pre-scan leaves history unchanged and
 creates no Git objects. File I/O failures identify a validated path and errno;

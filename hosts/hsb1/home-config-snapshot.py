@@ -33,9 +33,17 @@ YAML_DIRS = {"themes", "blueprints", "packages"}
 STEM = r"[A-Za-z0-9_-]+"
 BCRYPT = re.compile(r"\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}")
 AUTH_KEYS = {"adminAuth", "httpNodeAuth", "httpStaticAuth"}
-# "pass" only as a word (wifi_pass_2, wifiPass2) or at the end: passive and passenger are no credentials.
-CREDENTIAL_KEY = re.compile(r"passw(?:or)?d|passphrase|secret|token|api[^a-z0-9]?key"
-                            r"|(?<![a-z])pass(?![a-z])|(?-i:Pass(?![a-z]))|pass$", re.I)
+# Keys are compared in snake case. "pass" counts as a word (wifi_pass_2) or at the end: passive is no credential.
+PASSWORD_KEY = r"passw(?:or)?d|passphrase|(?<![a-z])pass(?![a-z])|pass$"
+CREDENTIAL_KEY = re.compile(PASSWORD_KEY + r"|secret|token|api[^a-z0-9]?key")
+# The one place where a number is a credential: four or more digits under such a key. device_code is an infrared model.
+PIN_KEY = re.compile(PASSWORD_KEY + r"|(?<![a-z])(?<!device_)(?:pin|(?:pin|pass)?code)s?(?:_?\d+)?$")
+# Numbers and times (max_tokens: 300, token_refresh: 00:05:00) and switches, also in quotes as Home Assistant writes them.
+PLAIN = re.compile(r"[-+]?\d[\d_.:]*|true|false|yes|no|on|off", re.I)
+# An object that only has such a name (script renew_token, helper wifi_password, blueprint input mqtt_password)
+# has one of these keys. The name then speaks for its value keys and not for its texts and actions.
+OBJECT_KEYS = {"name", "alias", "friendly_name", "description", "icon", "selector", "sequence", "url", "value_template"}
+VALUE_KEYS = {"default", "initial", "value", "state", "<<"}
 
 
 @dataclass(frozen=True)
@@ -488,11 +496,12 @@ def write_tree(target, contents):
 
 
 def yaml_findings(content):
-    """Yield (rule, line) for every literal under a credential key, never the key or the value.
+    """Yield (rule, line) for every literal credential, never the key or the value.
 
-    The scanner rules read text and miss password_hash, "password": x, mqtt.password and the
-    default in !env_var NAME default. This reads the keys with the parser of Home Assistant.
-    What that parser cannot read cannot be judged, which is a finding too (OPS-679).
+    The scanner rules read text and miss password_hash, "password": x, mqtt.password and
+    api_tokens: {kitchen: x}. This reads the keys with the parser of Home Assistant. A key speaks for
+    all that is below it. A default in !env_var NAME default is refused under every key. What that
+    parser cannot read cannot be judged, which is a finding too (OPS-679).
     """
     try:
         documents = list(yaml.compose_all(content.decode("utf-8"), getattr(yaml, "CSafeLoader", yaml.SafeLoader)))
@@ -500,31 +509,39 @@ def yaml_findings(content):
         mark = getattr(error, "problem_mark", None)
         yield "home-config-yaml-unreadable", mark.line + 1 if mark else 0
         return
-    pending, seen = [(node, False) for node in documents], set()
+    pending, seen = [(node, False, False) for node in documents], set()
     while pending:
-        node, credential = pending.pop()
-        if (node, credential) in seen:  # Aliases can repeat a node, even inside itself.
+        node, credential, pin = entry = pending.pop()
+        if entry in seen:  # Aliases can repeat a node, even inside itself.
             continue
-        seen.add((node, credential))
+        seen.add(entry)
         if isinstance(node, yaml.MappingNode):
+            is_object = any(key.value in OBJECT_KEYS for key, _ in node.value if isinstance(key, yaml.ScalarNode))
             for key, value in node.value:
-                if isinstance(key, yaml.ScalarNode):
-                    pending.append((value, CREDENTIAL_KEY.search(key.value) is not None))
-                else:
+                if not isinstance(key, yaml.ScalarNode):
                     yield "home-config-yaml-unreadable", key.start_mark.line + 1
+                    continue
+                word = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key.value).lower()
+                inherits = not is_object or word in VALUE_KEYS
+                pending += [(key, False, False),
+                            (value, CREDENTIAL_KEY.search(word) is not None or credential and inherits,
+                             PIN_KEY.search(word) is not None or pin and inherits)]
         elif isinstance(node, yaml.SequenceNode):
-            pending.extend((item, credential) for item in node.value)
-        elif credential and not harmless(node):
+            pending.extend((item, credential, pin) for item in node.value)
+        elif is_literal_credential(node, credential, pin):
             yield "home-config-yaml-key", node.start_mark.line + 1
 
 
-def harmless(node):
-    """No value, a switch, our placeholder (without quotes it reads as a list) or a pure reference."""
+def is_literal_credential(node, credential, pin):
     if node.tag == "!env_var":
-        return len(node.value.split()) < 2  # A second word is the default value itself.
-    return (not node.value or node.value in {PLACEHOLDER, PLACEHOLDER.strip("[]")}
-            or node.tag in {"tag:yaml.org,2002:null", "tag:yaml.org,2002:bool", "!secret", "!input"}
-            or node.tag.startswith("!include"))
+        return len(node.value.split()) > 1  # A second word is the default value itself.
+    if (node.tag in {"tag:yaml.org,2002:null", "tag:yaml.org,2002:timestamp", "!secret", "!input"}
+            or node.tag.startswith("!include")
+            or node.value in {"", PLACEHOLDER, PLACEHOLDER.strip("[]")}):  # Without quotes the placeholder is a list.
+        return False
+    if re.fullmatch(r"\d{4,}", re.sub(r"[ ._:-]", "", node.value)) and pin:
+        return True
+    return credential and not PLAIN.fullmatch(node.value)
 
 
 def scan_tree(args, tree):

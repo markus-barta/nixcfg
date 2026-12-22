@@ -17,7 +17,7 @@ regexTarget = "secret"
 regexes = ['''^meter_consumption_1_2_[a-z0-9_]{1,32}$''']
 
 # Literal passwords also matter when they do not meet an entropy threshold.
-# !secret references and process.env/env.get expressions are not literals.
+# !secret and !input references, !include and process.env/env.get expressions are not literals.
 [[rules]]
 id = "home-config-literal-credential"
 description = "Quoted literal home automation credential"
@@ -26,6 +26,16 @@ secretGroup = 1
 [[rules.allowlists]]
 regexTarget = "secret"
 regexes = ['''^\[REDACTED\]$''']
+# In YAML, numbers and switches are no credentials, except a number under a password key.
+# home-config-snapshot.py judges the same values by their key (OPS-679); keep both in step.
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''(?i)\.ya?ml$''']
+regexTarget = "match"
+regexes = [
+  '''(?i)[:=][ \t]*["'](?:true|false|yes|no|on|off)["']$''',
+  '''(?i)^(?:api[_-]?key|access[_-]?token|token|secret|credentialSecret)[\s"']*[:=][ \t]*["'][-+]?\d[\d_.:]*["']$''',
+]
 
 [[rules]]
 id = "home-config-bcrypt"
@@ -46,9 +56,16 @@ path = '''(?i)\.ya?ml$'''
 # short literal such as x. Delimit inline values before scanning the next key.
 regex = '''(?im)(?:^[ \t]*(?:-[ \t]+)?|[,{][ \t]*)([\w-]*(?:password|passwd|pass|secret|token|api_key)[ \t]*:[ \t]*[^ \t\r\n"'#,}][^,\r\n}]*)'''
 secretGroup = 1
+# References, a mapping (its keys follow), the placeholder, switches, and numbers under other keys than passwords.
 [[rules.allowlists]]
 regexTarget = "secret"
-regexes = ['''(?i)^[\w-]+[ \t]*:[ \t]*!(?:secret|env_var)(?:[ \t]+|$)''', '''^[\w-]+[ \t]*:[ \t]*\[REDACTED\][ \t]*$''']
+regexes = [
+  '''(?i)^[\w-]+[ \t]*:[ \t]*!(?:secret|env_var|input|include\w*)(?:[ \t]+|$)''',
+  '''^[\w-]+[ \t]*:[ \t]*\{''',
+  '''^[\w-]+[ \t]*:[ \t]*\[REDACTED\][ \t]*$''',
+  '''(?i)^[\w-]+[ \t]*:[ \t]*(?:true|false|yes|no|on|off|null|~)[ \t]*(?:#.*)?$''',
+  '''(?i)^[\w-]*(?:secret|token|api_key)[ \t]*:[ \t]*[-+]?\d[\d_.:]*[ \t]*(?:#.*)?$''',
+]
 
 [[rules]]
 id = "home-config-query-token"

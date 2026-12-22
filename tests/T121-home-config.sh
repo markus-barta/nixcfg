@@ -28,6 +28,7 @@ python3 - "$repo" "$mode" <<'PY'
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,7 +90,6 @@ def verify(result, paused=False):
     assert result["service"]["restartIfChanged"] is False
     assert "systemd-tmpfiles-setup.service" in result["service"]["after"]
     assert unit["ExecStart"].endswith("/bin/hsb1-home-config")
-    assert "-env/bin/python3 /etc/hsb1-home-config/snapshot.py" in result["command"], "the YAML filter needs PyYAML (OPS-679)"
     assert set(result["service"]["mounts"]) == {destination, nr, ha}
     assert not any("docker" in name or "compose" in name for name in result["service"]["wants"])
     paths = set(result["pathConfig"]["PathChanged"])
@@ -142,6 +142,21 @@ scoped = evaluate(False)
 verify(scoped)
 print("T121: real scoped NixOS module, rendered units and restic coverage evaluated")
 module = repo / "hosts/hsb1/home-config.nix"
+# OPS-679: the snapshot script imports PyYAML. Build the commands of both services for this machine
+# (no system, only the script and its packages) and let their own interpreter load it.
+nixpkgs = "builtins.toPath " + json.dumps(source) if source else "(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath"
+commands = subprocess.run(["nix", "build", "--impure", "--no-write-lock-file", "--no-link", "--print-out-paths", "--expr", f"""
+  let
+    pkgs = import ({nixpkgs}) {{ system = builtins.currentSystem; }};
+    module = import {module} {{ inherit pkgs; inherit (pkgs) lib; config = {{ }}; }};
+    command = name: module.systemd.services.${{name}}.serviceConfig.ExecStart;
+  in pkgs.writeText "commands" (builtins.toJSON (map command [ "hsb1-home-config" "hsb1-home-config-gc" ]))
+"""], cwd=repo, stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
+for command in json.loads(Path(commands).read_text()):
+    interpreter = re.search(r"exec (\S+/bin/python3) /etc/hsb1-home-config/snapshot\.py ", Path(command.split()[0]).read_text())[1]
+    # -I: a PYTHONPATH of the caller may not help out.
+    subprocess.run([interpreter, "-I", str(module.with_name("home-config-snapshot.py")), "--help"], stdout=subprocess.DEVNULL, check=True)
+print("T121: the interpreter of both services loads the snapshot script with PyYAML")
 text = module.read_text()
 assert text.count("historyPaused = false;") == 1, "expected one resume switch"
 # Keep relative imports beside the original module; never change the live source.
