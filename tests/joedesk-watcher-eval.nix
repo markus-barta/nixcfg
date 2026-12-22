@@ -158,6 +158,14 @@ assert custom.services.joedesk-watcher.environment.JD_WATCHER_MAILBOX_TO == "ops
 assert custom.services.joedesk-watcher.environment.JD_WATCHER_TICKET == "OPS-272";
 assert custom.services.joedesk-watcher.environment.JD_WATCHER_MIN_INTERVAL_SEC == "7200";
 assert !(options.mailboxRecipient.type.check "other");
+# JOED-149: the hsb0 mailbox self sender accepts only JOED-149 to amy.
+assert mailboxRejected (evaluate {
+  enable = true;
+  ticket = "OPS-272";
+  mailboxRecipient = "ops";
+  opsMailboxUrl = mailbox;
+  mailboxReady = true;
+});
 assert
   !(lib.any options.interval.type.check [
     ""
