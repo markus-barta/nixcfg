@@ -683,7 +683,7 @@ Three rules. No command here deletes a database or a dump. Facts come from the k
 **Stop if**
 
 - the app is not really bad: look at `/api/ready`, `/api/version` and the app in a browser. A kit can report `2` over a healthy release when an unrelated unit failed;
-- `/tmp/rel<seq>-run.rc` is empty (the kit still runs) or says `1` (the old release already runs again);
+- `/tmp/rel<seq>-run.rc` is empty (the kit still runs) or says `1` (the old release already runs again: only revert the pin, step 7);
 - a line prints `STOP` or an error, or something else than its comment says;
 - the shell from step 2 is gone, and the lock with it: start again at step 1.
 
@@ -715,15 +715,29 @@ cat /tmp/rel$S-run.rc; grep -E 'guards ok|dump ok|migration baseline|CRITICAL|WA
 G=$(readlink -f /nix/var/nix/profiles/system-*-link | sort -u | grep -F "/$(from_log 'rollback gen \([^ ]*\)')")
 N=$(readlink -f /nix/var/nix/profiles/system)    # G: ran before the switch, N: now
 OLD=$(aeon "$G"); NEW=$(aeon "$N"); V=$(from_log 'image \([0-9.]*\); db')
+RUN=$(aeon /run/current-system); ETC=$(aeon "")  # what is active now: the system and /etc
 f=$(from_log 'dump ok: \([^ ]*\)'); BASE=$(from_log 'migration baseline.* max \([^,]*\), \([0-9]*\) applied' '\2 \1')
-printf '%s\n' "$G" "$OLD" "$N" "$NEW" "$f" "$BASE"
-[ -d "$G" ] && [ "$OLD" != "$NEW" ] && [ -n "$V" ] && [[ $NEW == *":$V"* ]] && [ -s "$f" ] && [ -n "$BASE" ] && echo "facts ok" || echo STOP
+printf '%s\n' "$G" "$OLD" "$N" "$NEW" "$RUN" "$ETC" "$f" "$BASE"
+if ! { [ -d "$G" ] && [ -n "$OLD" ] && [ -n "$V" ] && [ -s "$f" ] && [ -n "$BASE" ]; }; then echo STOP
+elif [[ $NEW == *":$V"* && $OLD != "$NEW" ]]; then echo "facts ok"
+elif [ "$NEW $RUN $ETC" = "$OLD $OLD $OLD" ]; then echo "OLD IS ACTIVE"
+elif [ "$NEW" = "$OLD" ]; then echo "HALF BACK"; else echo STOP; fi
 docker images -a --digests --format '{{.Digest}}' | grep "${OLD##*@}"                    # one line: the old image is here
 sudo head -1 $K/aeon-previous.refs $K/aeon-live.refs                                     # OLD, NEW
 ```
 
 - **Role files:** after exit `2`, `3` or `4` they are one release behind, `aeon-live.refs` still names OLD. The log wins. Stop only if OLD is in neither file.
-- **`STOP` and both images are the old one:** the switch broke off before the new generation. Do steps 2, 3 and 5 and the last block of step 6; there is nothing to make permanent.
+- **`OLD IS ACTIVE` or `HALF BACK`:** the bad release never got its generation, or a part of the way back is done. Look how far the app is (changes nothing):
+
+  ```bash
+  docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"           # equal
+  schema                                                                                 # same
+  systemctl show compose-csb1 compose-csb1-update -p ExecCondition | grep -c "${OLD##*@}"  # 2: the hold is there
+  ```
+
+  If one of the three is different, do steps 2, 3 and 5 now, and 4 if step 3 says so. After that:
+  - `OLD IS ACTIVE`: the boot generation, the running system and `/etc` all name the old image. Only step 7 is left, not 6.
+  - `HALF BACK`: only the boot generation names it; the shell got lost in step 6 before the switch was through. Keep the hold. When `systemctl is-active aeon-back` says `inactive`, set `T=$N` and go on in step 6 at "Then switch".
 
 **2. Hold and lock**
 
@@ -740,7 +754,7 @@ systemctl is-active compose-csb1 compose-csb1-update aeon-postgres-backup-snapsh
 - With the hold, a reconcile that starts now skips itself until the active compose file names the old image.
 - First or second line `activating`: that one was already waiting for the lock and does not know the hold. After you it would start the bad release, so end it: `sudo systemctl stop compose-csb1 compose-csb1-update`.
 - Third line `activating`: the nightly dump is running. Wait until it is `inactive`.
-- ⚠️ The hold lives in `/run`. **A reboot before step 6 is done removes it and starts the bad release, which would migrate restored data again.**
+- ⚠️ The hold lives in `/run`. **A reboot before the switch in step 6 removes it and starts the bad release, which would migrate restored data again.**
 
 **3. Stop the app, ask the database**
 
@@ -767,7 +781,7 @@ schema                                                                          
 - **The restore failed:** `move "$X" aeon failed_$(date +%H%M%S) && fresh && restore --single-transaction`, then go on with `ANALYZE`.
 - **`out of shared memory`:** the restore needs about 8,800 locks, this server holds about 9,400. Do the same without `--single-transaction` (not measured).
 - **The shell got lost in this step:** repeat steps 1 and 2. `/var/tmp/aeon-back.txt` says `<O> is now <BAD>`: set both and `X=$(oid aeon)`, then as after a failed restore. If `X` is empty, without the `move`.
-- **Forward again instead:** without a restore only `start "$N"`; after one `move "$X" aeon failed_$(date +%H%M%S) && move "$O" "$BAD" aeon && start "$N"`. Then `exec 9<&-` and the last block of step 6.
+- **Forward again instead:** without a restore only `start "$N"`; after one `move "$X" aeon failed_$(date +%H%M%S) && move "$O" "$BAD" aeon && start "$N"`. Then `exec 9<&-` and only the last block of step 7.
 
 **5. Start the old image**, the lock still held
 
@@ -781,14 +795,14 @@ exec 9<&-                                                                       
 
 Sign in, open the project list, write one item.
 
-**6. Make it permanent**
+**6. Switch the system**
 
 ```bash
 diff <(images "$G") <(images "$N"); nix store diff-closures "$G" "$N"
 ```
 
-- **The first list shows only `aeon` and the second nothing you want to keep:** `T=$G`. Then also revert the pin in nixcfg by PR, or the next deploy brings the bad release back.
-- **Anything else:** do not switch to `$G`, it takes the whole host back. One day after release 166 it would have removed the emergency login; from 166 back to 162 it starts Zitadel 4.20 on a database that 4.22 has upgraded. Revert only the pin in nixcfg by PR and build that:
+- **The first list shows only `aeon` and the second nothing you want to keep:** `T=$G`.
+- **Anything else:** do not switch to `$G`, it takes the whole host back. One day after release 166 it would have removed the emergency login; from 166 back to 162 it starts Zitadel 4.20 on a database that 4.22 has upgraded. Revert only the pin in nixcfg by PR (as in step 7) and build that:
 
   ```bash
   cd ~/Code/nixcfg && git pull --ff-only --no-recurse-submodules && sudo nixos-rebuild build --flake .#csb1
@@ -806,14 +820,23 @@ sudo systemctl start compose-csb1; systemctl is-active compose-csb1             
 docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"             # equal
 ```
 
-Role files, only if `aeon-live.refs` names NEW: live becomes the old release, previous the one before it.
+**7. Finish**, on every way back
+
+Role files, only if `aeon-live.refs` still names the bad release: live becomes the old release, previous the one before it.
 
 ```bash
 sudo flock -w 300 /run/lock/compose-csb1.lock bash -ec "
-  grep -qF '$NEW' $K/aeon-live.refs; grep -qF '$OLD' $K/aeon-previous.refs; test -s $K/aeon-previous.pre-$V
+  grep -qF ':$V' $K/aeon-live.refs; grep -qF '$OLD' $K/aeon-previous.refs; test -s $K/aeon-previous.pre-$V
   cp $K/aeon-previous.refs $K/.aeon-live.tmp; mv $K/.aeon-live.tmp $K/aeon-live.refs
   cp $K/aeon-previous.pre-$V $K/.aeon-previous.tmp; mv $K/.aeon-previous.tmp $K/aeon-previous.refs"
 sudo head -1 $K/aeon-live.refs $K/aeon-previous.refs
+```
+
+The pin: revert it in nixcfg by PR, only the `aeon` line, also when the first switch failed early. The kit had already pulled the bad pin into the checkout, so the next deploy by anybody would bring the bad release back; until the merge the hold guards against that, and there is no nightly dump. After the merge:
+
+```bash
+cd ~/Code/nixcfg && git pull --ff-only --no-recurse-submodules
+grep -cF "$OLD" hosts/csb1/docker/compose-spec.nix                                       # 1. With 0 the PR is not in: keep the hold, wait
 ```
 
 Last, end the hold and start the timers. A run that was missed starts at once, the nightly dump too.
@@ -850,8 +873,8 @@ The rehearsals so far (`ops-qa/rehearsal/r<seq>-migrate.sh`) used `--no-owner` a
 
 ### Not proven
 
-- Nothing in "Go back" that changes something has run on csb1. Checked there on 2026-12-22, read only: step 1 with the log of release 166, the comparison in step 6, the unit names, the owners and roles in the database.
-- All of it ran in this order on a small made-up Postgres 18 database with stand-ins for Docker, systemd and Nix, also with a failed restore and a name already taken. The hold itself (a drop-in under `/run` for a unit in `/etc`) follows the systemd manual; step 2 shows whether systemd read it.
+- Nothing in "Go back" that changes something has run on csb1. Checked there on 2026-12-22, read only: step 1 with the log of release 166 (before `RUN`, `ETC` and the two results about them were added), the comparison in step 6, the unit names, the owners and roles in the database.
+- All of it ran in this order on a small made-up Postgres 18 database with stand-ins for Docker, systemd and Nix, also with a failed restore, a name already taken, and a shell lost before the switch in step 6. The hold itself (a drop-in under `/run` for a unit in `/etc`) follows the systemd manual; step 2 shows whether systemd read it.
 - Step 4 with this database's real size. Expect clearly more than 10 minutes without the app: the drills above used four parallel jobs, which `--single-transaction` does not allow.
 - The restore in the drill with the owners kept: tried on the small database, not yet on a real dump.
 
