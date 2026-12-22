@@ -44,10 +44,9 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 63395d0 (PIXD-178, PIXD-198, PIXD-199, PIXD-174/197 "Send a photo", PIXD-201 device
-  # previews, PIXD-203 price scene); rollback: sha-0d47fcb, keeping the current store;
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-63395d0@sha256:087300a08fd280120344be97f32d6650328fac53dd4e3bf7cc5fca55aff614f0";
+  # pixdcon main c3bd2cb (PIXD-200: hide and show photos on the page); rollback: sha-63395d0,
+  # keeping the current store; multi-arch image built by CI; updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-c3bd2cb@sha256:94a32e1c3fe0ebecf6c3dea48cb3408fc5396b49c6d346615aee3040049626d8";
 in
 {
   services = {
