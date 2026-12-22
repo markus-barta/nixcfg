@@ -19,6 +19,8 @@ engine = sup.engine
 
 
 class SessionExitTests(unittest.TestCase):
+    REJECTED = ((fixture.NOW - 5, "the login was rejected"),)
+
     def setUp(self):
         scratch = fixture.REPO / "tests" / ".tmp"
         scratch.mkdir(exist_ok=True)
@@ -30,6 +32,7 @@ class SessionExitTests(unittest.TestCase):
             alert_state_path=str(self.root / "alerts.json"),
             operator_clear_path=str(self.root / "operator-clear"),
             manual_start_path=str(self.root / "manual-start"),
+            guard_markers=(str(self.root / "guard-halt.json"),),
             status_path=str(self.root / "status.json"),
             compose_lock=str(self.root / "compose.lock"),
         )
@@ -237,8 +240,9 @@ class SessionExitTests(unittest.TestCase):
         cases = [
             (fixture.obs(), fixture.state(unhealthy_since=fixture.NOW - 600)),
             # Nobody can be told about these halts, so the unit itself has to say it.
-            (fixture.obs(container_running=False, login_problem="the login was rejected"), fixture.state()),
-            (fixture.obs(container_running=False), fixture.state(halt_reason="earlier", phase=sup.PHASE_HALTED)),
+            (fixture.obs(container_running=False, halts=self.REJECTED), fixture.state()),
+            (fixture.obs(container_running=False),
+             fixture.state(halt_reason="earlier", halt_at=fixture.NOW - 900, phase=sup.PHASE_HALTED)),
             (self.healthy, None),  # A corrupt state stays an error even with healthy API probes.
         ]
         for observation, state in cases:
@@ -263,7 +267,9 @@ class SessionExitTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertEqual([path.read_bytes() for path in paths], before)
 
-    def test_outage_fails_the_unit_only_from_the_alert_threshold(self):
+    def test_outage_is_green_once_paged_and_red_when_nobody_was_told(self):
+        # Hausnetz deploys refuse a host with failed units; a whole day of outage must not block them.
+        email = mock.Mock(return_value=True)
         for enabled in (False, True):
             config = replace(self.config, alert_enable=enabled, alert_transport="email-agent-bus")
             for observation in (fixture.obs(), fixture.obs(container_running=False),
@@ -273,17 +279,21 @@ class SessionExitTests(unittest.TestCase):
                         sup.save_supervisor_state(config.state_path, fixture.state(
                             unhealthy_since=fixture.NOW - age,
                         ))
-                        with mock.patch.object(notification_delivery, "declared_senders",
-                                               return_value={"email": mock.Mock(return_value=True)}):
+                        with mock.patch.object(notification_delivery, "declared_senders", return_value={"email": email}):
                             code, _, summary = self.main(config, observation)
                         self.assertEqual((summary["phase"], summary["action"]), (sup.PHASE_OUTAGE, sup.ACTION_NONE))
-                        self.assertEqual(code, 0 if age < 600 else sup.EXIT_SESSION_PROBLEM)
+                        self.assertEqual(code, 0 if enabled or age < 600 else sup.EXIT_SESSION_PROBLEM)
+        email.return_value = False
+        sup.save_supervisor_state(config.state_path, fixture.state(unhealthy_since=fixture.NOW - 600))
+        (Path(config.alert_state_path).with_suffix(".channels") / "email" / "state.json").unlink()
+        with mock.patch.object(notification_delivery, "declared_senders", return_value={"email": email}):
+            self.assertEqual(self.main(config, fixture.obs())[0], engine.EXIT_UNDELIVERED)
 
     def test_session_failure_and_failed_delivery_exit_undelivered(self):
         config = self.live_config({})
         relay = mock.Mock(return_value=mock.Mock(returncode=75))
         code, warnings, summary = self.main(
-            config, fixture.obs(container_running=False, login_problem="the login was rejected"), relay,
+            config, fixture.obs(container_running=False, halts=self.REJECTED), relay,
         )
         self.assertEqual(summary["phase"], sup.PHASE_HALTED)
         self.assertEqual(summary["alert"], "undelivered")
@@ -357,14 +367,14 @@ class SessionExitTests(unittest.TestCase):
     def test_halt_pages_once_then_exits_clean_and_stays_halted(self):
         config = replace(self.config, alert_enable=True, alert_transport="email-agent-bus")
         email = mock.Mock(return_value=True)
-        halted = fixture.obs(container_running=False, login_problem="the login was rejected")
+        halted = fixture.obs(container_running=False, halts=self.REJECTED)
         with mock.patch.object(notification_delivery, "declared_senders", return_value={"email": email}), \
                 mock.patch.object(sup, "apply_compose_start", side_effect=AssertionError("start")):
             code, _, summary = self.main(config, halted)
             self.assertEqual((code, summary["phase"]), (0, sup.PHASE_HALTED))
             email.assert_called_once()
             self.assertIn("the login was rejected", email.call_args.args[0])
-            self.assertIn("operator clear", email.call_args.args[0])
+            self.assertIn("stays off until it is cleared", email.call_args.args[0])
             # Through the night, the next opening and a weekend: green, halted, silent, no start.
             for hours in (1 / 12, 5, 14, 40, 90):
                 later = fixture.obs(now=fixture.NOW + hours * 3600, container_running=False)
@@ -378,7 +388,7 @@ class SessionExitTests(unittest.TestCase):
         config = replace(self.config, alert_enable=True, alert_transport="email-agent-bus")
         email = mock.Mock(return_value=False)
         with mock.patch.object(notification_delivery, "declared_senders", return_value={"email": email}):
-            first = fixture.obs(container_running=False, login_problem="the login was rejected")
+            first = fixture.obs(container_running=False, halts=self.REJECTED)
             self.assertEqual(self.main(config, first)[0], engine.EXIT_UNDELIVERED)
             event = email.call_args.args[1]
             retry = fixture.obs(now=fixture.NOW + 300, container_running=False)

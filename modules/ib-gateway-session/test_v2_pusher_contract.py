@@ -103,7 +103,8 @@ for (const gateway of [
             login_state=sup.LOGIN_LOGGED_OUT,
             pusher=view,
             clock_ok=True,
-            logs_read=True,
+            guard_ok=True,
+            logs_until=now,
         )
         cfg = sup.Config()
         self.assertGreater(now - observation.container_started_at, cfg.startup_grace_sec)

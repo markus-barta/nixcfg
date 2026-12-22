@@ -68,20 +68,21 @@ class DeliveryTests(unittest.TestCase):
             config = fixture.cfg(Path(directory), alert_enable=True, alert_transport="email-agent-bus")
             sent = {"email": [], "grok": []}
             senders = {name: (lambda text, event, name=name: sent[name].append((text, event)) or True) for name in sent}
-            state = fixture.state(unhealthy_since=fixture.NOW)
-            first, _ = sup.run_cycle(fixture.obs(now=fixture.NOW + 599), config, state,
-                                    notification_senders=senders)
-            self.assertEqual(sent["email"], [])
-            second, _ = sup.run_cycle(fixture.obs(now=fixture.NOW + 600), config, first.persist,
-                                     notification_senders=senders)
-            self.assertEqual(len(sent["email"]), 1)
-            self.assertEqual(len(sent["grok"]), 1)
-            unknown, _ = sup.run_cycle(fixture.obs(now=fixture.NOW + 900, probe_unknown=True),
-                                      config, second.persist, notification_senders=senders)
-            self.assertEqual(len(sent["email"]), 1)
-            sup.run_cycle(fixture.obs(now=fixture.NOW + 1200, api_listening=True,
-                                     pusher=fixture.pusher(gateway=True, observed_at=fixture.NOW + 1200)),
-                          config, unknown.persist, notification_senders=senders)
+
+            def run(state, **observed):
+                _, decision, code = sup.run_cycle(
+                    lambda: fixture.obs(**observed), config, state, notification_senders=senders,
+                )
+                return decision.persist, code
+
+            state, code = run(fixture.state(unhealthy_since=fixture.NOW), now=fixture.NOW + 599)
+            self.assertEqual((sent["email"], code), ([], 0))
+            state, code = run(state, now=fixture.NOW + 600)
+            self.assertEqual((len(sent["email"]), len(sent["grok"]), code), (1, 1, 0))
+            state, code = run(state, now=fixture.NOW + 900, probe_unknown=True)
+            self.assertEqual((len(sent["email"]), code), (1, 0))
+            run(state, now=fixture.NOW + 1200, api_listening=True,
+                pusher=fixture.pusher(gateway=True, observed_at=fixture.NOW + 1200))
             self.assertEqual(len(sent["email"]), 2)
             self.assertIn("recovered", sent["email"][1][0])
 

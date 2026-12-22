@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -78,6 +75,8 @@ def cfg(directory: Path, **overrides) -> sup.Config:
         operator_clear_path=str(directory / "operator-clear"),
         manual_start_path=str(directory / "manual-start"),
         status_path=str(directory / "status.json"),
+        guard_heartbeat=str(directory / "alive"),
+        guard_markers=(str(directory / "guard-halt.json"),),
         compose_lock=str(directory / "compose-hsb0.lock"),
         compose_file="/etc/compose/hsb0/docker-compose.yml",
         compose_project="docker",
@@ -112,9 +111,10 @@ def obs(**overrides) -> sup.Observation:
         api_listening=False,
         login_state=sup.LOGIN_LOGGED_OUT,
         clock_ok=True,
-        logs_read=True,
+        guard_ok=True,
     )
     values.update(overrides)
+    values.setdefault("logs_until", values["now"])
     return sup.Observation(**values)
 
 
@@ -182,23 +182,6 @@ class ParseHelpers(unittest.TestCase):
         self.assertEqual(view.observed_at_raw, "2026-05-25T12:26:40.000000Z")
         self.assertIsNotNone(view.observed_at)
 
-    def test_generation_identity_is_id_and_startticks_not_rounded_age(self) -> None:
-        ten = NOW - 10 * 60
-        eleven = NOW - 11 * 60
-        self.assertNotEqual(ten, eleven)
-        self.assertEqual(
-            sup.format_container_generation("deadbeef0123", 424242),
-            sup.format_container_generation("deadbeef0123", 424242),
-        )
-        self.assertNotEqual(
-            sup.format_container_generation("deadbeef0123", 424242),
-            sup.format_container_generation("deadbeef0123", 424243),
-        )
-        self.assertNotEqual(
-            sup.format_container_generation("deadbeef0123", 424242),
-            sup.format_container_generation("cafef00d9999", 424242),
-        )
-
     def test_parse_proc1_startticks_and_btime_epoch(self) -> None:
         stat = fake_proc1_stat(424242)
         self.assertEqual(sup.parse_proc1_startticks(stat), 424242)
@@ -207,157 +190,80 @@ class ParseHelpers(unittest.TestCase):
             sup.start_epoch_from_proc(1_700_000_000, 424242, ticks_per_sec=100),
             1_700_000_000 + 4242.42,
         )
-        cid, status = sup.parse_docker_ps_id_status("deadbeef0123\tUp 10 minutes")
-        self.assertEqual(cid, "deadbeef0123")
-        self.assertEqual(status, "Up 10 minutes")
-        cid11, status11 = sup.parse_docker_ps_id_status("deadbeef0123\tUp 11 minutes")
-        self.assertEqual(cid11, cid)
-        self.assertNotEqual(status, status11)
 
-    def test_login_authenticating_is_not_2fa(self) -> None:
-        text = "LOGGED_OUT\nAttempt2Authenticating"
-        self.assertEqual(sup.login_state_from_log(text), sup.LOGIN_AUTHENTICATING)
-        self.assertIsNone(sup.login_problem(text, []))
 
-    def test_authenticating_then_login_completed_is_logged_in(self) -> None:
-        text = "Authenticating\nLogin has completed"
-        self.assertEqual(sup.login_state_from_log(text), sup.LOGIN_LOGGED_IN)
-        self.assertIsNone(sup.login_problem(text, []))
+class LoginLogTests(unittest.TestCase):
+    """What the supervisor reads from the log; the guard has its own suite."""
 
-    def test_fullauthrequired_file_is_second_factor_evidence(self) -> None:
-        self.assertIn("second factor", sup.login_problem("Authenticating", ["fullauthrequired"]))
-        self.assertIsNone(sup.login_problem("Authenticating", ["autorestart"]))
+    SINCE = sup.parse_iso_seconds("2026-05-28T12:00:00Z")
 
-    def test_flood_beyond_tail_80_preserves_current_generation_login(self) -> None:
-        started = 9200.0
-        auth = "1970-01-01T02:46:40.000000Z Attempt 1 Authenticating\n"
-        flood = [
-            f"1970-01-01T02:46:41.{i:06d}Z socat[1] N opening connection from 127.0.0.1\n"
-            for i in range(90)
-        ]
-        lines = [auth, *flood]
-        naive_tail = "".join(lines[-80:])
-        self.assertEqual(sup.login_state_from_log(naive_tail), sup.LOGIN_UNKNOWN)
-        collected = sup.collect_meaningful_events_from_lines(lines, started)
-        self.assertEqual(collected.kind, "ok")
-        self.assertNotIn("socat", collected.text.lower())
-        self.assertEqual(sup.login_state_from_log(collected.text), sup.LOGIN_AUTHENTICATING)
-        self.assertGreater(collected.scanned_lines, 80)
-        self.assertEqual(collected.kept_lines, 1)
+    def scan(self, *lines: str) -> sup.LogScan:
+        scan = sup.LogScan()
+        for line in lines:
+            scan.add(line if line[:2] == "20" else "2026-05-28T12:00:01.5Z " + line, self.SINCE)
+        return scan
 
-    def test_collector_drops_previous_generation_stale_events(self) -> None:
-        started = 9200.0
-        lines = [
-            "1970-01-01T00:16:40.000000Z 2FA challenge\n",
-            "1970-01-01T00:16:41.000000Z Login has completed\n",
-            "1970-01-01T02:46:40.000000Z Authenticating\n",
-            "1970-01-01T02:46:41.000000Z socat[1] N opening connection\n",
-        ]
-        collected = sup.collect_meaningful_events_from_lines(lines, started)
-        self.assertEqual(collected.kind, "ok")
-        self.assertEqual(sup.login_state_from_log(collected.text), sup.LOGIN_AUTHENTICATING)
-        self.assertIsNone(sup.login_problem(collected.text, []))
-        self.assertIsNone(collected.auth_failure_class)
+    def test_login_states_and_completion(self) -> None:
+        self.assertEqual(self.scan("LOGGED_OUT", "Attempt2Authenticating").login_state, sup.LOGIN_AUTHENTICATING)
+        done = self.scan("Authenticating", "Login has completed", *["socat[7] N opening connection"] * 90)
+        self.assertEqual((done.login_state, done.login_completed), (sup.LOGIN_LOGGED_IN, True))
+        # A completed login stays completed even when the session is lost later.
+        lost = self.scan("Login has completed", "Re-login is required")
+        self.assertEqual((lost.login_state, lost.login_completed), (sup.LOGIN_LOGGED_OUT, True))
 
-    def test_collector_timeout_or_overflow_is_unknown(self) -> None:
-        started = 9200.0
-        auth = "1970-01-01T02:46:40.000000Z Authenticating\n"
-        timed_out = sup.collect_meaningful_events_from_lines(
-            [auth],
-            started,
-            deadline=0.0,
-            now_fn=lambda: 1.0,
+    def test_lines_before_the_start_or_without_a_time_do_not_count(self) -> None:
+        scan = self.scan(
+            "2026-05-28T11:59:59.9Z Second Factor Authentication initiated", "2026-05-28T11:59:59Z Login has completed",
+            "20 Unrecognized Username or Password",
         )
-        self.assertEqual(timed_out.kind, "timeout")
-        self.assertEqual(timed_out.text, "")
-        overflow_scan = sup.collect_meaningful_events_from_lines(
-            ["1970-01-01T02:46:40.000000Z socat flood\n"] * 5,
-            started,
-            max_scan_lines=3,
+        self.assertEqual((scan.halts, scan.login_completed, scan.login_state), ([], False, sup.LOGIN_UNKNOWN))
+
+    def test_halt_lines_keep_their_time_and_survive_any_flood(self) -> None:
+        scan = self.scan(
+            "2026-05-28T12:00:09.25Z Unrecognized Username or Password", *["Attempt 1 Authenticating"] * 5000,
+            "autorestart file not found: full authentication will be required",
         )
-        self.assertEqual(overflow_scan.kind, "overflow")
-        self.assertEqual(overflow_scan.text, "")
-        overflow_keep = sup.collect_meaningful_events_from_lines(
-            [
-                "1970-01-01T02:46:40.000000Z Authenticating\n",
-                "1970-01-01T02:46:41.000000Z Authenticating\n",
-                "1970-01-01T02:46:42.000000Z Authenticating\n",
-            ],
-            started,
-            max_keep_lines=2,
-        )
-        self.assertEqual(overflow_keep.kind, "overflow")
-        self.assertEqual(overflow_keep.text, "")
+        self.assertEqual(scan.halts, [(self.SINCE + 9.25, "the login was rejected")])
+        self.assertTrue(scan.full_auth)
 
-    def test_collector_preserves_real_login_chronology_despite_flood(self) -> None:
-        started = 9200.0
-        flood = ["1970-01-01T02:46:41.000000Z socat[1] N opening connection\n"] * 90
-        lines = [
-            "1970-01-01T02:46:40.000000Z Authenticating\n",
-            *flood,
-            "1970-01-01T02:47:40.000000Z Login has completed\n",
-            *flood,
-        ]
-        self.assertEqual(sup.login_state_from_log("".join(lines[-80:])), sup.LOGIN_UNKNOWN)
-        collected = sup.collect_meaningful_events_from_lines(lines, started)
-        self.assertEqual(collected.kind, "ok")
-        self.assertEqual(sup.login_state_from_log(collected.text), sup.LOGIN_LOGGED_IN)
-        self.assertIsNone(sup.login_problem(collected.text, []))
+    def test_failure_classes_are_for_the_journal(self) -> None:
+        for line, name, halts in (
+            ("Connectivity between TWS and server is broken 2110", sup.AUTH_CLASS_UPSTREAM_UNAVAILABLE, 0),
+            ("session conflict: already logged in from another computer", sup.AUTH_CLASS_SESSION_CONFLICT, 0),
+            ("SSL handshake failed", sup.AUTH_CLASS_TLS, 0),
+            ("invalid username or password", sup.AUTH_CLASS_INVALID_CREDENTIALS, 1),
+        ):
+            scan = self.scan(line)
+            self.assertEqual((scan.auth_failure_class, len(scan.halts)), (name, halts))
 
-    def test_auth_failure_classes_are_named_and_not_2fa(self) -> None:
-        started = 9200.0
-        cases = [
-            (
-                "1970-01-01T02:46:40.000000Z Authenticating\n"
-                "1970-01-01T02:47:40.000000Z Connectivity between TWS and server is broken 2110\n",
-                sup.AUTH_CLASS_UPSTREAM_UNAVAILABLE,
-                sup.LOGIN_AUTHENTICATING,
-            ),
-            (
-                "1970-01-01T02:46:40.000000Z session conflict: already logged in from another computer\n",
-                sup.AUTH_CLASS_SESSION_CONFLICT,
-                sup.LOGIN_UNKNOWN,
-            ),
-            (
-                "1970-01-01T02:46:40.000000Z invalid username or password\n",
-                sup.AUTH_CLASS_INVALID_CREDENTIALS,
-                sup.LOGIN_LOGGED_OUT,
-            ),
-            (
-                "1970-01-01T02:46:40.000000Z SSL handshake failed\n",
-                sup.AUTH_CLASS_TLS,
-                sup.LOGIN_UNKNOWN,
-            ),
-        ]
-        for blob, expected_class, login in cases:
-            collected = sup.collect_meaningful_events_from_lines(blob.splitlines(keepends=True), started)
-            self.assertEqual(collected.kind, "ok", expected_class)
-            self.assertEqual(collected.auth_failure_class, expected_class)
-            self.assertEqual(sup.login_state_from_log(collected.text), login)
-            rejected = expected_class == sup.AUTH_CLASS_INVALID_CREDENTIALS
-            problem = sup.login_problem(collected.text, [])
-            self.assertEqual(problem, "the login was rejected" if rejected else None)
-            decision = sup.decide(
-                obs(
-                    auth_failure_class=expected_class,
-                    login_problem=problem,
-                    container_started_at=NOW - 60,
-                    container_generation="deadbeef0123:424242",
-                ),
-                state(),
-                cfg(Path(tempfile.mkdtemp())),
-            )
-            self.assertIn(f"auth-class:{expected_class}", decision.notes)
-            self.assertEqual(decision.action, sup.ACTION_STOP if rejected else sup.ACTION_NONE)
+    def test_real_process_order_exit_code_and_time_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            docker = Path(directory) / "docker"
+            conf = cfg(Path(directory), docker_bin=str(docker))
+            for script, complete, limit in (
+                ("exit 0", True, 15), ("exit 1", False, 15), ("exec sleep 60", False, 0.5),
+            ):
+                docker.write_text(
+                    "#!/bin/sh\n"
+                    '[ "$*" = "logs --timestamps --since 2026-05-28T12:00:00Z ib-gateway" ] || exit 9\n'
+                    'echo "2026-05-28T12:00:01Z Authenticating"\n'
+                    'echo "2026-05-28T12:00:02Z Unrecognized Username or Password" >&2\n'
+                    'echo "2026-05-28T12:00:03Z Login has completed"\n'
+                    f"{script}\n"
+                )
+                docker.chmod(0o700)
+                with self.subTest(script=script), mock.patch.object(sup, "LOG_SCAN_TIMEOUT_SEC", limit):
+                    scan = sup.scan_login_log(conf, self.SINCE)
+                    self.assertEqual((scan.complete, len(scan.halts)), (complete, 1))
+                    self.assertEqual(scan.login_state, sup.LOGIN_LOGGED_IN)
+            self.assertFalse(sup.scan_login_log(cfg(Path(directory), docker_bin="/nonexistent"), self.SINCE).complete)
 
-    def test_login_log_argv_is_since_not_unbounded_tail(self) -> None:
-        argv = sup.docker_login_logs_argv(cfg(Path(tempfile.mkdtemp())), 9200.0)
-        self.assertNotIn("--tail", argv)
-        self.assertNotIn("--follow", argv)
-        self.assertIn("--since", argv)
-        self.assertIn("--timestamps", argv)
-        self.assertEqual(argv[-1], "ib-gateway")
-        self.assertNotIn("80", argv)
+    def test_reads_on_from_the_last_complete_read(self) -> None:
+        self.assertEqual(sup.login_logs_since(NOW - 9000, None, NOW), NOW - sup.LOG_LOOKBACK_SEC)
+        self.assertEqual(sup.login_logs_since(NOW - 30, None, NOW), NOW - 30)
+        self.assertEqual(sup.login_logs_since(NOW - 9000, NOW - 5000, NOW), NOW - 5000)
+        self.assertEqual(sup.login_logs_since(NOW - 30, NOW - 5000, NOW), NOW - 30)
+        self.assertEqual(sup.login_logs_since(None, NOW - 5000, NOW), NOW - 5000)
 
 
 class DecisionMatrix(unittest.TestCase):
@@ -383,7 +289,7 @@ class DecisionMatrix(unittest.TestCase):
         ]
         for observation in cases:
             with self.subTest(observation=observation):
-                decision = sup.decide(observation, state(last_healthy_at=NOW - 60), self.cfg)
+                decision = sup.decide(observation, state(), self.cfg)
                 self.assertObservedOnly(decision, sup.PHASE_OUTAGE)
                 self.assertEqual(decision.persist.unhealthy_since, NOW)
                 self.assertFalse(decision.failed)
@@ -397,38 +303,37 @@ class DecisionMatrix(unittest.TestCase):
 
     def test_exec_refused_right_after_a_start_keeps_watching(self) -> None:
         unknown = dict(api_listening=None, container_started_at=None, probe_unknown=True, probe_reason="docker exec")
-        fresh = sup.decide(obs(**unknown), state(last_start_at=NOW - 5), self.cfg)
-        self.assertObservedOnly(fresh, sup.PHASE_STARTING)
-        late = sup.decide(obs(**unknown), state(last_start_at=NOW - 3600), self.cfg)
-        self.assertObservedOnly(late, sup.PHASE_OUTAGE)
-        exited = sup.decide(obs(**{**unknown, "container_running": False}), state(last_start_at=NOW - 5), self.cfg)
-        self.assertObservedOnly(exited, sup.PHASE_OUTAGE)
+        opened = dict(attempt_day=TODAY)
+        for observation, persist, phase in (
+            (obs(**unknown), state(last_start_at=NOW - 5, **opened), sup.PHASE_STARTING),
+            (obs(**unknown), state(last_start_at=NOW - 3600, **opened), sup.PHASE_OUTAGE),
+            (obs(**unknown), state(last_start_at=NOW - 5), sup.PHASE_OUTAGE),
+        ):
+            decision = sup.decide(observation, persist, self.cfg)
+            self.assertObservedOnly(decision, phase)
+            self.assertEqual(decision.watch, phase == sup.PHASE_STARTING)
+
+    def test_missing_full_authentication_line_is_reported_not_stopped(self) -> None:
+        healthy = obs(api_listening=True, pusher=pusher(gateway=True))
+        decision = sup.decide(healthy, state(attempt_day=TODAY), self.cfg)
+        self.assertObservedOnly(decision, sup.PHASE_API_READY)
+        self.assertIsNone(decision.persist.attempt_day, "a working session closes the attempt")
+        self.assertIn("full-authentication-line-missing", decision.notes)
+        self.assertNotIn("full-authentication-line-missing", sup.decide(healthy, state(full_auth=True), self.cfg).notes)
+
+    def test_unfinished_own_login_stops_after_the_startup_time(self) -> None:
+        started = NOW - 13 * 60
+        current = obs(container_started_at=started, login_state=sup.LOGIN_AUTHENTICATING)
+        decision = sup.decide(current, state(last_start_at=started - 2, attempt_day=TODAY), self.cfg)
+        self.assertEqual((decision.phase, decision.action), (sup.PHASE_HALTED, sup.ACTION_STOP))
+        self.assertEqual(decision.reason, sup.UNFINISHED_REASON)
+        # After a completed login, or without an own start, a lost API is only observed.
+        self.assertObservedOnly(sup.decide(current, state(last_start_at=started - 2), self.cfg), sup.PHASE_OUTAGE)
 
     def test_quiet_book_still_generated_at_is_healthy_when_publish_is_current(self) -> None:
         decision = sup.decide(obs(api_listening=True, pusher=pusher(gateway=True)), state(), self.cfg)
         self.assertObservedOnly(decision, sup.PHASE_API_READY)
         self.assertIsNone(decision.persist.unhealthy_since)
-
-    def test_missing_full_authentication_line_is_reported_not_stopped(self) -> None:
-        healthy = obs(api_listening=True, pusher=pusher(gateway=True), container_generation="a:1")
-        decision = sup.decide(healthy, state(), self.cfg)
-        self.assertObservedOnly(decision, sup.PHASE_API_READY)
-        self.assertIn("full-authentication-line-missing", decision.notes)
-        # Seen once for this container it stays proven; a new container proves it again.
-        seen = sup.decide(obs(**{**healthy.__dict__, "full_auth": True}), state(), self.cfg).persist
-        self.assertNotIn("full-authentication-line-missing", sup.decide(healthy, seen, self.cfg).notes)
-        other = obs(**{**healthy.__dict__, "container_generation": "b:2"})
-        self.assertIn("full-authentication-line-missing", sup.decide(other, seen, self.cfg).notes)
-
-    def test_unfinished_own_login_stops_after_the_startup_time(self) -> None:
-        started = NOW - 13 * 60
-        current = obs(container_started_at=started, login_state=sup.LOGIN_AUTHENTICATING)
-        decision = sup.decide(current, state(last_start_at=started - 2), self.cfg)
-        self.assertEqual((decision.phase, decision.action), (sup.PHASE_HALTED, sup.ACTION_STOP))
-        self.assertNotIn("second factor", decision.reason)
-        # A completed login, or a container this supervisor did not start, is only observed.
-        for persist in (state(last_start_at=started - 2, login_completed=True), state()):
-            self.assertObservedOnly(sup.decide(current, persist, self.cfg), sup.PHASE_OUTAGE)
 
     def test_start_argv_names_only_ib_gateway_without_a_profile_flag(self) -> None:
         argv = sup.compose_start_argv(self.cfg)
@@ -454,99 +359,52 @@ class DockerProbes(unittest.TestCase):
             result = sup.docker_command(self.cfg, ["ps"])
         self.assertEqual(result.kind, "timeout")
 
-    def test_iter_fd_lines_yields_complete_lines(self) -> None:
-        r_fd, w_fd = os.pipe()
-        try:
-            os.write(w_fd, b"one\npartial")
-            os.write(w_fd, b"-two\n")
-            os.close(w_fd)
-            w_fd = -1
-            lines = list(sup._iter_fd_lines(r_fd, time.monotonic() + 1))
-        finally:
-            os.close(r_fd)
-            if w_fd >= 0:
-                os.close(w_fd)
-        self.assertEqual(lines, ["one\n", "partial-two\n"])
+    def fake(self, status: str, ports: str = PROC_RELAY_ONLY):
+        def docker(_cfg: sup.Config, args: list[str], timeout: int = 15) -> sup.DockerResult:
+            del timeout
+            joined = " ".join(args)
+            if args[0] == "ps":
+                return sup.DockerResult(kind="ok", stdout=status + "\n" if status else "")
+            if args[0] == "exec":
+                self.assertTrue(status.startswith("Up"), "no exec into a stopped container")
+            if "/proc/1/stat" in joined:
+                return sup.DockerResult(kind="ok", stdout=fake_proc1_stat(424242) + "btime 1700000000\n")
+            return sup.DockerResult(kind="ok", stdout=ports if "/proc/net/tcp" in joined else "")
 
-    def test_newline_free_raw_read_hits_buffer_cap(self) -> None:
-        r_fd, w_fd = os.pipe()
-        try:
-            os.write(w_fd, b"x" * 4096)
-            os.close(w_fd)
-            w_fd = -1
-            with self.assertRaises(sup.CollectBoundExceeded):
-                list(
-                    sup._iter_fd_lines(
-                        r_fd,
-                        time.monotonic() + 1,
-                        max_buf_bytes=1024,
-                        max_raw_bytes=64 * 1024,
-                    )
-                )
-        finally:
-            os.close(r_fd)
-            if w_fd >= 0:
-                os.close(w_fd)
+        return mock.patch.object(sup, "docker_command", side_effect=docker)
 
-    def test_stderr_stdout_multiplex_drains_and_orders_by_timestamp(self) -> None:
-        started = 9200.0
-        out_r, out_w = os.pipe()
-        err_r, err_w = os.pipe()
-        kinds: list[str] = []
+    def test_observe_running_container(self) -> None:
+        scan = sup.LogScan(complete=True, login_state=sup.LOGIN_LOGGED_IN, login_completed=True)
+        with self.fake("Up 10 minutes", PROC_API_AND_RELAY), \
+                mock.patch.object(sup, "scan_login_log", return_value=scan) as read:
+            observation = sup.observe_runtime(self.cfg, state(logs_from=NOW - 700), now=NOW)
+        started = sup.start_epoch_from_proc(1_700_000_000, 424242)
+        read.assert_called_once_with(self.cfg, max(started, NOW - 700))
+        self.assertEqual((observation.container_started_at, observation.logs_until), (started, NOW))
+        self.assertTrue(observation.api_listening and observation.relay_open and observation.login_completed)
+        self.assertFalse(observation.probe_unknown)
 
-        def fill_stderr() -> None:
-            os.write(err_w, b"1970-01-01T02:46:40.000000Z Authenticating\n")
-            os.write(err_w, b"permission denied\n")
-            os.write(err_w, b"1970-01-01T02:46:41.000000Z socat relay\n" * 4000)
-            os.close(err_w)
+    def test_observe_stopped_container_and_the_guard_s_markers(self) -> None:
+        Path(self.cfg.guard_markers[0]).write_text(json.dumps({"at": NOW - 9, "reason": "from the guard"}))
+        for complete in (True, False):
+            scan = sup.LogScan(complete=complete, halts=[(NOW - 10, "from the log")])
+            with self.fake("Exited (0) 2 minutes ago"), mock.patch.object(sup, "scan_login_log", return_value=scan):
+                observation = sup.observe_runtime(self.cfg, state(), now=NOW)
+            self.assertIs(observation.container_running, False)
+            # A halt line counts even when the rest of the log could not be read.
+            self.assertEqual(observation.halts, ((NOW - 10, "from the log"), (NOW - 9, "from the guard")))
+            self.assertEqual((observation.probe_unknown, observation.logs_until), (not complete, NOW if complete else None))
 
-        try:
-            os.write(out_w, b"1970-01-01T02:47:40.000000Z Login has completed\n")
-            os.close(out_w)
-            out_w = -1
-            writer = threading.Thread(target=fill_stderr)
-            writer.start()
-            lines = list(
-                sup._iter_multiplexed_log_lines(
-                    out_r,
-                    err_r,
-                    time.monotonic() + 2,
-                    client_kinds=kinds,
-                )
-            )
-            writer.join(2)
-            self.assertFalse(writer.is_alive())
-        finally:
-            os.close(out_r)
-            os.close(err_r)
-            if out_w >= 0:
-                os.close(out_w)
-        joined = "".join(lines)
-        self.assertNotIn("permission denied", joined.lower())
-        self.assertIn("permission", kinds)
-        collected = sup.collect_meaningful_events_from_lines(lines, started)
-        self.assertEqual(collected.kind, "ok")
-        self.assertEqual(sup.login_state_from_log(collected.text), sup.LOGIN_LOGGED_IN)
-        self.assertNotIn("socat", collected.text.lower())
+    def test_observe_absent_container(self) -> None:
+        with self.fake(""):
+            observation = sup.observe_runtime(self.cfg, state(), now=NOW)
+        self.assertEqual((observation.container_running, observation.probe_unknown), (False, False))
+        self.assertEqual(observation.logs_until, NOW)
 
-    def test_lookback_window_retains_auth_and_recognizes_health(self) -> None:
-        started = NOW - 3 * 3600
-        since = sup.login_logs_since(started, None, NOW)
-        self.assertGreater(since, started)
-        self.assertAlmostEqual(since, NOW - sup.LOG_LOOKBACK_SEC, delta=0.01)
-        self.assertEqual(sup.login_logs_since(NOW - 30, None, NOW), NOW - 30)
-        # Continue where the last complete read ended, however long ago that was.
-        self.assertEqual(sup.login_logs_since(started, NOW - 5000, NOW), NOW - 5000)
-        self.assertEqual(sup.login_logs_since(started, started - 5000, NOW), started)
-        self.assertEqual(sup.login_logs_since(None, NOW - 5000, NOW), NOW - 5000)
-        argv = sup.docker_login_logs_argv(cfg(Path(tempfile.mkdtemp())), since)
-        self.assertIn(sup.docker_since_stamp(since), argv)
-        self.assertNotIn(sup.docker_since_stamp(started), argv)
-        self.assertNotIn("--tail", argv)
-        recent = ["1970-01-01T02:46:41.000000Z socat[1] N opening connection\n"] * 90
-        collected = sup.collect_meaningful_events_from_lines(recent, started)
-        self.assertEqual(collected.kind, "ok")
-        self.assertEqual(sup.login_state_from_log(collected.text), sup.LOGIN_UNKNOWN)
+    def test_unreadable_log_keeps_the_place_to_read_from(self) -> None:
+        kept = sup.decide(obs(probe_unknown=True, logs_until=None), state(logs_from=NOW - 900), self.cfg).persist
+        self.assertEqual(kept.logs_from, NOW - 900)
+        self.assertEqual(sup.decide(obs(), state(logs_from=NOW - 900), self.cfg).persist.logs_from, NOW - 60)
 
     def test_docker_permission_is_unknown(self) -> None:
         with mock.patch.object(sup.subprocess, "run", side_effect=PermissionError("denied")):
@@ -560,200 +418,6 @@ class DockerProbes(unittest.TestCase):
         self.assertIsNone(observation.container_running)
         decision = sup.decide(observation, sup.SupervisorState(), self.cfg)
         self.assertEqual((decision.phase, decision.action), (sup.PHASE_OUTAGE, sup.ACTION_NONE))
-
-    def test_observe_reads_the_last_login_lines_of_a_stopped_container(self) -> None:
-        def fake_docker(_cfg: sup.Config, args: list[str], timeout: int = 15) -> sup.DockerResult:
-            del timeout
-            if args[:1] == ["ps"]:
-                return sup.DockerResult(kind="ok", stdout="deadbeef0123\tExited (0) 2 minutes ago\n")
-            self.assertNotEqual(args[0], "exec", "no exec into a stopped container")
-            return sup.DockerResult(kind="nonzero", returncode=1)
-
-        rejected = "1970-01-01T02:46:40.000000Z IBC: Unrecognized Username or Password"
-        for logs, unknown, problem in (
-            (sup.LogCollectResult(kind="ok", text=rejected), False, "the login was rejected"),
-            (sup.LogCollectResult(kind="nonzero"), True, None),
-        ):
-            with mock.patch.object(sup, "docker_command", side_effect=fake_docker), \
-                    mock.patch.object(sup, "observe_login_logs", return_value=logs) as read:
-                observation = sup.observe_runtime(self.cfg, state(logs_from=NOW - 700), now=NOW)
-            read.assert_called_once_with(self.cfg, NOW - 700)
-            self.assertIs(observation.container_running, False)
-            self.assertFalse(observation.container_absent)
-            self.assertEqual(observation.probe_unknown, unknown)
-            self.assertEqual(observation.login_problem, problem)
-
-    def test_observe_absent_container(self) -> None:
-        with mock.patch.object(sup, "docker_command", return_value=sup.DockerResult(kind="ok")):
-            observation = sup.observe_runtime(self.cfg, state(), now=NOW)
-        self.assertIs(observation.container_running, False)
-        self.assertTrue(observation.container_absent)
-        self.assertFalse(observation.probe_unknown)
-
-    def test_observe_generation_stable_across_rounded_status_age(self) -> None:
-        init = fake_proc1_stat(424242) + "btime 1700000000\n"
-
-        def fake_docker(status: str):
-            def inner(_cfg: sup.Config, args: list[str], timeout: int = 15) -> sup.DockerResult:
-                del timeout
-                joined = " ".join(args)
-                if args[:1] == ["ps"]:
-                    return sup.DockerResult(kind="ok", stdout=f"deadbeef0123\t{status}\n")
-                if "/proc/1/stat" in joined:
-                    return sup.DockerResult(kind="ok", stdout=init)
-                if "/proc/net/tcp" in joined:
-                    return sup.DockerResult(kind="ok", stdout=PROC_API_AND_RELAY)
-                return sup.DockerResult(kind="ok", stdout="")
-
-            return inner
-
-        with mock.patch.object(
-            sup, "observe_login_logs", return_value=sup.LogCollectResult(kind="ok", text="")
-        ):
-            with mock.patch.object(sup, "docker_command", side_effect=fake_docker("Up 10 minutes")):
-                first = sup.observe_runtime(self.cfg, state(), now=NOW)
-            with mock.patch.object(sup, "docker_command", side_effect=fake_docker("Up 11 minutes")):
-                second = sup.observe_runtime(self.cfg, state(), now=NOW + 60)
-        self.assertEqual(first.container_generation, "deadbeef0123:424242")
-        self.assertEqual(second.container_generation, first.container_generation)
-        self.assertEqual(first.container_started_at, second.container_started_at)
-        self.assertEqual(
-            first.container_started_at,
-            sup.start_epoch_from_proc(1_700_000_000, 424242),
-        )
-        self.assertNotEqual(NOW - 10 * 60, first.container_started_at)
-
-    def test_observe_login_log_overflow_is_unknown(self) -> None:
-        init = fake_proc1_stat(424242) + "btime 1700000000\n"
-
-        def fake_docker(_cfg: sup.Config, args: list[str], timeout: int = 15) -> sup.DockerResult:
-            del timeout
-            joined = " ".join(args)
-            if args[:1] == ["ps"]:
-                return sup.DockerResult(kind="ok", stdout="deadbeef0123\tUp 3 hours\n")
-            if "/proc/1/stat" in joined:
-                return sup.DockerResult(kind="ok", stdout=init)
-            if "/proc/net/tcp" in joined:
-                return sup.DockerResult(kind="ok", stdout=PROC_RELAY_ONLY)
-            return sup.DockerResult(kind="ok", stdout="")
-
-        for kind in ("overflow", "timeout", "nonzero"):
-            with self.subTest(kind=kind):
-                with mock.patch.object(sup, "docker_command", side_effect=fake_docker):
-                    with mock.patch.object(
-                        sup,
-                        "observe_login_logs",
-                        return_value=sup.LogCollectResult(kind=kind),
-                    ):
-                        observation = sup.observe_runtime(self.cfg, state(), now=NOW)
-                self.assertTrue(observation.probe_unknown)
-                self.assertEqual(observation.login_state, sup.LOGIN_UNKNOWN)
-                self.assertIs(observation.api_listening, False)
-                self.assertIn(kind, observation.probe_reason or "")
-                self.assertFalse(observation.logs_read)
-                decision = sup.decide(observation, state(logs_from=NOW - 900), self.cfg)
-                self.assertEqual(decision.action, sup.ACTION_NONE)
-                self.assertEqual(decision.phase, sup.PHASE_OUTAGE)
-                # Nothing was read, so the next read starts at the same place again.
-                self.assertEqual(decision.persist.logs_from, NOW - 900)
-
-    def test_partial_login_then_read_failure_is_unknown(self) -> None:
-        r_fd, w_fd = os.pipe()
-        seen: list[str] = []
-        try:
-            os.write(w_fd, b"1970-01-01T02:46:40.000000Z Authenticating\n")
-            calls = {"n": 0}
-            real_select = sup.select.select
-
-            def fake_select(rlist, wlist, xlist, timeout=None):
-                calls["n"] += 1
-                if calls["n"] == 1:
-                    return real_select(rlist, wlist, xlist, timeout)
-                raise OSError("selector failed")
-
-            with mock.patch.object(sup.select, "select", fake_select):
-                with self.assertRaises(sup.CollectReadFailed):
-                    for line in sup._iter_multiplexed_log_lines(
-                        r_fd, None, time.monotonic() + 1
-                    ):
-                        seen.append(line)
-            self.assertTrue(any("Authenticating" in line for line in seen))
-        finally:
-            os.close(r_fd)
-            os.close(w_fd)
-
-        def failing_iter(*_args, **_kwargs):
-            yield "1970-01-01T02:46:40.000000Z Authenticating\n"
-            raise sup.CollectReadFailed("select failed")
-
-        class DummyStream:
-            def fileno(self) -> int:
-                return 0
-
-            def close(self) -> None:
-                return None
-
-        class DummyProc:
-            stdout = DummyStream()
-            stderr = DummyStream()
-            returncode = 0
-
-            def poll(self) -> int:
-                return 0
-
-            def wait(self, timeout: float | None = None) -> int:
-                del timeout
-                return 0
-
-            def kill(self) -> None:
-                return None
-
-        init = fake_proc1_stat(424242) + "btime 1700000000\n"
-
-        def fake_docker(_cfg: sup.Config, args: list[str], timeout: int = 15) -> sup.DockerResult:
-            del timeout
-            joined = " ".join(args)
-            if args[:1] == ["ps"]:
-                return sup.DockerResult(kind="ok", stdout="deadbeef0123\tUp 3 hours\n")
-            if "/proc/1/stat" in joined:
-                return sup.DockerResult(kind="ok", stdout=init)
-            if "/proc/net/tcp" in joined:
-                return sup.DockerResult(kind="ok", stdout=PROC_RELAY_ONLY)
-            return sup.DockerResult(kind="ok", stdout="")
-
-        with mock.patch.object(sup.subprocess, "Popen", return_value=DummyProc()):
-            with mock.patch.object(sup, "_iter_multiplexed_log_lines", side_effect=failing_iter):
-                with mock.patch.object(sup, "docker_command", side_effect=fake_docker):
-                    observation = sup.observe_runtime(self.cfg, state(), now=NOW)
-        self.assertTrue(observation.probe_unknown)
-        self.assertEqual(observation.login_state, sup.LOGIN_UNKNOWN)
-        self.assertNotEqual(observation.login_state, sup.LOGIN_AUTHENTICATING)
-
-    def test_observe_flood_login_is_authenticating_not_unknown(self) -> None:
-        init = fake_proc1_stat(424242) + "btime 1700000000\n"
-        collected = sup.LogCollectResult(
-            kind="ok",
-            text="1970-01-01T02:46:40.000000Z Authenticating",
-            kept_lines=1,
-        )
-
-        def fake_docker(_cfg: sup.Config, args: list[str], timeout: int = 15) -> sup.DockerResult:
-            del timeout
-            joined = " ".join(args)
-            if args[:1] == ["ps"]:
-                return sup.DockerResult(kind="ok", stdout="deadbeef0123\tUp 10 minutes\n")
-            if "/proc/1/stat" in joined:
-                return sup.DockerResult(kind="ok", stdout=init)
-            if "/proc/net/tcp" in joined:
-                return sup.DockerResult(kind="ok", stdout=PROC_RELAY_ONLY)
-            return sup.DockerResult(kind="ok", stdout="")
-
-        with mock.patch.object(sup, "docker_command", side_effect=fake_docker):
-            with mock.patch.object(sup, "observe_login_logs", return_value=collected):
-                observation = sup.observe_runtime(self.cfg, state(), now=NOW)
-        self.assertFalse(observation.probe_unknown)
-        self.assertEqual(observation.login_state, sup.LOGIN_AUTHENTICATING)
-
 
 class AlertAndCycle(unittest.TestCase):
     def setUp(self) -> None:
@@ -770,11 +434,10 @@ class AlertAndCycle(unittest.TestCase):
     def cycle(self, conf: sup.Config, at: float, persist: sup.SupervisorState, *, gateway: bool = False):
         """One timer run; any start or stop would be an error in these cases."""
         observation = obs(now=at, api_listening=True, pusher=pusher(gateway=gateway, observed_at=at))
-        return sup.run_cycle(
-            observation, conf, persist, sender=self.send,
-            starter=mock.Mock(side_effect=AssertionError("start")),
-            stopper=mock.Mock(side_effect=AssertionError("stop")),
-        )
+        forbidden = mock.Mock(side_effect=AssertionError("the gateway must be left alone"))
+        with mock.patch.multiple(sup, start_gateway=forbidden, stop_gateway=forbidden):
+            _, decision, code = sup.run_cycle(lambda: observation, conf, persist, sender=self.send)
+        return decision, code
 
     def test_disabled_adapter_reports_blocker_and_does_not_claim_delivery(self) -> None:
         decision, code = self.cycle(cfg(self.dir), NOW, state())

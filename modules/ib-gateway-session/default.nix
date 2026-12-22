@@ -4,7 +4,9 @@
 # 02:00 New York, with a daily budget on disk, through the composeStack lock.
 # It stops the gateway at 22:55 Vienna. The compose profile and restart = "no"
 # (asserted below) keep every other path (switch, weekly update, reboot) from
-# starting it. Runbook: hosts/hsb0/docs/IB-GATEWAY.md.
+# starting it. A second unit, ib-gateway-guard, follows the gateway's output and
+# kills it on the first line that says the login was refused: IBC would submit
+# the password again within seconds. Runbook: hosts/hsb0/docs/IB-GATEWAY.md.
 {
   config,
   pkgs,
@@ -19,9 +21,15 @@ let
   gateway = stack.spec.services.ib-gateway or { };
   settingsDir = "/var/lib/ib-gateway/tws_settings";
   passwordFile = "/run/agenix/hsb0-ib-gateway-password";
+  guardEnvironment = {
+    IBGSS_GUARD_HEARTBEAT = "/run/ib-gateway-guard/alive";
+    IBGSS_GUARD_MARKERS = "/run/ib-gateway-guard/halt.json:/var/lib/ib-gateway-session/guard-halt.json";
+  };
   supervisor = pkgs.runCommand "ib-gateway-session-supervisor" { } ''
     mkdir -p "$out"
     cp ${./supervisor.py} "$out/supervisor.py"
+    cp ${./guard.py} "$out/guard.py"
+    cp ${./login_patterns.py} "$out/login_patterns.py"
     cp ${fleetEngine} "$out/engine.py"
     cp ${./notification_state.py} "$out/notification_state.py"
     cp ${./notification_delivery.py} "$out/notification_delivery.py"
@@ -109,6 +117,10 @@ in
         message = "ibGatewaySession: ib-gateway must not be in postRecreate or in any depends_on; both would start it";
       }
       {
+        assertion = !(gateway.tty or false);
+        message = "ibGatewaySession: ib-gateway must not use a tty; the log guard reads Docker's framed output";
+      }
+      {
         assertion =
           lib.elem "${settingsDir}:/home/ibgateway/tws_settings" (gateway.volumes or [ ])
           && lib.elem "${passwordFile}:/run/secrets/ib-gateway-password:ro" (gateway.volumes or [ ]);
@@ -116,12 +128,40 @@ in
       }
     ];
 
+    systemd.services.ib-gateway-guard = {
+      description = "Kill the paper IB Gateway on the first refused login line (OPS-1127)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "docker.service" ];
+      environment = guardEnvironment;
+      # Never give up: without the guard the supervisor stops the gateway.
+      startLimitIntervalSec = 0;
+      # A guard that ended does not answer, whatever its last sign of life says.
+      # After a crash the supervisor looks at once instead of at its next run.
+      postStop = ''
+        rm -f ${guardEnvironment.IBGSS_GUARD_HEARTBEAT}
+        [ "$SERVICE_RESULT" = success ] || systemctl start --no-block ib-gateway-session.service
+      '';
+      serviceConfig = {
+        ExecStart = "${pkgs.python3}/bin/python3 ${supervisor}/guard.py";
+        Restart = "always";
+        RestartSec = "1s";
+        StateDirectory = "ib-gateway-session";
+        StateDirectoryMode = "0700";
+        # The marker in memory must outlive a restart of the guard.
+        RuntimeDirectory = "ib-gateway-guard";
+        RuntimeDirectoryPreserve = true;
+        OOMScoreAdjust = -900;
+      };
+    };
+
     systemd.services.ib-gateway-session = {
       description = "Paper IB Gateway session supervisor (HOSTD-58, OPS-1127)";
       # Not after the compose unit: a slow stack run must not delay the 22:55 stop.
       # Starts are serialized with it by the compose lock.
       after = [ "docker.service" ];
       wants = [ "docker.service" ];
+      # A crashing guard starts this unit often; that must never block the 22:55 stop.
+      startLimitIntervalSec = 0;
       serviceConfig = {
         Type = "oneshot";
         LoadCredential = lib.optionals (cfg.alert.enable && cfg.alert.transport == "email-agent-bus") (
@@ -141,11 +181,12 @@ in
         # A start run also watches the login until it is decided (12 min at most).
         TimeoutStartSec = "25min";
       };
-      environment = {
+      environment = guardEnvironment // {
         PYTHONTZPATH = "${pkgs.tzdata}/share/zoneinfo";
         IBGSS_WEEKEND_OFF = if cfg.weekendOff then "1" else "0";
         IBGSS_SETTINGS_DIR = settingsDir;
         IBGSS_PASSWORD_FILE = passwordFile;
+        IBGSS_GATEWAY_IMAGE = gateway.image;
         IBGSS_STATE_PATH = "/var/lib/ib-gateway-session/supervisor.json";
         IBGSS_ALERT_STATE_PATH = "/var/lib/ib-gateway-session/alerts.json";
         IBGSS_OPERATOR_CLEAR_PATH = "/var/lib/ib-gateway-session/operator-clear";

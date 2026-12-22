@@ -5,8 +5,9 @@ Docker Up and socat 4004 are not a broker session. This timer stops the gateway
 at 22:55 Vienna, starts it once per New York day at 02:00 New York with a full
 password login, reports readiness, and pages through the declared adapter. It
 never restarts the gateway during the day. A rejected login, a lock or a second
-factor request stops the gateway until an operator clears the halt. When in
-doubt it stays off: the login is the owner's real-money login.
+factor request stops the gateway until an operator clears the halt; the kill
+itself is done by guard.py, which follows the log and needs none of this. When
+in doubt the gateway stays off: the login is the owner's real-money login.
 """
 
 from __future__ import annotations
@@ -16,13 +17,12 @@ import json
 import math
 import os
 import re
-import select
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as clock_time
@@ -35,6 +35,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import engine  # noqa: E402
+from login_patterns import FULL_AUTH_RE, HALT_PATTERNS, LOGIN_REJECTED_RE, halt_reason  # noqa: E402
 
 ALLOWED_SERVICE = "ib-gateway"
 # The published states. "outage" means: should be up, is not confirmed ready.
@@ -47,6 +48,7 @@ PHASE_OUTAGE = "outage"
 ACTION_NONE = "none"
 ACTION_START = "start_ib_gateway"
 ACTION_STOP = "stop_ib_gateway"
+ACTION_KILL = "kill_ib_gateway"
 
 PROBLEM_KEY = "ib-gateway:session"
 LISTEN_STATE = "0A"
@@ -66,6 +68,18 @@ START_TIMEOUT_SEC = 300
 STOP_TIMEOUT_SEC = 90
 ALERT_THRESHOLD_SEC = 600
 MANUAL_REQUEST_MAX_AGE_SEC = 600
+# Compose may report an error while Docker still starts the container.
+START_SETTLE_SEC = 60
+# IBC logs one rejection in several lines; a later line is another incident.
+SAME_INCIDENT_SEC = 60
+GUARD_FRESH_SEC = 15
+GUARD_HICCUP_SEC = 10
+GUARD_RETURN_SEC = 60
+
+HALT_LINE_REASONS = frozenset(reason for _regex, reason in HALT_PATTERNS)
+CORRUPT_REASON = "supervisor state missing or unreadable"
+UNCLEAR_REASON = "the last login attempt ended without a result"
+UNFINISHED_REASON = "the login did not complete within the startup time"
 
 NEW_YORK = "America/New_York"
 VIENNA = "Europe/Vienna"
@@ -93,33 +107,7 @@ LOGGED_IN_RE = re.compile(
     r"Login has completed|Login completed|Logged in successfully|IBC:\s*TWS.*logged in",
     re.IGNORECASE,
 )
-TWOFA_RE = re.compile(
-    r"\b2FA\b|second factor|two[- ]factor|TWOFA",
-    re.IGNORECASE,
-)
 RELOGIN_REQUIRED_RE = re.compile(r"\bRe-login is required\b", re.IGNORECASE)
-# IBC logs these before each start of the Java process.
-TOKEN_RESUME_RE = re.compile(r"autorestart file found", re.IGNORECASE)
-FULL_AUTH_RE = re.compile(r"autorestart file not found: full authentication", re.IGNORECASE)
-# IBC answers its "Login failed" and "Login Error" dialogs with a cold restart
-# inside the container, which submits the password again.
-LOGIN_REJECTED_RE = re.compile(
-    r"Unrecognized Username or Password|invalid (?:username|password|credentials)|"
-    r"incorrect password|authentication failed|login failed|Login error message|"
-    r"Cold restart in progress",
-    re.IGNORECASE,
-)
-LOGIN_LOCKED_RE = re.compile(
-    r"too many failed login|locked out|\b(?:account|user(?:name)?|login)\b.{0,40}\blocked\b",
-    re.IGNORECASE,
-)
-# One such line in the current generation stops the gateway and latches the halt.
-HALT_PATTERNS = (
-    (LOGIN_REJECTED_RE, "the login was rejected"),
-    (LOGIN_LOCKED_RE, "the login is locked or had too many failed attempts"),
-    (TWOFA_RE, "the login asks for a second factor"),
-    (TOKEN_RESUME_RE, "the gateway resumed a saved login token instead of a full login"),
-)
 DOCKER_TS_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}T[0-9:.+-]+Z)\s+(.*)$",
 )
@@ -132,7 +120,7 @@ LINE_LOGIN_PATTERNS = (
     (LOGGED_OUT_RE, LOGIN_LOGGED_OUT),
 )
 
-# Named failure classes for the journal only; HALT_PATTERNS decides about halts.
+# Named failure classes for the journal only; login_patterns.py decides about halts.
 AUTH_CLASS_SESSION_CONFLICT = "session_conflict"
 AUTH_CLASS_INVALID_CREDENTIALS = "invalid_credentials"
 AUTH_CLASS_UPSTREAM_UNAVAILABLE = "upstream_unavailable"
@@ -170,16 +158,9 @@ AUTH_FAILURE_CLASSES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-# Bound memory of login observation. Transport flood is scanned and dropped,
-# never stored. Overflow/timeout/failure is unknown and never permits a start.
-LOG_SCAN_MAX_BYTES = 4 * 1024 * 1024
-LOG_SCAN_MAX_LINES = 50_000
-LOG_KEEP_MAX_LINES = 128
-LOG_KEEP_MAX_BYTES = 32 * 1024
-LOG_RAW_BUF_MAX_BYTES = 64 * 1024
-LOG_COLLECT_TIMEOUT_SEC = 15
-# Do not rescan from container start every cycle — old socat volume would
-# overflow a healthy long-lived generation into permanent probe_unknown.
+# The scan holds no lines, so only its time is bounded.
+LOG_SCAN_TIMEOUT_SEC = 15
+# Without a remembered position do not read a whole old generation.
 LOG_LOOKBACK_SEC = 20 * 60
 
 
@@ -196,6 +177,12 @@ class Config:
     settings_dir: str = "/var/lib/ib-gateway/tws_settings"
     password_file: str = "/run/agenix/hsb0-ib-gateway-password"
     gateway_uid: int = 1000
+    gateway_image: str = ""
+    guard_heartbeat: str = "/run/ib-gateway-guard/alive"
+    guard_markers: tuple[str, ...] = (
+        "/run/ib-gateway-guard/halt.json",
+        "/var/lib/ib-gateway-session/guard-halt.json",
+    )
     compose_lock: str = "/run/lock/compose-hsb0.lock"
     compose_file: str = "/etc/compose/hsb0/docker-compose.yml"
     compose_project: str = "docker"
@@ -239,37 +226,43 @@ class Observation:
     relay_open: bool | None = None
     api_listening: bool | None = None
     login_state: str = LOGIN_UNKNOWN
+    login_completed: bool = False
+    full_auth: bool = False
+    auth_failure_class: str | None = None
+    # Halt lines in the log and the guard's markers as (time, reason), oldest first.
+    halts: tuple[tuple[float, str], ...] = ()
+    # Set when the log was read completely up to that time.
+    logs_until: float | None = None
     pusher: PusherView | None = None
-    operator_clear: bool = False
-    manual_request: bool = False
+    guard_ok: bool = False
     clock_ok: bool = False
-    logs_read: bool = False
+    clear_id: str | None = None
+    manual_request: bool = False
     probe_unknown: bool = False
     probe_reason: str | None = None
-    container_generation: str | None = None
-    container_absent: bool = False
-    auth_failure_class: str | None = None
-    login_problem: str | None = None
-    full_auth: bool = False
 
 
 @dataclass
 class SupervisorState:
-    """Days are New York dates. A day field is only ever moved forward, never refunded."""
+    """Days are New York dates and only ever move forward: a start is never given back."""
 
     phase: str = PHASE_PLANNED_OFF
     auto_day: str | None = None
     manual_day: str | None = None
-    halt_day: str | None = None
+    # Set by a reservation, until the login is seen completed or a halt is latched.
+    attempt_day: str | None = None
     halt_reason: str | None = None
+    halt_at: float | None = None
+    # Halt lines up to here were judged by an operator clear.
+    cleared_until: float | None = None
     last_start_at: float | None = None
     run_until: float | None = None
-    generation: str | None = None
-    login_completed: bool = False
     full_auth: bool = False
     logs_from: float | None = None
-    last_healthy_at: float | None = None
+    guard_lost_at: float | None = None
     unhealthy_since: float | None = None
+    # What was paged last; another kind of incident pages again.
+    incident: str | None = None
     last_alert_status: str = "not-configured"
     corrupt: bool = False
 
@@ -279,14 +272,15 @@ class SupervisorState:
     @classmethod
     def from_dict(cls, raw: object) -> "SupervisorState":
         """Anything unexpected is corrupt, and a corrupt state never starts the gateway."""
+
         def valid(name: str, value: object) -> bool:
-            if name in ("login_completed", "full_auth", "corrupt"):
+            if name in ("full_auth", "corrupt"):
                 return type(value) is bool
             if name in ("phase", "last_alert_status"):
                 return isinstance(value, str)
             if value is None:
                 return True
-            if name in ("halt_reason", "generation"):
+            if name in ("halt_reason", "incident"):
                 return isinstance(value, str)
             if name.endswith("_day"):
                 try:
@@ -301,6 +295,10 @@ class SupervisorState:
             or set(raw) != names | {"version"}
             or raw["version"] != STATE_VERSION
             or not all(valid(name, raw[name]) for name in names)
+            # A halt has a phase, a reason and a time; an attempt has spent its day.
+            or (raw["phase"] == PHASE_HALTED) != (raw["halt_reason"] is not None)
+            or (raw["halt_reason"] is None) != (raw["halt_at"] is None)
+            or (raw["attempt_day"] or "") > (raw["auto_day"] or "")
         ):
             return cls(corrupt=True)
         return cls(**{name: raw[name] for name in names})
@@ -351,8 +349,14 @@ class Decision:
     persist: SupervisorState
     schedule: Schedule | None = None
     start_kind: str = ""
-    # A failure of the supervisor or of a request, as opposed to a gateway state.
+    # What to page: "outage" (after the threshold), or "guard", "stop", "halt <id>" (at once).
+    incident: str = ""
+    # An error of the supervisor, the guard or a prerequisite: red once it is due.
+    fault: bool = False
+    # A refused request or a failed stop: red in this run.
     failed: bool = False
+    # Look again in seconds instead of at the next timer run.
+    watch: bool = False
     notes: list[str] = field(default_factory=list)
 
 
@@ -360,21 +364,6 @@ def _opt_float(value: object) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
         return float(value)
     return None
-
-
-def format_container_generation(container_id: str, start_ticks: int) -> str:
-    return f"{container_id}:{start_ticks}"
-
-
-def parse_docker_ps_id_status(stdout: str) -> tuple[str | None, str]:
-    """ID + Status from docker ps. Status is Up/Exited only — never a start epoch."""
-    line = (stdout or "").strip().splitlines()[0] if stdout and stdout.strip() else ""
-    if not line:
-        return None, ""
-    if "\t" in line:
-        container_id, _, status = line.partition("\t")
-        return (container_id.strip() or None), status.strip()
-    return None, line
 
 
 def parse_proc1_startticks(stat_text: str) -> int | None:
@@ -456,71 +445,6 @@ def parse_listening_ports(proc_net_tcp: str) -> set[int]:
     return ports
 
 
-def login_problem(log_text: str, present_files: list[str]) -> str | None:
-    """Why this login must not be repeated, value-free. Later success lines do not cancel it."""
-    bodies = [log_line_body(line) for line in (log_text or "").splitlines()]
-    for regex, reason in HALT_PATTERNS:
-        if any(regex.search(body) for body in bodies):
-            return reason
-    names = [Path(item).name.lower() for item in present_files]
-    if any(mark in name for name in names for mark in ("fullauthrequired", "twofa", "2fa")):
-        return "the login asks for a second factor"
-    return None
-
-
-def login_state_from_log(log_text: str) -> str:
-    last = LOGIN_UNKNOWN
-    for line in (log_text or "").splitlines():
-        for regex, state in LINE_LOGIN_PATTERNS:
-            if regex.search(line):
-                last = state
-                break
-    return last
-
-
-def log_line_body(raw: str) -> str:
-    match = DOCKER_TS_RE.match((raw or "").strip())
-    return match.group(2) if match else (raw or "").strip()
-
-
-def log_line_in_generation(raw: str, started_at: float | None) -> bool:
-    if not raw or started_at is None:
-        return False
-    match = DOCKER_TS_RE.match(raw.strip())
-    if not match:
-        return False
-    observed = parse_iso_seconds(match.group(1))
-    return observed is not None and observed >= started_at
-
-
-def meaningful_auth_event_line(raw: str) -> bool:
-    """Login/2FA/named-failure only. Transport flood (socat) is not an event."""
-    body = log_line_body(raw)
-    if not body:
-        return False
-    if FULL_AUTH_RE.search(body) or any(regex.search(body) for regex, _reason in HALT_PATTERNS):
-        return True
-    for regex, _state in LINE_LOGIN_PATTERNS:
-        if regex.search(body):
-            return True
-    for _name, regex in AUTH_FAILURE_CLASSES:
-        if regex.search(body):
-            return True
-    return False
-
-
-def classify_auth_failure(log_text: str) -> str | None:
-    """Last named failure class in chronological kept events. Never raw text."""
-    last = None
-    for line in (log_text or "").splitlines():
-        body = log_line_body(line)
-        for name, regex in AUTH_FAILURE_CLASSES:
-            if regex.search(body):
-                last = name
-                break
-    return last
-
-
 def docker_since_stamp(started_at: float) -> str:
     return datetime.fromtimestamp(started_at, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -530,282 +454,62 @@ def login_logs_since(started_at: float | None, logs_from: float | None, now: flo
     return max(started_at or 0.0, now - LOG_LOOKBACK_SEC if logs_from is None else logs_from)
 
 
-def docker_login_logs_argv(cfg: Config, since_at: float) -> list[str]:
-    """Bounded --since window. Never --tail/--follow (hide or unbounded-follow)."""
-    return [
-        cfg.docker_bin,
-        "logs",
-        "--timestamps",
-        "--since",
-        docker_since_stamp(since_at),
-        cfg.container_name,
-    ]
+@dataclass
+class LogScan:
+    """What a login log says. Holds no lines, so a flood cannot push a halt line out."""
 
-
-@dataclass(frozen=True)
-class LogCollectResult:
-    kind: str
-    text: str = ""
+    complete: bool = False
+    halts: list[tuple[float, str]] = field(default_factory=list)
+    login_state: str = LOGIN_UNKNOWN
+    login_completed: bool = False
+    full_auth: bool = False
     auth_failure_class: str | None = None
-    scanned_lines: int = 0
-    kept_lines: int = 0
+
+    def add(self, raw: str, since: float) -> None:
+        match = DOCKER_TS_RE.match(raw)
+        at = parse_iso_seconds(match.group(1)) if match else None
+        if at is None or at < since:
+            return
+        body = match.group(2)
+        reason = halt_reason(body)
+        # IBC logs one rejection in several lines; the first few of each kind are enough.
+        if reason and len(self.halts) < 1000:
+            self.halts.append((at, reason))
+        self.full_auth = self.full_auth or bool(FULL_AUTH_RE.search(body))
+        for regex, state in LINE_LOGIN_PATTERNS:
+            if regex.search(body):
+                self.login_state = state
+                self.login_completed = self.login_completed or state == LOGIN_LOGGED_IN
+                break
+        for name, regex in AUTH_FAILURE_CLASSES:
+            if regex.search(body):
+                self.auth_failure_class = name
+                break
 
 
-def collect_meaningful_events_from_lines(
-    lines: Iterable[str],
-    started_at: float | None,
-    *,
-    deadline: float | None = None,
-    now_fn: Callable[[], float] = time.monotonic,
-    max_scan_bytes: int = LOG_SCAN_MAX_BYTES,
-    max_scan_lines: int = LOG_SCAN_MAX_LINES,
-    max_keep_lines: int = LOG_KEEP_MAX_LINES,
-    max_keep_bytes: int = LOG_KEEP_MAX_BYTES,
-) -> LogCollectResult:
-    """Keep current-generation login/2FA/failure events only. Bound scan and memory.
-
-    Truncation is kind=overflow/timeout with empty text so callers cannot act
-    on a partial chronology. Previous-generation and untimestamped lines drop.
-    """
-    if started_at is None:
-        return LogCollectResult(kind="ok", text="")
-    kept: list[str] = []
-    keep_bytes = 0
-    scan_bytes = 0
-    scan_lines = 0
-    for raw_line in lines:
-        if deadline is not None and now_fn() >= deadline:
-            return LogCollectResult(kind="timeout")
-        line = raw_line if isinstance(raw_line, str) else str(raw_line)
-        scan_lines += 1
-        scan_bytes += len(line.encode("utf-8", "replace"))
-        if scan_lines > max_scan_lines or scan_bytes > max_scan_bytes:
-            return LogCollectResult(kind="overflow")
-        raw = line.strip()
-        if not raw or not log_line_in_generation(raw, started_at):
-            continue
-        if not meaningful_auth_event_line(raw):
-            continue
-        encoded = len(raw.encode("utf-8", "replace"))
-        if len(kept) >= max_keep_lines or keep_bytes + encoded > max_keep_bytes:
-            return LogCollectResult(kind="overflow")
-        kept.append(raw)
-        keep_bytes += encoded
-    kept.sort(key=_log_line_sort_key)
-    text = "\n".join(kept)
-    return LogCollectResult(
-        kind="ok",
-        text=text,
-        auth_failure_class=classify_auth_failure(text),
-        scanned_lines=scan_lines,
-        kept_lines=len(kept),
-    )
-
-
-def _log_line_sort_key(raw: str) -> float:
-    match = DOCKER_TS_RE.match((raw or "").strip())
-    if not match:
-        return 0.0
-    observed = parse_iso_seconds(match.group(1))
-    return observed if observed is not None else 0.0
-
-
-class CollectBoundExceeded(Exception):
-    """Raw read exceeded byte/line caps before a complete chronology existed."""
-
-
-class CollectReadFailed(Exception):
-    """select/os.read failed; chronology is partial and must not be used."""
-
-
-def classify_docker_client_error_line(line: str) -> str | None:
-    lowered = (line or "").lower()
-    if "permission denied" in lowered or "eacces" in lowered or "eperm" in lowered:
-        return "permission"
-    return None
-
-
-class _BoundedLineDecoder:
-    """Incomplete-line buffer is capped during raw read, not after yield."""
-
-    def __init__(self, raw_bytes: list[int], max_buf_bytes: int, max_raw_bytes: int) -> None:
-        self.buf = ""
-        self.raw_bytes = raw_bytes
-        self.max_buf_bytes = max_buf_bytes
-        self.max_raw_bytes = max_raw_bytes
-
-    def feed(self, chunk: bytes) -> list[str]:
-        if not chunk:
-            return self.flush()
-        self.raw_bytes[0] += len(chunk)
-        if self.raw_bytes[0] > self.max_raw_bytes:
-            raise CollectBoundExceeded
-        self.buf += chunk.decode("utf-8", "replace")
-        lines: list[str] = []
-        while "\n" in self.buf:
-            line, self.buf = self.buf.split("\n", 1)
-            lines.append(line + "\n")
-        if len(self.buf.encode("utf-8", "replace")) > self.max_buf_bytes:
-            raise CollectBoundExceeded
-        return lines
-
-    def flush(self) -> list[str]:
-        if not self.buf:
-            return []
-        if len(self.buf.encode("utf-8", "replace")) > self.max_buf_bytes:
-            raise CollectBoundExceeded
-        leftover = self.buf
-        self.buf = ""
-        return [leftover]
-
-
-def _iter_multiplexed_log_lines(
-    stdout_fd: int,
-    stderr_fd: int | None,
-    deadline: float,
-    *,
-    client_kinds: list[str] | None = None,
-    max_chunk: int = 8192,
-    max_buf_bytes: int = LOG_RAW_BUF_MAX_BYTES,
-    max_raw_bytes: int = LOG_SCAN_MAX_BYTES,
-    max_lines: int = LOG_SCAN_MAX_LINES,
-):
-    """Drain stdout and stderr together. Cap incomplete buffers during os.read."""
-    raw_bytes = [0]
-    decoders = {stdout_fd: _BoundedLineDecoder(raw_bytes, max_buf_bytes, max_raw_bytes)}
-    if stderr_fd is not None:
-        decoders[stderr_fd] = _BoundedLineDecoder(raw_bytes, max_buf_bytes, max_raw_bytes)
-    open_fds = set(decoders)
-    yielded = 0
-
-    def emit(fd: int, lines: list[str]):
-        nonlocal yielded
-        for line in lines:
-            if stderr_fd is not None and fd == stderr_fd and not DOCKER_TS_RE.match(line.strip()):
-                kind = classify_docker_client_error_line(line)
-                if kind and client_kinds is not None:
-                    client_kinds.append(kind)
-                continue
-            yielded += 1
-            if yielded > max_lines:
-                raise CollectBoundExceeded
-            yield line
-
-    while open_fds:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError
-        try:
-            ready, _, _ = select.select(list(open_fds), [], [], remaining)
-        except (ValueError, OSError) as error:
-            raise CollectReadFailed("select failed") from error
-        if not ready:
-            raise TimeoutError
-        for fd in ready:
-            try:
-                chunk = os.read(fd, max_chunk)
-            except OSError as error:
-                raise CollectReadFailed("os.read failed") from error
-            decoder = decoders[fd]
-            if not chunk:
-                yield from emit(fd, decoder.flush())
-                open_fds.discard(fd)
-                continue
-            yield from emit(fd, decoder.feed(chunk))
-
-
-def _iter_fd_lines(
-    fd: int,
-    deadline: float,
-    max_chunk: int = 8192,
-    max_buf_bytes: int = LOG_RAW_BUF_MAX_BYTES,
-    max_raw_bytes: int = LOG_SCAN_MAX_BYTES,
-):
-    yield from _iter_multiplexed_log_lines(
-        fd,
-        None,
-        deadline,
-        max_chunk=max_chunk,
-        max_buf_bytes=max_buf_bytes,
-        max_raw_bytes=max_raw_bytes,
-    )
-
-
-def _reap_docker_logs(proc: subprocess.Popen, *, kill: bool = False) -> None:
+def scan_login_log(cfg: Config, since: float) -> LogScan:
+    """Read the container log from `since` on. A halt line found counts even when the rest is lost."""
+    scan = LogScan()
     try:
-        if kill and proc.poll() is None:
-            proc.kill()
-        if proc.poll() is None:
-            proc.wait(timeout=1)
-    except Exception:
-        pass
-    for stream in (proc.stdout, proc.stderr):
-        if stream is None:
-            continue
-        try:
-            stream.close()
-        except Exception:
-            pass
-
-
-def _kill_process(proc: subprocess.Popen) -> None:
-    _reap_docker_logs(proc, kill=True)
-
-
-def observe_login_logs(cfg: Config, since_at: float) -> LogCollectResult:
-    """Stream docker logs; retain only bounded meaningful events from since_at on."""
-    argv = docker_login_logs_argv(cfg, since_at)
-    deadline = time.monotonic() + LOG_COLLECT_TIMEOUT_SEC
-    try:
+        # One pipe keeps stdout and stderr in order. Errors of the client itself carry no timestamp.
         proc = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            [cfg.docker_bin, "logs", "--timestamps", "--since", docker_since_stamp(since), cfg.container_name],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-    except PermissionError:
-        return LogCollectResult(kind="permission")
-    except OSError as error:
-        if getattr(error, "errno", None) in {13, 1}:
-            return LogCollectResult(kind="permission")
-        return LogCollectResult(kind="nonzero")
-    if proc.stdout is None:
-        _reap_docker_logs(proc, kill=True)
-        return LogCollectResult(kind="nonzero")
-    client_kinds: list[str] = []
-    stderr_fd = proc.stderr.fileno() if proc.stderr is not None else None
-    kill = True
+    except OSError:
+        return scan
+    timer = threading.Timer(LOG_SCAN_TIMEOUT_SEC, proc.kill)
+    timer.start()
     try:
-        try:
-            result = collect_meaningful_events_from_lines(
-                _iter_multiplexed_log_lines(
-                    proc.stdout.fileno(),
-                    stderr_fd,
-                    deadline,
-                    client_kinds=client_kinds,
-                ),
-                since_at,
-                deadline=deadline,
-            )
-        except TimeoutError:
-            return LogCollectResult(kind="timeout")
-        except CollectBoundExceeded:
-            return LogCollectResult(kind="overflow")
-        except CollectReadFailed:
-            return LogCollectResult(kind="nonzero")
-        if result.kind != "ok":
-            return result
-        try:
-            proc.wait(timeout=max(0.05, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            return LogCollectResult(kind="timeout")
-        if proc.returncode not in (0, None):
-            if "permission" in client_kinds:
-                return LogCollectResult(kind="permission")
-            return LogCollectResult(kind="nonzero")
-        kill = False
-        return result
+        while raw := proc.stdout.readline(65536):
+            scan.add(raw.decode("utf-8", "replace").strip(), since)
+        scan.complete = proc.wait() == 0  # not when the timer killed it
     finally:
-        _reap_docker_logs(proc, kill=kill)
+        timer.cancel()
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+    return scan
 
 
 def parse_pusher_published_state(payload: str) -> PusherView | None:
@@ -930,12 +634,24 @@ def session_healthy(obs: Observation, cfg: Config) -> bool:
     return pusher_publish_is_current(obs, cfg)
 
 
+def incident_id(persist: SupervisorState) -> str:
+    return datetime.fromtimestamp(persist.halt_at, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
 def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
     persist = replace(state)
     schedule = schedule_at(obs.now, cfg.weekend_off)
-    day = schedule.day if schedule else None
+    # Without zone data the UTC date stands in; it is never behind New York.
+    day = schedule.day if schedule else datetime.fromtimestamp(obs.now, timezone.utc).date().isoformat()
     running = obs.container_running
     notes = [f"auth-class:{obs.auth_failure_class}"] if obs.auth_failure_class else []
+    refused: list[str] = []
+
+    def latch(reason: str, at: float) -> None:
+        """A halt closes the attempt and spends the day: no automatic login follows it."""
+        persist.halt_reason, persist.halt_at = reason, at
+        persist.attempt_day = None
+        persist.auto_day = max(persist.auto_day or "", day)
 
     def verdict(phase: str, reason: str, action: str = ACTION_NONE, **extra) -> Decision:
         persist.phase = phase
@@ -944,104 +660,130 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
         elif persist.unhealthy_since is None:
             persist.unhealthy_since = obs.now
         if obs.manual_request and action != ACTION_START:
-            extra["failed"] = True
-            notes.append("manual-start-refused")
-            reason += (
-                "; manual start refused: it needs a stopped gateway, a synchronised clock and no halt, "
-                "and today no earlier manual start and no rejected or unclear login"
+            refused.append(
+                "manual start refused: it needs a stopped gateway, the log guard, a synchronised clock, "
+                "no halt and no earlier manual start today"
             )
-        return Decision(phase, action, reason, persist, schedule, notes=notes, **extra)
+        if phase == PHASE_OUTAGE:
+            extra.setdefault("incident", "outage")
+        extra.setdefault("watch", phase == PHASE_STARTING)
+        return Decision(
+            phase, action, "; ".join([reason, *refused]), persist, schedule,
+            failed=bool(refused), notes=notes, **extra,
+        )
 
-    def latch(reason: str) -> None:
-        persist.halt_reason = persist.halt_reason or reason
-        persist.halt_day = day or persist.halt_day
-
-    cleared = obs.operator_clear and schedule is not None and (obs.clock_ok or not persist.corrupt)
-    if obs.operator_clear:
-        notes.append("operator-clear" if cleared else "operator-clear-refused")
-    if cleared:
-        if persist.corrupt:
-            # What was spent or rejected today is unknown, so today counts as used.
-            persist = SupervisorState(auto_day=day, halt_day=day)
-        persist.halt_reason = None
-        persist.logs_from = obs.now
-        persist.unhealthy_since = None
-    elif obs.logs_read:
+    # Evidence outranks startup time, apparent health and later success lines.
+    for at, reason in obs.halts:
+        if at > (persist.cleared_until or 0.0) and (
+            # Halts without a log line give way to the real reason; a later line is a new incident.
+            persist.halt_reason not in HALT_LINE_REASONS or at > persist.halt_at + SAME_INCIDENT_SEC
+        ):
+            latch(reason, at)
+    if persist.corrupt and persist.halt_reason is None:
+        latch(CORRUPT_REASON, obs.now)
+    if obs.logs_until is not None:
         # One minute of overlap covers log lines still on their way when they were read.
-        persist.logs_from = max(persist.logs_from or 0.0, obs.now - 60)
-
-    if obs.container_generation and obs.container_generation != persist.generation:
-        persist.generation = obs.container_generation
-        persist.login_completed = persist.full_auth = False
-    persist.login_completed = persist.login_completed or obs.login_state == LOGIN_LOGGED_IN
+        persist.logs_from = max(persist.logs_from or 0.0, obs.logs_until - 60)
+    if obs.login_completed or session_healthy(obs, cfg):
+        persist.attempt_day = None
     persist.full_auth = persist.full_auth or obs.full_auth
 
-    # A clear covers what the stopped gateway logged, never what a running one shows.
-    if obs.login_problem and not (cleared and running is False):
-        latch(obs.login_problem)
+    age = obs.now - (persist.last_start_at or 0.0)
+    settling = persist.attempt_day is not None and age < START_SETTLE_SEC
+    if persist.attempt_day is not None and running is False and not obs.probe_unknown and not settling:
+        latch(UNCLEAR_REASON, obs.now)
+
+    if obs.clear_id is not None:
+        if persist.halt_reason is None:
+            refused.append("clear refused: there is no halt")
+        elif obs.clear_id != incident_id(persist):
+            refused.append(f"clear refused: it does not name the open halt {incident_id(persist)}")
+        elif running is not False or obs.logs_until is None:
+            refused.append("clear refused: the gateway is not confirmed stopped with a readable log")
+        elif persist.corrupt and not obs.clock_ok:
+            refused.append("clear refused: the clock is not synchronised")
+        else:
+            if persist.corrupt:
+                # What started today is unknown; only a person may start it again.
+                persist.auto_day = max(persist.auto_day or "", day)
+            persist.cleared_until = max(persist.halt_at, *(at for at, _ in obs.halts), 0.0)
+            persist.halt_reason = persist.halt_at = persist.unhealthy_since = None
+            persist.corrupt = False
+            notes.append("operator-clear")
 
     closed = (
         schedule is not None
         and not schedule.open
         and not (running is not False and obs.now < (persist.run_until or 0.0))
     )
-    stop_if_needed = ACTION_NONE if running is False else ACTION_STOP
-    if persist.halt_reason:
-        return verdict(PHASE_HALTED, persist.halt_reason, stop_if_needed)
-    if persist.corrupt:
-        return verdict(
-            PHASE_HALTED,
-            "supervisor state missing or unreadable; nothing starts before an operator clear",
-            stop_if_needed if closed else ACTION_NONE,
-        )
+    if persist.halt_reason is not None:
+        if running is False:
+            action = ACTION_NONE
+        elif persist.halt_reason == CORRUPT_REASON:
+            action = ACTION_STOP if closed or not obs.guard_ok else ACTION_NONE
+        else:
+            action = ACTION_KILL
+        return verdict(PHASE_HALTED, persist.halt_reason, action, incident=f"halt {incident_id(persist)}")
 
     # A gateway that already runs at the opening uses the day's automatic start.
-    if schedule and schedule.open and running and (persist.auto_day or "") < day:
-        persist.auto_day = day
+    if schedule and schedule.open and running:
+        persist.auto_day = max(persist.auto_day or "", day)
     auto_due = schedule is not None and schedule.morning and (persist.auto_day or "") < day
-    if schedule and running is False and not obs.probe_unknown and obs.clock_ok:
-        if auto_due:
-            return verdict(PHASE_STARTING, "planned start", ACTION_START, start_kind="auto")
-        # A container that vanished took its login log with it: unclear.
-        unclear = obs.container_absent and persist.generation is not None and not closed
-        if obs.manual_request and not unclear and max(persist.manual_day or "", persist.halt_day or "") < day:
-            return verdict(PHASE_STARTING, "manual start", ACTION_START, start_kind="manual")
+    manual_due = obs.manual_request and schedule is not None and (persist.manual_day or "") < day
+    if running is False and settling:
+        return verdict(PHASE_STARTING, "waiting for the container of a fresh start")
+    if running is False and not obs.probe_unknown and (auto_due or manual_due):
+        if obs.clock_ok and obs.guard_ok:
+            kind = "auto" if auto_due else "manual"
+            return verdict(PHASE_STARTING, f"{kind} start", ACTION_START, start_kind=kind)
+        missing = "the log guard does not answer" if obs.clock_ok else "the clock is not synchronised"
+        if not closed:
+            return verdict(PHASE_OUTAGE, f"{missing}; not starting", fault=True)
+        notes.append(missing)
 
     if closed:
-        return verdict(PHASE_PLANNED_OFF, "planned off time", stop_if_needed)
+        return verdict(
+            PHASE_PLANNED_OFF, "planned off time", ACTION_NONE if running is False else ACTION_STOP
+        )
+    if running and not obs.guard_ok:
+        # Nobody would see a rejection. systemd restarts the guard within seconds, or it is broken.
+        persist.guard_lost_at = persist.guard_lost_at or obs.now
+        lost = obs.now - persist.guard_lost_at
+        return verdict(
+            PHASE_OUTAGE, "the log guard does not answer",
+            ACTION_STOP if lost >= GUARD_RETURN_SEC else ACTION_NONE,
+            incident="guard" if lost >= GUARD_HICCUP_SEC else "", fault=True, watch=lost < GUARD_RETURN_SEC,
+        )
+    persist.guard_lost_at = None
     if obs.probe_unknown:
         # Docker can refuse an exec in the first seconds; keep watching a fresh start.
-        fresh = persist.last_start_at is not None and obs.now - persist.last_start_at < cfg.startup_grace_sec
+        fresh = persist.attempt_day is not None and age < cfg.startup_grace_sec and running is not False
         return verdict(
-            PHASE_STARTING if fresh and running is not False else PHASE_OUTAGE,
-            obs.probe_reason or "docker probe unknown",
+            PHASE_STARTING if fresh else PHASE_OUTAGE, obs.probe_reason or "docker probe unknown"
         )
     if session_healthy(obs, cfg):
-        persist.login_completed = True
-        persist.last_healthy_at = obs.now
         if not persist.full_auth:
             notes.append("full-authentication-line-missing")
         return verdict(PHASE_API_READY, "paper API 4002 listening and recent pusher publish reports gateway true")
     if running and in_startup_grace(obs, cfg):
         return verdict(PHASE_STARTING, "ib-gateway is inside its startup time")
+    if running and persist.attempt_day is not None and not obs.api_listening:
+        latch(UNFINISHED_REASON, obs.now)
+        return verdict(PHASE_HALTED, UNFINISHED_REASON, ACTION_STOP, incident=f"halt {incident_id(persist)}")
     if running:
-        own = persist.last_start_at is not None and (obs.container_started_at or 0.0) >= persist.last_start_at - 5
-        if own and not persist.login_completed and not obs.api_listening:
-            latch("the login did not complete within the startup time")
-            return verdict(PHASE_HALTED, persist.halt_reason, ACTION_STOP)
         if not obs.api_listening:
             reason = "paper API 4002 is not listening"
         elif obs.pusher is None or not pusher_publish_is_current(obs, cfg):
             reason = "API 4002 listening without a recent pusher publish"
         else:
             reason = "API 4002 listening but the recent pusher publish reports gateway false"
-    elif schedule is None:
-        reason = "time zone data is missing; not starting"
-    elif auto_due:
-        reason = "the clock is not synchronised; not starting"
-    else:
-        reason = "ib-gateway is not running and today's automatic start is used or over"
-    return verdict(PHASE_OUTAGE, reason)
+        return verdict(PHASE_OUTAGE, reason)
+    if schedule is None:
+        return verdict(PHASE_OUTAGE, "time zone data is missing; not starting", fault=True)
+    return verdict(
+        PHASE_OUTAGE, "ib-gateway is not running and today's automatic start is used or over",
+        fault=not (obs.guard_ok and obs.clock_ok),
+    )
 
 
 def _alert_text(obs: Observation, reason: str) -> str:
@@ -1119,9 +861,10 @@ def apply_compose_start(cfg: Config) -> int:
         return 1
 
 
-def stop_gateway(cfg: Config) -> bool | None:
-    """Clean, bounded stop. True only when Docker confirms it, None when that is unknown."""
-    docker_command(cfg, ["stop", "-t", str(STOP_TIMEOUT_SEC), cfg.container_name], timeout=STOP_TIMEOUT_SEC + 30)
+def stop_gateway(cfg: Config, kill: bool = False) -> bool | None:
+    """Clean and bounded, or a kill after a halt. True only when Docker confirms it, None when unknown."""
+    args = ["kill"] if kill else ["stop", "-t", str(STOP_TIMEOUT_SEC)]
+    docker_command(cfg, [*args, cfg.container_name], timeout=15 if kill else STOP_TIMEOUT_SEC + 30)
     running = probe_container(cfg).running
     return None if running is None else not running
 
@@ -1168,9 +911,9 @@ def remove_login_tokens(root: str) -> None:
 
 
 def start_blocker(cfg: Config) -> str | None:
-    """Last checks, under the compose lock and before anything is reserved."""
-    if probe_container(cfg).running is not False:
-        return "ib-gateway is not confirmed stopped"
+    """Prerequisites, under the compose lock and before anything is reserved."""
+    if docker_command(cfg, ["image", "inspect", "--format", "{{.Id}}", cfg.gateway_image]).kind != "ok":
+        return "the pinned image is not on this host; pull it first"
     problem = password_file_problem(cfg.password_file, cfg.gateway_uid)
     if problem:
         return problem
@@ -1181,40 +924,59 @@ def start_blocker(cfg: Config) -> str | None:
     return None
 
 
-def execute_reserved_start(
-    cfg: Config,
-    decision: Decision,
-    now: float,
-    starter: Callable[[Config], int],
-    locker: Callable[[], object] | None = None,
-    unlocker: Callable[[object], None] | None = None,
-    dir_sync: Callable[[str], None] | None = None,
-) -> str | None:
-    """Hold the managed lock, reserve the day (fsync file and directory), THEN start.
+def start_gateway(
+    cfg: Config, state: SupervisorState, observe: Callable[[], Observation], decision: Decision
+) -> tuple[Observation | None, Decision]:
+    """Hold the managed lock, look and decide again, reserve the day on disk, THEN start.
 
-    Returns why the gateway did not start. Before the reservation nothing is
-    spent; after it a failure, timeout or crash never gives the day back.
+    The lock can take long, so nothing decided before it counts. Before the
+    reservation nothing is spent; after it nothing gives the day back, and the
+    caller keeps watching whatever Compose reports: the container may run anyway.
     """
-    held = (locker or (lambda: acquire_compose_lock(cfg.compose_lock)))()
+
+    def blocked(problem: str, fault: bool = True) -> Decision:
+        is_open = decision.schedule.open
+        decision.phase = decision.persist.phase = PHASE_OUTAGE if is_open else PHASE_PLANNED_OFF
+        decision.incident = "outage" if is_open else ""
+        decision.reason += f" did not happen: {problem}"
+        decision.failed, decision.fault = decision.start_kind == "manual", fault
+        decision.action, decision.watch = ACTION_NONE, False
+        return decision
+
+    held = acquire_compose_lock(cfg.compose_lock)
     if not held:
-        return "the managed compose lock is busy"
+        return None, blocked("the managed compose lock is busy", fault=False)
     try:
-        blocker = start_blocker(cfg)
-        if blocker:
-            return blocker
-        persist, schedule = decision.persist, decision.schedule
-        if decision.start_kind == "auto":
-            persist.auto_day = schedule.day
-        else:
-            persist.manual_day = schedule.day
-        persist.run_until = schedule.next_stop
-        persist.last_start_at = persist.logs_from = now
-        persist.generation = None
-        persist.login_completed = persist.full_auth = False
-        save_supervisor_state(cfg.state_path, persist, dir_sync=dir_sync)
-        return "the start command failed; this start is spent" if starter(cfg) != 0 else None
+        obs = observe()
+        decision = decide(obs, state, cfg)
+        if decision.action != ACTION_START:
+            return obs, decision
+        problem = start_blocker(cfg)
+        if problem:
+            return obs, blocked(problem)
+        now, automatic = time.time(), decision.start_kind == "auto"
+        schedule = schedule_at(now, cfg.weekend_off)
+        if schedule is None or schedule.day != decision.schedule.day or (automatic and not schedule.morning):
+            return obs, blocked("its time passed during the preparation", fault=False)
+        # Any start spends the automatic one, so a second login always has a person behind it.
+        reserved = replace(
+            decision.persist,
+            auto_day=max(decision.persist.auto_day or "", schedule.day),
+            manual_day=decision.persist.manual_day if automatic else schedule.day,
+            attempt_day=schedule.day, run_until=schedule.next_stop,
+            last_start_at=now, logs_from=now, full_auth=False,
+        )
+        try:
+            save_supervisor_state(cfg.state_path, reserved)
+        except OSError as error:
+            return obs, blocked(f"the reservation could not be written ({type(error).__name__})")
+        decision.persist = reserved
+        if apply_compose_start(cfg) != 0:
+            decision.notes.append("start-command-failed")
+        reserved.last_start_at = time.time()
+        return obs, decision
     finally:
-        (unlocker or release_compose_lock)(held)
+        release_compose_lock(held)
 
 
 def load_supervisor_state(path: str) -> SupervisorState:
@@ -1272,6 +1034,9 @@ def config_from_env(env: dict[str, str] | None = None) -> Config:
         status_path=env.get("IBGSS_STATUS_PATH", Config.status_path),
         settings_dir=env.get("IBGSS_SETTINGS_DIR", Config.settings_dir),
         password_file=env.get("IBGSS_PASSWORD_FILE", Config.password_file),
+        gateway_image=env.get("IBGSS_GATEWAY_IMAGE", ""),
+        guard_heartbeat=env.get("IBGSS_GUARD_HEARTBEAT", Config.guard_heartbeat),
+        guard_markers=tuple(env.get("IBGSS_GUARD_MARKERS", ":".join(Config.guard_markers)).split(":")),
         compose_lock=env.get("IBGSS_COMPOSE_LOCK", Config.compose_lock),
         compose_file=env.get("IBGSS_COMPOSE_FILE", Config.compose_file),
         compose_project=env.get("IBGSS_COMPOSE_PROJECT", "docker"),
@@ -1365,10 +1130,11 @@ def next_opening(decision: Decision) -> str | None:
     return vienna_iso(decision.schedule.next_open)
 
 
-def write_status(path: str, decision: Decision, now: float) -> None:
-    """World-readable state for other services. No private data, and never worth a failed run."""
+def write_status(path: str, decision: Decision, now: float) -> bool:
+    """World-readable state for other services. No private data."""
     payload = {
         "state": decision.phase,
+        "incident": incident_id(decision.persist) if decision.phase == PHASE_HALTED else None,
         "next_opening": next_opening(decision),
         "updated_at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"),
     }
@@ -1380,95 +1146,100 @@ def write_status(path: str, decision: Decision, now: float) -> None:
         os.replace(temporary, path)
     except OSError as error:
         print(f"warning: status file not written: {type(error).__name__}")
+        return False
+    return True
 
 
 def run_cycle(
+    observe: Callable[[], Observation],
+    cfg: Config,
+    state: SupervisorState,
+    sender: engine.Sender | None = None,
+    notification_senders: dict[str, engine.Sender] | None = None,
+) -> tuple[Observation, Decision, int]:
+    """Look, act on the gateway, and only then write and tell: no disk error may delay a stop."""
+    obs = observe()
+    decision = decide(obs, state, cfg)
+    if decision.action == ACTION_START:
+        fresh, decision = start_gateway(cfg, state, observe, decision)
+        obs = fresh or obs
+    if decision.action in (ACTION_STOP, ACTION_KILL):
+        stopped = stop_gateway(cfg, kill=decision.action == ACTION_KILL)
+        if not stopped:
+            decision.reason += (
+                "; the stop of ib-gateway could not be confirmed" if stopped is None
+                else "; ib-gateway is STILL RUNNING after the stop"
+            )
+            # At night a silent Docker is no news about a gateway that was already confirmed off.
+            news = stopped is False or state.phase != PHASE_PLANNED_OFF
+            decision.failed = decision.failed or news
+            if decision.phase == PHASE_PLANNED_OFF:
+                decision.phase = decision.persist.phase = PHASE_OUTAGE
+                decision.incident = "stop" if news else "outage"
+        elif decision.phase == PHASE_PLANNED_OFF:
+            decision.persist.unhealthy_since = None
+    try:
+        code = report(obs, cfg, decision, sender, notification_senders)
+    except OSError as error:
+        # Tried again by the next run; the evidence, the open attempt or the marker is still there.
+        print(f"warning: state or page not written: {type(error).__name__}")
+        code = engine.EXIT_PROBLEMS
+    return obs, decision, code
+
+
+def report(
     obs: Observation,
     cfg: Config,
-    state: SupervisorState | None = None,
-    sender: engine.Sender | None = None,
-    starter: Callable[[Config], int] | None = None,
-    stopper: Callable[[Config], bool | None] | None = None,
-    locker: Callable[[], object] | None = None,
-    unlocker: Callable[[object], None] | None = None,
-    notification_senders: dict[str, engine.Sender] | None = None,
-) -> tuple[Decision, int]:
-    previous = state or SupervisorState(corrupt=True)
-    decision = decide(obs, previous, cfg)
-    persist = decision.persist
-    still_running = False
-    new_halt = decision.phase == PHASE_HALTED and previous.phase != PHASE_HALTED
-    if new_halt and disabled_alert_reason(cfg) is None:
-        # Close the earlier incident first: a halt pages even when an outage or
-        # a halt that was cleared since is still announced.
-        from notification_state import retire_notifications
+    decision: Decision,
+    sender: engine.Sender | None,
+    notification_senders: dict[str, engine.Sender] | None,
+) -> int:
+    """Persist, publish and page. Returns the exit code of the run."""
+    from notification_state import retire_notifications
 
-        retire_notifications(cfg.alert_state_path, obs.now, "superseded")
-
-    if decision.action == ACTION_START:
-        problem = execute_reserved_start(
-            cfg, decision, obs.now, starter or apply_compose_start, locker=locker, unlocker=unlocker
-        )
-        if problem:
-            decision.phase = persist.phase = PHASE_OUTAGE if decision.schedule.open else PHASE_PLANNED_OFF
-            decision.reason += f" did not happen: {problem}"
-            decision.failed = decision.start_kind == "manual"
-    elif decision.action == ACTION_STOP:
-        # The latch must be on disk before the stop, which can take a minute.
-        save_supervisor_state(cfg.state_path, persist)
-        stopped = (stopper or stop_gateway)(cfg)
-        still_running = stopped is False
-        if stopped:
-            persist.generation = None
-            if decision.phase == PHASE_PLANNED_OFF:
-                persist.unhealthy_since = None
-        else:
-            decision.reason += (
-                "; ib-gateway is STILL RUNNING after the stop" if still_running
-                else "; the stop of ib-gateway could not be confirmed"
-            )
-            if decision.phase == PHASE_PLANNED_OFF:
-                decision.phase = persist.phase = PHASE_OUTAGE
-            else:
-                decision.failed = True
-
-    # Before any message: a failed delivery must not lose the halt or the budget.
-    save_supervisor_state(cfg.state_path, persist)
-    write_status(cfg.status_path, decision, obs.now)
-
-    exit_code = engine.EXIT_PROBLEMS if decision.failed or persist.corrupt else engine.EXIT_CLEAN
-    if decision.phase in (PHASE_PLANNED_OFF, PHASE_STARTING):
-        return decision, exit_code
-
+    persist, incident = decision.persist, decision.incident
     age = obs.now - persist.unhealthy_since if persist.unhealthy_since is not None else 0.0
-    eligible = decision.phase == PHASE_HALTED or still_running or (
-        decision.phase == PHASE_OUTAGE and age >= ALERT_THRESHOLD_SEC
-    )
-    if decision.phase == PHASE_OUTAGE and eligible:
-        exit_code = engine.EXIT_PROBLEMS
-    delivery, persist.last_alert_status = notify(
-        obs, cfg, decision, eligible, sender, notification_senders
-    )
+    due = bool(incident) and (incident != "outage" or age >= ALERT_THRESHOLD_SEC)
+    announced = persist.incident
+    if "operator-clear" in decision.notes:
+        persist.incident = None
+    if due and (incident != "outage" or persist.incident is None):
+        persist.incident = incident
+    elif decision.phase == PHASE_API_READY:
+        persist.incident = announced = None
+    elif decision.phase == PHASE_PLANNED_OFF and persist.last_alert_status != "undelivered":
+        # The off time ends an incident that was told; tomorrow's trouble is news again.
+        persist.incident = None
+    if announced is not None and persist.incident != announced and disabled_alert_reason(cfg) is None:
+        # Close it, or it would absorb the next page.
+        retire_notifications(cfg.alert_state_path, obs.now, "superseded")
+    # /run first: a full disk must not hide a halt.
+    published = write_status(cfg.status_path, decision, obs.now)
     save_supervisor_state(cfg.state_path, persist)
-    # A halt that has been paged is not a failed unit: hausnetz deploys refuse a
-    # host with failed units. A halt that nobody was told about is one.
-    if decision.phase == PHASE_HALTED and persist.last_alert_status.startswith("not-sent:"):
-        exit_code = engine.EXIT_PROBLEMS
-    return decision, delivery if delivery == engine.EXIT_UNDELIVERED else exit_code
+    delivery, persist.last_alert_status = notify(obs, cfg, decision, due, sender, notification_senders)
+    save_supervisor_state(cfg.state_path, persist)
+    if delivery == engine.EXIT_UNDELIVERED:
+        return delivery
+    # A paged halt or outage is no failed unit: hausnetz deploys refuse a host with
+    # failed units. Red are errors of the supervisor, and trouble nobody was told about.
+    untold = due and persist.last_alert_status.startswith("not-sent:")
+    red = decision.failed or persist.corrupt or untold or not published or (decision.fault and due)
+    return engine.EXIT_PROBLEMS if red else engine.EXIT_CLEAN
 
 
 def notify(
     obs: Observation,
     cfg: Config,
     decision: Decision,
-    eligible: bool,
+    due: bool,
     sender: engine.Sender | None,
     notification_senders: dict[str, engine.Sender] | None,
 ) -> tuple[int, str]:
     """Announce or clear through the declared adapter; return (engine exit, alert status)."""
     ready = decision.phase == PHASE_API_READY
-    # Unknown probes preserve an announced outage and only page once sustained.
-    health = True if ready else (None if obs.probe_unknown and not eligible else False)
+    # None announces and clears nothing, but still delivers a page that is waiting.
+    quiet = decision.phase in (PHASE_PLANNED_OFF, PHASE_STARTING) or (obs.probe_unknown and not due)
+    health = True if ready else None if quiet else False
     disabled_reason = disabled_alert_reason(cfg)
     if disabled_reason is not None:
         if ready:
@@ -1483,7 +1254,7 @@ def notify(
         from notification_state import retire_notifications, run_notifications
 
         if decision.phase == PHASE_HALTED:
-            follow_up = "It stays off until an operator clear; IB-GATEWAY.md says who decides that."
+            follow_up = f"Incident {incident_id(decision.persist)}. It stays off until it is cleared; IB-GATEWAY.md says who may do that."
         else:
             follow_up = f"It is not restarted during the day. Next planned opening: {next_opening(decision) or 'unknown'}."
         notice = f"Paper Gateway is unavailable: {decision.reason}. {follow_up} Paper trading only."
@@ -1492,7 +1263,7 @@ def notify(
         )
         delivery = run_notifications(
             str(Path(cfg.alert_state_path).with_suffix(".channels")), obs.now,
-            health, eligible, notice, senders,
+            health, due, notice, senders,
         )
         if ready and "grok" not in senders:
             # A deliberately unenrolled chat receiver has no retry destination.
@@ -1505,6 +1276,8 @@ def notify(
             return delivery, "undelivered"
         return delivery, "cleared" if ready else "pending-or-announced"
 
+    if quiet:
+        return engine.EXIT_CLEAN, "quiet"
     blocker = resolve_alert_blocker(cfg)
     if blocker is None and sender is None:
         blocker = "alert enabled but no sender wired; refusing to invent an endpoint"
@@ -1512,7 +1285,7 @@ def notify(
         print("warning: configured alert adapter unavailable; reason=sender-unavailable")
         return engine.EXIT_UNDELIVERED, "undelivered"
 
-    problems = [engine.Problem(PROBLEM_KEY, _alert_text(obs, decision.reason))] if eligible else []
+    problems = [engine.Problem(PROBLEM_KEY, _alert_text(obs, decision.reason))] if due else []
 
     def render(announced: list[str], cleared: list[str]) -> str:
         return " | ".join(announced + [f"CLEARED {item}" for item in cleared])
@@ -1560,7 +1333,6 @@ def docker_command(cfg: Config, args: list[str], timeout: int = 15) -> DockerRes
 @dataclass(frozen=True)
 class ContainerProbe:
     running: bool | None
-    container_id: str | None = None
     absent: bool = False
     reason: str | None = None
 
@@ -1574,38 +1346,61 @@ def probe_container(cfg: Config) -> ContainerProbe:
             "--filter",
             f"name=^{cfg.container_name}$",
             "--format",
-            "{{.ID}}\t{{.Status}}",
+            "{{.Status}}",
         ],
     )
     if ps.kind != "ok":
         return ContainerProbe(None, reason=f"docker ps {ps.kind}")
-    container_id, status = parse_docker_ps_id_status(ps.stdout)
+    status = ps.stdout.strip()
     lowered = status.lower()
     if not status:
         return ContainerProbe(False, absent=True)
     if lowered.startswith("up"):
-        return ContainerProbe(True, container_id)
+        return ContainerProbe(True)
     if lowered.startswith(("exited", "created", "dead")):
-        return ContainerProbe(False, container_id)
+        return ContainerProbe(False)
     return ContainerProbe(None, reason=f"docker ps status {status!r} is not a confirmed running/stopped state")
 
 
+def guard_answers(cfg: Config) -> bool:
+    """The guard touches this file only while it runs and Docker answers it."""
+    try:
+        return 0 <= time.time() - os.stat(cfg.guard_heartbeat).st_mtime <= GUARD_FRESH_SEC
+    except OSError:
+        return False
+
+
+def guard_halts(cfg: Config) -> list[tuple[float, str]]:
+    """What the guard killed for. Never deleted here: an operator clear covers it by its time."""
+    halts = []
+    for path in cfg.guard_markers:
+        try:
+            marker = json.loads(Path(path).read_text(encoding="utf-8"))
+            halts.append((float(marker["at"]), str(marker["reason"])))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            # The worst reading: only Markus clears it.
+            halts.append((os.stat(path).st_mtime, HALT_PATTERNS[0][1]))
+    return halts
+
+
 def observe_runtime(cfg: Config, state: SupervisorState, now: float | None = None) -> Observation:
-    stamp = now if now is not None else time.time()
+    def clock() -> float:
+        return time.time() if now is None else now
+
     container = probe_container(cfg)
     seen = Observation(
-        now=stamp,
-        container_running=container.running,
-        container_absent=container.absent,
-        clock_ok=clock_synchronised(),
-        probe_unknown=container.running is None,
-        probe_reason=container.reason,
+        now=clock(), container_running=container.running, halts=tuple(sorted(guard_halts(cfg))),
+        guard_ok=guard_answers(cfg), clock_ok=clock_synchronised(),
+        probe_unknown=container.running is None, probe_reason=container.reason,
     )
-    if container.running is None or container.absent:
+    if container.running is None:
         return seen
+    if container.absent:
+        return replace(seen, logs_until=clock())
     unknown: list[str] = []
     started_at = None
-    file_names: list[str] = []
     if container.running:
 
         def inside(script: str) -> DockerResult:
@@ -1620,70 +1415,68 @@ def observe_runtime(cfg: Config, state: SupervisorState, now: float | None = Non
         identity = inside("cat /proc/1/stat; echo; grep ^btime /proc/stat")
         ticks = parse_proc1_startticks(identity.stdout) if identity.kind == "ok" else None
         boot = parse_proc_btime(identity.stdout) if identity.kind == "ok" else None
-        if ticks is not None and boot is not None and container.container_id:
+        if ticks is not None and boot is not None:
             started_at = start_epoch_from_proc(boot, ticks)
-            seen = replace(
-                seen,
-                container_started_at=started_at,
-                container_generation=format_container_generation(container.container_id, ticks),
-            )
         else:
             unknown.append("container start time unreadable")
-        files = inside(
-            "find /home/ibgateway /opt/ibc /tmp -maxdepth 3 "
-            "\\( -iname '*fullauthrequired*' -o -iname '*twofa*' \\) "
-            "2>/dev/null | sed 's|.*/||'",
-        )
-        if files.kind == "ok":
-            file_names = [line.strip() for line in files.stdout.splitlines() if line.strip()]
     # Also for a stopped container: its last lines say whether the login was rejected.
-    logs = observe_login_logs(cfg, login_logs_since(started_at, state.logs_from, stamp))
-    if logs.kind != "ok":
-        unknown.append(f"docker login-log {logs.kind}")
+    logs_until = clock()
+    scan = scan_login_log(cfg, login_logs_since(started_at, state.logs_from, logs_until))
+    if not scan.complete:
+        unknown.append("docker login-log incomplete")
     pusher_logs = docker_command(
         cfg, ["logs", "--timestamps", "--since", "20m", "--tail", "80", cfg.pusher_container]
     )
+    # The probes take seconds. What is decided now must use the time now.
     return replace(
         seen,
-        logs_read=logs.kind == "ok",
+        now=clock(),
+        container_started_at=started_at,
+        guard_ok=guard_answers(cfg),
         probe_unknown=bool(unknown),
         probe_reason="; ".join(unknown) or None,
-        login_state=login_state_from_log(logs.text),
-        auth_failure_class=logs.auth_failure_class,
-        login_problem=login_problem(logs.text, file_names),
-        full_auth=bool(FULL_AUTH_RE.search(logs.text)),
+        login_state=scan.login_state,
+        login_completed=scan.login_completed,
+        full_auth=scan.full_auth,
+        auth_failure_class=scan.auth_failure_class,
+        halts=tuple(sorted([*scan.halts, *guard_halts(cfg)])),
+        logs_until=logs_until if scan.complete else None,
         pusher=parse_pusher_published_state(pusher_logs.stdout) if pusher_logs.kind == "ok" else None,
     )
 
 
-def consume_request(path: str, max_age_sec: float | None = None) -> bool:
-    """Take an operator's request file once. An old request is dropped, never acted on."""
+def take_request(path: str, max_age_sec: float | None = None) -> str | None:
+    """Take an operator's request file once and return its text; an old one is dropped.
+
+    A request that cannot be removed is not given: it would come back every run.
+    """
     target = Path(path)
     try:
         age = time.time() - target.lstat().st_mtime
+        text = target.read_text(encoding="utf-8", errors="replace").strip()[:64]
         target.unlink()
-    except FileNotFoundError:
-        return False
-    return max_age_sec is None or 0 <= age <= max_age_sec
+    except OSError:
+        return None
+    return text if max_age_sec is None or 0 <= age <= max_age_sec else None
 
 
 def main() -> int:
     cfg = config_from_env()
-    Path(cfg.state_path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    clear = consume_request(cfg.operator_clear_path)
-    manual = consume_request(cfg.manual_start_path, MANUAL_REQUEST_MAX_AGE_SEC)
+    clear = take_request(cfg.operator_clear_path)
+    manual = take_request(cfg.manual_start_path, MANUAL_REQUEST_MAX_AGE_SEC) is not None
     state = load_supervisor_state(cfg.state_path)
     sender, _blocker = construct_declared_sender(cfg)
     while True:
-        obs = replace(observe_runtime(cfg, state), operator_clear=clear, manual_request=manual)
-        decision, code = run_cycle(obs, cfg, state, sender=sender)
-        # Watch a login until it is decided, at most the startup time: after a
-        # rejection IBC can submit the password again within seconds, long
-        # before the next timer run.
-        if decision.phase != PHASE_STARTING or decision.failed:
+        obs, decision, code = run_cycle(
+            lambda state=state, clear=clear, manual=manual: replace(
+                observe_runtime(cfg, state), clear_id=clear, manual_request=manual
+            ),
+            cfg, state, sender,
+        )
+        # From a reservation on, whatever Compose said, until the login is decided.
+        if not decision.watch or decision.failed:
             break
-        clear = manual = False
-        state = decision.persist
+        clear, manual, state = None, False, decision.persist
         time.sleep(5)
     persist = decision.persist
     summary = {
@@ -1693,6 +1486,8 @@ def main() -> int:
         "next_opening": next_opening(decision),
         "auto_day": persist.auto_day,
         "manual_day": persist.manual_day,
+        "incident": decision.incident or None,
+        "guard": obs.guard_ok,
         "api4002": obs.api_listening,
         "relay4004": obs.relay_open,
         "login": obs.login_state,

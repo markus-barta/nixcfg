@@ -5,6 +5,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 module="${repo}/modules/ib-gateway-session/default.nix"
 helper="${repo}/modules/ib-gateway-session/supervisor.py"
+guard="${repo}/modules/ib-gateway-session/guard.py"
 host="${repo}/hosts/hsb0/configuration.nix"
 compose="${repo}/hosts/hsb0/docker/compose-spec.nix"
 docs="${repo}/hosts/hsb0/docs/IB-GATEWAY.md"
@@ -32,16 +33,25 @@ grep -Fq 'ALLOWED_SERVICE = "ib-gateway"' "${helper}"
 grep -Fq '"--no-deps"' "${helper}"
 grep -Fq 'PORT_API = 4002' "${helper}"
 grep -Fq 'PORT_RELAY = 4004' "${helper}"
-grep -Fq 'execute_reserved_start' "${helper}"
 grep -Fq 'construct_declared_sender' "${helper}"
 grep -Fq 'observed_at' "${helper}"
 grep -Fq 'LISTEN_STATE = "0A"' "${helper}"
-grep -Fq 'format_container_generation' "${helper}"
 grep -Fq 'fsync_directory' "${helper}"
 grep -Fq '/proc/1/stat' "${helper}"
-grep -Fq '{{.ID}}' "${helper}"
+# The guard stays small, starts no process, and sees the live output without the log driver.
+if [ "$(wc -l <"${guard}")" -gt 200 ] || grep -Fq 'subprocess' "${guard}" ||
+  ! grep -Fq 'attach?logs=1&stream=1&stdout=1&stderr=1' "${guard}"; then
+  printf 'the log guard must stay a small process on the Docker socket\n' >&2
+  exit 1
+fi
+grep -Eq 'cp .*/guard\.py' "${module}"
+grep -Eq 'cp .*/login_patterns\.py' "${module}"
 grep -Fq 'ib-gateway-session/operator-clear' "${docs}"
 grep -Fq 'ib-gateway-session/manual-start' "${docs}"
+# Codex 11: before a rollback the gateway's own log counts, not the supervisor's last entry.
+rollback="$(sed -n '/^### Rollback/,/^### /p' "${docs}")"
+grep -Fq 'docker logs ib-gateway' <<<"${rollback}"
+grep -Fq 'systemctl stop ib-gateway-session.timer ib-gateway-session.service ib-gateway-guard.service' <<<"${rollback}"
 grep -Fq '100.64.0.6:4002' "${compose}"
 grep -Fq 'TRADING_MODE=paper' "${compose}"
 grep -Fq '0fa2' "${compose}"
@@ -66,8 +76,8 @@ if grep -Fq '_parse_docker_up_since' "${helper}"; then
   printf 'must not derive generation from rounded docker ps Status age\n' >&2
   exit 1
 fi
-if grep -Fq 'docker inspect' "${helper}"; then
-  printf 'supervisor must not docker inspect\n' >&2
+if grep -Eq 'docker inspect|/containers/[^"]*/json' "${helper}" "${guard}"; then
+  printf 'neither supervisor nor guard may docker inspect a container\n' >&2
   exit 1
 fi
 if grep -Fq 'telegram://' "${module}" "${helper}" "${host}"; then
@@ -98,6 +108,7 @@ nix-instantiate --eval --strict --json --expr "
       noProfile = changed { profiles = [ ]; };
       dockerRestarts = changed { restart = \"unless-stopped\"; };
       otherSettings = changed { volumes = [ ]; };
+      unframedLog = changed { tty = true; };
       recreated = accepted spec.services [ \"ib-gateway\" ];
       neededByList = needing [ \"ib-gateway\" ];
       neededByAttrs = needing { ib-gateway.condition = \"service_started\"; };
