@@ -403,9 +403,9 @@
         # OPS-380: the video overview page, same pattern as /inflight/.
         "/var/lib/videos:/srv/videos:ro"
         "/etc/hsb0-home-videos.conf:/etc/nginx/hostdash-extra/videos.conf:ro"
-        # OPS-508: the Pharos fleet overview page, same pattern as /videos/.
-        "/var/lib/pharosfleet:/srv/pharosfleet:ro"
-        "/etc/hsb0-home-pharosfleet.conf:/etc/nginx/hostdash-extra/pharosfleet.conf:ro"
+        # OPS-508: the fleet overview page, same pattern as /videos/. OPS-509: /fleet/, old data directory.
+        "/var/lib/pharosfleet:/srv/fleet:ro"
+        "/etc/hsb0-home-fleet.conf:/etc/nginx/hostdash-extra/fleet.conf:ro"
         # OPS-774: server blocks belong at http scope, outside HostDash's location include.
         "/etc/hsb0-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro"
         "/etc/hsb0-home-hausnetz-redirect.conf:/etc/nginx/hostdash-extra/hausnetz-redirect.conf:ro"
