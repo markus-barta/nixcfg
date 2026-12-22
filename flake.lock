@@ -604,17 +604,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1791552402,
-        "narHash": "sha256-C1er44jCsF1EhlO6RIbqIQpzbxlKcIADhGQe0UAawPI=",
+        "lastModified": 1797910665,
+        "narHash": "sha256-2t/pDwgQiPBChJhfF4wkcGBF1jlyLKPKkjOBYrM6mFc=",
         "owner": "inspr-at",
         "repo": "inspr-modules",
-        "rev": "4b3c7ef3bba1c45055a7a31a21121d6dbef1216f",
+        "rev": "2ce971efba622d0616c6dd1ff54173c990f13a73",
         "type": "github"
       },
       "original": {
         "owner": "inspr-at",
         "repo": "inspr-modules",
-        "rev": "4b3c7ef3bba1c45055a7a31a21121d6dbef1216f",
+        "rev": "2ce971efba622d0616c6dd1ff54173c990f13a73",
         "type": "github"
       }
     },
