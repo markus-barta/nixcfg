@@ -23,8 +23,7 @@ def locked(name):
 
 
 NIXPKGS = locked("nixpkgs")
-# A checkout of inspr-modules with nativeIdentityFiles can be tried before it is pinned.
-PUBLIC = os.environ.get("T145_INSPR_MODULES") or locked("inspr-modules")
+PUBLIC = locked("inspr-modules")
 
 
 class MacIdentity(unittest.TestCase):

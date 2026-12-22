@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # OPS-905: hybrid age identity on the Macs, next to the SSH key (offline, real age keys).
 # T145_AGE_BIN_DIR: an age >= 1.3 bin directory; without it (CI) hsb1's own age is built.
-# T145_INSPR_MODULES: try an unpinned inspr-modules checkout.
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -z "${T145_AGE_BIN_DIR:-}" ]; then
