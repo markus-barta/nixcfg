@@ -27,6 +27,14 @@ builtins.mapAttrs (
   in
   {
     inherit (host.config.nixcfg.composeStack) spec renderedSpec;
+    # With the folder those services must get, made from this host's own bundle and not read from the spec.
+    hostRootCertificates = host.config.nixcfg.composeStack.hostRootCertificates // {
+      folder = toString (
+        host.pkgs.callPackage ../modules/shared/compose-stack/ca-certificates.nix {
+          bundle = host.config.environment.etc."ssl/certs/ca-certificates.crt".source;
+        }
+      );
+    };
     inherit (host.config.networking) firewall interfaces;
     tmpfiles = host.config.systemd.tmpfiles.rules;
     inherit (host.config.boot.kernel) sysctl;
