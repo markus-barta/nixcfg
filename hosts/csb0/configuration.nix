@@ -83,6 +83,8 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: the sign-in service must not trust roots that were withdrawn after its image was built.
+    hostRootCertificates.services = [ "hostdash-auth" ];
     autoUpdate.excludeFromPull = [ "joe-board" ];
     # Build and tag the existing service from the immutable application revision.
     # `pull_policy = "never"` in every set (OPS-354 attempt 3): the tag embeds the
