@@ -68,10 +68,13 @@ class MacIdentity(unittest.TestCase):
 
     def run_steps(self, evaluated, *names, environment=None, tmutil=0):
         """Like Home Manager: one bash with errexit, the steps one after the other."""
-        script = "\n".join(evaluated["activation"][n]["data"] for n in names).replace("/usr/bin/tmutil", str(self.root / "tmutil"))
-        (self.root / "tmutil").write_text(f'#!/bin/sh\necho "$@" >> {self.root}/tmutil.log\nexit {tmutil}\n')
-        (self.root / "tmutil").chmod(0o755)
-        return subprocess.run(["bash", "-c", "set -eu -o pipefail\n" + script + "\necho REACHED-THE-END"], capture_output=True, text=True,
+        script = "\n".join(evaluated["activation"][n]["data"] for n in names)
+        # A stand-in per call: two activations may run at once, and a file open for writing cannot be executed.
+        fd, stand_in = tempfile.mkstemp(prefix="tmutil-", dir=self.root)
+        with os.fdopen(fd, "w") as file:
+            file.write(f'#!/bin/sh\necho "$@" >> {self.root}/tmutil.log\nexit {tmutil}\n')
+        os.chmod(stand_in, 0o700)
+        return subprocess.run(["bash", "-c", "set -eu -o pipefail\n" + script.replace("/usr/bin/tmutil", stand_in) + "\necho REACHED-THE-END"], capture_output=True, text=True,
                               env={"PATH": os.environ["PATH"], "HOME": str(self.home), **(environment or {})})
 
     def make_identity(self, evaluated):

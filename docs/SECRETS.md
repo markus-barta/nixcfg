@@ -141,8 +141,9 @@ either old (`secrets.nix`) or hybrid (`secrets-pq.nix`, sealed for every Mac tha
 plus csb1), never both. Move files with `scripts/mac-pq-rewrap.py` in the ops repository.
 A Mac that lost its identity makes a new one; its files are then re-encrypted on csb1.
 An identity that exists is never replaced: if a switch warns that it "cannot be used", run
-`age-keygen -y ~/.inspr/age/pq-identity.txt >/dev/null`. No error: the switch had a passing
-problem, switch again. An error: move the file aside, switch again, re-encrypt on csb1.
+`age-keygen -y ~/.inspr/age/pq-identity.txt | cut -c1-7`. `age1pq1`: the switch had a passing
+problem, switch again. Anything else, twice in a row: the file is broken or of the old kind; move
+it aside, switch again, re-encrypt on csb1.
 
 Architecture details (category × scope, future Paimos / FleetCom integration):
 see `~/Code/inspr/playbook.md → "Architecture — secrets / agent-exception design"`.
