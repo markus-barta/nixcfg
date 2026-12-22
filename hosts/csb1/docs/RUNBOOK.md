@@ -736,8 +736,8 @@ sudo head -1 $K/aeon-previous.refs $K/aeon-live.refs                            
   ```
 
   If one of the three is different, do steps 2, 3 and 5 now, and 4 if step 3 says so. After that:
-  - `OLD IS ACTIVE`: the boot generation, the running system and `/etc` all name the old image. Only step 7 is left, not 6.
-  - `HALF BACK`: only the boot generation names it; the shell got lost in step 6 before the switch was through. Keep the hold. When `systemctl is-active aeon-back` says `inactive`, set `T=$N` and go on in step 6 at "Then switch".
+  - `OLD IS ACTIVE`: the system profile, the running system and `/etc` all name the old image. Only step 7 is left, not 6.
+  - `HALF BACK`: only the system profile names it; the shell got lost in step 6 before the switch was through. Keep the hold, and do not reboot: until the switch the server still boots the bad release. When `systemctl is-active aeon-back` says `inactive`, set `T=$N` and go on in step 6 at "Then switch".
 
 **2. Hold and lock**
 
@@ -832,7 +832,7 @@ sudo flock -w 300 /run/lock/compose-csb1.lock bash -ec "
 sudo head -1 $K/aeon-live.refs $K/aeon-previous.refs
 ```
 
-The pin: revert it in nixcfg by PR, only the `aeon` line, also when the first switch failed early. The kit had already pulled the bad pin into the checkout, so the next deploy by anybody would bring the bad release back; until the merge the hold guards against that, and there is no nightly dump. After the merge:
+The pin: revert it in nixcfg by PR, only the `aeon` line, also when the first switch failed early. The kit had already pulled the bad pin into the checkout, so the next deploy by anybody would bring the bad release back; until the merge the hold guards against that, and there is no nightly dump and no `aeon-watch`. After the merge:
 
 ```bash
 cd ~/Code/nixcfg && git pull --ff-only --no-recurse-submodules
