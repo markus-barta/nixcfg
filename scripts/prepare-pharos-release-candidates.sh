@@ -26,6 +26,7 @@ nixcfg_paths=(
   hosts/hsb1/docker/compose-spec.nix
   hosts/hsb8/docker/compose-spec.nix
   hosts/hsb9/docker/compose-spec.nix
+  tests/T80-shared-flow-activation.sh
 )
 
 validate_main_base() {
