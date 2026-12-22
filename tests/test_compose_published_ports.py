@@ -72,7 +72,9 @@ class PublishedPortsTest(unittest.TestCase):
     def test_content_decides_what_a_compose_file_is(self):
         self.assertTrue(rule.is_compose({"include": ["/opt/vendor/compose.yaml"]}))
         self.assertTrue(rule.is_compose({"services": {"db": {}}, "x-common": {}}))
+        self.assertTrue(rule.is_compose({"include": ["a.yml"], "x-env": {"env_file": "a.env"}}))
         self.assertFalse(rule.is_compose({"services": ["db"]}))
+        self.assertFalse(rule.is_compose({"services": {"db": "active"}}))
         self.assertFalse(rule.is_compose({"include": ["other.yml"], "stages": ["build"]}))
         db = {"services": {"db": {"ports": ["5432:5432"]}}}
         files = {"compose/x/docker-compose.yml": db, "docker-compose/relay.yml": json.dumps(db), "stack.json": json.dumps(db),
@@ -82,6 +84,13 @@ class PublishedPortsTest(unittest.TestCase):
         for name, content in {"relay.yml": "services:\n  db: {}\n", "docker-compose/relay.yml": {"fromSource": "/nix/store/x-relay.yml"}}.items():
             with self.assertRaises(SystemExit):
                 rule.host_specs({name: content})
+
+    def test_repository_scan_sees_json_in_any_layout(self):
+        spec = {"services": {"db": {"ports": ["5432:5432"]}}}
+        for text in (json.dumps(spec), json.dumps(spec, indent=2)):
+            self.assertTrue(rule.mentions_compose_keys("relay/relay.json", text))
+        self.assertFalse(rule.mentions_compose_keys("relay/relay.json", '{"note": "services"}'))
+        self.assertTrue(rule.mentions_compose_keys("stack.yml", "name: a\nservices:\n"))
 
     def test_exception_is_exact(self):
         self.assertEqual(check("443:443", ["db 443:443/tcp"]), [])

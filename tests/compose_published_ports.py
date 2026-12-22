@@ -118,18 +118,28 @@ def problems(scope, specs):
 
 
 def compose_files():
-    """Compose YAML files in the repository, such as csb1's hausv-next preview."""
+    """YAML and JSON files in the repository that may be Compose files, such as csb1's hausv-next preview."""
     names = subprocess.run(
-        ["git", "-C", REPO, "ls-files", "-z", "*.yml", "*.yaml"], check=True, capture_output=True, text=True
+        ["git", "-C", REPO, "ls-files", "-z", "*.yml", "*.yaml", "*.json"], check=True, capture_output=True, text=True
     ).stdout.split("\0")
-    return [
-        n for n in names if n and n != EXAMPLE and re.search(r"^[\"']?(services|include)\b", (REPO / n).read_text(), re.M)
-    ]
+    return [n for n in names if n and n != EXAMPLE and mentions_compose_keys(n, (REPO / n).read_text())]
+
+
+def mentions_compose_keys(name, text):
+    """A cheap first look; is_compose decides. JSON may be indented or on one line."""
+    pattern = r'"(services|include)"\s*:' if name.endswith(".json") else r"^[\"']?(services|include)\b"
+    return re.search(pattern, text, re.M)
 
 
 def is_compose(spec):
-    """Other YAML files may have a list called services, or include something next to keys of their own."""
-    return isinstance(spec, dict) and (isinstance(spec.get("services"), dict) or "include" in spec and spec.keys() <= TOP_LEVEL)
+    """Other files may have services that are no objects, or include something next to keys of their own."""
+    if not isinstance(spec, dict):
+        return False
+    services = spec.get("services")
+    if isinstance(services, dict) and all(isinstance(definition, dict) for definition in services.values()):
+        return True
+    own_keys = {key for key in spec if not str(key).startswith("x-")} - TOP_LEVEL
+    return "include" in spec and not own_keys
 
 
 def host_specs(files):
