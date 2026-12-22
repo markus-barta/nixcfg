@@ -44,9 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main c3bd2cb (PIXD-200: hide and show photos on the page); rollback: sha-63395d0,
-  # keeping the current store; multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-c3bd2cb@sha256:94a32e1c3fe0ebecf6c3dea48cb3408fc5396b49c6d346615aee3040049626d8";
+  # pixdcon main 7c7036d (PIXD-211 scene settings get their own tab);
+  # rollback: sha-4ebc630, keeping the current store; multi-arch image built by CI;
+  # updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-7c7036d@sha256:1dda62833bdf535bd9b288a0c22fbcb3665e6d6d3f1d69e1b06c4085dc618c73";
 in
 {
   services = {
