@@ -111,7 +111,7 @@ fi
 # age-keygen itself fails (no memory, damaged store path), on one call or on every call: the
 # identity is fine and must stay where it is, or every hybrid file of the host is lost (OPS-905).
 mkdir -p "$work/fakegen"
-for failing in 1 2 3 4 always; do
+for failing in 1 2 3 always; do # a run with a key asks age-keygen -y three times
   : >"$work/calls"
   # shellcheck disable=SC2016 # the stand-in's own variables must stay literal
   printf '#!%s\nif [ "$1" = -y ]; then echo x >>"%s"; { [ %s = always ] || [ "$(wc -l <"%s")" -eq "%s" ]; } && exit 1; fi\nexec %s "$@"\n' \
@@ -130,10 +130,11 @@ for failing in 1 2 3 4 always; do
     echo "FAIL a valid identity was moved or replaced because age-keygen failed ($failing)"
     exit 1
   fi
-  [ -s "$work/calls" ] || {
-    echo "FAIL the stand-in for age-keygen was not used"
+  calls="$(wc -l <"$work/calls")"
+  if [ "$calls" -lt "${failing/always/1}" ]; then
+    echo "FAIL age-keygen never failed in this run ($failing, $calls calls)"
     exit 1
-  }
+  fi
 done
 run >/dev/null
 cmp -s "$id" "$active" || {
