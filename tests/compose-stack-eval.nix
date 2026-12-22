@@ -1,6 +1,7 @@
 # Test-only view. NIX-348 requires a revision even to select a host. For local
 # edits evaluate the working sources with HEAD as a fixture, exposing only
-# Compose data and assertions, never a system closure or deployment evidence.
+# Compose data, what a container needs from its host (addresses, firewall,
+# tmpfiles) and assertions, never a system closure or deployment evidence.
 let
   flake = builtins.getFlake ("git+file://" + toString ../.);
   lib = flake.inputs.nixpkgs.lib;
@@ -25,6 +26,8 @@ builtins.mapAttrs (
   in
   {
     inherit (host.config.nixcfg.composeStack) spec renderedSpec;
+    inherit (host.config.networking) firewall interfaces;
+    tmpfiles = host.config.systemd.tmpfiles.rules;
     checkResticBinds = import ./restic-bind-label.nix {
       inherit name host lib;
       inherit (flake) inputs;

@@ -804,6 +804,10 @@ in
   environment.etc."hsb8-home-strom.conf".source = ./docker/hsb8-home-strom.conf;
   systemd.tmpfiles.rules = [
     "d /var/lib/strom 0755 mba users - -"
+    # OPS-1126: data of the pixdcon container, which runs as root. Restic reads all of /var/lib. "C" copies the
+    # empty start configuration only while config.json is missing; it never overwrites what the page saved.
+    "d /var/lib/pixdcon 0700 root root - -"
+    "C /var/lib/pixdcon/config.json 0600 root root - ${builtins.toFile "pixdcon-config.json" ''{"devices": [], "scenes": {}}''}"
   ];
 
   services.hostdash.status = {
