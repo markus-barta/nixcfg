@@ -66,7 +66,7 @@ class GrokGate(unittest.TestCase):
     def make_repo(self):
         for path in ("AGENTS.md", "sub/Claude.md", "sub/CLAUDE.local.md", ".claude/skills/x/SKILL.md", ".cursorrules", ".mcp.json"):
             self.write(self.repo / path, "MARKER-PROJECT one")
-        self.write(self.repo / ".gitattributes", "secret-note.txt export-ignore")
+        self.write(self.repo / ".gitattributes", "secret-note.txt export-ignore\napp.py -diff")
         self.write(self.repo / "secret-note.txt", "NOTE")
         self.write(self.repo / "app.py", "old = 1")
         self.git("init", "-q")
@@ -76,13 +76,13 @@ class GrokGate(unittest.TestCase):
         self.write(self.repo / "app.py", "new = 2")
         self.git("commit", "-qam", "MARKER-HISTORY")
 
-    def run_gate(self, *args):
+    def run_gate(self, *args, lock="dropped"):
         with patch.object(sys, "argv", ["grok-gate", str(self.brief), str(self.out), *map(str, args)]), redirect_stderr(io.StringIO()):
             try:
                 code = gate.main()
             except SystemExit as stop:
                 code = stop.code
-        self.assertFalse(gate.LOCK.exists(), "lock left behind")
+        self.assertEqual(gate.LOCK.exists(), lock == "kept", "lock left behind or removed")
         head, _, text = self.out.read_text().partition("\n")
         return code, head, text
 
@@ -96,7 +96,7 @@ class GrokGate(unittest.TestCase):
         head, seen = self.report("--cwd", self.repo)
         self.assertNotIn("MARKER", seen if MAC else seen.split("== homes")[0])
         self.assertNotIn(str(self.home) + "\n", seen)
-        for text in ("BRIEF-TEXT", "+new = 2", "-old = 1", "./app.py", "./secret-note.txt", "--permission-mode plan", "--no-memory",
+        for text in ("BRIEF-TEXT", "+new = 2", "-old = 1", "./code/app.py", "./code/secret-note.txt", "./change/GROK-GATE.diff", "--permission-mode plan", "--no-memory",
                      "--tools read_file,grep,list_dir", "--model grok-4.7", "--reasoning-effort xhigh", "GROK_CLAUDE_AGENTS_ENABLED=false"):
             self.assertIn(text, seen)
         self.assertNotIn("/.git/", seen.split("== work")[1])
@@ -104,6 +104,89 @@ class GrokGate(unittest.TestCase):
                      "sub/CLAUDE.local.md", ".claude/skills/x/SKILL.md", ".cursorrules", ".mcp.json"):
             self.assertIn(text, head)
         self.assertNotIn("WARNING", head)
+
+    def commit(self, message="more"):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+
+    def test_instruction_sources_of_nixcfg_are_left_out_and_named(self):
+        self.make_repo()
+        for name in ("agent-kernel-private.md", "personal-agreements.md"):
+            self.write(self.repo / "modules/uzumaki" / name, "MARKER-SOURCE")
+        self.commit()
+        head, seen = self.report("--cwd", self.repo)
+        self.assertNotIn("MARKER-SOURCE", seen)
+        for name in ("modules/uzumaki/agent-kernel-private.md", "modules/uzumaki/personal-agreements.md"):
+            self.assertIn(name, head.split("left out: ")[1])
+
+    def test_the_diff_is_never_written_through_a_tracked_link(self):
+        self.make_repo()
+        victim = self.home / ".grok/auth.json"
+        for name in ("GROK-GATE.diff", "change"):
+            (self.repo / name).symlink_to(victim if name != "change" else victim.parent)
+        self.commit()
+        code, _, text = self.run_gate("--cwd", self.repo)
+        self.assertEqual(victim.read_text(), "MARKER-TOKEN\n")
+        self.assertFalse((victim.parent / "GROK-GATE.diff").exists())
+        self.assertEqual((code, "leads out of the export" in text), (3, True), text)
+
+    def test_links_inside_the_export_are_fine(self):
+        self.make_repo()
+        (self.repo / "alias.py").symlink_to("app.py")
+        (self.repo / "rules").symlink_to("AGENTS.md")  # its target is left out
+        (self.repo / "self").symlink_to(".")
+        self.commit()
+        self.assertIn("alias.py", self.report("--cwd", self.repo)[1])
+        (self.repo / "up").symlink_to("sub/../../outside")
+        self.commit()
+        self.assertEqual(self.run_gate("--cwd", self.repo)[0], 3)
+
+    def test_git_settings_add_nothing(self):
+        self.make_repo()
+        private = self.root / "private"
+        for text in ("one", "two"):
+            self.write(private / "rules.md", f"MARKER-SUBMODULE {text}")
+            for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", text]):
+                subprocess.run(["git", "-C", str(private), "-c", "core.hooksPath=/dev/null", *args], check=True, capture_output=True)
+            if text == "one":
+                self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(private), "doctrine")
+            else:
+                self.git("-C", "doctrine", "-c", "protocol.file.allow=always", "pull", "-q")
+            self.commit()
+        self.script(self.root / "external", "echo MARKER-EXTERNAL")
+        self.write(self.home / ".gitconfig", "[diff]\n submodule = diff")
+        for key, value in {"diff.submodule": "diff", "diff.external": str(self.root / "external")}.items():
+            self.git("config", key, value)
+        with patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": str(self.root / "external")}):
+            _, seen = self.report("--cwd", self.repo)
+        self.assertIn("+Subproject commit", seen)
+        self.assertNotIn("MARKER", seen.split("== homes")[0])
+
+    def test_refuses_a_failed_inspection_with_valid_output(self):
+        self.script(self.grok, f"if [ \"$1\" = inspect ]; then printf '%s' '{EMPTY}'; exit 1; fi\nprintf '{ANSWER % 'x'}'")
+        code, _, text = self.run_gate()
+        self.assertEqual((code, "exit 1" in text), (3, True), text)
+
+    def test_unknown_files_in_a_stale_lock_are_kept_and_end_the_wait(self):
+        gate.LOCK.mkdir()
+        for name in ("owner", "notes"):
+            self.write(gate.LOCK / name, "someone")
+        os.utime(gate.LOCK, (0, 0))
+        with patch.object(gate, "WAIT", 60), patch.object(gate.time, "sleep") as sleep, \
+                patch.object(gate.time, "monotonic", side_effect=[0, 30, 60, *[90] * 9]):
+            code, _, text = self.run_gate(lock="kept")
+        self.assertEqual((code, sleep.call_count), (3, 1))
+        self.assertIn("unknown files, look at them: notes", text)
+        self.assertEqual(sorted(p.name for p in gate.LOCK.iterdir()), ["notes", "owner"])
+
+    def test_a_lock_taken_over_by_someone_else_is_left_alone(self):
+        def other(*_):
+            (gate.LOCK / "owner").write_text("someone else")
+            return "ok", ["grok-4.7-build"]
+
+        with patch.object(gate, "review", side_effect=other):
+            self.assertEqual(self.run_gate(lock="kept")[0], 0)
+        self.assertEqual((gate.LOCK / "owner").read_text(), "someone else")
 
     def test_without_cwd_the_folder_is_empty_and_the_brief_unchanged(self):
         _, seen = self.report()
@@ -164,13 +247,14 @@ class GrokGate(unittest.TestCase):
                 self.assertIn(expected, text)
 
     def test_time_limit_stops_grok_and_its_children(self):
-        self.fake(review="sleep 47.149 & sleep 47.149")
+        call = f"sleep 47.{os.getpid()}"  # tells two test runs apart
+        self.fake(review=f"{call} & {call}")
         with patch.object(gate, "LIMIT", 1):
             code, _, text = self.run_gate()
         self.assertEqual((code, "no answer within 1 s" in text), (4, True))
         time.sleep(0.2)
         running = subprocess.run(["ps", "axo", "command"], capture_output=True, text=True).stdout.splitlines()
-        self.assertEqual(sum(line.strip() == "sleep 47.149" for line in running), 0)  # never print the process list
+        self.assertEqual(sum(line.strip() == call for line in running), 0)  # never print the process list
 
     def test_usage_errors(self):
         for args in (["--cwd", self.root / "none"], ["--base", "HEAD"], ["--unknown"]):
