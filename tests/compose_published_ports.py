@@ -50,7 +50,7 @@ ALLOWED = {
     },
     "hsb8": {
         "hsb8-home 80:80/tcp": "HostDash landing page for the home network",
-        "mosquitto 1883:1883/tcp": "MQTT broker for local automations, also open in the host firewall",
+        "mosquitto 1883:1883/tcp": "MQTT for the devices in that home (eight LAN clients on 2026-12-22)",
     },
     "hsb9": {
         "hsb9-home 80:80/tcp": "HostDash landing page for the home network",
