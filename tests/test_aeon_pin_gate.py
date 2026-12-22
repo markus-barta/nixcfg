@@ -2,10 +2,12 @@
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 import subprocess
@@ -22,7 +24,8 @@ OLD = "260929232203.0.0"
 NEW = "260930075300.0.0"
 OLD_DIGEST = "sha256:" + "a" * 64
 NEW_DIGEST = "sha256:" + "b" * 64
-PIN = {"version": NEW, "digest": NEW_DIGEST}
+PIN = {"tag": NEW, "version": NEW, "digest": NEW_DIGEST}
+CLI_PIN = {"tag": NEW + "-cli", "version": NEW, "digest": NEW_DIGEST}
 TAG_SHA = "c" * 40
 MAIN_SHA = "d" * 40
 T125_MODES = [*(f"transactions-{n}" for n in range(1, 5)), "mutants", "coverage"]
@@ -35,7 +38,8 @@ def compose(version=OLD, digest=OLD_DIGEST, service="aeon", image="aeon"):
         f"    {service} = {{\n"
         f'      image = "ghcr.io/inspr-at/{image}:{version}@{digest}"; # release\n'
         '      restart = "unless-stopped";\n'
-        "    };\n  };\n}\n"
+        "    };\n  };\n"
+        '  networks = {\n    aeon = {\n      driver = "bridge";\n    };\n  };\n}\n'
     )
 
 
@@ -79,6 +83,83 @@ class DiffFixtures(unittest.TestCase):
     def test_pin_only_with_release_comment(self):
         self.path.write_text(compose(NEW, NEW_DIGEST).replace("; # release\n", "; # next release\n"))
         self.assertEqual(self.classify(), PIN)
+
+    def changed_pin(self):
+        return gate.changed_pin(self.repo, self.base, self.commit())
+
+    def test_cli_image_is_a_pin_in_every_direction(self):
+        for before, after, pin in ((OLD + "-cli", NEW + "-cli", CLI_PIN), (OLD, NEW + "-cli", CLI_PIN),
+                                   (OLD + "-cli", NEW, PIN), (NEW, NEW + "-cli", CLI_PIN)):
+            with self.subTest(before=before, after=after):
+                self.path.write_text(compose(before))
+                self.base = self.commit()
+                self.path.write_text(compose(after, NEW_DIGEST))
+                head = self.commit()
+                self.assertEqual(gate.classify(self.repo, self.base, head), pin)
+                self.assertEqual(gate.changed_pin(self.repo, self.base, head), pin)
+
+    def test_this_repositorys_own_pin_is_known(self):
+        # NIX-614: the tag form changed with release 155, the made-up lines in
+        # these tests did not, and the gate stopped checking without a word.
+        line = gate.aeon_image_line((ROOT / gate.PIN_PATH).read_bytes().splitlines(keepends=True))
+        self.assertTrue(line and gate.PIN_LINE.fullmatch(line), line)
+
+    def test_pin_among_other_changes_is_still_verified(self):
+        text = compose(NEW + "-cli", NEW_DIGEST)
+        for name, content in (
+            ("header", text.replace("# release header", "# updated release header")),
+            ("same service", text.replace('restart = "unless-stopped"', 'restart = "always"')),
+            ("added line", text + "# extra line\n"),
+            ("line above the image", text.replace("    aeon = {\n", '    aeon = {\n      container_name = "aeon";\n')),
+        ):
+            with self.subTest(name):
+                self.path.write_text(content)
+                self.assertEqual(self.changed_pin(), CLI_PIN)
+        (self.repo / "other.txt").write_text("a merge group with a second PR")
+        self.assertEqual(self.changed_pin(), CLI_PIN)
+        self.path.chmod(0o755)
+        self.assertEqual(self.changed_pin(), CLI_PIN)
+
+    def test_verify_mode_compares_a_pin_among_other_changes(self):
+        self.path.write_text(compose(NEW + "-cli", NEW_DIGEST) + "# extra line\n")
+        argv = ["gate", "verify", "--repo", str(self.repo), "--base", self.base, "--head", self.commit()]
+        with patch.object(gate.sys, "argv", argv), \
+                patch.object(gate, "verify_registry", side_effect=gate.GateError("wrong digest")) as registry:
+            with self.assertRaisesRegex(gate.GateError, "wrong digest"):
+                gate.main()
+        registry.assert_called_once_with(CLI_PIN)
+
+    def test_unknown_pin_form_fails(self):
+        good = compose(NEW + "-cli", NEW_DIGEST)
+        image = f'"ghcr.io/inspr-at/aeon:{NEW}-cli@{NEW_DIGEST}"'
+        for text in (
+            compose("latest", NEW_DIGEST), compose(NEW + "-arm64", NEW_DIGEST), compose(NEW + "-cli-cli", NEW_DIGEST),
+            compose(NEW + "-cli", "sha256:" + "b" * 63), good.replace("@" + NEW_DIGEST, ""),
+            good.replace("ghcr.io", "ghcr.example"), good.replace("inspr-at/aeon", "inspr-at/other"),
+            good.replace(image, "aeonImage"), good.replace(image, "\n        " + image),
+            good.replace("      image =", "      # image ="), good.replace("    aeon = {", "    app = {"),
+        ):
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                with self.assertRaises(gate.GateError):
+                    self.changed_pin()
+        self.path.unlink()
+        with self.assertRaises(gate.GateError):
+            self.changed_pin()
+
+    def test_diff_without_an_aeon_pin_is_not_applicable(self):
+        self.path.write_text(compose().replace("; # release\n", "; # comment\n"))
+        self.assertIsNone(self.changed_pin())
+        self.path.write_text(compose().replace('restart = "unless-stopped"', 'restart = "always"'))
+        self.assertIsNone(self.changed_pin())
+        self.assertIsNone(gate.changed_pin(self.repo, self.base, self.base))
+        self.assertIsNone(gate.changed_pin(self.repo, "", self.base))
+        (self.repo / "other.txt").write_text("unrelated fixture")
+        self.path.write_text(compose())
+        head = self.commit()
+        with patch.object(gate, "command", wraps=gate.command) as calls:
+            self.assertIsNone(gate.changed_pin(self.repo, self.base, head))
+        self.assertFalse(any("show" in call.args[0] for call in calls.call_args_list))
 
     def test_second_hunk_runs_full_suite(self):
         self.path.write_text(compose(NEW, NEW_DIGEST).replace("# release header", "# updated release header"))
@@ -156,7 +237,7 @@ class RegistryFixtures(unittest.TestCase):
     def setUp(self):
         self.payload = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         self.digest = "sha256:" + hashlib.sha256(self.payload).hexdigest()
-        self.pin = {"version": NEW, "digest": self.digest}
+        self.pin = {"tag": NEW, "version": NEW, "digest": self.digest}
         self.responses = [
             (b'{"token":"synthetic-fixture"}', {}),
             (self.payload, {"Docker-Content-Digest": self.digest}),
@@ -195,6 +276,69 @@ class RegistryFixtures(unittest.TestCase):
     def test_redirects_are_rejected(self):
         with self.assertRaises(gate.GateError):
             gate.NoRedirect().redirect_request(None, None, 302, "redirect", {}, "https://elsewhere.invalid/")
+
+
+class RealRegistryAnswer(unittest.TestCase):
+    """The gate against what ghcr.io really sent for release 166 on 2026-12-22."""
+
+    TAG, DIGEST = "261220052022.0.0", "sha256:591fef337bc3d9c809dc4e309f41e28cd878a9b2121f983d9d80233e9ac7a723"
+    OCI = "application/vnd.oci.image."
+    LAYERS = (
+        ("e2de96513ba9eb53b431787ec8a65cdde380ac4772a3e4c4b714dcfde2a102b5", 3849738),
+        ("9b1d0552a9aff877cdd7ae88881ed42d977f4f67a3fbe6f5e66ea87620022bbd", 369922252),
+        ("b716f594f4197ad45ebffbff3d3c9ec391e09745e876b3172c84b7350f26af2e", 151),
+        ("a0d7af1db36b3b9f901920830183f689f5902af61e80aa88c4dfb875a90f3516", 44392838),
+        ("956a851cc8e5f712977636f9c42d959565b32cd9c0d937a9bf08852d29bc6aeb", 3115),
+        ("98da275de1e483c85ba14fbc712355f255163c924cc152fc630cb874a891b748", 158132203),
+    )
+
+    def setUp(self):
+        layers = [{"mediaType": self.OCI + "layer.v1.tar+gzip", "digest": "sha256:" + digest, "size": size}
+                  for digest, size in self.LAYERS]
+        layers[-1]["annotations"] = {"buildkit/rewritten-timestamp": "0"}
+        cli = json.dumps({
+            "schemaVersion": 2, "mediaType": self.OCI + "manifest.v1+json",
+            "config": {"mediaType": self.OCI + "config.v1+json", "size": 3134,
+                       "digest": "sha256:0487a60760b30dd587e08dfb55261a273f768ee555acd44639a1866f60a96be4"},
+            "layers": layers}, indent=2).encode()
+        # json.dumps keeps the key order above; ghcr sends digest before size.
+        cli = re.sub(rb'"size": 3134,\n    ("digest": "[^"]+")', rb'\1,\n    "size": 3134', cli)
+        self.assertEqual("sha256:" + hashlib.sha256(cli).hexdigest(), self.DIGEST, "not the real bytes")
+        plain = b'{"schemaVersion":2,"mediaType":"the image without the CLI"}'
+        self.manifests = {self.TAG + "-cli": cli, self.DIGEST: cli, self.TAG: plain}
+        opener = patch.object(gate.urllib.request, "build_opener")
+        opener.start().return_value.open.side_effect = self.answer
+        self.addCleanup(opener.stop)
+
+    def answer(self, request, timeout):
+        url, bearer = request.full_url, request.get_header("Authorization")
+        if url == "https://ghcr.io/token?service=ghcr.io&scope=repository%3Ainspr-at%2Faeon%3Apull":
+            return self.response(b'{"token":"synthetic-fixture"}\n', "application/json")
+        reference = url.removeprefix("https://ghcr.io/v2/inspr-at/aeon/manifests/")
+        if bearer != "Bearer synthetic-fixture" or reference not in self.manifests:
+            raise gate.urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        payload = self.manifests[reference]
+        self.assertIn(self.OCI + "manifest.v1+json", request.get_header("Accept"))
+        return self.response(payload, self.OCI + "manifest.v1+json",
+                             "docker-content-digest: sha256:" + hashlib.sha256(payload).hexdigest())
+
+    @staticmethod
+    def response(payload, media_type, *headers):
+        # Header names arrive in lower case, unlike in the dicts above.
+        lines = [f"content-length: {len(payload)}", f"content-type: {media_type}", *headers]
+        answer = contextlib.nullcontext(io.BytesIO(payload))
+        answer.enter_result.status = 200
+        answer.enter_result.headers = http.client.parse_headers(io.BytesIO("\r\n".join(lines + ["", ""]).encode()))
+        return answer
+
+    def test_right_digest_passes_for_the_tag_that_is_pinned(self):
+        gate.verify_registry({"tag": self.TAG + "-cli", "version": self.TAG, "digest": self.DIGEST})
+
+    def test_digest_of_the_other_image_or_an_unknown_one_fails(self):
+        for tag, digest in ((self.TAG, self.DIGEST), (self.TAG + "-cli", NEW_DIGEST),
+                            ("261217071020.0.0-cli", self.DIGEST)):
+            with self.subTest(tag=tag, digest=digest), self.assertRaises(gate.GateError):
+                gate.verify_registry({"tag": tag, "version": tag[:16], "digest": digest})
 
 
 class GitTransportFixtures(unittest.TestCase):
@@ -354,7 +498,8 @@ os.execvp('git', ['git', 'upload-pack', os.environ['FIXTURE_GIT_REMOTE']])
 class JobFixtures(unittest.TestCase):
     def run_mode(self, mode, pin):
         output = io.StringIO()
-        with patch.object(gate, "classify", return_value=pin), patch.object(gate.sys, "argv", ["gate", mode]), contextlib.redirect_stdout(output):
+        with patch.object(gate, "classify", return_value=pin), patch.object(gate, "changed_pin", return_value=pin), \
+                patch.object(gate.sys, "argv", ["gate", mode]), contextlib.redirect_stdout(output):
             gate.main()
         return output.getvalue()
 

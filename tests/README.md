@@ -326,15 +326,17 @@ python3 -B -m unittest discover -s tests -p 'test_joedesk_pin.py' -v
 `.github/workflows/check.yml` keeps the Pharos job reporting on every run. It
 also omits expensive shard steps when the complete merge-base-to-head diff replaces
 exactly the Aeon `image` line in `hosts/csb1/docker/compose-spec.nix`. Both lines
-must contain an Aeon calendar version and immutable SHA256 digest. Any additional
-line, file, service change, or mode change runs the full suite. Pin automation
-must leave the separate release header comment unchanged to qualify.
+must contain an Aeon calendar version, with or without `-cli` (the image with the
+matching CLI), and immutable SHA256 digest. Any additional line, file, service change, or mode
+change runs the full suite. Pin automation must leave the separate release header
+comment unchanged to qualify.
 
-The independent `aeon-pin-gate` job reports on every run. Exact pin replacements must
-resolve on public GHCR by both tag and digest, with matching manifest bytes and
-digest headers, and their release tag's commit must be reachable from paimos
-`main`. Other changes report `not_applicable`. Attestation verification remains
-deferred to AEON-407; it is not claimed by this gate. The repository's required
+The independent `aeon-pin-gate` job reports on every run. Every new Aeon pin, alone
+or among other changes, must resolve on public GHCR by both tag and digest, with
+matching manifest bytes and digest headers, and its release tag's commit must be
+reachable from paimos `main`. A pin in a form the gate does not know fails; only a
+diff that leaves the pin alone reports `not_applicable` (NIX-614). Attestation
+verification remains deferred to AEON-407; it is not claimed by this gate. The repository's required
 checks must include `aeon-pin-gate` when the workflow change lands.
 
 PRs use the checked-out merge commit; merge queues use the whole group against
