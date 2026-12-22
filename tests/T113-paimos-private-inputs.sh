@@ -80,6 +80,13 @@ offline = {'tests/T113-paimos-private-inputs.sh', 'tests/test_aeon_pin_gate.py',
            'tests/test_pharos_ci.py', 'tests/test_hausnetz_cd.py',
            'tests/test_hsb0_deploy_lock.py'}
 
+# The Pharos release tools move the pin inside this test and never run it, so
+# naming it is not a flake consumer there. Everywhere else it still counts.
+pin_target = 'tests/T80-shared-flow-activation.sh'
+pin_editors = {'scripts/update-pharos-release.sh', 'scripts/prepare-pharos-release-candidates.sh',
+               'scripts/select-pharos-release-candidates.sh', 'scripts/pharos-release-metadata.py',
+               'tests/T22-pharos-release-update.sh', 'tests/T51-pharos-release-proposals.sh'}
+
 
 def expand(text, seen=None):
     seen = set() if seen is None else seen
@@ -89,7 +96,10 @@ def expand(text, seen=None):
         seen.add(name)
         path = Path(name)
         if path.is_file():
-            text += '\n' + expand(path.read_text().replace('$SCRIPT_DIR/', str(path.parent) + '/'), seen)
+            source = path.read_text().replace('$SCRIPT_DIR/', str(path.parent) + '/')
+            if name in pin_editors:
+                source = source.replace(pin_target, '')
+            text += '\n' + expand(source, seen)
     for name in re.findall(r'\./\.github/actions/[\w/-]+', text):
         if name.endswith('/paimos-private-inputs') or name in seen:
             continue

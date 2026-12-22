@@ -27,6 +27,7 @@ nixcfg_paths=(
   hosts/hsb1/docker/compose-spec.nix
   hosts/hsb8/docker/compose-spec.nix
   hosts/hsb9/docker/compose-spec.nix
+  tests/T80-shared-flow-activation.sh
 )
 
 proposal_row() {
@@ -106,6 +107,11 @@ validate_proposal() {
     printf 'pharos_release_existing=failed reason=proposal_missing_release_change repo=%s\n' "$label" >&2
     exit 1
   fi
+  # Before the checkout, which may replace this script and its helper.
+  python3 "$script_root/scripts/pharos-release-metadata.py" t80-pin \
+    --root "$root" --base "$(git -C "$root" merge-base refs/remotes/origin/main "$sha")" \
+    --candidate "$metadata" \
+    <(git -C "$root" show "$sha:tests/T80-shared-flow-activation.sh")
   git -C "$root" checkout --detach "$sha"
   python3 "$script_root/scripts/pharos-release-metadata.py" validate \
     --kind local \
