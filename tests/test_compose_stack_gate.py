@@ -110,6 +110,10 @@ class ComposeStackGateTest(unittest.TestCase):
             service = {"image": "a", "environment": own}
             with self.subTest(own=own):
                 self.assertFalse(self.judge({"a": service}, {"a": {**service, "volumes": [mount]}}, {"services": ["a"], "nodeServices": []}))
+        for target, valid in (("/etc/ssl/certs/ca-certificates.crt", False), ("/etc/ssl//certs/", False), ("/etc/ssl/./certs/x", False), ("/etc/ssl/certs-own", True), ("/data", True)):
+            for own in (f"/own:{target}:ro", {"type": "bind", "source": "/own", "target": target}):
+                with self.subTest(own=own):
+                    self.assertEqual(self.judge({"a": {"volumes": [own]}}, {"a": {"volumes": [own, mount]}}, {"services": ["a"], "nodeServices": []}), valid)
         # NODE_OPTIONS matters only where the module sets it.
         service = {"image": "a", "environment": {"NODE_OPTIONS": "--trace-warnings"}}
         self.assertTrue(self.judge({"a": service}, {"a": {**service, "volumes": [mount]}}, {"services": ["a"], "nodeServices": []}))

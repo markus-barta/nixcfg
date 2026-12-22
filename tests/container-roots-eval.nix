@@ -37,6 +37,18 @@ let
                 image = "go";
                 volumes = [ "/own/roots.pem:/etc/ssl/certs/ca-certificates.crt:ro" ];
               };
+              boundLoose = {
+                image = "go";
+                volumes = [ "/own:/etc/ssl//./certs/extra/" ];
+              };
+              beside = {
+                image = "go";
+                volumes = [
+                  "/own:/etc/ssl/certs-own"
+                  "/own:/etc/ssl/private:ro"
+                  "data"
+                ];
+              };
               boundLong = {
                 image = "go";
                 volumes = [
@@ -119,4 +131,6 @@ assert !(refused { services = [ "own" ]; });
 # Its own mount would hide part of the folder.
 assert refused { services = [ "bound" ]; };
 assert refused { services = [ "boundLong" ]; };
+assert refused { services = [ "boundLoose" ]; };
+assert !(refused { services = [ "beside" ]; });
 folder

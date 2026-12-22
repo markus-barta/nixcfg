@@ -112,8 +112,12 @@ let
           lib.elemAt parts 1
         else
           volume;
+      # As Docker reads it: "/etc/ssl//certs/" is the same folder.
+      clean =
+        path:
+        lib.concatMapStrings (part: "/${part}") (lib.remove "." (lib.remove "" (lib.splitString "/" path)));
     in
-    target == rootsPath || lib.hasPrefix "${rootsPath}/" target;
+    lib.hasPrefix "${rootsPath}/" "${clean target}/";
 
   withHostRoots =
     name: service:
