@@ -2,9 +2,8 @@ import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
-import fs, { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
@@ -15,6 +14,7 @@ import { createServer, createResultsSampler } from "./server.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { createFxSampler } from "./fx-sampler.mjs";
 import { MAX_STATE_BYTES, CAPTURE_DEGRADED_ADMISSION_BYTES, openLedger } from "./state.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 // Capture bytes through one descriptor so a concurrent atomic publication
 // cannot replace the file between a metadata check and its read.
@@ -42,10 +42,6 @@ async function fetch(url, options = {}) {
   const response = { headersSent: false, writeHead(code, values) { status = code; headers = values; this.headersSent = true; }, end(value) { body = value; } };
   await handler(request, response);
   return new Response(body, { status, headers });
-}
-
-function tempDir() {
-  return mkdtempSync(path.join(tmpdir(), "paper-desk-"));
 }
 
 function removeTemp(stateDir) {
@@ -85,7 +81,7 @@ function okResult(intent) {
 }
 
 async function start(t, overrides = {}) {
-  const stateDir = overrides.stateDir ?? tempDir();
+  const stateDir = overrides.stateDir ?? tempDir("paper-desk-");
   let calls = 0;
   const execute = overrides.execute ?? (async (intent) => {
     calls += 1;
@@ -463,7 +459,7 @@ test("KEEP and schema failures are rejected before execution", async (t) => {
 });
 
 test("live port 4001 and non-tailnet binds are refused before listen", () => {
-  const stateDir = tempDir();
+  const stateDir = tempDir("paper-desk-");
   try {
     const base = {
       testMode: true,
@@ -511,7 +507,7 @@ test("live port 4001 and non-tailnet binds are refused before listen", () => {
 });
 
 test("a claim without a stored result returns uncertain and is never replayed", async (t) => {
-  const stateDir = tempDir();
+  const stateDir = tempDir("paper-desk-");
   const raw = valid({ intentId: "j-20261006-crash", action: "recon", order: undefined });
   const intent = parseIntent(raw);
   const ledger = openLedger(stateDir);
@@ -629,7 +625,7 @@ test("client rejects unknown flags, reserved identifiers, and path input before 
 });
 
 test("a copied client runs without the paper account and beside a foreign policy.mjs", (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
+  const root = tempDir("paper-desk-client-");
   t.after(() => removeTemp(root));
   fs.mkdirSync(path.join(root, "bin"));
   writeFileSync(path.join(root, "policy.mjs"), "export {};\n");
@@ -658,7 +654,7 @@ test("a copied client runs without the paper account and beside a foreign policy
 });
 
 for (const node24 of [true, false]) test(`client runs when started through a symlink and stays silent when imported (${node24 ? "import.meta.main" : "older Node"})`, (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
+  const root = tempDir("paper-desk-client-");
   t.after(() => removeTemp(root));
   const original = fileURLToPath(new URL("./client/paper-intent.mjs", import.meta.url));
   const client = node24 ? original : path.join(root, "older", "paper-intent.mjs");
@@ -911,7 +907,7 @@ for (const mode of ['failure', 'slow', 'pacing']) test(`FX ${mode} cannot change
 });
 
 test('whole simulated paper day with FX and capture running leaves ledgerPercent and health byte-identical', async t => {
-  const stateDir = tempDir();
+  const stateDir = tempDir("paper-desk-");
   let fx;
   const capture = createCapture(path.join(stateDir, 'results-input.jsonl'), {}, {
     account: 'synthetic-account', attribute: () => ({ desk: 'j' }), executionTime: Date.parse,

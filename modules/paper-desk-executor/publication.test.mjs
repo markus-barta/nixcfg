@@ -1,9 +1,8 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
-import fs, { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import fs, { readFileSync, realpathSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { EventEmitter } from "node:events";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
@@ -20,10 +19,11 @@ import { executeIntent } from "./executor.mjs";
 import { openSession, readPusherExecutions } from "./ib.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { hash, readJournal } from "../joe-results-producer/journal.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const temporaryPaths = new Map();
 function temporary(t) {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "joed43-publication-")));
+  const root = realpathSync(tempDir("joed43-publication-"));
   temporaryPaths.set(root, Object.freeze(Object.fromEntries([
     "ledger.json", "HALT", "audit.jsonl", "audit.jsonl.1",
     "recon-evidence.jsonl", "recon-evidence.jsonl.1", "ledger.pre-ops331.json",

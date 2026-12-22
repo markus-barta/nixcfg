@@ -2,7 +2,7 @@ import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import fs, { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import fs, { readFileSync, readdirSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,9 +18,10 @@ import { sendTestAlert } from "./send-test-alert.mjs";
 import { mailboxHttpRequest } from "../../tests/local-mailbox-fixture.mjs";
 import { MAILBOX_SOCKET_PATH } from "./local-mailbox-client.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 function temporary(t) {
-  const root = mkdtempSync(path.join(tmpdir(), "joed43-delivery-"));
+  const root = tempDir("joed43-delivery-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }

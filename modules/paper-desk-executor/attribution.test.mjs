@@ -1,13 +1,12 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { ACCOUNT, activityAttribution, belongsToDesk } from "./policy.mjs";
 import { deskPositions as bookPositions } from "./ib.mjs";
 import { assertPlacementAttribution, attributionConfig, planReattribution, reconcileAttribution } from "./attribution.mjs";
 import { openLedger } from "./state.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const config = attributionConfig({ clientIds: { executor: 705, recon: 700 }, ownership: { j: [28, 702], joe: [701] } });
 const contract = { conId: 11, symbol: "NVDA", secType: "STK", currency: "USD" };
@@ -15,7 +14,7 @@ const opening = () => ({ contract, execution: { execId: "paper-short.01.01", acc
 const outside = () => ({ contract, execution: { execId: "paper-outside.01.01", acctNumber: ACCOUNT, clientId: 28, orderId: 101, permId: 102, orderRef: "", side: "BOT", shares: 4, price: 98, time: "2026-10-12T19:50:12Z" } });
 const request = (extra = {}) => ({ execId: outside().execution.execId, desk: "joe", actor: "ops-test", reason: "Assign an outside cover to its desk", ...extra });
 function fixture() {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-attribution-")));
+  const ledger = openLedger(tempDir("ops313-attribution-"));
   const state = ledger.load();
   Object.assign(state, { executions: [opening(), outside()], ownershipComplete: true, ownershipSnapshot: { account: ACCOUNT, positions: [], ownershipComplete: true }, marks: { 11: { price: 99 } }, commissions: [{ execId: opening().execution.execId, commission: 0.1, currency: "USD" }, { execId: outside().execution.execId, commission: 0.2, currency: "USD" }] });
   ledger.save(state);
@@ -134,7 +133,7 @@ test("the existing journal alert channel emits one structured account-free event
 });
 
 test("an unknown execution dry run does not initialize a missing ledger", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-empty-attribution-")));
+  const ledger = openLedger(tempDir("ops313-empty-attribution-"));
   assert.throws(() => ledger.reattribute(request()), (error) => error.statusCode === 404);
   assert.deepEqual(readdirSync(ledger.root), []);
 });
