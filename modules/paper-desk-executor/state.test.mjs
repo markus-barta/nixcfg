@@ -271,10 +271,33 @@ test("OPS-460 retention logs one line with the counts when it prunes, and nothin
     ledger.save(ledger.load());
     assert.deepEqual(warn.mock.calls.map((call) => JSON.parse(call.arguments[0])), [{ event: "ledger_retention_pruned", intents: 3, reconIntents: 2, placements: 1, intentsKept: 1 }]);
   }
+  // Nothing is logged for an attempt that is refused or not published; the next save counts those rows once.
+  for (const beforePrune of [undefined, () => {}]) {
+    warn.mock.resetCalls();
+    const ledger = openLedger(tempDir("ops460-refused-"), { beforePrune });
+    const full = ledger.load();
+    full.intents.set("place-old", { action: "place", status: "done", claimedAt: expired(RETENTION_MS) });
+    full.executions = Array(50_000).fill({});
+    writeFileSync(ledger.statePath, JSON.stringify({ ...full, intents: Object.fromEntries(full.intents), firstOrders: {} }));
+    for (let attempt = 0; attempt < 2; attempt++) assert.throws(() => admitIntent(ledger.load(), "place", ledger), /capacity reached/);
+    const state = ledger.load();
+    state.executions = [];
+    admitIntent(state, "place", ledger);
+    state.oversized = "x".repeat(MAX_STATE_BYTES);
+    assert.throws(() => ledger.save(state), /size limit/);
+    assert.equal(ledger.load().intents.has("place-old"), true);
+    assert.equal(warn.mock.callCount(), 0);
+    delete state.oversized;
+    ledger.save(state);
+    ledger.save(state);
+    assert.deepEqual(warn.mock.calls.map((call) => JSON.parse(call.arguments[0])), [{ event: "ledger_retention_pruned", intents: 1, reconIntents: 0, placements: 0, intentsKept: 0 }]);
+    assert.equal(readFileSync(ledger.statePath, "utf8").includes("pruned"), false);
+  }
   warn.mock.mockImplementation(() => { throw new Error("no log"); });
-  const state = { intents: { "place-old": { action: "place", status: "done", claimedAt: expired(RETENTION_MS) } }, placements: [], executions: [] };
-  pruneState(state);
-  assert.equal(state.intents.size, 0);
+  const ledger = openLedger(tempDir("ops460-nolog-")), state = ledger.load();
+  state.intents.set("place-old", { action: "place", status: "done", claimedAt: expired(RETENTION_MS) });
+  ledger.save(state);
+  assert.equal(ledger.load().intents.size, 0);
 });
 
 test("recon retention environment accepts finite fractional hours and rejects invalid or out-of-range values clearly", (t) => {

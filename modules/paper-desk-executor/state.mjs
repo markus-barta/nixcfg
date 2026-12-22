@@ -71,7 +71,7 @@ function firstOrderDictionary(value) {
 
 // Maps stay in memory; the ledger keeps its existing plain JSON dictionaries.
 function serializeState(state) {
-  const { attributionConfig: _runtimeConfig, ...persisted } = state;
+  const { attributionConfig: _runtimeConfig, pruned: _unpublished, ...persisted } = state;
   return JSON.stringify({
     ...persisted,
     intents: Object.fromEntries(dictionary(state.intents, "intentId")),
@@ -159,7 +159,8 @@ function pruneRetainedState(state, now, reconRetentionMs) {
   pruneForeignAlerts(state, undefined, now);
   state.intents = dictionary(state.intents, "intentId");
   rememberFirstOrders(state);
-  const pruned = { intents: 0, reconIntents: 0, placements: state.placements.length };
+  const pruned = { intents: 0, reconIntents: 0, placements: 0, ...state.pruned };
+  const placements = state.placements.length;
   for (const [id, row] of state.intents) {
     const recon = row.action === "recon";
     if ((recon || !["claimed", "uncertain"].includes(row.status)) && now - Date.parse(row.finishedAt || row.claimedAt) > (recon ? reconRetentionMs : RETENTION_MS)) {
@@ -169,11 +170,17 @@ function pruneRetainedState(state, now, reconRetentionMs) {
     }
   }
   state.placements = state.placements.filter((row) => ["reserved", "uncertain", "partial"].includes(row.status) || row.stopHistory?.some((change) => ["reserved", "uncertain"].includes(change.status)) || now - Date.parse(row.reservedAt || `${row.day}T00:00:00Z`) <= RETENTION_MS);
-  pruned.placements -= state.placements.length;
-  if (!pruned.intents && !pruned.placements) return;
-  // One line, so that a smaller ledger explains itself (OPS-460).
-  try { console.warn(JSON.stringify({ event: "ledger_retention_pruned", ...pruned, intentsKept: state.intents.size })); }
+  pruned.placements += placements - state.placements.length;
+  if (pruned.intents || pruned.placements) state.pruned = pruned;
+}
+
+// One line, so that a smaller ledger explains itself (OPS-460). The counts wait
+// in memory until a ledger without those rows is published.
+function logPruned(state) {
+  if (!state.pruned) return;
+  try { console.warn(JSON.stringify({ event: "ledger_retention_pruned", ...state.pruned, intentsKept: state.intents.size })); }
   catch { /* A log failure must not refuse an intent. */ }
+  delete state.pruned;
 }
 
 export function pruneState(state, now = Date.now(), { reconRetentionMs = reconRetention(), beforePrune } = {}) {
@@ -482,6 +489,7 @@ export function openLedger(root, { reconRetentionMs = reconRetention(), beforePr
       // Adopt visible bytes before propagating a ledger durability warning.
       // In particular, a claim stays visible but cannot reach the broker.
       Object.assign(target, state);
+      logPruned(target);
       rememberDurableCapture(body, state, outcome.publishedAt);
       pendingCaptureFailure = pendingCaptureAnchor = undefined;
       if (durabilityRevision === warningSince) durabilityWarning = undefined;
