@@ -355,8 +355,10 @@ The file halts while it is there: an empty or unreadable file halts too, and onl
 a missing file means no halt (OPS-333, agreed with Amy on 2026-10-14). Health
 then shows `halt.active: true`, with `reason: "unreadable"` for a file the
 executor cannot read. Generations before OPS-333 created an empty `HALT` at every
-boot and switch and ignored it. Before a switch from such a generation, also
-after a rollback, remove the file if it is empty; otherwise the desks are halted:
+boot and switch and ignored it. **Check before the switch from such a generation,
+and again before rolling forward after a rollback to one**: if this prints the
+path, trash the file as above; otherwise the desks are halted. The rollback
+itself needs no check.
 
 ```bash
 sudo find /var/lib/paper-desk-executor/HALT -empty   # prints the path if it is there and empty
@@ -473,9 +475,12 @@ the executor logs one warning per crossing of 75% usage.
 `recon` in the same answer shows whether reconciliation works: `lastSuccessAt`,
 `lastSuccessAgeSeconds` and `concurrentObservedAgeSeconds` (the age of
 `brakes.concurrentObservedAt`), and `failing`. `failing` is true while the latest
-recon attempt failed, also when it was refused before it was claimed, and while
-the ledger is too full to accept another recon; health is then `degraded` until
-a recon succeeds. A replayed intent does not count. Desks
+recon attempt failed, also when it was refused before it was claimed or answered
+with `ownershipComplete: false` (stale pusher history: no desk positions, no
+PnL), and while the ledger is too full to accept another recon; health is then
+`degraded` until a recon succeeds. A replayed intent does not count, nor does a
+recon that expired in the queue or comes from a desk without ownership client IDs:
+both are refused without a ledger row. Desks
 trigger recon, so its age alone never degrades health. `lastSuccessAt` is `null`
 when no successful recon is left in the ledger (48-hour retention).
 

@@ -377,8 +377,8 @@ test("OPS-333 a HALT file halts while it is there, even empty or unreadable; wit
 
 test("OPS-333 health shows the last successful recon and degrades while recon attempts fail", async (t) => {
   t.mock.method(console, "error", () => {});
-  let fails = false;
-  const execute = async (intent) => { if (fails) throw new Error("broker reconciliation has errors"); return okResult(intent); };
+  let fails = false, ownershipComplete = true;
+  const execute = async (intent) => { if (fails) throw new Error("broker reconciliation has errors"); return { ...okResult(intent), ownershipComplete }; };
   const ctx = await start(t, { execute });
   const body = (id) => valid({ intentId: `j-recon-${id}`, action: "recon", order: undefined });
   const recon = (id, url = ctx.url) => post(url, body(id));
@@ -411,23 +411,75 @@ test("OPS-333 health shows the last successful recon and degrades while recon at
     assert.equal(failed.recon.lastSuccessAt, at);
   }
 
-  fails = false;
-  assert.equal((await recon("again", restarted.url)).status, 200);
-  assert.equal((await health(restarted.url)).status, "ok");
-
-  // The outage of 2026-10-14: a full ledger refused recon before it was claimed.
-  const full = ledger.load();
-  full.executions = Array(50_000).fill({});
-  writeFileSync(ledger.statePath, JSON.stringify({ ...full, intents: Object.fromEntries(full.intents), firstOrders: {} }));
-  assert.equal((await recon("refused", restarted.url)).status, 500);
-  assert.equal(ledger.load().intents.has("j-recon-refused"), false);
-  // No row tells of the refusal, so after a restart the full ledger itself does.
-  const afterRefusal = await start(t, { execute, stateDir: ctx.stateDir });
-  for (const url of [restarted.url, afterRefusal.url]) {
-    const frozen = await health(url);
-    assert.equal(frozen.status, "degraded");
-    assert.equal(frozen.recon.failing, true);
+  // Without complete ownership history the answer is 200, but it has no positions and no P&L.
+  fails = ownershipComplete = false;
+  assert.equal((await recon("stale-history")).status, 200);
+  for (const url of [ctx.url, (await start(t, { execute, stateDir: ctx.stateDir })).url]) {
+    const stale = await health(url);
+    assert.deepEqual([stale.status, stale.recon.failing, stale.recon.lastSuccessAt], ["degraded", true, at]);
   }
+
+  // The newest attempt decides, also after a restart: the older failures stay in the ledger.
+  ownershipComplete = true;
+  assert.equal((await recon("again", restarted.url)).status, 200);
+  for (const url of [restarted.url, (await start(t, { execute, stateDir: ctx.stateDir })).url]) assert.equal((await health(url)).status, "ok");
+
+  // The outage of 2026-10-14: a full ledger, by its size or its rows, refused recon before it was claimed.
+  const roomy = readFileSync(ledger.statePath, "utf8");
+  for (const [name, extra] of [["bytes", { padding: "x".repeat(MAX_STATE_BYTES - 200_000 - roomy.length) }], ["rows", { executions: Array(50_000).fill({}) }]]) {
+    writeFileSync(ledger.statePath, JSON.stringify({ ...JSON.parse(roomy), ...extra }));
+    const running = await start(t, { execute, stateDir: ctx.stateDir });
+    assert.equal((await recon(`refused-${name}`, running.url)).status, 500);
+    assert.equal(ledger.load().intents.has(`j-recon-refused-${name}`), false);
+    // No row tells of the refusal, so after a restart the full ledger itself does.
+    const afterRefusal = await start(t, { execute, stateDir: ctx.stateDir });
+    for (const url of [running.url, afterRefusal.url]) {
+      const frozen = await health(url);
+      assert.deepEqual([frozen.status, frozen.recon.failing], ["degraded", true], name);
+    }
+    // With room again, the process that saw the refusal still waits for a success.
+    writeFileSync(ledger.statePath, roomy);
+    assert.equal((await health(running.url)).status, "degraded", name);
+    assert.equal((await recon(`room-${name}`, running.url)).status, 200);
+    assert.equal((await health(running.url)).status, "ok", name);
+    writeFileSync(ledger.statePath, roomy);
+  }
+});
+
+test("OPS-333 a recon that can never start is refused without a row and does not degrade health", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const seen = [];
+  const execute = async (intent) => { seen.push(intent.intentId); if (intent.action === "flatten") await blocked; return okResult(intent); };
+  const ctx = await start(t, { execute, attributionConfig: { ownership: { j: [28] } } });
+  const body = (intentId, more = {}) => ({ ...valid({ intentId, action: "recon", order: undefined, createdAt: new Date(now).toISOString() }), ...more });
+  const recon = await post(ctx.url, body("j-recon-ran"));
+  assert.equal(recon.status, 200);
+
+  const refused = [await post(ctx.url, body("joel-recon-unowned", { desk: "joel" }))];
+  const flatten = post(ctx.url, body("j-flatten-slow", { action: "flatten" }));
+  const queued = post(ctx.url, body("j-recon-queued")), replay = post(ctx.url, body("j-recon-ran"));
+  // All three are parsed and queued behind the flatten before they expire.
+  for (let i = 0; i < 100; i++) await new Promise(setImmediate);
+  t.mock.timers.setTime(now + 6 * 60_000);
+  release();
+  assert.equal((await flatten).status, 200);
+  refused.push(await queued);
+  assert.deepEqual(refused.map(({ status, body: { observedAt: _observedAt, ...rest } }) => [status, rest]), [
+    [422, { status: "rejected", intentId: "joel-recon-unowned", desk: "joel", action: "recon", code: "executor_error", reason: "executor operation failed" }],
+    [422, { status: "rejected", intentId: "j-recon-queued", desk: "j", action: "recon", code: "invalid_intent", reason: "intent validation failed" }],
+  ]);
+  assert.equal((await replay).body.idempotentReplay, true, "a stored recon keeps its replay");
+  assert.deepEqual(seen, ["j-recon-ran", "j-flatten-slow"]);
+  assert.deepEqual([...openLedger(ctx.stateDir).load().intents.keys()], ["j-recon-ran", "j-flatten-slow"]);
+  assert.equal((await (await fetch(`${ctx.url}/v1/health`)).json()).status, "ok");
+  // Without any desk's client IDs every recon fails in the executor, and that counts.
+  const unconfigured = await start(t, { execute: async () => { throw new Error("desk has no ownership client IDs"); } });
+  assert.equal((await post(unconfigured.url, valid({ intentId: "j-recon-unconfigured", action: "recon", order: undefined }))).status, 422);
+  assert.equal((await (await fetch(`${unconfigured.url}/v1/health`)).json()).status, "degraded");
 });
 
 test("KEEP and schema failures are rejected before execution", async (t) => {

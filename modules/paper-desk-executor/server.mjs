@@ -230,15 +230,33 @@ export function createServer(options) {
   // Recon runs only when a desk asks for it, so health reports its age without
   // judging it. Recon is failing while the latest attempt failed (OPS-333); the
   // ledger rows answer after a restart. A full ledger refuses recon without
-  // leaving a row, so that is read from the ledger itself.
+  // leaving a row, so that is read from the ledger itself. A recon without
+  // complete ownership history knows no desk position or P&L: no success.
   let lastReconFailed;
+  const reconSucceeded = (status, result) => ["ok", "done"].includes(status) && result?.ownershipComplete !== false;
+
+  // Such a recon never starts and says nothing about reconciliation, so it is
+  // refused before the claim and does not count. An intent that has a row gets
+  // its replay; without any desk's client IDs the executor itself is at fault.
+  function refuseRecon(intent) {
+    if (intent.action !== "recon") return null;
+    try {
+      assertSideEffect(intent);
+      if (Object.keys(attribution.ownership).length && !attribution.ownership[intent.desk]?.length) throw new Error("desk has no ownership client IDs");
+      return null;
+    } catch (error) {
+      if (ledger.load().intents.has(intent.intentId)) return null;
+      logError(error);
+      return { status: "rejected", intentId: intent.intentId, desk: intent.desk, action: intent.action, observedAt: new Date().toISOString(), ...publicFailure(error) };
+    }
+  }
 
   function trackRecon(intent, work) {
     if (intent.action !== "recon") return work;
     return async () => {
       try {
         const result = await work();
-        if (!result.idempotentReplay) lastReconFailed = result.status !== "ok";
+        if (!result.idempotentReplay) lastReconFailed = !reconSucceeded(result.status, result);
         return result;
       } catch (error) {
         if (error?.publicCode !== "intent_conflict") lastReconFailed = true;
@@ -251,9 +269,10 @@ export function createServer(options) {
     const rows = [...state.intents.values()].filter((row) => row.action === "recon");
     const newest = (list, field) => list.reduce((last, row) => !last || Date.parse(row[field]) >= Date.parse(last[field]) ? row : last, null);
     const ageSeconds = (at) => at ? Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 1000)) : null;
-    const lastSuccessAt = newest(rows.filter((row) => row.status === "done"), "finishedAt")?.finishedAt ?? null;
+    const succeeded = (row) => reconSucceeded(row.status, row.result);
+    const lastSuccessAt = newest(rows.filter(succeeded), "finishedAt")?.finishedAt ?? null;
     return {
-      failing: ledgerFull(state, "recon", ledgerBytes) || (lastReconFailed ?? (newest(rows, "claimedAt")?.status ?? "done") !== "done"),
+      failing: ledgerFull(state, "recon", ledgerBytes) || (lastReconFailed ?? (rows.length > 0 && !succeeded(newest(rows, "claimedAt")))),
       lastSuccessAt,
       lastSuccessAgeSeconds: ageSeconds(lastSuccessAt),
       concurrentObservedAgeSeconds: ageSeconds(state.concurrentObservedAt),
@@ -443,7 +462,7 @@ export function createServer(options) {
           send(response, 400, { status: "rejected", ...publicFailure(error) });
           return;
         }
-        const outcome = await exclusive(trackRecon(intent, async () => {
+        const outcome = await exclusive(async () => refuseRecon(intent) ?? trackRecon(intent, async () => {
           const state = ledger.load();
           const claimed = claimRecord(state, intent, ledger);
           if (claimed.replay) return claimed.replay;
@@ -519,7 +538,7 @@ export function createServer(options) {
             return failureResult(error, { responseOnly: true });
           }
           return result;
-        }));
+        })());
         send(response, httpStatus(outcome), outcome);
         return;
       }
