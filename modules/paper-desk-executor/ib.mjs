@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { readFileSync, statSync } from "node:fs";
 
-import { ACCOUNT, KEEP, LIMITS, PAPER_PORT, DESKS, activityAttribution, newYorkDay, belongsToDesk, normalizeOrderRef, assertSideEffect, mergeExecutions, ownedPositions, ownershipSinceFlat } from "./policy.mjs";
+import { ACCOUNT, KEEP, LIMITS, PAPER_PORT, DESKS, activityAttribution, newYorkDay, belongsToDesk, normalizeOrderRef, assertSideEffect, mergeExecutions, ownedPositions, confirmedFlats, ownershipSinceFlat } from "./policy.mjs";
 import { confinedPath } from "./security.mjs";
 
 // The runner deliberately reuses only the pinned pusher image's Node runtime and
@@ -1040,12 +1040,12 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
   if (!ownershipComplete) return Object.fromEntries(DESKS.map((desk) => [desk, { realized: null, unrealized: null, status: "unavailable", reason: "complete ownership history unavailable" }]));
   const fees = new Map(commissions.map((row) => [row.execId, row]));
   const today = newYorkDay();
-  // The flat rule of deskPositions: fills up to a broker-confirmed flat keep
-  // their realized result, but a lot they leave open is not held any more.
-  const sinceFlat = new Set(ownershipSinceFlat(executions, snapshot, ACCOUNT, clientId, attribution).map((row) => row.execution.execId));
+  // The flat rule of deskPositions: every broker-confirmed flat ends the FIFO
+  // book. A lot still open then was closed outside its desk: it is not held any
+  // more, and its result is in no desk's figures.
+  const flats = confirmedFlats(executions, snapshot, ACCOUNT, clientId, attribution);
   return Object.fromEntries(DESKS.map((desk) => {
-    const lots = new Map();
-    const settled = new Map();
+    const books = new Map();
     const currencies = new Set();
     let realized = 0;
     let dayFees = 0;
@@ -1053,13 +1053,16 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
     let feesComplete = true;
     let marksComplete = true;
     let pricesComplete = true;
+    let lotsComplete = true;
     const rows = mergeExecutions(executions).filter((row) => row.execution.acctNumber === ACCOUNT && !KEEP.includes(row.contract.symbol) && belongsToDesk(row, desk, ownership[desk] || [], clientId, attribution)).sort((a, b) => String(a.execution.time).localeCompare(String(b.execution.time)) || String(a.execution.execId).localeCompare(String(b.execution.execId)));
-    for (const { contract, execution } of rows) {
+    for (const row of rows) {
+      const { contract, execution } = row;
       currencies.add(contract.currency);
       const price = Number(execution.price);
       if (!Number.isFinite(price) || price <= 0) { pricesComplete = false; continue; }
-      const books = sinceFlat.has(execution.execId) ? lots : settled;
-      const book = books.get(contract.conId) || [];
+      const flat = flats?.after(row);
+      const key = `${contract.conId}:${flat}`;
+      const { book } = books.get(key) || books.set(key, { conId: contract.conId, flat, book: [] }).get(key);
       const sign = ["BOT", "BUY"].includes(execution.side) ? 1 : -1;
       let quantity = Number(execution.shares) * sign;
       while (quantity && book.length && Math.sign(book[0].quantity) !== sign) {
@@ -1071,20 +1074,20 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
         if (Math.abs(lot.quantity) < 1e-9) book.shift();
       }
       if (quantity) book.push({ quantity, price });
-      books.set(contract.conId, book);
       if (executionDay(execution.time) === today) {
         const fee = fees.get(execution.execId);
         if (!fee || fee.currency !== contract.currency || !Number.isFinite(Number(fee.commission))) feesComplete = false;
         else dayFees += Number(fee.commission);
       }
     }
-    for (const [conId, book] of lots) {
+    for (const { conId, flat, book } of books.values()) {
       if (!book.length) continue;
+      if (flat !== undefined) { if (newYorkDay(flat * 1000) === today) lotsComplete = false; continue; }
       const mark = marks[conId];
       if (!mark || !Number.isFinite(mark.price) || mark.price <= 0) { marksComplete = false; continue; }
       for (const lot of book) unrealized += (mark.price - lot.price) * lot.quantity;
     }
     const singleCurrency = currencies.size <= 1;
-    return [desk, { day: today, currency: singleCurrency ? [...currencies][0] || "USD" : null, realized: singleCurrency && pricesComplete && feesComplete ? realized - dayFees : null, grossRealized: singleCurrency && pricesComplete ? realized : null, unrealized: singleCurrency && pricesComplete && marksComplete ? unrealized : null, status: singleCurrency && pricesComplete && feesComplete && marksComplete ? "complete" : "unavailable", reason: !singleCurrency ? "mixed native currencies" : !pricesComplete ? "execution prices unavailable" : !feesComplete ? "commissions unavailable" : !marksComplete ? "fresh broker marks unavailable" : null }];
+    return [desk, { day: today, currency: singleCurrency ? [...currencies][0] || "USD" : null, realized: singleCurrency && pricesComplete && feesComplete ? realized - dayFees : null, grossRealized: singleCurrency && pricesComplete ? realized : null, unrealized: singleCurrency && pricesComplete && marksComplete ? unrealized : null, status: singleCurrency && pricesComplete && feesComplete && marksComplete && lotsComplete ? "complete" : "unavailable", reason: !singleCurrency ? "mixed native currencies" : !pricesComplete ? "execution prices unavailable" : !feesComplete ? "commissions unavailable" : !marksComplete ? "fresh broker marks unavailable" : !lotsComplete ? "a lot was closed outside its desk today; its result is in no desk" : null }];
   }));
 }

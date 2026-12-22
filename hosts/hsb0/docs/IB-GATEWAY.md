@@ -586,8 +586,11 @@ paper-account execution snapshot (the pusher's ~30 s live polls leave such a
 gap between its ~15 min official receipts). A loaded ledger whose snapshot
 check fails refuses the placement and reports recon history unavailable.
 Their desk positions, concurrency counts and FIFO PnL use the same account-flat
-reset. Fills up to the flat keep their realized result; a lot they leave open is
-retired from the unrealized PnL. An account flat at history
+reset. FIFO starts anew at every confirmed flat, and results realized before it
+stay. A lot still open at the flat was closed outside its desk: it leaves the
+unrealized PnL, and its result is in no desk. On the New York day of that flat
+the desks with such a lot therefore read `unavailable` with that reason, next to
+their own realized result. An account flat at history
 end leaves no desk ownership when the broker agrees and the closing fill group
 is executor-tagged or admin-assigned. An unassigned foreign close retains the
 desk's lots; a legacy opening closed by an executor-tagged flatten does not.

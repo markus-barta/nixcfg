@@ -11,7 +11,7 @@ import { Readable } from "node:stream";
 import { createExecutorAttribution } from "../../hosts/hsb0/docker/joe-board-pusher/executor-attribution.mjs";
 import { createServer } from "./server.mjs";
 import { executeIntent } from "./executor.mjs";
-import { deskPositions, flattenOwned, freshMarks, openSession, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
+import { deskPositions, flattenOwned, freshMarks, openSession, pnlPerDesk, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
 import { brakeUsage, digest, parseIntent, newYorkDay } from "./policy.mjs";
 import { runClient } from "./client/paper-intent.mjs";
 import { openLedger } from "./state.mjs";
@@ -1299,16 +1299,36 @@ test("OPS-318 a confirmed flat retires the lots of desk PnL like those of desk p
 
   const flat = await recon(closed, 0);
   assert.deepEqual(flat.deskPositions, []);
-  assert.deepEqual([book(flat.pnlPerDesk.j), book(flat.pnlPerDesk.joe)], [[2, 0, "complete"], [0, 0, "complete"]]);
+  // The three dollars between j's lot and joe's sale are in no desk, so neither figure is complete.
+  assert.deepEqual([book(flat.pnlPerDesk.j), book(flat.pnlPerDesk.joe)], [[2, 0, "unavailable"], [0, 0, "unavailable"]]);
+  assert.match(flat.pnlPerDesk.j.reason, /closed outside its desk/);
 
   const held = await recon(reopened, 3);
   assert.deepEqual(held.deskPositions.map((row) => [row.desk, row.quantity]), [["joe", 3]]);
-  assert.deepEqual([book(held.pnlPerDesk.j), book(held.pnlPerDesk.joe)], [[2, 0, "complete"], [0, 3, "complete"]]);
+  assert.deepEqual([book(held.pnlPerDesk.j), book(held.pnlPerDesk.joe)], [[2, 0, "unavailable"], [0, 3, "unavailable"]]);
 
   // Without the broker's confirmation the full history stays, as for positions.
   const unconfirmed = await recon(reopened, 2);
   assert.deepEqual(unconfirmed.deskPositions.map((row) => [row.desk, row.quantity]), [["j", 1], ["joe", 2]]);
   assert.deepEqual([book(unconfirmed.pnlPerDesk.j), book(unconfirmed.pnlPerDesk.joe)], [[2, 1, "complete"], [3, 2, "complete"]]);
+});
+
+test("OPS-318 every confirmed flat starts a new FIFO book, not only the latest", () => {
+  const compact = (day) => day.replaceAll("-", "");
+  const today = compact(newYorkDay()), earlier = compact(newYorkDay(Date.now() - 3 * 86_400_000));
+  const pnl = (trades) => {
+    const rows = trades.map(([desk, side, price, day = today], index) => fill({ execId: `flat${index}.1`, orderRef: ref(desk), side, shares: 1, price, time: `${day} ${10 + index}:00:00` }));
+    const { j, joe } = pnlPerDesk(rows, rows.map((row) => ({ execId: row.execution.execId, commission: 0, currency: "USD" })), {}, { j: [], joe: [] }, 705, true, {}, { account: ACCOUNT, positions: [] });
+    return [j, joe].map(({ realized, unrealized, status }) => [realized, unrealized, status]);
+  };
+  const reopened = [["j", "BOT", 110], ["j", "SLD", 112]];
+  // joe closes j's lot at 103; j's next trade earns 2, not 12. The 3 in between are in no desk.
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103], ...reopened]), [[2, 0, "unavailable"], [0, 0, "unavailable"]]);
+  // Two such flats in a row: neither j's lots nor joe's sales meet a later fill.
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103], ["j", "BOT", 104], ["joe", "SLD", 109], ...reopened]), [[2, 0, "unavailable"], [0, 0, "unavailable"]]);
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103], ["joe", "BOT", 104], ["joe", "SLD", 109]]), [[0, 0, "unavailable"], [5, 0, "unavailable"]]);
+  // Realized covers today only, so a lot closed that way on an earlier day leaves no gap in it.
+  assert.deepEqual(pnl([["j", "BOT", 100, earlier], ["joe", "SLD", 103, earlier], ...reopened]), [[2, 0, "complete"], [0, 0, "complete"]]);
 });
 
 function executorHttp(t, h) {

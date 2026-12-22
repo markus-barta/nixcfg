@@ -498,12 +498,13 @@ export function mergeExecutions(...collections) {
   return [...latest.values()].map(({ row }) => row);
 }
 
-// Only a matching same-session account position proves a flat boundary. Keep
-// full history on malformed evidence or a mismatch so reconciliation stays closed.
-export function ownershipSinceFlat(executions, snapshot, account = ACCOUNT, executorClientId = null, attribution = {}) {
-  if (snapshot?.account !== account || !Array.isArray(snapshot.positions) || snapshot.ownershipComplete === false) return executions;
+// Only a matching same-session account position proves a flat boundary. Without
+// that evidence there is no result. after(row) is the second of the first
+// confirmed flat at or after a fill, undefined when the account was not flat since.
+export function confirmedFlats(executions, snapshot, account = ACCOUNT, executorClientId = null, attribution = {}) {
+  if (snapshot?.account !== account || !Array.isArray(snapshot.positions) || snapshot.ownershipComplete === false) return null;
   const rows = mergeExecutions(executions);
-  const contracts = new Map(), timeCache = new Map(), resets = new Map();
+  const contracts = new Map(), timeCache = new Map(), flats = new Map();
   for (const row of rows) {
     const { contract, execution } = row;
     const symbol = String(contract.symbol || "").toUpperCase(), conId = Number(contract.conId);
@@ -520,7 +521,8 @@ export function ownershipSinceFlat(executions, snapshot, account = ACCOUNT, exec
     const actual = snapshot.positions.filter((row) => Number(row.conId) === conId);
     if (actual.length > 1 || actual.some((row) => row.symbol !== group.symbol || !Number.isFinite(row.position) || row.account && row.account !== account)) continue;
     group.fills.sort((a, b) => a.second - b.second);
-    let net = 0, flat = -Infinity, foreignAtSecond = false;
+    const seconds = [];
+    let net = 0, foreignAtSecond = false;
     for (let i = 0; i < group.fills.length; i++) {
       if (i === 0 || group.fills[i - 1].second !== group.fills[i].second) foreignAtSecond = false;
       foreignAtSecond ||= group.fills[i].needsAttribution;
@@ -528,11 +530,18 @@ export function ownershipSinceFlat(executions, snapshot, account = ACCOUNT, exec
       // IB time has second precision; an intermediate fill cannot prove flat.
       // A foreign close cannot erase desk lots. An executor/admin close can
       // retire a legacy opening once the same-session broker confirms flatness.
-      if (group.fills[i + 1]?.second !== group.fills[i].second && Math.abs(net) <= 1e-9 && !foreignAtSecond) flat = group.fills[i].second;
+      if (group.fills[i + 1]?.second !== group.fills[i].second && Math.abs(net) <= 1e-9 && !foreignAtSecond) seconds.push(group.fills[i].second);
     }
-    if (Math.abs(net - (actual[0]?.position || 0)) <= 1e-9 && flat !== -Infinity) resets.set(conId, flat);
+    if (Math.abs(net - (actual[0]?.position || 0)) <= 1e-9) flats.set(conId, seconds);
   }
-  return rows.filter((row) => row.execution.acctNumber !== account || KEEP.includes(String(row.contract.symbol || "").toUpperCase()) || !resets.has(Number(row.contract.conId)) || executionSecond(row.execution.time, timeCache) > resets.get(Number(row.contract.conId)));
+  return { rows, after: ({ contract, execution }) => execution.acctNumber !== account || KEEP.includes(String(contract.symbol || "").toUpperCase()) ? undefined
+    : flats.get(Number(contract.conId))?.find((second) => second >= executionSecond(execution.time, timeCache)) };
+}
+
+// Keep full history on malformed evidence or a mismatch so reconciliation stays closed.
+export function ownershipSinceFlat(executions, ...evidence) {
+  const flats = confirmedFlats(executions, ...evidence);
+  return flats ? flats.rows.filter((row) => flats.after(row) === undefined) : executions;
 }
 
 export function ownedPositions(executions, ownershipClientIds, account = ACCOUNT, desk = null, executorClientId = null, snapshot, attribution = {}) {
