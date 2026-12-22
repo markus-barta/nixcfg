@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# T56 — NIX-584: classic paimos-agentd is retired; paimos is Aeon.
-# paimos-classic (paimos-legacy CLI) stays only for pma until this evening.
+# T56 — NIX-584 / NIX-585: classic Paimos (CLI, flake input, agentd) is gone and
+# stays gone; `paimos` is the Aeon client on every Mac profile of a person.
 set -euo pipefail
 
 if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
@@ -16,21 +16,17 @@ fail() {
   exit 1
 }
 
-[[ -e "$repo_root/pkgs/paimos-cli/default.nix" ]] || fail 'pkgs/paimos-cli must remain for pma until tonight'
+[[ ! -e "$repo_root/pkgs/paimos-cli" ]] || fail 'pkgs/paimos-cli must not return'
 [[ ! -e "$repo_root/modules/uzumaki/paimos-agentd.nix" ]] || fail 'paimos-agentd.nix must not return'
 
-grep -Fq 'paimos-legacy' "$repo_root/flake.nix" || fail 'flake.nix must keep the paimos-legacy input for pma'
-grep -Fq 'paimos-cli =' "$repo_root/flake.nix" || fail 'flake.nix must still package paimos-cli for pma'
-grep -Fq 'paimos-classic' "$repo_root/modules/uzumaki/aeon.nix" ||
-  fail 'aeon.nix must keep the paimos-classic wrapper for pma'
-for f in \
-  "$repo_root/flake.nix" \
-  "$repo_root/pkgs/paimos-cli/default.nix" \
-  "$repo_root/modules/uzumaki/aeon.nix" \
-  "$repo_root/modules/uzumaki/macos-common.nix"; do
-  grep -Fq 'NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up' "$f" ||
-    fail "$f must carry the NIX-584 evening-removal comment"
-done
+# git grep: 0 = found, 1 = clean, anything else = the search itself failed.
+rc=0
+hits=$(git -C "$repo_root" grep -n -i -E 'paimos-(legacy|classic|cli)|inputs\.paimos' \
+  -- '*.nix' flake.lock devenv.lock devenv.yaml justfile scripts) || rc=$?
+[[ "$rc" == 1 ]] || fail "classic Paimos returned to the Nix sources (git grep exit $rc): $hits"
+rc=0
+hits=$(git -C "$repo_root" grep -n -E '"paimos(_[0-9]+)?": ' -- flake.lock) || rc=$?
+[[ "$rc" == 1 ]] || fail "flake.lock must not carry a paimos input (git grep exit $rc): $hits"
 
 if grep -Fq './paimos-agentd.nix' "$repo_root/modules/uzumaki/home-manager.nix"; then
   fail 'home-manager.nix must not import paimos-agentd'
@@ -58,7 +54,32 @@ has_classic=$(cd "$repo_root" && nix eval --json '.#homeConfigurations."markus@m
 alias_default=$(cd "$repo_root" && nix eval --json '.#homeConfigurations."markus@mbp2607".config.uzumaki.aeon.cli.paimosAlias')
 [[ "$alias_default" == "true" ]] || fail "paimosAlias must default on, got $alias_default"
 
-has_wrapper=$(cd "$repo_root" && nix eval --json '.#homeConfigurations."markus@mbp2607".config.home.packages' --apply 'ps: builtins.any (p: (p.name or "") == "paimos-classic") ps')
-[[ "$has_wrapper" == "true" ]] || fail "paimos-classic must be installed on mbp2607, got $has_wrapper"
+# On every Mac profile of a person `paimos` comes from the pinned Aeon package
+# (upstream links bin/paimos to bin/aeon). The CI runner profile has no tracker CLI.
+profiles=$(cd "$repo_root" && nix eval --raw '.#homeConfigurations' --apply '
+  homes:
+  let
+    check =
+      name:
+      let
+        inherit (builtins.getAttr name homes) config pkgs;
+        aeon = pkgs.aeon-paimos;
+        packages = config.home.packages;
+        classic = builtins.filter (p: builtins.match "paimos-(classic|cli).*" (p.name or "") != null) packages;
+        installed = builtins.elem aeon.drvPath (map (p: p.drvPath or "") packages);
+        provides = pkgs.lib.hasInfix "bin/paimos" aeon.postInstall;
+      in
+      if classic != [ ] then
+        "classic Paimos is installed on " + name
+      else if name != "ci@mbp2606" && !(installed && provides) then
+        name + " does not get paimos from the Aeon package"
+      else
+        "ok " + name;
+  in
+  builtins.concatStringsSep "\n" (map check (builtins.attrNames homes))')
+if grep -v '^ok ' <<<"$profiles"; then
+  fail 'see the profiles above'
+fi
+[[ "$(grep -c '^ok .' <<<"$profiles")" -ge 4 ]] || fail "expected at least four Mac profiles, got: $profiles"
 
-printf 'T56 passed: classic agentd retired; Nix aeon-agentd off (brew path); aeon CLI in Nix; paimos-classic remains for pma\n'
+printf 'T56 passed: classic CLI, input and agentd gone; Nix aeon-agentd off (brew path); paimos is the Aeon client on every Mac profile\n'

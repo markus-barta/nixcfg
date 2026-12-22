@@ -81,11 +81,17 @@ let
   # through a YAML writer that could reorder or requote anything.
   composeFile = pkgs.writeText "docker-compose-${cfg.project}.yml" (builtins.toJSON renderedSpec);
 
+  registryAttempt = pkgs.writeShellApplication {
+    name = "registry-attempt";
+    text = builtins.readFile ./registry-attempt.sh;
+  };
+
   composeUpdateTransaction = pkgs.writeShellApplication {
     name = "compose-update-transaction";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.util-linux
+      registryAttempt
     ];
     text = builtins.readFile ./update-transaction.sh;
   };
@@ -93,6 +99,48 @@ let
   projectDirFlag = lib.optionalString (
     cfg.projectDirectory != null
   ) "--project-directory ${lib.escapeShellArg cfg.projectDirectory}";
+
+  # docker-compose v2 standalone, matching the manual compose
+  # calls on the hosts. `docker compose` as a CLI plugin
+  # depends on the plugin path resolving inside the unit's environment;
+  # this does not.
+  #
+  # flock: compose takes NO project-level lock (verified in the OPS-116 QA),
+  # so the reconcile and the autoUpdate timer — and anything else that adopts
+  # this lock — serialize here instead of racing on transitional container
+  # names, which is exactly how the hsb1 cutover failed its first attempt.
+  compose =
+    file:
+    "${pkgs.docker-compose}/bin/docker-compose -p ${lib.escapeShellArg cfg.project} -f ${file} ${projectDirFlag}";
+  locked = "${pkgs.util-linux}/bin/flock -w 570 /run/lock/compose-${cfg.stackName}.lock";
+
+  # OPS-1039: see serviceRestartTriggers. The file comes from /etc and not from the store, so
+  # that a changed spec restarts the reconcile and not this unit.
+  serviceUnit =
+    svc: triggers:
+    lib.nameValuePair "compose-${cfg.stackName}-${svc}" {
+      description = "Converge ${svc} of the ${cfg.stackName} stack when its own inputs change (OPS-1039)";
+      wantedBy = [ "multi-user.target" ]; # switch restarts active units only
+      after = [
+        "docker.service"
+        "compose-${cfg.stackName}.service"
+      ];
+      requires = [ "docker.service" ];
+      restartTriggers = triggers;
+      # Limits as for the reconcile below.
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        TimeoutStartSec = "600";
+        Restart = "on-failure";
+        RestartSec = "30s";
+      };
+      startLimitIntervalSec = 300;
+      startLimitBurst = 3;
+      script = ''
+        ${locked} ${compose "/etc/compose/${cfg.stackName}/docker-compose.yml"} up -d --no-deps ${lib.escapeShellArg svc}
+      '';
+    };
 
   # NIX-384: registry logins for private images. Both units run as root with no
   # docker client config, so a private image fails to pull even when an
@@ -106,6 +154,11 @@ let
     let
       dir = "compose-${cfg.stackName}${suffix}-docker-auth";
       docker = "${config.virtualisation.docker.package}/bin/docker";
+      # OPS-789: only the weekly update may skip an unreachable registry; its transaction
+      # looks for this marker. The runtime directory disappears with the unit's run.
+      isUpdate = suffix == "-update";
+      attempt = lib.optionalString isUpdate "${registryAttempt}/bin/registry-attempt ";
+      onUnreachable = lib.optionalString isUpdate " || { rc=$?; [ $rc -eq 75 ] || exit $rc; touch /run/${dir}/registry-unreachable; }";
     in
     lib.mkIf (cfg.registryLogins != [ ]) {
       environment.DOCKER_CONFIG = "/run/${dir}";
@@ -116,14 +169,23 @@ let
       ''
       + lib.concatMapStrings (login: ''
         test -r ${lib.escapeShellArg login.passwordFile}
-        ${docker} login ${lib.escapeShellArg login.registry} \
+        ${attempt}${docker} login ${lib.escapeShellArg login.registry} \
           --username ${lib.escapeShellArg login.username} --password-stdin \
-          < ${lib.escapeShellArg login.passwordFile}
+          < ${lib.escapeShellArg login.passwordFile}${onUnreachable}
       '') cfg.registryLogins;
       postStart = "${pkgs.coreutils}/bin/rm -f /run/${dir}/config.json";
     };
 in
 {
+  # Apart from the config below, because these unit names are computed as a set.
+  imports = [
+    {
+      systemd.services = lib.mkIf (cfg.enable && cfg.reconcile) (
+        lib.mapAttrs' serviceUnit cfg.serviceRestartTriggers
+      );
+    }
+  ];
+
   options.nixcfg.composeStack = {
     enable = lib.mkEnableOption "declarative docker compose stack reconciled at switch (OPS-116)";
 
@@ -231,6 +293,25 @@ in
       '';
     };
 
+    serviceRestartTriggers = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.listOf lib.types.anything);
+      default = { };
+      example = lib.literalExpression "{ smtp = [ config.age.secrets.example-env.file ]; }";
+      description = ''
+        Restart triggers for a single service (OPS-1039). A change converges
+        this service in a unit of its own, compose-<stackName>-<service>, and
+        does not run the reconcile.
+
+        For secrets read through env_file: a rotation changes no compose
+        definition, so nothing else notices it. In extraRestartTriggers it
+        would also force-recreate postRecreate and start containers that were
+        stopped on purpose, such as ib-gateway on hsb0.
+
+        Compose compares the content of the env_file, so a secret that was
+        only re-encrypted recreates nothing. The unit does no registry login.
+      '';
+    };
+
     registryLogins = lib.mkOption {
       type = lib.types.listOf (
         lib.types.submodule {
@@ -305,6 +386,17 @@ in
           rebuild its image).
         '';
       };
+      deployLocks = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "/run/hsb0-deploy.lock" ];
+        description = ''
+          Further lock files that mean "a deploy is running". While one of them
+          is held the weekly update ends without changing anything (exit 0,
+          reason in the journal). switch-to-configuration's own lock always
+          counts and is not listed here (OPS-789).
+        '';
+      };
     };
 
     reconcile = lib.mkOption {
@@ -359,6 +451,12 @@ in
           )
         } — a typo here would silently keep pulling the service it meant to protect.";
       }
+      {
+        assertion = lib.all (svc: lib.hasAttr svc (cfg.spec.services or { })) (
+          lib.attrNames cfg.serviceRestartTriggers
+        );
+        message = "composeStack: serviceRestartTriggers names a service that the spec does not have.";
+      }
     ];
 
     nixcfg.composeStack.stackName = lib.mkDefault cfg.project;
@@ -407,26 +505,12 @@ in
           startLimitIntervalSec = 300;
           startLimitBurst = 3;
 
-          # docker-compose v2 standalone, matching the manual compose
-          # calls on the hosts. `docker compose` as a CLI plugin
-          # depends on the plugin path resolving inside the unit's environment;
-          # this does not.
-          #
-          # flock: compose takes NO project-level lock (verified in the OPS-116 QA),
-          # so the reconcile and the autoUpdate timer — and anything else that adopts
-          # this lock — serialize here instead of racing on transitional container
-          # names, which is exactly how the hsb1 cutover failed its first attempt.
-          script =
-            let
-              compose = "${pkgs.docker-compose}/bin/docker-compose -p ${lib.escapeShellArg cfg.project} -f ${composeFile} ${projectDirFlag}";
-              locked = "${pkgs.util-linux}/bin/flock -w 570 /run/lock/compose-${cfg.stackName}.lock";
-            in
-            ''
-              ${locked} ${compose} up -d${lib.optionalString cfg.removeOrphans " --remove-orphans"}
-            ''
-            + lib.concatMapStrings (svc: ''
-              ${locked} ${compose} up -d --force-recreate --no-deps ${lib.escapeShellArg svc}
-            '') cfg.postRecreate;
+          script = ''
+            ${locked} ${compose composeFile} up -d${lib.optionalString cfg.removeOrphans " --remove-orphans"}
+          ''
+          + lib.concatMapStrings (svc: ''
+            ${locked} ${compose composeFile} up -d --force-recreate --no-deps ${lib.escapeShellArg svc}
+          '') cfg.postRecreate;
         }
         (registryAuth "")
       ]
@@ -450,8 +534,15 @@ in
               ];
               requires = [ "docker.service" ];
               wants = [ "network-online.target" ];
+              # OPS-789: never recreate containers in the middle of a switch or deploy. Every
+              # switch-to-configuration holds the first lock; a timer can fire inside a switch.
+              environment.COMPOSE_UPDATE_DEPLOY_LOCKS = lib.concatStringsSep ":" (
+                [ "/run/nixos/switch-to-configuration.lock" ] ++ cfg.autoUpdate.deployLocks
+              );
               serviceConfig = {
                 Type = "oneshot";
+                # Remembers that the last run did not reach the registry (OPS-789).
+                StateDirectory = "compose-${cfg.stackName}-update";
                 # Pulls across a whole stack on a slow uplink can take a while.
                 TimeoutStartSec = "1800";
               };

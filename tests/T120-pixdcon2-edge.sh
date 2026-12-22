@@ -156,8 +156,15 @@ for name, mutant in mutants.items():
         continue
     raise SystemExit(f"T120 self-check failed: mutant {name!r} was accepted")
 
-require(re.fullmatch(r"ghcr\.io/markus-barta/pixdcon2:[^@]+@sha256:[0-9a-f]{64}",
-                     service["image"]), "edge image must be pinned by @sha256:")
+
+def digest_pinned(image):
+    # An all-zero digest is a placeholder, not a pin (NIX-611).
+    return re.fullmatch(r"ghcr\.io/markus-barta/pixdcon2:[^@]+@sha256:(?!0{64}$)[0-9a-f]{64}", image)
+
+
+require(digest_pinned(service["image"]), "edge image must be pinned by a real @sha256: digest")
+require(not digest_pinned(re.sub(r"[0-9a-f]{64}$", "0" * 64, service["image"])),
+        "self-check: an all-zero digest was accepted")
 require(len(re.findall(r"\bpixdcon2EdgeImage\s*=", compose)) == 1, "one image pin binding")
 
 

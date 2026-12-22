@@ -171,6 +171,6 @@ in
         "hsb0-home-hausnetz-redirect.conf"
         "hsb0-home-inflight.conf"
         "hsb0-home-videos.conf"
-        "hsb0-home-pharosfleet.conf"
+        "hsb0-home-fleet.conf"
       ];
 }

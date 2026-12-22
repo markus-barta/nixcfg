@@ -604,17 +604,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1791552402,
-        "narHash": "sha256-C1er44jCsF1EhlO6RIbqIQpzbxlKcIADhGQe0UAawPI=",
+        "lastModified": 1797910665,
+        "narHash": "sha256-2t/pDwgQiPBChJhfF4wkcGBF1jlyLKPKkjOBYrM6mFc=",
         "owner": "inspr-at",
         "repo": "inspr-modules",
-        "rev": "4b3c7ef3bba1c45055a7a31a21121d6dbef1216f",
+        "rev": "2ce971efba622d0616c6dd1ff54173c990f13a73",
         "type": "github"
       },
       "original": {
         "owner": "inspr-at",
         "repo": "inspr-modules",
-        "rev": "4b3c7ef3bba1c45055a7a31a21121d6dbef1216f",
+        "rev": "2ce971efba622d0616c6dd1ff54173c990f13a73",
         "type": "github"
       }
     },
@@ -1129,23 +1129,6 @@
         "type": "github"
       }
     },
-    "paimos": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1790061889,
-        "narHash": "sha256-c+qQMHoUyq2gZh2VCSEdEVxljWk7+TlDlWs/kaf808Q=",
-        "owner": "inspr-at",
-        "repo": "paimos-legacy",
-        "rev": "466668054b31f678eec191edbea3882ae58988da",
-        "type": "github"
-      },
-      "original": {
-        "owner": "inspr-at",
-        "ref": "v260922071824.0.0",
-        "repo": "paimos-legacy",
-        "type": "github"
-      }
-    },
     "pia": {
       "flake": false,
       "locked": {
@@ -1257,7 +1240,6 @@
         "nixpkgs-kernel": "nixpkgs-kernel",
         "nixpkgs-tailscale": "nixpkgs-tailscale",
         "opus-stream": "opus-stream",
-        "paimos": "paimos",
         "pia": "pia_2"
       }
     },

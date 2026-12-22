@@ -159,8 +159,20 @@ if [ -z "$(git -C "${repo}" status --porcelain 2>/dev/null)" ]; then
       invalid = host.extendModules {
         modules = [{ nixcfg.composeStack.autoUpdate.excludeFromPull = [ "ops297-unknown-service" ]; }];
       };
+      twoLogins = host.extendModules {
+        modules = [{
+          nixcfg.composeStack.registryLogins = host.pkgs.lib.mkForce (map (registry: {
+            inherit registry;
+            username = "ops789";
+            passwordFile = "/ops789-password";
+          }) [ "first.example" "second.example" ]);
+        }];
+      };
     in {
       script = cfg.systemd.services."compose-csb1-update".script;
+      locks = cfg.systemd.services."compose-csb1-update".environment.COMPOSE_UPDATE_DEPLOY_LOCKS;
+      state = cfg.systemd.services."compose-csb1-update".serviceConfig.StateDirectory;
+      twoLogins = twoLogins.config.systemd.services."compose-csb1-update".preStart;
       services = builtins.mapAttrs (_: service: {
         hasImage = service ? image;
         profiles = service.profiles or [];
@@ -180,6 +192,8 @@ words = shlex.split(contract["script"].replace("\\\n", ""))
 command = words[next(i for i, word in enumerate(words)
                      if word.endswith("/bin/compose-update-transaction")):]
 assert command[8] == "targets", "csb1 must use targeted pulls"
+assert contract["locks"] == "/run/nixos/switch-to-configuration.lock", "a switch must hold off the updater (OPS-789)"
+assert contract["state"] == "compose-csb1-update", "the updater must remember an unreachable registry (OPS-789)"
 targets = command[9:]
 services = contract["services"]
 assert contract["composeProfiles"] == "", "enabled Compose profiles need pull-set coverage"
@@ -194,6 +208,8 @@ assert len(contract["rejected"]) == 1, "unknown exclusion did not fail its asser
 assert "ops297-unknown-service" in contract["rejected"][0]["message"]
 print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK")
 ' <<<"${csb1_contract}"
+  # OPS-789: run the generated login step for two registries with a stub docker.
+  python3 "${repo}/tests/compose-registry-login.py" <<<"${csb1_contract}"
   # NIX-384: once the pull token exists, both root-run units must log in to
   # ghcr.io before compose touches the private inspr-auth image.
   # OPS-846: the ciphertext lives in the private nixcfg-secrets input. Resolve it in a
@@ -211,11 +227,30 @@ print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK"
           echo "FAIL: ${unit} does not log in to ghcr.io before compose (NIX-384)"
           exit 1
         }
+      # OPS-789: only the weekly update may skip an unreachable registry at login.
+      case "${unit}:${pre_start}" in
+      compose-csb1-update:*/bin/registry-attempt*registry-unreachable*) ;;
+      compose-csb1-update:* | compose-csb1:*registry-attempt*)
+        echo "FAIL: ${unit} handles an unreachable registry at login wrongly (OPS-789)"
+        exit 1
+        ;;
+      esac
     done
   fi
 else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
+
+# OPS-1039: a rotated mail relay key converges the smtp service alone, on every host with a relay.
+[[ "$(nix-instantiate --eval --strict "${repo}/tests/compose-service-trigger-eval.nix")" == true ]]
+while read -r config; do
+  host="$(basename "$(dirname "$config")")"
+  grep -Fq "serviceRestartTriggers.smtp = [ config.age.secrets.${host}-mailrelay-env.file ];" "$config" ||
+    {
+      echo "FAIL: ${host} keeps the old relay key after a rotation (OPS-1039)"
+      exit 1
+    }
+done < <(grep -l 'age.secrets.[a-z0-9]*-mailrelay-env = ' "${repo}"/hosts/*/configuration.nix)
 
 # OPS-1064: every checkout file bind must independently change only Restic's label.
 nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" --apply '
@@ -278,6 +313,8 @@ python3 -B "${repo}/hosts/csb1/scripts/test-aeon-backup.py"
     assert builtins.all (p: builtins.elem p job.path) [ "curl" "unzip" ];
     assert host.services.hausnetz.listen == "0.0.0.0:8377";
     assert builtins.elem "127.0.0.1/32" host.services.hausnetz.allowFrom;
+    # OPS-789: the lock hausnetz-cd and every manual hsb0 switch hold.
+    assert host.nixcfg.composeStack.autoUpdate.deployLocks == [ "/run/hsb0-deploy.lock" ];
     job.script
   ')
   # Keep the evaluated shell script out of Python's command-line arguments.

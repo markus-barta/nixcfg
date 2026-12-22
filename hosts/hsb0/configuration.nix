@@ -126,10 +126,12 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ./lg-devmode-renew.nix # OPS-309 — daily webOS Developer Mode renewal
     ./fritz-guest-uplink.nix # OPS-401 — transit uplink for the 7530's guest network (wallboxes)
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/ib-gateway-session # HOSTD-58 — paper Gateway session supervisor
     ../../modules/paper-desk-executor # OPS-266 — tailnet paper desk executor
     ../../modules/joe-results-producer # JOED-39 — paper-only Results producer
+    ../../modules/joedesk-watcher # JOED-149 — unauthenticated JoeDesk/nixcfg state watcher
     ../../modules/agent-mailbox # OPS-272 — Amy/OPS tailnet text mailbox
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
@@ -443,6 +445,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # OPS-272 — caller identity comes from the tailnet source address.
   nixcfg.agentMailbox.enable = true;
 
+  # JOED-149 — opsMailboxUrl stays null until OPS enables the mailbox route.
+  nixcfg.joedeskWatcher.enable = true;
+
   # OPS-116 — the container stack, rendered from Nix into the closure.
   #
   # 🟡 reconcile = false while this host is prepared: the spec lands in /etc and
@@ -467,8 +472,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
       ./docker/hsb0-home-hausnetz.conf
       ./docker/hsb0-home-inflight.conf
       ./docker/hsb0-home-videos.conf
-      ./docker/hsb0-home-pharosfleet.conf
+      ./docker/hsb0-home-fleet.conf
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.hsb0-mailrelay-env.file ];
     # ncps must not start on an empty /var/lib/ncps — the old docker-ncps
     # ordering unit was a phantom (QA-2). Wants+After, not Requires: the stack
     # must not fail outright if the cache mount does.
@@ -477,6 +484,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # (verified live 2026-08-01) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-789: held by hausnetz-cd and every manual switch, build and rollback included.
+    autoUpdate.deployLocks = [ "/run/hsb0-deploy.lock" ];
     autoUpdate.excludeFromPull = [
       "joe-board-pusher"
     ]
@@ -1484,8 +1493,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
   environment.etc."hsb0-home-inflight.conf".source = ./docker/hsb0-home-inflight.conf;
   # OPS-380: /videos/ location (VID's video overview, AEON-1480), same pattern as /inflight/.
   environment.etc."hsb0-home-videos.conf".source = ./docker/hsb0-home-videos.conf;
-  # OPS-508: /pharosfleet/ location (Pharos fleet overview), same pattern as /videos/.
-  environment.etc."hsb0-home-pharosfleet.conf".source = ./docker/hsb0-home-pharosfleet.conf;
+  # OPS-508/509: /fleet/ location (fleet overview) and the old /pharosfleet redirect, same pattern as /videos/.
+  environment.etc."hsb0-home-fleet.conf".source = ./docker/hsb0-home-fleet.conf;
   # OPS-774: use the shared HostDash default server; hausnetz has its own conf.d vhost.
   environment.etc."hsb0-home-hausnetz-redirect.conf".source =
     ./docker/hsb0-home-hausnetz-redirect.conf;
@@ -1530,7 +1539,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
     "d /var/lib/inflight 0755 mba users - -"
     # OPS-380: video overview page content; mba pushes index.html, hsb0-home reads it (ro mount).
     "d /var/lib/videos 0755 mba users - -"
-    # OPS-508: Pharos fleet overview page content; mba pushes index.html, hsb0-home reads it (ro mount).
+    # OPS-508: fleet overview page content; mba pushes index.html, hsb0-home reads it (ro mount).
+    # OPS-509: served at /fleet/. The directory keeps its name: a move needs a new publish right after the
+    # switch, a publisher change at the same moment, and a cleanup by hand.
     "d /var/lib/pharosfleet 0755 mba users - -"
   ];
 

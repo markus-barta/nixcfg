@@ -612,8 +612,10 @@ def gate_g2(repo, old, new, nar_hash):
 
 
 def gate_g4(repo, old, new):
-    git(repo, "diff", "--quiet", "--no-ext-diff", "--no-textconv", old, new,
-        "--", "nix/", "flake.nix", "flake.lock")
+    _, code = run("git", ["-C", repo, "diff", "--quiet", "--no-ext-diff", "--no-textconv", old, new,
+                          "--", "nix/", "flake.nix", "flake.lock"], return_status=True)
+    require(code != 1, "G4_nix_changed")  # only exit 1 reports a difference
+    require(code == 0, "command_failed")
 
 
 def gate_closures(text, old, new):

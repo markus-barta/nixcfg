@@ -98,7 +98,10 @@ are `ib-account-ExchangeRate`. The start comes from durable SOD proof at or
 before `periodStart`; the current observation must be at or after the start.
 These objects contain no rates. Rates stay in the existing `money.fx` path,
 including the current rate in `money.dayPnl.fx`. Proven equal-rate conversions
-also carry the two observations. EUR-only desks, missing proof, unavailable
+also carry the two observations. A desk whose recorded SOD proof says it was
+pure EUR (`null`, not a missing record) needs no start rate: once it holds a
+foreign currency its DAY is exact at the current rate, without this structured
+provenance. EUR-only desks, missing proof, unavailable
 DAY and invalid timestamp ordering omit the structured provenance. It is
 never reconstructed from `day.detail`; the rev-10 detail behavior is preserved.
 

@@ -1,0 +1,35 @@
+name: 🗂️ HostDash export VM
+
+# NIX-613. Its own workflow, so that only changes to the exporter's unit pay for the VM.
+on:
+  pull_request:
+    paths:
+      - modules/hostdash-status.nix
+      - tests/hostdash-export-vm.*
+      - scripts/pharos-ci-nix.py
+      - .github/workflows/hostdash-export-vm.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostdash-export-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hostdash-export-vm:
+    name: First activation of the HostDash exporter
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Nix without a mutable channel
+        uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: Start the exporter before and after tmpfiles
+        run: bash tests/hostdash-export-vm.sh

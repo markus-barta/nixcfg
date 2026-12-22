@@ -344,6 +344,8 @@ in
       config.services.inspr.routingEdge.generatedFragmentFile
       legacyFlowFragmentFile
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.csb1-mailrelay-env.file ];
     spec =
       let
         spec = hostdashPharos.spec;

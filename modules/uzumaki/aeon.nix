@@ -38,9 +38,8 @@ in
       default = true;
       description = ''
         Install `paimos` as the Aeon client in paimos mode (NIX-584). Default
-        on so existing `paimos` muscle memory keeps working. Classic CLI stays
-        on PATH only as `paimos-classic` for pma (paimos.agm.ng) until that
-        instance moves to Aeon. Set false to expose only `aeon`.
+        on so existing `paimos` muscle memory keeps working. Set false to
+        expose only `aeon`.
       '';
     };
 
@@ -91,6 +90,19 @@ in
         ];
         description = "SSH identities tried in order for decryption (expanded at activation).";
       };
+
+      nativeIdentityFiles = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = lib.optional (config.nixcfg.homePqAgeIdentity.enable or false
+        ) config.nixcfg.homePqAgeIdentity.identityPath;
+        defaultText = lib.literalMD "the identity of `nixcfg.homePqAgeIdentity`, when enabled";
+        description = ''
+          age identity files (age-keygen, for example the hybrid one of
+          nixcfg.homePqAgeIdentity) used in addition to the SSH key, so keys sealed
+          either way work side by side (OPS-905). Missing ones are skipped, unusable
+          ones are skipped with a warning.
+        '';
+      };
     };
   };
 
@@ -125,13 +137,7 @@ in
     })
 
     (lib.mkIf (cfg.cli.enable && cfg.cli.paimosAlias) {
-      home.packages = [
-        pkgs.aeon-paimos
-        # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-        (pkgs.writeShellScriptBin "paimos-classic" ''
-          exec ${pkgs.paimos-cli}/bin/paimos "$@"
-        '')
-      ];
+      home.packages = [ pkgs.aeon-paimos ];
     })
 
     (lib.mkIf (keys.enable && keys.names != [ ]) {
@@ -149,8 +155,20 @@ in
         ${lib.concatMapStringsSep "\n" (path: ''
           if [[ -z "$IDENTITY" && -f "${path}" ]]; then IDENTITY="${path}"; fi
         '') keys.identityFiles}
-        if [[ -z "$IDENTITY" ]]; then
-          echo "aeon-consumer-keys: ERROR — no SSH identity found" >&2
+        IDENTITIES=()
+        if [[ -n "$IDENTITY" ]]; then IDENTITIES+=(--identity "$IDENTITY"); fi
+        # age refuses every file when one identity is malformed, so check each first.
+        ${lib.concatMapStringsSep "\n" (path: ''
+          if [[ -f "${path}" ]]; then
+            if ${pkgs.age}/bin/age-keygen -y "${path}" >/dev/null 2>&1; then
+              IDENTITIES+=(--identity "${path}")
+            else
+              echo "aeon-consumer-keys: WARNING — not a usable age identity, skipped: ${path}" >&2
+            fi
+          fi
+        '') keys.nativeIdentityFiles}
+        if [[ ''${#IDENTITIES[@]} -eq 0 ]]; then
+          echo "aeon-consumer-keys: ERROR — no usable identity found" >&2
           exit 1
         fi
         mkdir -p "$DIR"
@@ -160,7 +178,7 @@ in
           next="$DIR/.${name}.key.next"
           # A failed decrypt must not strand a 0400 temp that blocks the next run.
           rm -f "$next"
-          if ! ( umask 0277; ${pkgs.age}/bin/age --decrypt --identity "$IDENTITY" ${lib.escapeShellArg (src name)} > "$next" ); then
+          if ! ( umask 0277; ${pkgs.age}/bin/age --decrypt "''${IDENTITIES[@]}" ${lib.escapeShellArg (src name)} > "$next" ); then
             rm -f "$next"
             echo "aeon-consumer-keys: ERROR — cannot decrypt ${name}" >&2
             exit 1

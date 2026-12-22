@@ -49,10 +49,12 @@ class Contract(unittest.TestCase):
         self.assertEqual(result["pending"]["secrets"], {})
         service = result["pending"]["services"]["adguardhome"]["serviceConfig"]
         self.assertEqual(service["LoadCredential"], [])
-        self.assertEqual(service["SetCredential"], ["adguard-users:"])
+        # OPS-812: a fallback value would let AdGuard start without its users secret.
+        self.assertEqual(service["SetCredential"], [])
         self.assertEqual(result["pending"]["services"]["adguardhome"]["restartTriggers"], [])
         provisioned = result["provisioned"]["services"]["adguardhome"]
         self.assertEqual(provisioned["serviceConfig"]["LoadCredential"], ["adguard-users:/run/agenix/hsb0-adguard-users"])
+        self.assertEqual(provisioned["serviceConfig"]["SetCredential"], [])
         self.assertEqual(provisioned["restartTriggers"], [str(HELPER)])
         self.assertEqual(service["RuntimeDirectory"], "AdGuardHome")
         self.assertIn("admin-locked", result["provisioned"]["services"]["adguardhome-users-health"]["serviceConfig"]["ExecStart"])
@@ -232,6 +234,7 @@ class Runtime(unittest.TestCase):
                 self.assert_admin_locked(self.run_helper([]))
 
     def test_missing_secret_locks_only_admin(self):
+        # The helper on its own. In the unit a missing source stops the start before it runs.
         result = subprocess.run(
             [sys.executable, str(HELPER), str(self.config), str(self.secret), YQ, str(self.marker), "3000"],
             capture_output=True, text=True,

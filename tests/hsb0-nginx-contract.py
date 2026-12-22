@@ -251,7 +251,7 @@ for before, after in tailnet_mutants:
 redirect = read("hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf")
 extras = {
     name: read(f"hosts/hsb0/docker/hsb0-home-{name}.conf")
-    for name in ("inflight", "videos", "pharosfleet", "hausnetz-redirect")
+    for name in ("inflight", "videos", "fleet", "hausnetz-redirect")
 }
 assert extras["hausnetz-redirect"] == redirect
 module = read("modules/hostdash-status.nix")
@@ -362,7 +362,7 @@ assert re.search(r"root\s+/usr/share/nginx/html;", shared)
 assert "proxy_pass" not in shared
 assert "alias /srv/hostdash-status/ ;" in locations["/status/"]
 assert "include /etc/nginx/hostdash-extra/*.conf;" in shared
-for route in ("inflight", "videos", "pharosfleet"):
+for route in ("inflight", "videos", "fleet"):
     assert f"/{route}/" in blocks(extras[route], "location")
 
 redirect_locations = blocks(redirect, "location")
@@ -453,6 +453,10 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
         status = directory / "status"
         status.mkdir()
         (status / "status.json").write_text('{"fixture": true}\n')
+        fleet = directory / "fleet"
+        fleet.mkdir()
+        for name in ("index.html", ".index.html.0123456789abcdef.tmp"):
+            (fleet / name).write_text("fleet fixture\n")
         endpoint = directory / "http.sock"
         tailnet_endpoint = directory / "tailnet.sock"
         for destination, source in mounted.items():
@@ -477,6 +481,7 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
             content = content.replace("/etc/nginx/", str(directory / "etc/nginx") + "/")
             content = content.replace("/usr/share/nginx/html", str(web))
             content = content.replace("/srv/hostdash-status/", str(status) + "/")
+            content = content.replace("/srv/fleet/", str(fleet) + "/")
             # A local Unix upstream exercises the actual proxy locations without
             # contacting hausnetz. Only this fixture can treat Unix clients as LAN.
             content = content.replace("host.docker.internal:8377", "ops783_hausnetz")
@@ -613,6 +618,32 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
                 status, headers, _ = request(endpoint, method, path)
                 assert status == 404 and "Location" not in headers, (method, path, status, headers)
 
+        # OPS-509: the page is at /fleet/; its old address keeps the raw rest of the path and the query.
+        status, headers, body = request(endpoint, path="/fleet/")
+        assert (status, body) == (200, "fleet fixture\n"), (status, body)
+        for name, value in (("Cache-Control", "no-store"), ("X-Robots-Tag", "noindex, nofollow"), ("Referrer-Policy", "no-referrer")):
+            assert headers.get(name) == value, (name, headers)
+        for path in ("/fleet/.index.html.0123456789abcdef.tmp", "/fleet/missing", "/fleetx", "/pharosfleetx"):
+            status, headers, _ = request(endpoint, path=path)
+            assert status == 404 and "Location" not in headers, (path, status, headers)
+        for path, target in (
+            ("/fleet", "/fleet/"), ("/pharosfleet", "/fleet/"), ("/pharosfleet/", "/fleet/"),
+            ("/pharosfleet?x=a%2Fb&x=two", "/fleet/?x=a%2Fb&x=two"),
+            ("/pharosfleet/index.html", "/fleet/index.html"),
+            ("/pharosfleet/a%20b/c?x=1", "/fleet/a%20b/c?x=1"),
+            ("/pharosfleet//evil.invalid/", "/fleet//evil.invalid/"),
+            ("/pharosfleet/%0d%0aX-Injected:%201", "/fleet/%0d%0aX-Injected:%201"),
+            ("/%70harosfleet/index.html", "/fleet/"), ("//pharosfleet/", "/fleet/"),
+            ("//pharosfleet/index.html?x=1", "/fleet/index.html?x=1"),
+        ):
+            for host in ("hsb0", "100.64.0.6"):
+                for method in ("GET", "HEAD"):
+                    status, headers, _ = request(endpoint, method, path, host)
+                    assert status == 301 and headers.get("Location") == target, (method, path, host, status, headers)
+                    assert "X-Injected" not in headers, headers
+                    if path != "/fleet":
+                        assert headers.get("Cache-Control") == "no-store", (path, headers)
+
         # Production allow/deny remains intact: Unix clients are outside the LAN.
         # A supplied forwarding header must not grant access to either vhost.
         for host in ("hausnetz", "hausnetz.lan"):
@@ -698,6 +729,7 @@ with tempfile.TemporaryDirectory(prefix="ops774-nginx-", dir="/tmp") as temporar
     serve_and_check(default_app, prefix / "wrong-default", reject_wrong_default)
 print("OPS-774 volume-derived nginx config/nested-server rejection, native Host routing and GET/HEAD-only legacy redirects: OK")
 print("OPS-780 exact HostDash GET/HEAD 301s, relative Location/query drop, headers, method/path negatives and hausnetz isolation: OK")
+print("OPS-509 /fleet/ page, hidden staging file and the old address's 301s with raw path/query: OK")
 print("OPS-783 short-host GET/HEAD 301s, raw path/query, headers, method/access negatives and canonical app/SSE/WebSocket contracts: OK")
 print("OPS-784 board/config.js 200/no-store/no-ETag with old validators, status no-store: OK")
 print("OPS-1013 separate tailnet listener, denied peers/forged headers and allowed fixture root/API/legacy paths/SSE: OK")

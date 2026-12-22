@@ -250,6 +250,11 @@ else:
         body = str(self.recipes["_cleanup"]["body"])
         self.assertIn("sudo nix-collect-garbage -d", body)
         self.assertIn("nix-collect-garbage -d", body)
+        # OPS-1127: cleanup must leave stopped containers alone.
+        self.assertNotIn("system prune", body)
+        self.assertNotIn("container prune", body)
+        self.assertIn("docker image prune -f", body)
+        self.assertIn("docker builder prune -f", body)
         self.assert_locked("cleanup")
 
     def test_hostname_failure_and_empty_hostname_refuse(self):
