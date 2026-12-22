@@ -582,10 +582,17 @@ test("a copied client runs without the paper account and beside a foreign policy
   assert.match(executor.stderr, /IB_DESK_ACCOUNT must configure a paper account/, "the executor's own check stays");
 });
 
-test("client runs when started through a symlink and stays silent when imported", (t) => {
+for (const node24 of [true, false]) test(`client runs when started through a symlink and stays silent when imported (${node24 ? "import.meta.main" : "older Node"})`, (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
   t.after(() => removeTemp(root));
-  const client = fileURLToPath(new URL("./client/paper-intent.mjs", import.meta.url));
+  const original = fileURLToPath(new URL("./client/paper-intent.mjs", import.meta.url));
+  const client = node24 ? original : path.join(root, "older", "paper-intent.mjs");
+  if (!node24) {
+    const source = readFileSync(original, "utf8").replace("import.meta.main ??", "undefined ??");
+    assert.match(source, /undefined \?\? startedDirectly/);
+    fs.mkdirSync(path.dirname(client));
+    writeFileSync(client, source, { mode: 0o755 });
+  }
   const link = path.join(root, "paper-intent"), linkedDir = path.join(root, "bin"), importer = path.join(root, "importer.mjs");
   fs.symlinkSync(client, link);
   fs.symlinkSync(path.dirname(client), linkedDir);

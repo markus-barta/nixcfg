@@ -257,8 +257,9 @@ export async function runClient(argv, { fetch: fetchImpl = globalThis.fetch, wri
   }
 }
 // Without import.meta.main (Node before 24.2) compare real paths: a start through a
-// symlink must run, not exit 0 in silence.
+// symlink must run, not exit 0 in silence. Under node -e, argv[1] is only an argument.
 function startedDirectly() {
+  if (process.execArgv.some((arg) => /^(-e|-p|-pe|--eval|--print)(=|$)/.test(arg))) return false;
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; } // Imported: argv[1] is missing or not a file.
 }
