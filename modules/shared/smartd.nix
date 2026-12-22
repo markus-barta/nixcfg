@@ -17,12 +17,15 @@
 # take the same way: smartd's hook records the warning, a tailnet-only port answers with the
 # record, and `ops-alerts` on csb0 reads it every 15 minutes and sends each problem once to
 # Telegram, after two reads. A host that does not answer, or whose smartd is dead, is reported too.
-# The record is in memory: a failing disk cannot lose it, and a restart of smartd clears it.
+# The records are in memory: a failing disk cannot lose them. They outlive smartd, but not a reboot.
+# While a record stands, the same kind of problem on that disk sends nothing more. To clear one that
+# is dealt with, move it away: `sudo mv /run/smartd-warnings/NAME /tmp/`.
 #
 # Test: smartd runs once more with its own configuration and sends a test warning per disk.
 #   sed 's/-M exec/-M test &/' "$(grep -o '/nix/store/[^ ]*smartd.conf' /etc/systemd/system/smartd.service)" |
 #     sudo smartd -q onecheck -c -
-# After the Telegram message: `sudo systemctl restart smartd`; csb0 then reports it as cleared.
+# After the Telegram message: `sudo mv /run/smartd-warnings/*.EmailTest /tmp/`; csb0 then reports it
+# as cleared.
 {
   config,
   pkgs,
@@ -50,7 +53,11 @@ in
       mailer = "${warning}/bin/smartd-warning";
     };
   };
-  systemd.services.smartd.serviceConfig.RuntimeDirectory = "smartd-warnings";
+  systemd.services.smartd.serviceConfig = {
+    RuntimeDirectory = "smartd-warnings";
+    # smartd does not repeat every warning after a restart, for example that of a risen error count.
+    RuntimeDirectoryPreserve = "yes";
+  };
   environment.systemPackages = [ pkgs.smartmontools ];
 
   systemd.sockets.smartd-warnings = {

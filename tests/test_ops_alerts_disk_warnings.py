@@ -145,13 +145,19 @@ class DiskWarnings(unittest.TestCase):
         self.assertEqual(len(sent), 1, sent)
         self.assertIn("hsb8: disk warnings not readable", sent[0])
         self.assertNotIn("Cleared", sent[0])
-        # A new smartd starts with an empty record.
+        # The records outlive smartd: only the outage is over.
         self.smartd_runs.touch()
-        for record in self.records.iterdir():
-            record.unlink()
         sent = self.poll(2)
         self.assertEqual(len(sent), 1, sent)
         self.assertIn("Cleared", sent[0])
+        self.assertNotIn("FAILED SMART self-check", sent[0])
+        # An operator moves the record away.
+        for record in self.records.iterdir():
+            record.rename(self.records.parent / record.name)
+        sent = self.poll(2)
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("Cleared", sent[0])
+        self.assertIn("FAILED SMART self-check", sent[0])
 
     def test_warning_read_once_before_the_host_dies(self):
         self.warn("Health", "Device: /dev/sda [SAT], FAILED SMART self-check.")
@@ -180,6 +186,7 @@ let m = import ./modules/shared/smartd.nix {
 in {
   mail = m.services.smartd.notifications.mail;
   runtimeDirectory = m.systemd.services.smartd.serviceConfig.RuntimeDirectory;
+  preserve = m.systemd.services.smartd.serviceConfig.RuntimeDirectoryPreserve;
   report = m.systemd.services."smartd-warnings@".serviceConfig.ExecStart;
   socket = m.systemd.sockets.smartd-warnings.socketConfig;
   ports = m.networking.firewall.interfaces.tailscale0.allowedTCPPorts;
@@ -193,6 +200,7 @@ in {
         self.assertEqual(module["mail"], {"enable": True, "mailer": "/hook/bin/smartd-warning"})
         self.assertEqual(module["report"], "/hook/bin/smartd-warning report")
         self.assertIn(f"/run/{module['runtimeDirectory']}}}", HOOK.read_text())
+        self.assertEqual(module["preserve"], "yes")
         self.assertEqual(module["socket"]["ListenStream"], f"100.64.0.99:{module['ports'][0]}")
         self.assertEqual(module["socket"]["IPAddressDeny"], "any")
 
