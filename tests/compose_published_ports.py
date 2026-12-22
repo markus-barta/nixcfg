@@ -11,7 +11,7 @@ A second rule keeps units with an IP allow-list away from these ports on the hos
 unit sees it, and the filter drops it without a word. Allowed are loopback, which goes through
 docker-proxy, or an allow-list with the bridge network. The rule reads the unit and the files it names
 directly, generated or source. It does not cover: an address from a secret or from a file that such a
-file or a source folder names; whether a container listens on the address that a unit uses at all; and
+file or a source folder names; a bare host name outside a host option or URL (ping hsb1); whether a container listens on the address that a unit uses at all; and
 units without an IP allow-list.
 
 Usage: compose_published_ports.py HOST < {"files": {"compose/csb1/docker-compose.yml": {"services": {...}}, ...},
@@ -73,7 +73,7 @@ DOCKER_POOL = "172.16.0.0/12"
 # In argparse the option comes before its default: "--mqtt-host", default="X"
 SETTING = re.compile(r"""(?<![\w-])(--?[\w-]+)["']?[= ,]|(?!default\b)\b([\w.-]+)(?:["']?\s*=|["']\s*:|:\s)""")
 # A bare name such as hsb1 is an address only in such a setting, with a port or in a URL: HOSTNAME=hsb1 is a label.
-ADDRESS = re.compile(r"(?:host|broker|server|address|addr|url|endpoint)$", re.I)
+ADDRESS = re.compile(r"(?:^-h|host|broker|server|address|addr|url|endpoint)$", re.I)
 # Settings with addresses that the unit itself answers on, or that it lets in.
 LISTENING = re.compile(r"listen|bind|allow", re.I)
 TOP_LEVEL = {"version", "name", "include", "services", "networks", "volumes", "configs", "secrets", "models"}
@@ -169,9 +169,10 @@ def blocked_ports(specs, address, allowed):
 
 
 def named_port(setting, before, after, text):
-    """The port that belongs to a host setting: --mqtt-host X --mqtt-port 1883, "host": "X", "port": 1883."""
+    """The port that belongs to a host setting: --mqtt-host X --mqtt-port 1883, "host": "X", "port": 1883, -h X -p 1883."""
     prefix = ADDRESS.sub("", setting)
-    port = re.compile(rf"""(?<![\w-]){re.escape(prefix)}port["'\s=:,]+(\d+)""", re.I)
+    option = r"-p\b" if setting == "-h" else re.escape(prefix) + "port"
+    port = re.compile(rf"""(?<![\w-]){option}["'\s=:,]+(\d+)""", re.I)
     # On the same line and in the same braces, or anywhere in the file if the name is specific: MQTT_HOST, MQTT_PORT.
     found = port.search(re.split("[{}]", after)[0]) or port.search(re.split("[{}]", before)[-1])
     found = found or re.search(r"\w", prefix) and port.search(text)
@@ -206,19 +207,21 @@ def own_address_problems(scope, specs, own, units):
 def address_uses(text, names):
     """Yield (setting, address, port or None) for every own address that is a destination in this text."""
     uses = re.compile(  # neither a part of a longer name or path nor a network such as 192.168.1.101/32
-        rf"(?<![\w.-])(?<![^/]/)\[?({'|'.join(map(re.escape, names))})\]?(?::(\d+))?(?![\w-]|\.\w|/\d)", re.I
+        rf"(?<![\w.-])(?<![^/]/)\[?({'|'.join(map(re.escape, names))})\]?"
+        # the port follows a colon, or as the next argument: nc X 1883, connect("X", 1883)
+        r"""(?::(\d+)|["']?(?:\s*,\s*|\s+)["']?(\d+)(?![\w.:-]))?(?![\w-]|\.\w|/\d)""", re.I
     )
     last = None
     for line in text.splitlines():
         for use in uses.finditer(line):
-            before = line[: use.start()]
+            before, port = line[: use.start()], use[2] or use[3]
             # A list over several lines has its name in an earlier one. An address with a port stands for itself.
-            setting = setting_in(before) or not use[2] and last or "a script"
+            setting = setting_in(before) or not port and last or "a script"
             is_label = re.fullmatch(r"[a-z][^.]*", use[1], re.I) and not (
-                use[2] or before.endswith(("/", "@")) or ADDRESS.search(setting)
+                port or before.endswith(("/", "@")) or ADDRESS.search(setting)
             )
             if not (line.lstrip().startswith("#") or LISTENING.search(setting) or is_label):
-                yield setting, use[0], use[2] or named_port(setting, before, line[use.end() :], text)
+                yield setting, use[1], port or named_port(setting, before, line[use.end() :], text)
         last = (setting_in(line) or last) if line.strip() else None
 
 

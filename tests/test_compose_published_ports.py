@@ -160,7 +160,8 @@ class PublishedPortsTest(unittest.TestCase):
 
     def test_a_port_next_to_the_address_decides(self):
         for line in ("--host X --port P", '"--host" "X" "--port" "P"', "--port P --host X", "--mqtt-host=X --mqtt-port=P",
-                     '{"broker":{"host":"X","port":P}}', "connect(host='X', port=P)"):
+                     '{"broker":{"host":"X","port":P}}', "connect(host='X', port=P)",
+                     "-h X -p P -t lights", '["-h","X","-p","P"]', 'HTTPConnection("X", P)', "connect('X',P)", "nc X P"):
             with self.subTest(line=line):
                 line = "ExecStart=/bin/x " + line.replace("X", "192.168.1.101")
                 self.assertEqual(self.filtered(line.replace("P", "8766")), [])
@@ -175,10 +176,12 @@ class PublishedPortsTest(unittest.TestCase):
 
     def test_a_host_name_counts_in_any_case_and_only_as_an_address(self):
         for line in ("Environment=URL=mqtt://HSB1.lan:1883/topic", "Environment=BROKER=Hsb1:1883", "Environment=MQTT_HOST=HSB1",
-                     "Environment=URL=http://HSB1/"):
+                     "Environment=URL=http://HSB1/", "ExecStart=mosquitto_sub -h hsb1 -p 1883 -t lights", "ExecStart=mosquitto_sub -h hsb1 -t lights",
+                     "ExecStart=/bin/x --host hsb1", "Environment=HOST=hsb1", 'ExecStart=/bin/x connect("hsb1", 1883)'):
             with self.subTest(line=line):
                 self.assertEqual(len(self.filtered(line)), 1)
-        for line in ("Environment=HOSTNAME=hsb1", "Environment=HOSTNAME=HSB1", "ExecStart=/bin/x --name hsb1", "Description=Lights of hsb1"):
+        for line in ("Environment=HOSTNAME=hsb1", "Environment=HOSTNAME=HSB1", "ExecStart=/bin/x --name hsb1", "Description=Lights of hsb1",
+                     "ExecStart=mosquitto_sub -h hsb1 -p 8766", "Description=hsb1, 80-90 lights", "Environment=PEERS=hsb1,192.168.1.5"):
             with self.subTest(line=line):
                 self.assertEqual(self.filtered(line), [])
 
