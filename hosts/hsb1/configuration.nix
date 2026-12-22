@@ -329,7 +329,7 @@ in
     removeOrphans = true;
     autoUpdate.enable = true;
     # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
-    # when scripts/container-root-check.py says ok for its image without this.
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
     hostRootCertificates.services = [
       "fritz-tripwire"
       "matter-server"

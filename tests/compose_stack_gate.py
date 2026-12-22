@@ -363,13 +363,10 @@ def main() -> int:
     for host in hosts:
         try:
             ok &= check(host)
-        except Exception as error:  # noqa: BLE001 — a host without the module yet is a skip
+        except Exception as error:  # noqa: BLE001 — every host uses the module, so whatever fails is a failure
             message = str(error).splitlines()[0] if str(error) else type(error).__name__
-            if "composeStack" in message or "attribute" in message:
-                print(f"{YELLOW}SKIP{OFF} {host:6} not migrated yet ({message[:60]})")
-            else:
-                print(f"{RED}ERR{OFF}  {host:6} {message[:100]}")
-                ok = False
+            print(f"{RED}ERR{OFF}  {host:6} {message[:100]}")
+            ok = False
     return 0 if ok else 1
 
 

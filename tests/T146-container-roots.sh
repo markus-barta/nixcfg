@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OPS-430: containers that use the host's root certificates, and the check that tells who trusts a withdrawn one.
+# OPS-430: containers that use the host's root certificates.
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fail() {
@@ -42,12 +42,5 @@ while read -r link; do
   case "$target" in */*) fail "link leads out: $link -> $target" ;; esac
   [ -s "${folder}/${target}" ] || fail "broken link: $link"
 done < <(find "$folder" -type l)
-
-# The check, and that today's public bundle passes it.
-python3 -B "${repo}/tests/test_container_root_check.py" || fail "the check"
-python3 -B - "${repo}/scripts/container-root-check.py" "${folder}/ca-certificates.crt" <<'PYTHON' || fail "nixpkgs trusts the withdrawn certificate again"
-import runpy, sys
-sys.exit(runpy.run_path(sys.argv[1])["holds"](open(sys.argv[2], "rb").read()))
-PYTHON
 
 echo "T146 ok: ${roots} root certificates"

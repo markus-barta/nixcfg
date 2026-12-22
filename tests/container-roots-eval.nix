@@ -29,6 +29,10 @@ let
                 image = "node";
                 environment = [ "NODE_OPTIONS=--max-old-space-size=256" ];
               };
+              elsewhere = {
+                image = "go";
+                environment.SSL_CERT_FILE = "/own/roots.pem";
+              };
               other.image = "other";
             };
           };
@@ -95,4 +99,7 @@ assert refused {
   services = [ "own" ];
   nodeServices = [ "own" ];
 };
+# The service would read its own file next to the folder or instead of it.
+assert refused { services = [ "elsewhere" ]; };
+assert !(refused { services = [ "own" ]; });
 folder

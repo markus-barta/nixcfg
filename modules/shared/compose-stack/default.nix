@@ -536,10 +536,15 @@ in
       {
         assertion = lib.all (
           svc:
-          lib.intersectLists (lib.attrNames nodeRoots) (environmentNames (cfg.spec.services.${svc} or { }))
-          == [ ]
-        ) cfg.hostRootCertificates.nodeServices;
-        message = "composeStack: a service in hostRootCertificates.nodeServices sets NODE_OPTIONS or SSL_CERT_FILE itself; join the two by hand.";
+          lib.intersectLists (
+            [
+              "SSL_CERT_FILE"
+              "SSL_CERT_DIR"
+            ]
+            ++ lib.optional (lib.elem svc cfg.hostRootCertificates.nodeServices) "NODE_OPTIONS"
+          ) (environmentNames (cfg.spec.services.${svc} or { })) == [ ]
+        ) cfg.hostRootCertificates.services;
+        message = "composeStack: a service in hostRootCertificates sets SSL_CERT_FILE or SSL_CERT_DIR (or, in nodeServices, NODE_OPTIONS) itself; join the two by hand.";
       }
     ];
 

@@ -95,6 +95,17 @@ class ComposeStackGateTest(unittest.TestCase):
             ), patch.object(gate, "host_roots", return_value=listed), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(gate.check("fixture"), name == "valid")
 
+    def test_whatever_breaks_the_check_fails_the_gate(self):
+        """A service that is null raised an AttributeError, which passed as "not migrated yet"."""
+        listed = {"services": ["go"], "nodeServices": [], "folder": FOLDER}
+        for name, rendered in (("null service", {"services": {"go": None}}), ("no evaluation", RuntimeError("attribute 'composeStack' missing"))):
+            with self.subTest(name), patch.object(gate, "known_hosts", return_value=["fixture"]), patch.object(
+                gate.sys, "argv", ["gate", "fixture"]
+            ), patch.object(gate, "original_spec", return_value={"services": {"go": {"image": "go:1"}}}), patch.object(
+                gate, "rendered_spec", side_effect=[rendered]
+            ), patch.object(gate, "host_roots", return_value=listed), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.main(), 1)
+
     def test_hsb1_retirement_rejects_v1_and_wrong_v2_port(self):
         for port, v1, valid in ((8080, False, True), (8082, False, False), (8080, True, False)):
             services = {"pixdcon2-edge": {"environment": [f"WEB_PORT={port}"]}}
