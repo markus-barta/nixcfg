@@ -300,19 +300,20 @@ reconciled by `compose-hsb0.service`. Nginx config changes trigger its
 sudo systemctl status compose-hsb0.service
 ```
 
-### CI access to Paimos inputs (OPS-480)
+### CI access to the Paimos input (OPS-480)
 
-`.github/actions/paimos-private-inputs` reads the root mappings for `aeon`
-and `paimos` in `flake.lock` (node names may differ), validates the locked
+`.github/actions/paimos-private-inputs` reads the root mapping for `aeon`
+in `flake.lock` (the node name may differ), validates the locked
 owner/repository/revision and NAR hash, and prefetches over pinned-host-key
-SSH. Separate read-only `PAIMOS_DEPLOY_KEY` and `PAIMOS_LEGACY_DEPLOY_KEY`
-repository secrets grant access to the current and legacy repositories.
-No host key is discovered at runtime. SSH overrides apply only to each
-prefetch; files are 0600 in a 0700 temporary directory and are deleted both
-on failure and immediately after the prefetch loop. An offline canary then
-checks reuse through the original `github` fetcher with auth and network
-fallback denied, on the Nix version installed by that job. The legacy input
-may be absent after NIX-584; a present but invalid mapping fails closed.
+SSH. The read-only `PAIMOS_DEPLOY_KEY` repository secret grants access to
+`inspr-at/paimos`. No host key is discovered at runtime. The SSH override
+applies only to the prefetch; files are 0600 in a 0700 temporary directory
+and are deleted both on failure and immediately after the prefetch. An
+offline canary then checks reuse through the original `github` fetcher with
+auth and network fallback denied, on the Nix version installed by that job.
+A missing or invalid mapping fails closed. NIX-585 removed the classic Paimos
+CLI, its flake input and the use of its second deploy key; T56 and T113 fail
+if any of them returns.
 
 The action precedes flake consumers in these workflows/jobs:
 
@@ -324,12 +325,12 @@ The action precedes flake consumers in these workflows/jobs:
   evaluation; `pharos-host-settings.yml` / `update-and-merge`: hsb8 manifest and target
   evaluation; `pharos-release-rollout.yml` / `propose`: release contracts.
 - `update-flake-lock.yml` / `update-and-merge`: selected lock updates.
-  Both this weekly updater and the Pharos system updater exclude `hausnetz`,
-  `aeon` and `paimos`; these pins advance only through explicit review.
+  Both this weekly updater and the Pharos system updater exclude `hausnetz`
+  and `aeon`; these pins advance only through explicit review.
   Prefetching the old NAR does not authorize resolving new private tags.
 
-Trusted runs require the corresponding keys even while the sources remain
-public, so provisioning errors surface before a visibility change. Fork and
+Trusted runs require the key even while the source remains public, so
+provisioning errors surface before a visibility change. Fork and
 Dependabot PRs have `require-keys` disabled: they skip SSH only when an
 anonymous probe of the exact archive succeeds, even on a warm store. A
 private source or probe outage fails with the missing secret's name. Such
@@ -355,7 +356,7 @@ explicit exceptions, and exercises failure/cleanup fixtures and the pin
 verifier's real local Git transport. With Nix installed it also runs the
 actual composite against local Git and an isolated store/cache with network
 fallback denied. In CI the action runs the source-reuse canary against the
-real locked inputs after authenticated prefetch, on each installed Nix pin.
+real locked input after authenticated prefetch, on each installed Nix pin.
 
 ### hausnetz (OPS-207)
 

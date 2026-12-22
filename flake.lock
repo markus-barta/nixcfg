@@ -1129,23 +1129,6 @@
         "type": "github"
       }
     },
-    "paimos": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1790061889,
-        "narHash": "sha256-c+qQMHoUyq2gZh2VCSEdEVxljWk7+TlDlWs/kaf808Q=",
-        "owner": "inspr-at",
-        "repo": "paimos-legacy",
-        "rev": "466668054b31f678eec191edbea3882ae58988da",
-        "type": "github"
-      },
-      "original": {
-        "owner": "inspr-at",
-        "ref": "v260922071824.0.0",
-        "repo": "paimos-legacy",
-        "type": "github"
-      }
-    },
     "pia": {
       "flake": false,
       "locked": {
@@ -1257,7 +1240,6 @@
         "nixpkgs-kernel": "nixpkgs-kernel",
         "nixpkgs-tailscale": "nixpkgs-tailscale",
         "opus-stream": "opus-stream",
-        "paimos": "paimos",
         "pia": "pia_2"
       }
     },

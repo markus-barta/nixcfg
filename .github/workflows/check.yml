@@ -281,7 +281,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -365,7 +364,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -572,7 +570,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -830,7 +827,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -1010,7 +1006,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -1434,7 +1429,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
