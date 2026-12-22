@@ -1520,11 +1520,13 @@ def tick_owned(config, child_record):
             return
         # Nothing is a delivery attempt until both hausnetz revisions are known
         # and different. Transport/source failures must remain retryable.
+        source_phase = "fetch"
         try:
             repo = cache_repo(directory / "nixcfg.git", config["nixcfg_url"])
             new = revision(git(repo, "rev-parse", "refs/heads/main").strip())
             expected, new_lock = lock_pin(blob(repo, new, "flake.lock"))
             evaluated = state.get("evaluated", {})
+            source_phase = "evidence"
             old = evidence(remote(config, "evidence")) if evaluated.get("check_running") else None
             if (evaluated.get("main") == new and time.time() - evaluated.get("at", 0) < 30 * 60
                     and evaluated.get("mode", config["mode"]) == config["mode"]
@@ -1534,13 +1536,19 @@ def tick_owned(config, child_record):
                 revision(evaluated["running"])
                 return
             old = old or evidence(remote(config, "evidence"))
+            source_phase = "fetch"
             cache_repo(repo, config["nixcfg_url"], old, new)
             running = lock_pin(blob(repo, old, "flake.lock"))[0]
+            source_phase = "generation"
             generation = remote(config, "generation", new, run_id=uuid.uuid4().hex).strip()
             require(generation and len(generation) <= 200, "running_generation_unavailable")
-        except (Manual, OSError, KeyError, TypeError, ValueError):
+        except (Manual, OSError, KeyError, TypeError, ValueError) as exc:
             pre_pair_failure(config, state)
-            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)
+            # Manual carries a closed reason word; any other exception text may
+            # hold a URL or a path and never reaches the log.
+            print("hausnetz-cd: tick skipped; source or running evidence unavailable at=" + now()
+                  + " phase=" + source_phase
+                  + " reason=" + (str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)
             return
         state.pop("pre_pair_failure", None)
         def evaluated_tick():

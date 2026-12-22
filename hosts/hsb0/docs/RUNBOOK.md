@@ -834,7 +834,10 @@ The gates compare with the **running** `source_revision` from
   unchanged modes. An unchanged running hausnetz pin is silently ignored.
   If source fetches or running evidence are unavailable before the pair is
   known, the tick writes only a local diagnostic and retries next time: no
-  ticket comment, attempted reservation or failed-target tombstone. After six
+  ticket comment, attempted reservation or failed-target tombstone. The log line
+  `tick skipped; source or running evidence unavailable at=<UTC time> phase=<phase> reason=<word>`
+  names `fetch` (nixcfg source), `evidence` or `generation` (reads from hsb0)
+  and the closed reason word, never command output. After six
   continuous hours it raises one preflight alarm through the mac-lead mailbox and
   csb1, including in dry-run mode. A successful preflight resets that episode.
   After a fully evaluated tick, the controller caches the nixcfg main revision

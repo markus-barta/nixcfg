@@ -2052,6 +2052,44 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(log.call_count, 2)
         self.assert_no_delivery()
 
+    def test_skipped_tick_line_names_time_phase_and_reason(self):
+        evidence_file = Path(self.f.executor["evidence_file"])
+        good = evidence_file.read_text()
+        unknown = json.dumps({"schema": "inspr.pharos.nix-deployment-evidence.v1", "source_revision": "f" * 40})
+        line = re.compile(r"hausnetz-cd: tick skipped; source or running evidence unavailable "
+                          r"at=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00) phase=(\w+) reason=(\w+)\n")
+        secret = "https://fixture-user:fixture-secret@fixture.invalid/x.git"
+        for phase, reason, scenario, stored, failure in (
+            # A real git failure on an unreachable origin.
+            ("fetch", "command_failed", {}, good, "origin"),
+            ("fetch", "command_unavailable_or_timeout", {}, good, Manual("command_unavailable_or_timeout")),
+            # An exception text outside Manual may hold a URL: closed word only.
+            ("fetch", "input_error", {}, good, OSError(secret)),
+            ("evidence", "command_failed", {"ssh_fail": "evidence"}, good, None),
+            ("evidence", "running_evidence_schema", {}, "{}", None),
+            # The running revision is not in the source any more.
+            ("fetch", "command_failed", {}, unknown, None),
+            ("generation", "command_failed", {"ssh_fail": "generation"}, good, None),
+        ):
+            with self.subTest(phase=phase, reason=reason), \
+                    mock.patch.dict(os.environ, self.f.env), redirect_stdout(io.StringIO()) as output:
+                evidence_file.write_text(stored)
+                self.f.scenario = scenario
+                self.f.save()
+                config = {**self.f.orchestrator, **({"nixcfg_url": str(self.f.root / "fixture-secret")}
+                                                    if failure == "origin" else {})}
+                before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+                if isinstance(failure, Exception):
+                    with mock.patch("orchestrate.cache_repo", side_effect=failure):
+                        tick(config)
+                else:
+                    tick(config)
+                found = line.fullmatch(output.getvalue())
+                self.assertIsNotNone(found, output.getvalue())
+                self.assertEqual(found.groups()[1:], (phase, reason))
+                self.assertLessEqual(before, datetime.datetime.fromisoformat(found[1]))
+                self.assert_no_delivery()
+
     def test_executor_rejects_changed_gated_baseline(self):
         # Both revs exist and G1 would pass against the actual old revision;
         # accepting it would change the baseline approved by the controller.
@@ -6305,7 +6343,7 @@ def mutants(only=None, start_after=None):
         ("G2 extra stdout", "common.py", [('value = strict_json(stdout)', 'value = json.JSONDecoder().raw_decode(stdout.decode())[0]')], "test_prepare_extra_stdout_is_manual"),
         ("G2 app timeout", "common.py", [('capture_output=True, timeout=600, check=False)', 'capture_output=True, timeout=None, check=False)')], "test_prepare_timeout_is_manual"),
         ("fresh starting status", "execute.py", [('    save()\n    attempt = state', '    attempt = state')], "test_starting_status_precedes_lock"),
-        ("lock parse errors per tick", "orchestrate.py", [('except (Manual, OSError, KeyError, TypeError, ValueError):\n            pre_pair_failure(config, state)', 'except OSError:\n            pre_pair_failure(config, state)')], "test_lock_parse_errors_retry_silently"),
+        ("lock parse errors per tick", "orchestrate.py", [('except (Manual, OSError, KeyError, TypeError, ValueError) as exc:\n            pre_pair_failure(config, state)', 'except OSError as exc:\n            pre_pair_failure(config, state)')], "test_lock_parse_errors_retry_silently"),
         ("built package versus prepared version", "execute.py", [('require(result["new_proof"]["version"] == expected_version,', 'require(True,')], "test_built_version_must_match_prepare"),
         ("activation never killed by timeout", "execute.py", [('run(new_system + "/bin/switch-to-configuration", ["switch"], timeout=None)', 'run(new_system + "/bin/switch-to-configuration", ["switch"], timeout=120)')], "test_poll_and_runtime_budgets"),
         ("remote expected revision regex", "orchestrate.py", [('[[ "$expected" =~ ^[0-9a-f]{40}$ ]]', 'true')], "test_remote_rev_and_digest_regexes"),
@@ -6316,8 +6354,10 @@ def mutants(only=None, start_after=None):
         ("G3 strip all escapes", "common.py", [('r"\\x1b\\[[0-9;]*m"', 'r"\\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\\x07]*(?:\\x07|\\x1b\\\\)|.)"')], "test_g3_other_escapes_and_controls_fail"),
         ("G3 controls rejected", "common.py", [('all(char == "\\n" or char.isprintable() for char in text)', 'True')], "test_g3_other_escapes_and_controls_fail"),
         ("G3 raw control bytes preserved", "execute.py", [('timeout=G3_COMMAND_TIMEOUT, binary=True).decode("utf-8")', 'timeout=G3_COMMAND_TIMEOUT)')], "test_g3_control_bytes_are_not_normalized_away"),
-        ("pre-pair SSH failure is retryable", "orchestrate.py", [('            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)\n            return', '            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_unchanged_pin_and_evidence_ssh_failure_across_two_commits"),
-        ("pre-pair old source failure is retryable", "orchestrate.py", [('            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)\n            return', '            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_missing_old_source_retries_without_tombstone"),
+        ("pre-pair SSH failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_unchanged_pin_and_evidence_ssh_failure_across_two_commits"),
+        ("pre-pair old source failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_missing_old_source_retries_without_tombstone"),
+        ("OPS786 skipped tick phase", "orchestrate.py", [('source_phase = "generation"', 'pass')], "test_skipped_tick_line_names_time_phase_and_reason"),
+        ("OPS786 foreign exception text in the log", "orchestrate.py", [('(str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)', 'str(exc), flush=True)')], "test_skipped_tick_line_names_time_phase_and_reason"),
         ("executor gated baseline", "execute.py", [('require(old_rev == gated_running,', 'require(True,')], "test_executor_rejects_changed_gated_baseline"),
         ("G2 running release checker", "common.py", [('git(repo, "checkout", "--quiet", "--detach", old)', 'git(repo, "checkout", "--quiet", "--detach", new)')], "test_prepare_exact_command"),
         ("G2 independent ancestry", "common.py",
