@@ -738,7 +738,7 @@ Then start the previous image with the commands from A, sign in, open the projec
 
 - **ANALYZE is not optional.** A dump carries no planner statistics. Without them the project list of a 1.6 GB database answered 503 in 3 of 3 runs, with them never.
 - **`PGOPTIONS`:** a parallel vector index build can need more than the container's 64 MB of shared memory.
-- **Never `--no-owner --role`:** it fails on the vector extension.
+- **Never `--no-owner --role`:** it fails on the database extensions, which only a superuser may create.
 - **`out of shared memory`:** the restore needs about 8,800 locks and this server holds about 9,400. Repeat without `--single-transaction` (not measured).
 - **The restore failed:** `Q postgres -c 'DROP DATABASE aeon' -c 'CREATE DATABASE aeon OWNER aeon'`, then repeat from the extension. The dump and `r<seq>_aeon` stay untouched.
 - **Give up and go forward:** `Q postgres -c 'DROP DATABASE aeon' -c "ALTER DATABASE r${R}_aeon RENAME TO aeon"`, release the lock, start with `"$N$C"`.
