@@ -301,10 +301,16 @@ in
     # and dropping them would force-recreate every container for zero
     # behavioural change. Remove opportunistically per-service.
     autoUpdate.enable = true;
-    # OPS-430: the sign-in services must not trust roots that were withdrawn after their images were built.
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # when scripts/container-root-check.sh says ok for its image without this.
     hostRootCertificates.services = [
+      "excalidraw"
       "hostdash-auth"
       "inspr-auth"
+      "inspr-www"
+      "jobs-at"
+      "minio"
+      "paimos-www"
     ];
     # OPS-297: MinIO withdrew its community images from Docker Hub and quay.io,
     # so `pull minio` is denied and aborted the whole weekly update (failing
