@@ -47,11 +47,15 @@ EOF
 cat >"$fixture/flake.lock" <<'EOF'
 {
   "nodes": {
-    "root": { "inputs": { "nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "aeon": "aeon_2", "alias": ["nixpkgs"] } },
+    "root": { "inputs": { "nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "hausnetz-hsb8": "hausnetz-hsb8", "aeon": "aeon_2", "alias": ["nixpkgs"] } },
     "aeon_2": { "locked": { "type": "github", "rev": "reviewed-aeon-pin" } },
     "hausnetz": {
       "locked": { "type": "git", "rev": "reviewed-pinned-revision" },
       "original": { "type": "git", "rev": "reviewed-pinned-revision" }
+    },
+    "hausnetz-hsb8": {
+      "locked": { "type": "git", "rev": "reviewed-hsb8-revision" },
+      "original": { "type": "git", "rev": "reviewed-hsb8-revision" }
     },
     "nixpkgs": {
       "locked": { "type": "github", "rev": "old-revision" },
@@ -66,11 +70,15 @@ EOF
 cat >"$fixture_root/updated.lock" <<'EOF'
 {
   "nodes": {
-    "root": { "inputs": { "nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "aeon": "aeon_2", "alias": ["nixpkgs"] } },
+    "root": { "inputs": { "nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "hausnetz-hsb8": "hausnetz-hsb8", "aeon": "aeon_2", "alias": ["nixpkgs"] } },
     "aeon_2": { "locked": { "type": "github", "rev": "reviewed-aeon-pin" } },
     "hausnetz": {
       "locked": { "type": "git", "rev": "reviewed-pinned-revision" },
       "original": { "type": "git", "rev": "reviewed-pinned-revision" }
+    },
+    "hausnetz-hsb8": {
+      "locked": { "type": "git", "rev": "reviewed-hsb8-revision" },
+      "original": { "type": "git", "rev": "reviewed-hsb8-revision" }
     },
     "nixpkgs": {
       "locked": {
@@ -180,7 +188,7 @@ assert 'readonly PRIVATE_INPUT_HOSTS=(@PRIVATE_INPUT_HOSTS@)' in source
 assert "readonly CAN_EVALUATE_PRIVATE_INPUTS='@CAN_EVALUATE_PRIVATE_INPUTS@'" in source
 declared = re.search(r'privateInputHosts = lib.mkOption \{.*?default = \[([^]]*)\];', module, re.S)[1]
 private_hosts = re.findall(r'"([a-z0-9-]+)"', declared)
-assert private_hosts == ['hsb0'], private_hosts
+assert private_hosts == ['hsb0', 'hsb8'], private_hosts
 assert re.search(r'canEvaluatePrivateInputs = lib.mkOption \{.*?default = host == "hsb0";', module, re.S)
 block = "  stage='all_host_evaluation'" + source.split("  stage='all_host_evaluation'", 1)[1].split("  stage='target_build'", 1)[0]
 # Exercise the real plan writer too: its keys must match the deployed Pharos
@@ -214,7 +222,7 @@ fi
     nix.chmod(0o700)
     calls = root / 'calls'
     child_env = dict(os.environ, PATH=f'{root}:' + os.environ['PATH'], EVAL_CALLS=str(calls))
-    for case, (evaluator, access, fail_host) in enumerate([('hsb8', 'false', ''), ('hsb8', 'true', ''), ('hsb0', 'false', ''), ('hsb8', 'false', 'csb1'), ('hsb8', 'false', 'hsb9'), ('hsb0', 'false', 'hsb0')]):
+    for case, (evaluator, access, fail_host) in enumerate([('hsb8', 'false', ''), ('hsb8', 'true', ''), ('hsb0', 'false', ''), ('hsb1', 'false', ''), ('hsb8', 'false', 'csb1'), ('hsb8', 'false', 'hsb9'), ('hsb0', 'false', 'hsb0')]):
         calls.write_text('')
         action = root / f'case-{case}'
         action.mkdir()
@@ -230,17 +238,16 @@ fi
             assert not (action / 'plan.json').exists()
         else:
             assert result.returncode == 0, result.stderr
-            expected = [h for h in hosts if not (h == 'hsb0' and access == 'false' and evaluator != 'hsb0')]
+            skipped = [h for h in private_hosts if access == 'false' and h != evaluator]
+            expected = [h for h in hosts if h not in skipped]
             assert actual == expected, (evaluator, access, actual)
             plan = json.loads((action / 'plan.json').read_text())
             assert set(plan) == accepted_plan_keys, (set(plan), accepted_plan_keys)
             assert plan['all_host_eval_passed'] is True
             assert plan['target_build_passed'] is True
-            message = 'hsb0 skipped: private input, covered by CI'
-            if expected != hosts:
-                assert message in result.stdout and message in detail.read_text()
-            else:
-                assert 'skipped:' not in result.stdout + detail.read_text()
+            message = [f'{h} skipped: private input, covered by CI' for h in skipped]
+            assert result.stdout.splitlines() == message, result.stdout
+            assert [line for line in detail.read_text().splitlines() if 'skipped:' in line] == message
 print('OPS-207 guarded private-input evaluation: OK')
 PY
 

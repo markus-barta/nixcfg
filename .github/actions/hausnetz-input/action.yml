@@ -1,4 +1,4 @@
-name: Read the pinned private hausnetz input
+name: Read the pinned private hausnetz inputs (hsb0 and hsb8)
 description: Job-local SSH access using the CI-only read-only deploy key (OPS-207)
 inputs:
   deploy-key:
@@ -22,7 +22,7 @@ runs:
       run: |
         set -euo pipefail
         if [ -z "$HAUSNETZ_DEPLOY_KEY" ]; then
-          echo '::error::HAUSNETZ_DEPLOY_KEY is required to evaluate hsb0' >&2
+          echo '::error::HAUSNETZ_DEPLOY_KEY is required to evaluate hsb0 and hsb8' >&2
           exit 1
         fi
         umask 077

@@ -8,7 +8,7 @@
 }:
 let
   dir = ../hosts + "/${name}";
-  # T37's public CI job cannot evaluate the private Hausnetz input on hsb0.
+  # T37's CI job does not evaluate hsb0's private Hausnetz input.
   publicOnly = name == "hsb0" && builtins.getEnv "GITHUB_ACTIONS" == "true";
   render =
     load:

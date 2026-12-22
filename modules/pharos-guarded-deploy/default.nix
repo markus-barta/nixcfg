@@ -360,7 +360,10 @@ in
     };
     privateInputHosts = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "[a-z0-9][a-z0-9-]*");
-      default = [ "hsb0" ];
+      default = [
+        "hsb0"
+        "hsb8"
+      ];
       description = ''
         Hosts whose private flake inputs are evaluated by credentialed CI.
         Skip these in on-host fleet evaluation when this runner has no access;

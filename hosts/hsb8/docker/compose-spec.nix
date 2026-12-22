@@ -108,8 +108,14 @@
       image = "nginx:alpine";
       container_name = "hsb8-home";
       restart = "unless-stopped";
+      extra_hosts = [ "host.docker.internal:host-gateway" ];
       ports = [
         "80:80"
+        # OPS-506: hausnetz, on the LAN and the tailnet address only; never a wildcard.
+        # ../hausnetz.nix sets net.ipv4.ip_nonlocal_bind = 1: a tailnet address that is
+        # still missing at boot must not take this container (the LAN page) down.
+        "192.168.1.100:8378:8378"
+        "100.64.0.3:8378:8378"
       ];
       environment = [
         "TZ=Europe/Vienna"
@@ -121,6 +127,8 @@
         "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
         "/var/lib/strom:/srv/strom:ro"
         "/etc/hsb8-home-strom.conf:/etc/nginx/hostdash-extra/strom.conf:ro"
+        # OPS-506: a server block of its own belongs at http scope, outside HostDash's location include.
+        "/etc/hsb8-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=true"
