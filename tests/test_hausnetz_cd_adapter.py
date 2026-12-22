@@ -1,6 +1,7 @@
 """Offline adapter boundary tests: real local bundles, fake VM and checker."""
 
 import ast
+import importlib.util
 import json
 import io
 import os
@@ -122,6 +123,11 @@ elif name == 'nix':
         time.sleep(20)
     print('checker chatter')
     print('checker stderr', file=sys.stderr)
+    if 'result' in scenario:
+        for item in scenario['result'] if isinstance(scenario['result'], list) else [scenario['result']]:
+            if item is not None:
+                print(item if isinstance(item, str) else json.dumps(item))
+        raise SystemExit(scenario['checker_exit'])
     if scenario.get('no_json'):
         raise SystemExit(0)
     if scenario.get('duplicate_json'):
@@ -354,6 +360,125 @@ class AdapterTests(unittest.TestCase):
         adapter.state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.save()
         return adapter
+
+    def trust_schemas(self, *schemas):
+        """Trust a revision with this scripts/qa-acceptance-schemas, beside the candidate."""
+        def git(*args):
+            return subprocess.check_output([self.git, "-C", str(self.repo), *args],
+                                           stderr=subprocess.DEVNULL, text=True).strip()
+        git("checkout", "--quiet", "--detach", self.rev)
+        listed = self.repo / "scripts/qa-acceptance-schemas"
+        listed.parent.mkdir(exist_ok=True)
+        listed.write_text("".join(schema + "\n" for schema in schemas))
+        git("add", "scripts/qa-acceptance-schemas")
+        git("commit", "--quiet", "-m", "schemas")
+        self.args[0] = git("rev-parse", "HEAD")
+
+    def checker(self, code, result, *flags):
+        self.scenario.update(checker_exit=code, result=result, checker_args=[*self.args[1:], *flags])
+        before = len(self.events("checker"))
+        completed, value = self.run_adapter()
+        self.assertEqual(len(self.events("checker")), before + 1, completed.stderr)
+        return completed.returncode, value
+
+    def test_v2_status_table(self):
+        spec = importlib.util.spec_from_file_location("acceptance_guest", SOURCE / "acceptance-guest.py")
+        guest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guest)
+        v1, v2 = "hausnetz.acceptance.v1", "hausnetz.acceptance.v2"
+        def result(ok, outcome):
+            return {"ok": ok, "outcome": outcome}
+        for name, schema, code, value, expected in (
+            ("pass", v2, 0, result(True, "pass"), 0),
+            ("fail", v2, 1, result(False, "fail"), 1),
+            ("not reached", v2, 69, result(False, "not-reached"), 69),
+            ("bare 69", v2, 69, None, 1),
+            ("69 with ok true", v2, 69, result(True, "not-reached"), 1),
+            ("69 with ok 0", v2, 69, result(0, "not-reached"), 1),
+            ("69 with fail", v2, 69, result(False, "fail"), 1),
+            ("69 with an unknown outcome", v2, 69, result(False, "unreachable"), 1),
+            ("69 without an outcome", v2, 69, {"ok": False}, 1),
+            ("not reached without 69", v2, 1, result(False, "not-reached"), 1),
+            ("not reached with 75", v2, 75, result(False, "not-reached"), 1),
+            ("not reached with 0", v2, 0, result(False, "not-reached"), 1),
+            ("exit 0 with ok false", v2, 0, result(False, "pass"), 1),
+            ("exit 0 with ok 1", v2, 0, result(1, "pass"), 1),
+            ("exit 0 with an unknown outcome", v2, 0, result(True, "passed"), 1),
+            ("exit 0 without a result", v2, 0, None, 1),
+            ("v1 pass", v1, 0, {"ok": True}, 0),
+            # As before OPS-811: the controller refuses this ok, not the guest.
+            ("v1 exit 0 with ok false", v1, 0, {"ok": False}, 0),
+            ("v1 fail", v1, 1, {"ok": False}, 1),
+            ("v1 with 69", v1, 69, result(False, "not-reached"), 1),
+            ("v1 without a result", v1, 0, None, 1),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(guest.checker_status(schema, code, value), expected)
+
+    def test_v2_result_crosses_the_transport(self):
+        v1, v2, v3 = ("hausnetz.acceptance.v" + n for n in "123")
+        self.trust_schemas(v1, v2)
+        flags = ("--schema", v2)
+        passed = {"schema": v2, "ok": True, "outcome": "pass"}
+        unreached = {"schema": v2, "ok": False, "outcome": "not-reached", "reach": {"attempts": 4}}
+        self.assertEqual(self.checker(0, passed, *flags), (0, passed))
+        self.assertEqual(self.checker(69, unreached, *flags),
+                         (75, {"schema": "hausnetz-cd.acceptance-adapter.v1", "ok": False, "infra": "unavailable",
+                               "reason": "instance_not_reached", "result": unreached}))
+        # Asked for v2: any other version, and no result at all, is a FAIL.
+        for code, value in ((69, None), (69, {**unreached, "schema": v1}), (0, {**passed, "schema": v3})):
+            with self.subTest(code=code, value=value):
+                rc, printed = self.checker(code, value, *flags)
+                self.assertEqual((rc, printed["reason"]), (1, "checker_json_missing"))
+                self.assertNotIn("infra", printed)
+
+    def test_last_result_decides(self):
+        v1, v2, v3 = ({"schema": "hausnetz.acceptance.v" + n, "ok": True, "outcome": "pass"} for n in "123")
+        unreadable = '{"schema":"hausnetz.acceptance.v2","ok":true,"ok":false}'
+        def check(passed, flags, rows):
+            for name, last, expected in rows:
+                with self.subTest(schema=passed["schema"], name=name):
+                    rc, value = self.checker(0, last, *flags)
+                    self.assertEqual(rc, expected)
+                    self.assertEqual(value.get("reason"), "checker_json_missing" if expected else None)
+        check(v1, (), (("other schema last", [v1, v2], 1),))
+        self.trust_schemas(v1["schema"], v2["schema"])
+        check(v2, ("--schema", v2["schema"]), (
+            ("unknown schema last", [v2, v3], 1),
+            ("unreadable object last", [v2, unreadable], 1),
+            ("unknown schema over several lines last", [v2, json.dumps(v3, indent=2)], 1),
+            ("other output over several lines last", [v2, json.dumps({"timing": {"ms": 5}}, indent=2)], 0),
+            # Chatter and an earlier unknown result do not overrule the last one.
+            ("own schema last", [v3, v2, "done", {"ok": False}], 0),
+        ))
+
+    def test_v2_only_when_the_trusted_revision_lists_it(self):
+        v1, v2 = "hausnetz.acceptance.v1", "hausnetz.acceptance.v2"
+        passed, failed = {"schema": v1, "ok": True}, {"schema": v1, "ok": False}
+        # No list: no flag, and v1 exactly as before; a v2 result is chatter.
+        self.assertEqual(self.checker(0, passed), (0, passed))
+        self.assertEqual(self.checker(1, failed), (1, failed))
+        rc, value = self.checker(69, {"schema": v2, "ok": False, "outcome": "not-reached"})
+        self.assertEqual((rc, value["reason"]), (1, "checker_json_missing"))
+        self.assertNotIn("infra", value)
+        for schemas in ((v1,), (v1, v2 + "2", "x" + v2)):
+            with self.subTest(schemas=schemas):
+                self.trust_schemas(*schemas)
+                self.assertEqual(self.checker(0, passed), (0, passed))
+
+    def test_missing_checker_commit_is_named(self):
+        self.args[0] = "b" * 40
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(value, {"schema": "hausnetz-cd.acceptance-adapter.v1", "ok": False, "infra": "unavailable",
+                                 "reason": "checker_commit_missing", "checker_rev": "b" * 9})
+        self.assertFalse(self.events("checker"))
+        # An unusable cache proves nothing about the commit.
+        self.config["cache_dir"] = str(self.root / "no-cache")
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual((value["reason"], value["infra"]), ("bundle_failed", "unavailable"))
+        self.assertNotIn("checker_rev", value)
 
     def test_fake_colima_preserves_words_and_rejects_command_string(self):
         self.save()
@@ -1213,6 +1338,20 @@ def mutants():
         ("exited leader group cleanup", "acceptance-guest.py", 'if child is not None:\n            try:\n                try:\n                    kill_group(child.pid, signal.SIGKILL)', 'if child is not None:\n            try:\n                try:\n                    if child.poll() is None:\n                        kill_group(child.pid, signal.SIGKILL)', "test_exited_checker_leader_still_kills_descendants", 1),
         ("post-start timeout cleanup preserves FAIL", "acceptance-adapter.py", 'except (OSError, subprocess.SubprocessError):', 'except ():', "test_post_start_timeout_survives_transport_cleanup_error", 1),
         ("VM ownership", "acceptance-adapter.py", 'if markers:', 'if True:', "test_running_vm_not_owned", 1),
+        ("OPS811 bare 69 counts", "acceptance-guest.py", 'if value is None:\n        return 1', 'if value is None:\n        return code', "test_v2_status_table", 1),
+        ("OPS811 69 without ok false", "acceptance-guest.py", 'and ok is False and', 'and', "test_v2_status_table", 1),
+        ("OPS811 69 without its outcome", "acceptance-guest.py", ' and outcome == "not-reached":', ':', "test_v2_status_table", 1),
+        ("OPS811 not-reached without 69", "acceptance-guest.py", 'if code == EXIT_NOT_REACHED and', 'if', "test_v2_status_table", 1),
+        ("OPS811 pass without its outcome", "acceptance-guest.py", ' and outcome == "pass" else 1', ' else 1', "test_v2_status_table", 1),
+        ("OPS811 other schema accepted", "acceptance-guest.py", 'if value is not None and value["schema"] != schema:', 'if False:', "test_v2_result_crosses_the_transport", 1),
+        ("OPS811 earlier PASS outlives another schema", "acceptance-guest.py", 'isinstance(candidate, dict) and "schema" in candidate:', 'isinstance(candidate, dict) and candidate.get("schema") == schema:', "test_last_result_decides", 1),
+        ("OPS811 earlier PASS outlives an unreadable object", "acceptance-guest.py", 'candidate = {"schema": None} if names_schema else None', 'candidate = None', "test_last_result_decides", 1),
+        ("OPS811 earlier PASS outlives a result over several lines", "acceptance-guest.py", """head.startswith(("{", '"schema"'))""", 'head.startswith("{")', "test_last_result_decides", 1),
+        ("OPS811 output over several lines refuses a valid PASS", "acceptance-guest.py", """ and '"schema"' in head""", "", "test_last_result_decides", 1),
+        ("OPS811 v2 asked of every revision", "acceptance-guest.py", 'if listed.is_file() and SCHEMA_V2.encode() in listed.read_bytes().split(b"\\n")', 'if True', "test_v2_only_when_the_trusted_revision_lists_it", 1),
+        ("OPS811 schema matched by substring", "acceptance-guest.py", 'listed.read_bytes().split(b"\\n")', 'listed.read_bytes()', "test_v2_only_when_the_trusted_revision_lists_it", 1),
+        ("OPS811 not-reached stays FAIL", "acceptance-adapter.py", 'if rc == 69:', 'if False:', "test_v2_result_crosses_the_transport", 1),
+        ("OPS806 missing checker commit unnamed", "acceptance-adapter.py", 'if rc == 1:', 'if False:', "test_missing_checker_commit_is_named", 1),
         ("candidate exclusion", "acceptance-adapter.py", 'rev + ":refs/heads/trusted"', '"HEAD:refs/heads/trusted"', "test_stopped_vm_bundle_and_single_json", 1),
         ("transport 75 mapping", "acceptance-adapter.py", 'if rc == 75:', 'if False:', "test_head_mismatch", 2),
         ("post-start timeout becomes infra", "acceptance-adapter.py", 'rc, value = 1, error("checker_timeout", infra=False)', 'rc, value = 75, error("checker_timeout")', "test_transport_expiry_after_start_is_fail", 1),

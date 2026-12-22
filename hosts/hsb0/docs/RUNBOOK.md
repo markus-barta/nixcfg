@@ -834,7 +834,10 @@ The gates compare with the **running** `source_revision` from
   unchanged modes. An unchanged running hausnetz pin is silently ignored.
   If source fetches or running evidence are unavailable before the pair is
   known, the tick writes only a local diagnostic and retries next time: no
-  ticket comment, attempted reservation or failed-target tombstone. After six
+  ticket comment, attempted reservation or failed-target tombstone. The log line
+  `tick skipped; source or running evidence unavailable at=<UTC time> phase=<phase> reason=<word>`
+  names `fetch` (nixcfg source), `evidence` or `generation` (reads from hsb0)
+  and the closed reason word, never command output. After six
   continuous hours it raises one preflight alarm through the mac-lead mailbox and
   csb1, including in dry-run mode. A successful preflight resets that episode.
   After a fully evaluated tick, the controller caches the nixcfg main revision
@@ -865,7 +868,9 @@ The gates compare with the **running** `source_revision` from
   Unchanged main/running pairs use
   the evaluated cache; running evidence is checked each tick so an attended
   switch triggers re-evaluation immediately. The controller computes no
-  catch-up target.
+  catch-up target. After recording the pause it fetches the running and the
+  expected hausnetz revision into its clone, so an acceptance by hand finds its
+  checker; a failed fetch is only logged and leaves the pause as it is.
   The executor's own baseline/G1 recheck still writes attempted/failed
   tombstones on refusal; the controller's retryable behavior does not apply there.
 
@@ -953,7 +958,9 @@ The gates compare with the **running** `source_revision` from
   passing. It is reported once per pair and retried on a later tick without a
   failed-target tombstone. Actual gate failures keep the no-automatic-retry rule.
 - G4 requires byte-identical hausnetz `nix/`, `flake.nix` and `flake.lock`
-  between those revisions. A module change always needs a human. G4 runs before
+  between those revisions. A module change always needs a human; its reason is
+  `G4_nix_changed`, while `command_failed` is a git error. The release ticket says
+  `G4:manual (nix files changed)` or `G4:manual (git command failed)`. G4 runs before
   cd-prepare. The controller passes the validated version/manifest digest to
   the executor alongside the gated running nixcfg revision. A changed baseline
   makes the run manual. G2 and G4 are labelled `controller_evidence` in executor
@@ -1073,15 +1080,19 @@ The Mac's state is `~/.local/share/ops-qa/state/hsb0-hausnetz-cd.json`;
 exports are `~/.local/share/ops-qa/hsb0-hausnetz-exports/` (newest 20).
 `failed`, `attempted` and `reports` retain the newest 200 entries. Durable
 `hausnetz-cd-ledger/` tombstones beside the state prevent retries after pruning:
-attempts are keyed by running→new hausnetz rev and are main-scoped for refusals
-and ack timeouts, pair-wide otherwise. Failed target revs stay blocked even if
-another nixcfg commit pins them again.
+attempts are keyed by running→new hausnetz rev. Only an ack timeout and the
+`revision_already_attempted` refusal after a stop are scoped to that nixcfg main.
+Everything else is pair-wide, including G2, G4 and executor gate refusals and
+`deploy_lock_missing_or_unreadable`; these also mark the target rev as failed.
+Failed target revs stay blocked even if another nixcfg commit pins them again.
 
 `attempt history malformed or unreadable; pair blocked` means the controller
 cannot safely interpret the pair's attempt history and blocks it without sending
-an alarm. Check the ledger file and the `failed` list first. After inspection,
-`--clear-failed` also removes a valid attempt ledger for that pair and its
-target-wide failed tombstone, so it would reopen a genuinely failed release.
+an alarm. Check the ledger file and the `failed` list first. `--clear-failed`
+removes the attempts of **every** running→target pair with that target, `trial-`
+keys included, and the target's failed tombstone: in the state file and in
+`hausnetz-cd-ledger/attempted/` and `hausnetz-cd-ledger/failed/`. It would
+therefore also reopen a genuinely failed release.
 
 Every completed acceptance adapter invocation keeps sanitised JSON at
 `<cache_dir>/acceptance-evidence/<run-id>.json` (the Mac's configured cache),
@@ -1354,16 +1365,28 @@ does not stop CD.
 Only a completed, healthy **and acceptance-green** live release decrements the
 counter. Dry-run, rehearsal, timeout, failed switch and rollback do not.
 
-After an operator stop is explicitly cleared (OPS-748), if the executor had
-already started when the stop landed, the controller makes one attempt at that
-same main through all gates. In attended mode it requests an ack before starting
-the executor, which then refuses the already-attempted revision. The controller
-reports that refusal once; further ticks at that main repeat neither gates nor
-an attended ack request. A later main with the same hausnetz pair can request a
-fresh ack and proceed. If the stop landed while awaiting ack or while idle,
-the same main can still deploy after clearing: after an ack in attended mode,
-without one in unattended mode. After an ack timeout on that main, there is no
-new attempt at all.
+After an operator stop is explicitly cleared (OPS-748), the executor's
+reservation of that nixcfg main on hsb0
+(`/var/lib/hausnetz-cd/attempted/<nixcfg-rev>.json`) decides:
+
+- **It still exists** (usual once the executor had started): the controller makes
+  one attempt at that same main through all gates. In attended mode it requests
+  an ack before starting the executor, which then refuses the already-attempted
+  revision. The controller reports that refusal once; further ticks at that main
+  repeat neither gates nor an attended ack request. A second stop during the ack
+  wait of that attempt does not change this: no deploy at that main. A later main
+  with the same hausnetz pair can proceed, in attended mode after a fresh ack.
+  None of this applies if the stopped run ended in a real failure: then the pair
+  stays blocked until `--clear-failed`.
+- **There is none**: the stop landed while idle, during the gates or the startup
+  preflight, or while awaiting ack; or it met an executor that ended with
+  `lock_busy`, `preflight_refused`, `live_disabled` or a recovery after
+  `infra_unavailable`. The same main can still deploy after clearing: after an
+  ack in attended mode, without one in unattended mode.
+
+After an ack timeout on that main, there is no new attempt at all. A stop always
+ends a run that awaits its ack as `operator_disabled`, also if the Mac slept past
+the poll budget: no executor exists, so nothing is unknown and no latch is set.
 
 The persistent latch and attended operator-ack policy are **controller-only**.
 The executor requires a controller-provided run ack, but a direct root invocation
@@ -1561,7 +1584,9 @@ Colima SSH stdin to `ci-hausnetz` with HOME `/var/lib/ci-runners/hausnetz`.
 The guest clones into a fresh `cd-acceptance/run-<token>/checkout`, detaches at
 the trusted revision, verifies HEAD and an empty `git status --porcelain`, then runs
 `nix develop -c just acceptance <url> <version> <caps_sha256>` with
-PATH `/nix/var/nix/profiles/default/bin:/usr/bin:/bin`. Its checker timeout is
+PATH `/nix/var/nix/profiles/default/bin:/usr/bin:/bin`. If that revision's
+`scripts/qa-acceptance-schemas` lists `hausnetz.acceptance.v2`, the recipe also gets
+`--schema hausnetz.acceptance.v2` (OPS-811); otherwise v1 runs as before. Its checker timeout is
 below the controller's acceptance timeout. Git ignores global/system config,
 hooks and fsmonitor. A flushed checker-start transport marker distinguishes
 setup expiry (infra 75) from post-start expiry (FAIL 1). The transport uses the
@@ -1575,24 +1600,34 @@ file-based cancellation requires an integer PGID greater than 1 with a
 matching Linux `/proc` leader, session and start time, otherwise sending no signal
 and emitting a closed reason.
 
-The last checker JSON object with `schema=hausnetz.acceptance.v1` is the sole
-stdout result; checker chatter and preceding objects go to stderr. Exit 0 plus
-`ok=true` is PASS; a checker FAIL retains its JSON and returns 1. Checker exits
-other than 0/1 normalize to FAIL 1; cleanup errors only reach stderr.
+The last checker JSON object with a `schema` decides and is the sole stdout
+result; checker chatter and preceding objects go to stderr. If its schema is not the
+requested one, or a later JSON object cannot be read, the acceptance is a FAIL
+(`checker_json_missing`), whatever came before it. Exit 0 plus
+`ok=true` is PASS, in v2 only with `outcome=pass`; a checker FAIL retains its JSON
+and returns 1. Other checker exits normalize to FAIL 1, with one exception: v2 exit
+69 with `ok=false` and `outcome=not-reached` means that nothing accepted a connection
+on the instance. It becomes infrastructure unavailability (exit 75,
+`instance_not_reached`) and keeps the checker's JSON under `result`. A bare 69, any
+other combination and any other schema stay FAIL. Cleanup errors only reach stderr.
 The guest carries its result and status in an internal zero-exit transport
 envelope because Colima normalizes nonzero guest exits to 1; the Mac unwraps it
 before emitting the public result. A failed SSH transport remains infrastructure
 unavailability, independently of the checker's status.
 Infrastructure failures emit exit 75 and
 `{"schema":"hausnetz-cd.acceptance-adapter.v1","ok":false,"infra":"unavailable","reason":"<closed word>"}`.
+`checker_commit_missing` also carries `checker_rev` (short): the controller's
+hausnetz clone does not hold the trusted revision yet; `bundle_failed` is any
+other git error there.
 After a switch, exit 75 still forces rollback: a candidate cannot be kept without
-PASS. The first successful infrastructure rollback for a (main, running→candidate)
+PASS. The first successful infrastructure rollback for a running→candidate
 pair is retryable with no tombstone or latch; its alarm says rollback succeeded.
 The durable per-pair counter makes the second such outcome tombstone the target
 as failed and alarm once: `acceptance infrastructure failed after switch twice;
-manual`. It does not latch; use the existing manual recovery route. A new
-candidate resets the counter. Real checker FAILs retain failure tombstones,
-while failed/unknown rollback retains the safety latch. Both sides also retire reservations for a proven pre-switch `live_disabled`
+manual`. It does not latch; use the existing manual recovery route. The count
+belongs to the running→candidate pair: neither another candidate in between nor a
+restart resets it, only `--clear-failed` does. The newest 200 pairs are kept.
+Real checker FAILs retain failure tombstones, while failed/unknown rollback retains the safety latch. Both sides also retire reservations for a proven pre-switch `live_disabled`
 refusal. Otherwise the executor retires its reservation only for proven infrastructure recovery; the controller retires its
 reservation only while that pair remains retryable. `checker_verdict` remains
 separate from forced FAIL.

@@ -21,6 +21,8 @@ from process_groups import group_record, kill_group, parse_group_record
 HOME = Path("/var/lib/ci-runners/hausnetz")
 PATH = "/nix/var/nix/profiles/default/bin:/usr/bin:/bin"
 SCHEMA = "hausnetz.acceptance.v1"
+SCHEMA_V2 = "hausnetz.acceptance.v2"
+EXIT_NOT_REACHED = 69  # v2 only: nothing accepted a connection on the origin
 ADAPTER_SCHEMA = "hausnetz-cd.acceptance-adapter.v1"
 # Protocol maximum: 10 minutes, including setup and checker exit grace.
 # This also refuses obsolete absolute Unix timestamps from the old protocol.
@@ -46,6 +48,18 @@ def parse_json(data):
 
 def error(reason):
     return {"schema": ADAPTER_SCHEMA, "ok": False, "infra": "unavailable", "reason": reason}
+
+
+def checker_status(schema, code, value):
+    """FAIL is 1. Exit 0 or 69 of a v2 checker counts only with its own words."""
+    if value is None:
+        return 1
+    if schema == SCHEMA_V2:
+        ok, outcome = value.get("ok"), value.get("outcome")
+        if code == EXIT_NOT_REACHED and ok is False and outcome == "not-reached":
+            return EXIT_NOT_REACHED
+        return 0 if code == 0 and ok is True and outcome == "pass" else 1
+    return 0 if code == 0 else 1
 
 
 def atomic(path, value):
@@ -179,6 +193,11 @@ def main():
                 raise RuntimeError("head_mismatch")
             if git("-C", checkout, "status", "--porcelain"):
                 raise RuntimeError("worktree_dirty")
+            # The trusted revision itself says whether its checker speaks v2.
+            listed = checkout / "scripts/qa-acceptance-schemas"
+            schema = (SCHEMA_V2 if listed.is_file() and SCHEMA_V2.encode() in listed.read_bytes().split(b"\n")
+                      else SCHEMA)
+            flags = ["--schema", schema] if schema != SCHEMA else []
             # Serialize PID publication and cancellation, so the cancellation
             # command cannot miss a child in the spawn/publication window.
             with (work / "spawn.lock").open("a") as spawn:
@@ -187,7 +206,7 @@ def main():
                     raise RuntimeError("cancelled")
                 if deadline - time.monotonic() < timeout + 5:
                     raise BudgetRefused("checker_budget_insufficient")
-                child = subprocess.Popen(["nix", "develop", "-c", "just", "acceptance", url, version, caps],
+                child = subprocess.Popen(["nix", "develop", "-c", "just", "acceptance", url, version, caps, *flags],
                                          cwd=checkout, stdout=subprocess.PIPE, stderr=sys.stderr,
                                          start_new_session=True, text=True)
                 atomic(work / "pgid", group_record(child.pid))
@@ -203,21 +222,29 @@ def main():
                     print("acceptance: timeout cleanup failed", file=sys.stderr)
                 print(json.dumps({"schema": ADAPTER_SCHEMA, "ok": False, "reason": "checker_timeout"}))
                 return 1
+            # The last result decides. One in another schema, or one that cannot be
+            # read, must not leave an earlier PASS in force. A result names its
+            # schema; other output, also JSON over several lines, is chatter.
             value = None
             for line in stdout.splitlines():
                 try:
                     candidate = parse_json(line)
                 except ValueError:
-                    candidate = None
-                if isinstance(candidate, dict) and candidate.get("schema") == SCHEMA:
+                    head = line.lstrip()
+                    names_schema = head.startswith(("{", '"schema"')) and '"schema"' in head
+                    candidate = {"schema": None} if names_schema else None
+                if isinstance(candidate, dict) and "schema" in candidate:
                     if value is not None:
                         print(json.dumps(value), file=sys.stderr)
                     value = candidate
                 else:
                     print(line, file=sys.stderr)
+            if value is not None and value["schema"] != schema:
+                print(json.dumps(value), file=sys.stderr)
+                value = None
             print(json.dumps(value if value is not None else
                              {"schema": ADAPTER_SCHEMA, "ok": False, "reason": "checker_json_missing"}))
-            return 0 if child.returncode == 0 and value is not None else 1
+            return checker_status(schema, child.returncode, value)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         # Once spawned, any checker/protocol error is FAIL, including exit 75.
         reason = "budget_refused" if isinstance(exc, BudgetRefused) else "materialize_failed"
