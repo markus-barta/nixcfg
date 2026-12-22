@@ -1069,6 +1069,13 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p yq-go --run tests/T37-compose-stack.sh
 
+      # T144 checks the hosts themselves in the check job, which can evaluate all of them.
+      - name: Verify the published-port rule and the Compose files in the repository (OPS-246)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: |
+          python3 -B -m unittest discover -s tests -p test_compose_published_ports.py -v
+          nix-shell -p yq-go --run "python3 -B tests/compose_published_ports.py files"
+
       - name: Verify stale compose updater generation guard (NIX-496)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T59-compose-update-generation.sh
@@ -1453,6 +1460,9 @@ jobs:
 
       - name: Verify that no secret is readable by every account (OPS-1106)
         run: bash tests/T141-secret-file-modes.sh ${{ matrix.host }}
+
+      - name: Verify that no container port is published by accident (OPS-246)
+        run: bash tests/T144-compose-published-ports.sh ${{ matrix.host }}
 
       - name: Verify csb1 HAUSV runner retirement and preservation (OPS-678)
         if: matrix.host == 'csb1'
