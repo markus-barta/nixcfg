@@ -43,6 +43,36 @@ def compose(version=OLD, digest=OLD_DIGEST, service="aeon", image="aeon"):
     )
 
 
+HOST = """{ config, ... }:
+let
+  # image = "only a comment";
+  pill = "${config.x."image name"} aeon"; /* aeon.image = "x"; */
+in
+{
+  nixcfg.composeStack = {
+    enable = true;
+    spec =
+      let
+        spec = hostdashPharos.spec;
+      in
+      spec
+      // {
+        services = spec.services // {
+          traefik = spec.services.traefik // {
+            labels = [ "a=${builtins.hashString "sha256" (toString { a = ''b ''${c} image''; })}" ];
+          };
+          # Labels only.
+          aeon = spec.services.aeon // {
+            labels = map (l: l) spec.services.aeon.labels;
+          };
+        };
+      };
+  };
+  networking.hosts = config.nixcfg.composeStack.spec.services.traefik.image;
+}
+"""
+
+
 class DiffFixtures(unittest.TestCase):
     def setUp(self):
         scratch = ROOT / "tests/.tmp"
@@ -65,6 +95,8 @@ class DiffFixtures(unittest.TestCase):
         self.path = self.repo / gate.PIN_PATH
         self.path.parent.mkdir(parents=True)
         self.path.write_text(compose())
+        self.host = self.repo / gate.HOST_PATH
+        self.host.write_text(HOST)
         self.base = self.commit()
 
     def git(self, *args):
@@ -101,8 +133,129 @@ class DiffFixtures(unittest.TestCase):
     def test_this_repositorys_own_pin_is_known(self):
         # NIX-614: the tag form changed with release 155, the made-up lines in
         # these tests did not, and the gate stopped checking without a word.
-        line = gate.aeon_image_line((ROOT / gate.PIN_PATH).read_bytes().splitlines(keepends=True))
-        self.assertTrue(line and gate.PIN_LINE.fullmatch(line), line)
+        for name in (gate.PIN_PATH, gate.HOST_PATH, gate.HOSTDASH_PATH):
+            (self.repo / name).parent.mkdir(exist_ok=True)
+            (self.repo / name).write_bytes((ROOT / name).read_bytes())
+        self.assertIsNotNone(self.changed_pin())
+        real = self.host.read_text()
+        merge = "aeon = spec.services.aeon // {\n"
+        self.assertEqual(real.count(merge), 1)
+        self.host.write_text(real.replace(merge, merge + 'image = "elsewhere";\n'))
+        with self.assertRaises(gate.GateError):
+            self.changed_pin()
+
+    def assert_refused(self, path, texts):
+        """Refused with a reason, with a new pin and with the pin left alone."""
+        before = path.read_text() if path.exists() else None
+        for name, text in texts.items():
+            for pin in ((OLD, OLD_DIGEST), (NEW + "-cli", NEW_DIGEST)):
+                with self.subTest(name, pin=pin[0]):
+                    self.path.write_text(compose(*pin))
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(text(compose(*pin)) if callable(text) else text)
+                    argv = ["gate", "verify", "--repo", str(self.repo), "--base", self.base, "--head", self.commit()]
+                    out = io.StringIO()
+                    with patch.object(gate.sys, "argv", argv), contextlib.redirect_stdout(out), \
+                            patch.object(gate, "verify_registry"), patch.object(gate, "verify_tag"), \
+                            self.assertRaisesRegex(gate.GateError, "nix"):
+                        gate.main()
+                    self.assertEqual(out.getvalue(), "")
+        if before is None:
+            path.unlink()
+        else:
+            path.write_text(before)
+
+    def test_a_second_source_of_the_image_in_the_spec_fails(self):
+        image, end = "      image =", "    };\n  };\n  networks"
+        self.assertEqual(compose().count(image), 1)
+        self.assertEqual(compose().count(end), 1)
+
+        def swap(old, new):
+            return lambda text: text.replace(old, new, 1)
+
+        self.assert_refused(self.path, {
+            "merged after the braces": swap(end, "    } // { inherit image; };\n  };\n  networks"),
+            "merged on the next line": swap(end, "    }\n    # why\n    // extra;\n  };\n  networks"),
+            "merged before the braces": swap("    aeon = {", "    aeon = base // {"),
+            "second assignment": swap(image, '      image = "other";\n' + image),
+            "quoted name": swap(image, '      "image" = "other";\n' + image),
+            "computed name": swap(image, '      ${"image"} = "other";\n' + image),
+            "inherited": swap(image, "      inherit (other) image;\n" + image),
+            "only inherited": swap(image, "      inherit image; old ="),
+            "path into the service": swap("  networks", "  services.aeon.image = other;\n  networks"),
+            "path next to the service": swap("    aeon = {", "    aeon.image = other;\n    aeon = {"),
+            "service twice": swap("    aeon = {", '    "aeon" = other;\n    aeon = {'),
+            "services merged": swap(end, "    };\n  } // extra;\n  networks"),
+            "services computed": swap("  services = {", "  services = withDefaults {"),
+            "whole file merged": lambda text: text + "// extra\n",
+            "whole file computed": lambda text: "withDefaults " + text,
+        })
+
+    def test_a_second_source_of_the_image_in_the_host_fails(self):
+        merge, end = "aeon = spec.services.aeon // {\n", "aeon.labels;\n          };\n        };\n      };\n"
+        for text in (merge, end):
+            self.assertEqual(HOST.count(text), 1)
+        self.assert_refused(self.host, {
+            "image": HOST.replace(merge, merge + 'image = "other";\n'),
+            "image by path": HOST.replace("  networking", "  a.b.aeon.image = other;\n  networking"),
+            "quoted image": HOST.replace(merge, merge + '"image" = "other";\n'),
+            "inherited image": HOST.replace(merge, merge + "inherit (other) image;\n"),
+            "image helper": HOST.replace("let\n", 'let\n  fix = s: s // { image = "other"; };\n', 1),
+            "merged after the braces": HOST.replace(end, end.replace("};", "} // extra;", 1)),
+            "merged from a name": HOST.replace(merge, "aeon = spec.services.aeon // extra;\n x = {"),
+            "replaced": HOST.replace(merge, "aeon = extra // {\n"),
+            "inherited service": HOST.replace(merge, "inherit (other) aeon;\n x = {"),
+            "path into the service": HOST.replace(merge, "aeon.pull = extra;\n" + merge),
+            "services merged": HOST.replace(end, end.replace("        };\n      };", "        } // extra;\n      };")),
+            "spec merged": HOST.replace(end, end.removesuffix("};\n") + "} // extra;\n"),
+            "spec built otherwise": HOST.replace("spec.services // {", "fix spec.services // {"),
+            "merged in a second place": HOST.replace(
+                "  networking", "  other = let x = 1; in spec // { services = spec.services // { }; };\n  networking"),
+            "spec set twice": HOST.replace("  networking", "  nixcfg.composeStack.spec = extra;\n  networking"),
+            "string without end": HOST + "\'\'",
+            "brace without end": HOST + "{",
+        })
+        self.assert_refused(self.repo / gate.HOSTDASH_PATH, {
+            "image": '{ baseSpec }: baseSpec // { x.image = "other"; }\n',
+            "aeon": "{ baseSpec }: baseSpec // { services.aeon = other; }\n",
+        })
+        self.host.unlink()
+        with self.assertRaisesRegex(gate.GateError, "is missing"):
+            self.changed_pin()
+
+    def test_host_merge_without_an_image_passes(self):
+        for name, text in (("other labels", HOST.replace("map (l: l)", "map (l: l + l)")),
+                           ("no Aeon merge", HOST.replace("aeon = spec.services.aeon //", "other = spec.services.other //"))):
+            with self.subTest(name):
+                self.assertNotEqual(text, HOST)
+                self.host.write_text(text)
+                self.path.write_text(compose())
+                self.assertIsNone(self.changed_pin())
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST))
+                self.assertEqual(self.changed_pin(), CLI_PIN)
+
+    def test_pin_is_verified_when_the_image_was_unclear_before(self):
+        self.host.write_text(HOST.replace("            labels = map", '            image = "other";\n            labels = map'))
+        self.base = self.commit()
+        self.host.write_text(HOST)
+        self.assertEqual(self.changed_pin(), {"tag": OLD, "version": OLD, "digest": OLD_DIGEST})
+
+    def test_comments_and_whitespace_change_nothing(self):
+        for name, old, new in (
+            ("comment behind services", "  services = {\n", "  services = { # all of them; { }\n"),
+            ("comment behind aeon", "    aeon = {\n      image", "    aeon = { # AEON-13 // { image = 1; }\n      image"),
+            ("block comment", "  services = {\n", '  services = /* image = "x"; */ {\n'),
+            ("brace on its own line", "  services = {\n", "  services =\n    # why\n    {\n"),
+            ("closing braces", "    };\n  };\n  networks", "    } # aeon\n    ;\n\n  }; # services\n  networks"),
+            ("indentation", "    aeon = {\n      image =", "\taeon={\n  image\n   ="),
+            ("image inside a string", "      image =", '      note = "${x "}"} image = {";\n      more = \'\'\n image = "x"; \'\'\';\n\'\';\n      image ='),
+        ):
+            with self.subTest(name):
+                self.assertEqual(compose().count(old), 1)
+                self.path.write_text(compose().replace(old, new))
+                self.assertIsNone(self.changed_pin())
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST).replace(old, new))
+                self.assertEqual(self.changed_pin(), CLI_PIN)
 
     def test_pin_among_other_changes_is_still_verified(self):
         text = compose(NEW + "-cli", NEW_DIGEST)
@@ -136,7 +289,7 @@ class DiffFixtures(unittest.TestCase):
             compose("latest", NEW_DIGEST), compose(NEW + "-arm64", NEW_DIGEST), compose(NEW + "-cli-cli", NEW_DIGEST),
             compose(NEW + "-cli", "sha256:" + "b" * 63), good.replace("@" + NEW_DIGEST, ""),
             good.replace("ghcr.io", "ghcr.example"), good.replace("inspr-at/aeon", "inspr-at/other"),
-            good.replace(image, "aeonImage"), good.replace(image, "\n        " + image),
+            good.replace(image, "aeonImage"), good.replace(image, image + ' + "x"'),
             good.replace("      image =", "      # image ="), good.replace("    aeon = {", "    app = {"),
         ):
             with self.subTest(text=text):
@@ -159,7 +312,8 @@ class DiffFixtures(unittest.TestCase):
         head = self.commit()
         with patch.object(gate, "command", wraps=gate.command) as calls:
             self.assertIsNone(gate.changed_pin(self.repo, self.base, head))
-        self.assertFalse(any("show" in call.args[0] for call in calls.call_args_list))
+        read = {call.args[0][-1].partition(":")[2] for call in calls.call_args_list if "show" in call.args[0]}
+        self.assertEqual(read, {gate.PIN_PATH, gate.HOST_PATH})
 
     def test_second_hunk_runs_full_suite(self):
         self.path.write_text(compose(NEW, NEW_DIGEST).replace("# release header", "# updated release header"))

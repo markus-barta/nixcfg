@@ -335,8 +335,17 @@ The independent `aeon-pin-gate` job reports on every run. Every new Aeon pin, al
 or among other changes, must resolve on public GHCR by both tag and digest, with
 matching manifest bytes and digest headers, and its release tag's commit must be
 reachable from paimos `main`. A pin in a form the gate does not know fails; only a
-diff that leaves the pin alone reports `not_applicable` (NIX-614). Attestation
-verification remains deferred to AEON-407; it is not claimed by this gate. The repository's required
+diff that leaves the pin alone reports `not_applicable` (NIX-614).
+
+The gate reads text and evaluates no Nix. So on every run it first makes sure that
+the image of the `aeon` service is one plain string in `compose-spec.nix`, and that
+`hosts/csb1/configuration.nix` and `lib/hostdash-pharos.nix` cannot change it: they
+set no `image`, and `aeon` only as `spec.services.aeon // { ... };`. A second
+assignment, an `inherit`, one more `//` or a merge built differently fails and names
+the file; comments and whitespace do not matter. It cannot see an override in a
+further file that these import, or in another module.
+
+Attestation verification remains deferred to AEON-407; it is not claimed by this gate. The repository's required
 checks must include `aeon-pin-gate` when the workflow change lands.
 
 PRs use the checked-out merge commit; merge queues use the whole group against
