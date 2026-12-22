@@ -346,8 +346,10 @@ the file; comments and whitespace do not matter. The `spec` it starts from must 
 `hostdashPharos.spec` with `compose-spec.nix` as its `baseSpec`, or that file itself.
 Any other source, such as a function that rewrites all images, fails: check the image
 by hand and update the gate. It cannot see an override in a further file that these
-import, in another module, or a rewrite inside `lib/hostdash-pharos.nix` that names
-neither `image` nor `aeon`.
+import, in another module, a rewrite inside `lib/hostdash-pharos.nix` that names
+neither `image` nor `aeon`, or a function put around the finished stack. The gate
+protects ordinary pin pull requests, not a rebuild of this configuration: whoever
+changes how the stack is put together checks the Aeon image by hand.
 
 Attestation verification remains deferred to AEON-407; it is not claimed by this gate. The repository's required
 checks must include `aeon-pin-gate` when the workflow change lands.
