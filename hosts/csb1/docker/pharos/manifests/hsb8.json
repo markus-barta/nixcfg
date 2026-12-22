@@ -59,10 +59,16 @@
       },
       "kind": "server"
     },
-    "role": "parents' home",
+    "role": {
+      "de": "Zuhause",
+      "en": "parents' home"
+    },
     "site": "ww87",
     "subtitle": null,
-    "title": "hsb8 · parents' home"
+    "title": {
+      "de": "hsb8 · Zuhause",
+      "en": "hsb8 · parents' home"
+    }
   },
   "meta": [
     {
@@ -73,7 +79,13 @@
       "code": true,
       "text": "hsb8-home"
     },
-    "Europe/Vienna"
+    {
+      "code": false,
+      "text": {
+        "de": "Europa/Wien",
+        "en": "Europe/Vienna"
+      }
+    }
   ],
   "palette": {
     "accent": "#e7a05f",
@@ -123,7 +135,10 @@
       "passive": false,
       "port": ":3000",
       "privilegedAction": false,
-      "purpose": "Local DNS, DHCP, filtering, and leases",
+      "purpose": {
+        "de": "Lokales DNS, Adressvergabe (DHCP) und Werbefilter",
+        "en": "Local DNS, DHCP, filtering, and leases"
+      },
       "sameHost": true,
       "statusPolicy": {
         "source": "hostdash-probe",
@@ -146,7 +161,10 @@
       "passive": false,
       "port": ":8123",
       "privilegedAction": false,
-      "purpose": "Parents' home automation hub",
+      "purpose": {
+        "de": "Zentrale der Hausautomation",
+        "en": "Parents' home automation hub"
+      },
       "sameHost": true,
       "statusPolicy": {
         "source": "hostdash-probe",
@@ -181,12 +199,18 @@
     {
       "certIssue": false,
       "container": "mosquitto",
-      "foot": ":1883 · broker",
+      "foot": {
+        "de": ":1883 · Broker",
+        "en": ":1883 · broker"
+      },
       "icon": "logo-mqtt",
       "name": "Mosquitto",
       "passive": true,
       "privilegedAction": false,
-      "purpose": "MQTT broker for local automations",
+      "purpose": {
+        "de": "Nachrichtenzentrale (MQTT) für die Hausautomation",
+        "en": "MQTT broker for local automations"
+      },
       "sameHost": false,
       "statusPolicy": {
         "source": "passive",
@@ -198,12 +222,18 @@
     {
       "certIssue": false,
       "container": "pharos-beacon",
-      "foot": "beacon · outbound only",
+      "foot": {
+        "de": "Beacon · nur ausgehend",
+        "en": "beacon · outbound only"
+      },
       "icon": "radar",
       "name": "pharos-beacon",
       "passive": true,
       "privilegedAction": false,
-      "purpose": "Host status to pharosd on csb1",
+      "purpose": {
+        "de": "Meldet den Gerätestatus an pharosd auf csb1",
+        "en": "Host status to pharosd on csb1"
+      },
       "sameHost": false,
       "statusPolicy": {
         "source": "pharos-runtime",
@@ -215,12 +245,18 @@
     {
       "certIssue": false,
       "container": "restic-cron-hetzner",
-      "foot": "02:30 daily · backup",
+      "foot": {
+        "de": "02:30 täglich · Sicherung",
+        "en": "02:30 daily · backup"
+      },
       "icon": "hard-drive-download",
       "name": "restic",
       "passive": true,
       "privilegedAction": false,
-      "purpose": "Nightly backup to Hetzner Storage Box",
+      "purpose": {
+        "de": "Nächtliche Sicherung zur Hetzner Storage Box",
+        "en": "Nightly backup to Hetzner Storage Box"
+      },
       "sameHost": false,
       "statusPolicy": {
         "source": "passive",
@@ -231,12 +267,21 @@
     },
     {
       "certIssue": false,
-      "foot": "Sat 05:00 · intentionally silent; check journal",
+      "foot": {
+        "de": "Sa 05:00 · absichtlich ohne Meldung; siehe Journal",
+        "en": "Sat 05:00 · intentionally silent; check journal"
+      },
       "icon": "refresh-cw",
-      "name": "Container updates",
+      "name": {
+        "de": "Container-Updates",
+        "en": "Container updates"
+      },
       "passive": true,
       "privilegedAction": false,
-      "purpose": "Weekly image pull + stack converge (compose-hsb8-update)",
+      "purpose": {
+        "de": "Wöchentliche Updates für den Compose-Stack",
+        "en": "Weekly image pull + stack converge (compose-hsb8-update)"
+      },
       "sameHost": false,
       "statusPolicy": {
         "source": "passive",
@@ -255,25 +300,37 @@
       "color": "var(--home)",
       "icon": "radio-tower",
       "id": "network",
-      "name": "Network Core"
+      "name": {
+        "de": "Netzwerk",
+        "en": "Network Core"
+      }
     },
     {
       "color": "var(--media)",
       "icon": "house",
       "id": "home",
-      "name": "Home Automation"
+      "name": {
+        "de": "Hausautomation",
+        "en": "Home Automation"
+      }
     },
     {
       "color": "var(--signals)",
       "icon": "radar",
       "id": "ops",
-      "name": "Fleet & Ops"
+      "name": {
+        "de": "Betrieb",
+        "en": "Fleet & Ops"
+      }
     },
     {
       "color": "var(--infra)",
       "icon": "refresh-cw",
       "id": "housekeeping",
-      "name": "Housekeeping"
+      "name": {
+        "de": "Wartung",
+        "en": "Housekeeping"
+      }
     }
   ]
 }

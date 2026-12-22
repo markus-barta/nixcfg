@@ -827,16 +827,23 @@ in
     };
   };
 
+  # German texts follow hosts/hsb8/config.js in the hostdash repository (HOSTD-83).
   services.hostdash.manifest = {
     enable = true;
     host = {
       name = "hsb8";
-      role = "parents' home";
+      role = {
+        en = "parents' home";
+        de = "Zuhause";
+      };
       os = "NixOS";
       fqdn = "hsb8.lan";
       ip = "192.168.1.100";
       site = location;
-      title = "hsb8 · parents' home";
+      title = {
+        en = "hsb8 · parents' home";
+        de = "hsb8 · Zuhause";
+      };
       heading = "Services";
       access = {
         lanHostname = "hsb8.lan";
@@ -853,30 +860,47 @@ in
         text = "hsb8-home";
         code = true;
       }
-      "Europe/Vienna"
+      {
+        text = {
+          en = "Europe/Vienna";
+          de = "Europa/Wien";
+        };
+      }
     ];
     wings = [
       {
         id = "network";
-        name = "Network Core";
+        name = {
+          en = "Network Core";
+          de = "Netzwerk";
+        };
         color = "var(--home)";
         icon = "radio-tower";
       }
       {
         id = "home";
-        name = "Home Automation";
+        name = {
+          en = "Home Automation";
+          de = "Hausautomation";
+        };
         color = "var(--media)";
         icon = "house";
       }
       {
         id = "ops";
-        name = "Fleet & Ops";
+        name = {
+          en = "Fleet & Ops";
+          de = "Betrieb";
+        };
         color = "var(--signals)";
         icon = "radar";
       }
       {
         id = "housekeeping";
-        name = "Housekeeping";
+        name = {
+          en = "Housekeeping";
+          de = "Wartung";
+        };
         color = "var(--infra)";
         icon = "refresh-cw";
       }
@@ -886,7 +910,10 @@ in
         wing = "network";
         name = "AdGuard Home";
         unit = "adguardhome.service";
-        purpose = "Local DNS, DHCP, filtering, and leases";
+        purpose = {
+          en = "Local DNS, DHCP, filtering, and leases";
+          de = "Lokales DNS, Adressvergabe (DHCP) und Werbefilter";
+        };
         icon = "logo-adguard";
         url = "http://hsb8.lan:3000/";
         sameHost = true;
@@ -896,7 +923,10 @@ in
         wing = "home";
         name = "Home Assistant";
         container = "homeassistant";
-        purpose = "Parents' home automation hub";
+        purpose = {
+          en = "Parents' home automation hub";
+          de = "Zentrale der Hausautomation";
+        };
         icon = "logo-ha";
         url = "http://hsb8.lan:8123/";
         sameHost = true;
@@ -917,30 +947,48 @@ in
         wing = "home";
         name = "Mosquitto";
         container = "mosquitto";
-        purpose = "MQTT broker for local automations";
+        purpose = {
+          en = "MQTT broker for local automations";
+          de = "Nachrichtenzentrale (MQTT) für die Hausautomation";
+        };
         icon = "logo-mqtt";
         passive = true;
-        foot = ":1883 · broker";
+        foot = {
+          en = ":1883 · broker";
+          de = ":1883 · Broker";
+        };
         statusPolicy.source = "passive";
       }
       {
         wing = "ops";
         name = "pharos-beacon";
         container = "pharos-beacon";
-        purpose = "Host status to pharosd on csb1";
+        purpose = {
+          en = "Host status to pharosd on csb1";
+          de = "Meldet den Gerätestatus an pharosd auf csb1";
+        };
         icon = "radar";
         passive = true;
-        foot = "beacon · outbound only";
+        foot = {
+          en = "beacon · outbound only";
+          de = "Beacon · nur ausgehend";
+        };
         statusPolicy.source = "pharos-runtime";
       }
       {
         wing = "housekeeping";
         name = "restic";
         container = "restic-cron-hetzner";
-        purpose = "Nightly backup to Hetzner Storage Box";
+        purpose = {
+          en = "Nightly backup to Hetzner Storage Box";
+          de = "Nächtliche Sicherung zur Hetzner Storage Box";
+        };
         icon = "hard-drive-download";
         passive = true;
-        foot = "02:30 daily · backup";
+        foot = {
+          en = "02:30 daily · backup";
+          de = "02:30 täglich · Sicherung";
+        };
         statusPolicy.source = "passive";
       }
       {
@@ -948,12 +996,21 @@ in
         # outlived it and kept advertising a container that does not exist.
         # The real updater is compose-hsb8-update.timer (OPS-125).
         wing = "housekeeping";
-        name = "Container updates";
+        name = {
+          en = "Container updates";
+          de = "Container-Updates";
+        };
         unit = "compose-hsb8-update.timer";
-        purpose = "Weekly image pull + stack converge (compose-hsb8-update)";
+        purpose = {
+          en = "Weekly image pull + stack converge (compose-hsb8-update)";
+          de = "Wöchentliche Updates für den Compose-Stack";
+        };
         icon = "refresh-cw";
         passive = true;
-        foot = "Sat 05:00 · intentionally silent; check journal";
+        foot = {
+          en = "Sat 05:00 · intentionally silent; check journal";
+          de = "Sa 05:00 · absichtlich ohne Meldung; siehe Journal";
+        };
         statusPolicy.source = "passive";
       }
     ];
