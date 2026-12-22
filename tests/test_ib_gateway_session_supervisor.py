@@ -226,6 +226,21 @@ class LoginLogTests(unittest.TestCase):
         self.assertEqual(scan.halts, [(self.SINCE + 9.25, "the login was rejected")])
         self.assertTrue(scan.full_auth)
 
+    def test_each_halt_line_counts_on_its_own(self) -> None:
+        # The guard may see only one of them, and IBC's cold restart is the next password login.
+        for reason, lines in {
+            "rejected": (
+                "Unrecognized Username or Password", "Invalid credentials", "Incorrect password",
+                "Authentication failed", "Login failed", "Login error message", "Cold restart in progress",
+            ),
+            "locked": ("Too many failed login attempts", "You are locked out", "The account has been locked"),
+            "second factor": ("Second Factor Authentication", "2FA dialog", "two-factor", "TWOFA"),
+            "saved login token": ("autorestart file found at x: authentication will not be required",),
+        }.items():
+            for line in lines:
+                with self.subTest(line):
+                    self.assertIn(reason, sup.halt_reason("IBC: " + line) or "")
+
     def test_failure_classes_are_for_the_journal(self) -> None:
         for line, name, halts in (
             ("Connectivity between TWS and server is broken 2110", sup.AUTH_CLASS_UPSTREAM_UNAVAILABLE, 0),
