@@ -659,6 +659,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 --run "bash tests/T120-pixdcon2-edge.sh"
 
+      - name: Verify that hsb1 loses the house containers last when memory runs out (OPS-216)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: tests/T147-hsb1-oom-order.sh
+
       - name: Keep Traefik ACME bind sources boot-safe
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T30-traefik-acme-storage.sh
@@ -721,6 +725,10 @@ jobs:
       - name: Verify the macOS Home Manager Nix GC agents exist on mbp2607 only (NIX-603)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T90-nix-gc-home-manager.sh
+
+      - name: Verify that Nix programs on mbp2607 use the pinned root certificates (OPS-424)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: tests/T148-mbp2607-ca-bundle.sh
 
       - name: Verify StaSysMo snapshots and real fish prompt layouts (NIX-604)
         if: steps.pin.outputs.pin_only != 'true'

@@ -544,6 +544,8 @@ in
     pkgs.docker-compose # Compose v2 standalone binary; linked as Docker CLI plugin
     pkgs.colima # Lightweight Docker engine VM for macOS, no Docker Desktop
     pkgs.lima # Colima's VM substrate; useful for limactl diagnostics
+
+    pkgs.cacert # OPS-424: root certificates for NIX_SSL_CERT_FILE below
   ];
 
   # Enable fontconfig
@@ -592,6 +594,11 @@ in
 
   home.sessionVariables = {
     EDITOR = "nano";
+    # OPS-424: without this, git, wget, nix and python3 from Nix use the bundle of the default
+    # profile, an old one that still trusts the withdrawn emSign roots (G3, C1, C3). The profile
+    # path instead of a store path, so that long-running shells follow an update and never point to
+    # a collected file. Launchd agents and the Nix daemon do not read this.
+    NIX_SSL_CERT_FILE = "${config.home.profileDirectory}/etc/ssl/certs/ca-bundle.crt";
   }
   # NIX-288: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH → Chromium cask binary, so
   # agents get a stable declarative browser path for headless Playwright QA.
