@@ -108,8 +108,14 @@
       image = "nginx:alpine";
       container_name = "hsb8-home";
       restart = "unless-stopped";
+      extra_hosts = [ "host.docker.internal:host-gateway" ];
       ports = [
         "80:80"
+        # OPS-506: hausnetz, on the LAN and the tailnet address only; never a wildcard.
+        # ../hausnetz.nix sets net.ipv4.ip_nonlocal_bind = 1: a tailnet address that is
+        # still missing at boot must not take this container (the LAN page) down.
+        "192.168.1.100:8378:8378"
+        "100.64.0.3:8378:8378"
       ];
       environment = [
         "TZ=Europe/Vienna"
@@ -121,6 +127,8 @@
         "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
         "/var/lib/strom:/srv/strom:ro"
         "/etc/hsb8-home-strom.conf:/etc/nginx/hostdash-extra/strom.conf:ro"
+        # OPS-506: a server block of its own belongs at http scope, outside HostDash's location include.
+        "/etc/hsb8-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=true"
@@ -188,10 +196,12 @@
       tmpfs = [
         "/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"
       ];
-      # The page has no login: only the LAN address, never the tailnet address or a wildcard. Docker forwards
-      # exactly this address past the NixOS firewall, which keeps 8080 closed on every other one.
+      # The page has no login: the LAN address for the house, the tailnet address for the devices listed in
+      # ../pixdcon-tailnet.nix, never a wildcard. Docker forwards exactly these addresses past the NixOS
+      # firewall, which keeps 8080 closed on every other one; on tailscale0 the guard drops everybody else.
       ports = [
         "192.168.1.100:8080:8080"
+        "100.64.0.3:8080:8080"
       ];
       environment = [
         "TZ=Europe/Vienna"
@@ -202,6 +212,15 @@
       volumes = [
         # The directory, not config.json: the program replaces that file. ../configuration.nix creates both.
         "/var/lib/pixdcon:/data"
+        # Empty; it exists only while pixdcon-tailnet-guard.service is active. Docker must not create it, so
+        # the container cannot start before the guard, not even when dockerd restarts it by itself at boot.
+        {
+          type = "bind";
+          source = "/run/pixdcon-tailnet-guard";
+          target = "/run/tailnet-guard";
+          read_only = true;
+          bind.create_host_path = false;
+        }
       ];
     };
     # OPS-53/1057: Hetzner, own account, Pharos status only (OPS-137).

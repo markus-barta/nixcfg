@@ -743,10 +743,11 @@ class WorkflowFixtures(unittest.TestCase):
             self.assertIn('>> "$GITHUB_OUTPUT"', steps[1]["run"])
             for step in steps[2:]:
                 with self.subTest(shard=shard, step=step.get("name", step.get("uses"))):
-                    # Cleanup also runs after T38 fails; exact pin-only diffs
-                    # still skip every rollout step, including cleanup.
+                    # Cleanup also runs after T38 or T37 fails; exact pin-only
+                    # diffs still skip every rollout step, including cleanup.
                     expected = "steps.pin.outputs.pin_only != 'true'"
-                    if step.get("name") == "Clean up private hsb0 input access (OPS-355)":
+                    if step.get("name") in ("Clean up private hsb0 input access (OPS-355)",
+                                            "Clean up private hsb8 input access (OPS-506)"):
                         expected = "always() && " + expected
                     self.assertEqual(step["if"], expected)
 
@@ -832,12 +833,16 @@ printf 'validated=%s\n' "$checked"
 
     def test_shards_keep_job_local_prerequisites(self):
         shards = [self.workflow["jobs"][name]["steps"] for name in self.contracts]
-        private, = [steps for steps in shards if any(step.get("id") == "hausnetz-input" for step in steps)]
-        evidence, = [i for i, step in enumerate(private) if "tests/T38-" in step.get("run", "")]
-        self.assertEqual(private[evidence - 1]["id"], "hausnetz-input")
-        self.assertEqual(private[evidence + 1]["name"], "Clean up private hsb0 input access (OPS-355)")
+        # OPS-506: T37 evaluates the merged hsb8 configuration in a shard of its own.
+        self.assertEqual(sum(step.get("id") == "hausnetz-input" for steps in shards for step in steps), 2)
+        for test, cleanup in (("tests/T37-", "Clean up private hsb8 input access (OPS-506)"),
+                              ("tests/T38-", "Clean up private hsb0 input access (OPS-355)")):
+            (private, evidence), = [(steps, i) for steps in shards for i, step in enumerate(steps)
+                                    if test in step.get("run", "")]
+            self.assertEqual(private[evidence - 1]["id"], "hausnetz-input")
+            self.assertEqual(private[evidence + 1]["name"], cleanup)
         for test in ("T64-fleet-nix-maintenance.sh", "T54-doctrine-private-fleet-boundary.sh",
-                     "T68-ncps-warmer-fleet.sh", "T99-hausnetz-hsb0.sh"):
+                     "T68-ncps-warmer-fleet.sh", "T99-hausnetz-hsb0.sh", "T143-hausnetz-hsb8.sh"):
             consumer, = [i for i, step in enumerate(private) if test in step.get("run", "")]
             self.assertGreater(consumer, evidence + 1)
         routing, = [steps for steps in shards if any("git submodule update" in step.get("run", "") for step in steps)]

@@ -301,6 +301,17 @@ in
     # and dropping them would force-recreate every container for zero
     # behavioural change. Remove opportunistically per-service.
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [
+      "excalidraw"
+      "hostdash-auth"
+      "inspr-auth"
+      "inspr-www"
+      "jobs-at"
+      "minio"
+      "paimos-www"
+    ];
     # OPS-297: MinIO withdrew its community images from Docker Hub and quay.io,
     # so `pull minio` is denied and aborted the whole weekly update (failing
     # since at least 2026-09-26, nothing updated). minio keeps running on the

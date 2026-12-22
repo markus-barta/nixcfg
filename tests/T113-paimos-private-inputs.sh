@@ -266,7 +266,7 @@ for source in (yaml('.github/workflows/update-flake-lock.yml')['jobs']['update-a
                [{'run': Path('scripts/prepare-pharos-system-update.sh').read_text()}]):
     selection, = re.findall(r"jq -r '(\.nodes\[\.root\]\.inputs[^']+)' flake.lock", '\n'.join(s.get('run', '') for s in source))
     selected = subprocess.check_output(['jq', '-r', selection, 'flake.lock'], text=True).split()
-    assert selected and not {'hausnetz', 'aeon'}.intersection(selected)
+    assert selected and not {'hausnetz', 'hausnetz-hsb8', 'aeon'}.intersection(selected)
 # The public cache must finish synchronously before any private input is fetched.
 public_setup = yaml('.github/actions/pharos-nix/action.yml')
 assert public_setup['runs']['steps'][-1]['uses'].startswith('nix-community/cache-nix-action/save@')
