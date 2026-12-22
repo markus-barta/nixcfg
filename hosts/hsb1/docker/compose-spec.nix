@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 0d47fcb (PIXD-196 #141: rollback note keeps the current store, honest property
-  # oracles and live differential, comparison exit and save after rollback, pruned ETag dates);
+  # pixdcon main 448bd50 (PIXD-178 and PIXD-198 OpenPaper follow-ups, PIXD-199 scene drift check,
+  # PIXD-174/197 "Send a photo"); rollback: sha-0d47fcb, keeping the current store;
   # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-0d47fcb@sha256:720bed1945774711d17d80da6c942e0a57ebc700a6e0d5c86f77bbcffcac80d3";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-448bd50@sha256:d97d91549d02b74be65a582f44deb53fdb4350642b6d369d9212da5a8e9f8f16";
 in
 {
   services = {
@@ -500,7 +500,7 @@ in
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261221205824.0.0@sha256:5de41b3e9989c5ccabea7afa966f75f15c079bf616b91660e031dabcd4be8229";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261222071525.0.0@sha256:7e6ef67f28969285efd40380b2382492677b5b61676f1d566423fd6092e82143";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;

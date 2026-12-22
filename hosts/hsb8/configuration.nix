@@ -635,15 +635,15 @@ in
   # Console/KVM login for mba if SSH/Tailscale fails. This hash mirrors the LIVE
   # /etc/shadow value (set via `passwd`), so config == reality and a reinstall
   # reproduces it. Plaintext in 1Password vault "Familie Barta", entry
-  # "hsb8 - system login". SSH key auth unaffected; PasswordAuthentication stays
-  # off. (Replaced an undocumented imperative password that was set 2025-11-22.)
+  # "hsb8 - system login". `mba` still requires a key for SSH.
+  # (Replaced an undocumented imperative password that was set 2025-11-22.)
   users.users.mba.initialHashedPassword = lib.mkForce null;
   users.users.mba.hashedPasswordFile = config.age.secrets.hsb8-recovery-password.path;
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the third host of the rollout, after csb1.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.3";
     lanNetworks = [ "192.168.1.0/24" ]; # the parents' house
   };
@@ -804,6 +804,10 @@ in
   environment.etc."hsb8-home-strom.conf".source = ./docker/hsb8-home-strom.conf;
   systemd.tmpfiles.rules = [
     "d /var/lib/strom 0755 mba users - -"
+    # OPS-1126: data of the pixdcon container, which runs as root. Restic reads all of /var/lib. "C" copies the
+    # empty start configuration only while config.json is missing; it never overwrites what the page saved.
+    "d /var/lib/pixdcon 0700 root root - -"
+    "C /var/lib/pixdcon/config.json 0600 root root - ${builtins.toFile "pixdcon-config.json" ''{"devices": [], "scenes": {}}''}"
   ];
 
   services.hostdash.status = {

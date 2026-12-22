@@ -40,6 +40,7 @@
 #
 {
   config,
+  options,
   lib,
   inputs,
   hostname ? null,
@@ -54,6 +55,18 @@
 }:
 
 let
+  # Agent secrets of THIS host in one of the two rule files of nixcfg-secrets:
+  # everything under agents/shared/, and agents/host/<hostname>/.
+  agentFilesIn =
+    ruleFile:
+    builtins.filter (
+      k:
+      lib.hasPrefix "agents/shared/" k || (hostname != null && lib.hasPrefix "agents/host/${hostname}/" k)
+    ) (builtins.attrNames (import "${secretsDir}/${ruleFile}"));
+  # OPS-905: hybrid files are declared in secrets-pq.nix, like the servers' files.
+  hybridAgentFiles = agentFilesIn "secrets-pq.nix";
+  nativeIdentitiesSupported = options.inspr.secrets.agents ? nativeIdentityFiles;
+
   # ── Per-host SSH key data for INSPR-170 (atelier Strategy B) ───────────
   # Keyed by the extraSpecialArg hostname (matches the agent-secrets
   # host directory and the .age basename). Pubkeys are PUBLIC — registered
@@ -104,6 +117,7 @@ in
     inputs.inspr-modules.homeManagerModules.git-identity
     inputs.inspr-modules.homeManagerModules.git-atelier-credentials
     inputs.inspr-modules.homeManagerModules.inspr-cli
+    ./pq-age-identity-home.nix # OPS-905: hybrid age identity next to the SSH key
   ];
 
   # NIX-375: private-studio composition of the public parameterized module.
@@ -122,35 +136,35 @@ in
     nixcfgRepoUrl = "https://github.com/markus-barta/nixcfg.git";
   };
 
-  # Tell inspr.secrets.agents where the encrypted agent .age files live: the
-  # agents/ directory of the private nixcfg-secrets input (OPS-846), copied to
-  # its own store path by secretPath.
-  inspr.secrets.agents.encryptedRoot = secretPath "agents";
+  # OPS-905: fail at evaluation, with the names, if a file of this host is already
+  # hybrid but the pinned inspr-modules cannot open it yet.
+  assertions = [
+    {
+      assertion = nativeIdentitiesSupported || hybridAgentFiles == [ ];
+      message = "OPS-905: the pinned inspr-modules cannot open hybrid agent secrets yet (${lib.concatStringsSep ", " hybridAgentFiles})";
+    }
+  ];
 
-  # Eval-time validation: derive the expected secret list directly from
-  # secrets.nix so the agenix recipient declarations are the single source
-  # of truth. If a declared .age is untracked-in-git (invisible to the
-  # flake source closure), agent-secrets throws with a clear remediation
-  # hint instead of silently skipping (NIX-1861, 2026-05-25 root cause).
-  inspr.secrets.agents.requireFiles =
-    let
-      # Read the recipient map. Keys are paths like
-      # "agents/shared/X.age" or "agents/host/<host>/X.age".
-      secrets = import "${secretsDir}/secrets.nix";
-      keys = builtins.attrNames secrets;
+  inspr.secrets.agents = {
+    # Where the encrypted agent .age files live: the agents/ directory of the
+    # private nixcfg-secrets input (OPS-846), copied to its own store path by
+    # secretPath.
+    encryptedRoot = secretPath "agents";
 
-      # Which keys apply to THIS host:
-      #  - everything under agents/shared/ is always expected
-      #  - agents/host/<hostname>/* is expected only when hostname matches
-      isFor =
-        k:
-        lib.hasPrefix "agents/shared/" k
-        || (hostname != null && lib.hasPrefix "agents/host/${hostname}/" k);
-
-      # "agents/shared/HOMEWIFI.age" → "HOMEWIFI"
-      nameOf = k: lib.removeSuffix ".age" (lib.last (lib.splitString "/" k));
-    in
-    map nameOf (builtins.filter isFor keys);
+    # Eval-time validation: derive the expected secret list directly from the
+    # rule files so the recipient declarations are the single source of truth.
+    # If a declared .age is untracked-in-git (invisible to the flake source
+    # closure), agent-secrets throws with a clear remediation hint instead of
+    # silently skipping (NIX-1861, 2026-05-25 root cause).
+    # "agents/shared/HOMEWIFI.age" → "HOMEWIFI"
+    requireFiles = map (k: lib.removeSuffix ".age" (lib.last (lib.splitString "/" k))) (
+      agentFilesIn "secrets.nix" ++ hybridAgentFiles
+    );
+  }
+  # OPS-905: the Mac's hybrid identity, used next to the SSH key.
+  // lib.optionalAttrs nativeIdentitiesSupported {
+    nativeIdentityFiles = lib.optional config.nixcfg.homePqAgeIdentity.enable config.nixcfg.homePqAgeIdentity.identityPath;
+  };
 
   inspr.git-identity = {
     default = lib.mkDefault "personal";

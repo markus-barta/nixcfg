@@ -311,7 +311,7 @@ in
   # ==========================================================================
   time.timeZone = "Europe/Vienna";
   i18n.defaultLocale = "en_US.UTF-8";
-  # OPS-1090: German layout like all other hosts (common.nix) as soon as the emergency login is on.
+  # OPS-1090: Emergency login uses the shared German layout from common.nix.
   console.keyMap = lib.mkIf (!config.nixcfg.emergencyLogin.enable) "us";
 
   security.sudo.wheelNeedsPassword = false;
@@ -327,14 +327,14 @@ in
   # NO way in. This hash mirrors the LIVE /etc/shadow value (set via `passwd`),
   # so config == reality and a reinstall reproduces it. Plaintext in 1Password
   # vault "Familie Barta", entry "hsb9 - system login". SSH key auth unaffected;
-  # PasswordAuthentication stays off. (Already live — no switch required.)
+  # `mba` still requires a key for SSH.
   users.users.mba.initialHashedPassword = lib.mkForce null;
   users.users.mba.hashedPasswordFile = config.age.secrets.hsb9-recovery-password.path;
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the fourth host of the rollout, after hsb8.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.12";
     lanNetworks = [ "192.168.1.0/24" ]; # the parents-in-law's house
   };
