@@ -109,13 +109,13 @@ class PublishedPortsTest(unittest.TestCase):
         self.assertTrue(rule.problems("x", {"stack": {"include": ["other.yml"], "services": {}}}))
         self.assertTrue(rule.problems("x", {"stack": {"services": {"db": {"extends": {"service": "web"}}}}}))
 
-    def filtered(self, *lines, ports=("1883:1883",), allow=("127.0.0.0/8", "192.168.1.0/24", "100.64.0.0/10"), network=None, **service):
+    def filtered(self, *lines, ports=("1883:1883",), allow=("127.0.0.0/8", "192.168.1.0/24", "100.64.0.0/10"), network=None, files={}, **service):
         """The rule on hsb1 for a unit with these lines, next to a broker container."""
         broker = {"ports": list(ports), **service}
         spec = {"services": {"broker": broker}, "networks": {"default": network} if network else {}}
-        text = "\n".join(["[Service]", *lines, *(f"IPAddressAllow={net}" for net in allow), "IPAddressDeny=any"])
+        unit = "\n".join(["[Service]", *lines, *(f"IPAddressAllow={net}" for net in allow), "IPAddressDeny=any"])
         own = {"192.168.1.101": ["hsb1", "hsb1.lan"], "100.64.0.7": []}
-        return rule.own_address_problems("hsb1", {"stack": spec}, own, {"a.service": text})
+        return rule.own_address_problems("hsb1", {"stack": spec}, own, {"a.service": {"unit": unit, **files}})
 
     def test_the_unit_of_2026_12_06_fails(self):
         # farbspiel.service of hsb1 at 780de895e. The port was only in the credential file.
@@ -157,6 +157,46 @@ class PublishedPortsTest(unittest.TestCase):
         self.assertEqual(self.filtered(own, allow=["10.253.254.0/24"], network=subnet), [])
         self.assertEqual(len(self.filtered(own, allow=["172.16.0.0/12"], network=subnet)), 1)
         self.assertEqual(len(self.filtered(own, allow=["172.18.0.0/16", "localhost"])), 1)
+
+    def test_a_port_next_to_the_address_decides(self):
+        for line in ("--host X --port P", '"--host" "X" "--port" "P"', "--port P --host X", "--mqtt-host=X --mqtt-port=P",
+                     '{"broker":{"host":"X","port":P}}', "connect(host='X', port=P)"):
+            with self.subTest(line=line):
+                line = "ExecStart=/bin/x " + line.replace("X", "192.168.1.101")
+                self.assertEqual(self.filtered(line.replace("P", "8766")), [])
+                self.assertEqual(len(self.filtered(line.replace("P", "1883"))), 1)
+        own = "Environment=MQTT_HOST=192.168.1.101"
+        self.assertEqual(self.filtered(own, "Environment=MQTT_PORT=8766"), [])
+        self.assertEqual(len(self.filtered(own, "Environment=MQTT_PORT=1883")), 1)
+        # The port of another setting says nothing.
+        self.assertEqual(len(self.filtered(own, "Environment=PORT=8766")), 1)
+        self.assertEqual(len(self.filtered("ExecStart=/bin/x --mqtt-host 192.168.1.101 --port 8766")), 1)
+        self.assertEqual(len(self.filtered('ExecStart=/bin/x {"mqtt":{"host":"192.168.1.101"},"web":{"port":8766}}')), 1)
+
+    def test_a_host_name_counts_in_any_case_and_only_as_an_address(self):
+        for line in ("Environment=URL=mqtt://HSB1.lan:1883/topic", "Environment=BROKER=Hsb1:1883", "Environment=MQTT_HOST=HSB1",
+                     "Environment=URL=http://HSB1/"):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.filtered(line)), 1)
+        for line in ("Environment=HOSTNAME=hsb1", "Environment=HOSTNAME=HSB1", "ExecStart=/bin/x --name hsb1", "Description=Lights of hsb1"):
+            with self.subTest(line=line):
+                self.assertEqual(self.filtered(line), [])
+
+    def test_source_scripts_are_read(self):
+        path = "/nix/store/" + "a" * 32 + "-gateway.py"
+        unit = f"ExecStart=/bin/python3 {path} --listen 100.64.0.7"
+        self.assertEqual(self.filtered(unit, files={path: "PORT = 8475\n"}), [])
+        self.assertIn("did not get the text of gateway.py", self.filtered(unit)[0])
+        # A generated script comes under the name of its derivation.
+        self.assertEqual(self.filtered(unit, files={"/nix/store/" + "b" * 32 + "-gateway.py.drv": ""}), [])
+        for text in ('parser.add_argument("--mqtt-host", default="192.168.1.101")', 'BROKER = ("hsb1.lan", 1883)', 'client.connect("192.168.1.101", 1883)'):
+            with self.subTest(text=text):
+                self.assertEqual(len(self.filtered(unit, files={path: text})), 1)
+        for text in ('parser.add_argument("--listen", default="192.168.1.101")', "hsb1 stores only the hash", "# broker: 192.168.1.101",
+                     'ALLOWED_HOSTS = frozenset(\n    host + suffix\n    for host in ("127.0.0.1", "192.168.1.101", "hsb1", "hsb1.lan")\n)'):
+            with self.subTest(text=text):
+                self.assertEqual(self.filtered(unit, files={path: text}), [])
+        self.assertEqual(len(self.filtered(unit, files={path: 'ALLOWED_HOSTS = 1\n\nconnect("192.168.1.101")'})), 1)
 
     def test_a_host_without_addresses_fails(self):
         self.assertTrue(rule.own_address_problems("hsb1", {}, {}, {}))

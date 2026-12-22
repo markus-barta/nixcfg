@@ -18,8 +18,8 @@ for host in "$@"; do
   # The host evaluation needs a commit (NIX-348): commit local changes first.
   # Separate projects such as csb0's push relay put their spec in /etc as text. The name says
   # nothing reliable, so every YAML or JSON file goes to the rule, which looks at the content.
-  # A unit counts with the scripts and settings that it names. Their text is in the derivation:
-  # nothing is built, but reading it needs --impure.
+  # A unit counts with the scripts and settings that it names. A generated file has its text in the
+  # derivation, so nothing is built; a source file is in the store. Reading both needs --impure.
   # shellcheck disable=SC2016 # Nix interpolation
   evaluated=$(nix eval --impure --no-update-lock-file --json ".#nixosConfigurations.$host.config" --apply '
     config:
@@ -43,14 +43,20 @@ for host in "$@"; do
         name:
         let
           inherit (units.${name}) text;
-          drvs = builtins.filter (path: builtins.match ".*[.]drv" path != null) (
+          inStore = path: builtins.appendContext path { ${path}.path = true; };
+          files = builtins.filter (path: builtins.readFileType (inStore path) == "regular") (
             builtins.attrNames (builtins.getContext text)
           );
-          readDrv = path: builtins.readFile (builtins.appendContext path { ${path}.path = true; });
+          readFile = path: {
+            name = path;
+            value = builtins.readFile (inStore path);
+          };
         in
         {
           inherit name;
-          value = builtins.concatStringsSep "\n" ([ text ] ++ map readDrv drvs);
+          value = builtins.listToAttrs (map readFile files) // {
+            unit = text;
+          };
         };
       addresses = [
         config.nixcfg.emergencyLogin.tailnetAddress

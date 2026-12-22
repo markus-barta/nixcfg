@@ -9,11 +9,14 @@ choice, not an accident. No address, 0.0.0.0, :: or a public address needs an ex
 A second rule keeps units with an IP allow-list away from these ports on the host's own address
 (OPS-895): Docker rewrites that destination to the container's bridge address before the filter of the
 unit sees it, and the filter drops it without a word. Allowed are loopback, which goes through
-docker-proxy, or an allow-list with the bridge network. The rule sees the unit and the scripts and
-settings files it names directly, not an address that a program reads from a secret at run time.
+docker-proxy, or an allow-list with the bridge network. The rule reads the unit and the files it names
+directly, generated or source. It does not cover: an address from a secret or from a file that such a
+file or a source folder names; whether a container listens on the address that a unit uses at all; and
+units without an IP allow-list.
 
 Usage: compose_published_ports.py HOST < {"files": {"compose/csb1/docker-compose.yml": {"services": {...}}, ...},
-                                          "own": {"192.168.1.101": ["hsb1.lan"]}, "units": {"a.service": "..."}}
+                                          "own": {"192.168.1.101": ["hsb1.lan"]},
+                                          "units": {"a.service": {"unit": "...", "/nix/store/...-a.py": "..."}}}
        compose_published_ports.py files    (every Compose YAML file in the repository; needs yq)
 """
 
@@ -67,7 +70,10 @@ ALLOWED = {
 # Docker takes the network of a stack from here, unless the Compose file names a subnet.
 DOCKER_POOL = "172.16.0.0/12"
 # The setting that an address belongs to is the last one before it: --mqtt-host X, "host": "X", HOSTS=a,X
-SETTING = re.compile(r"""(?<![\w-])(--?[\w-]+)["']?[= ]|([\w.-]+)(?:["']?\s*=|["']\s*:|:\s)""")
+# In argparse the option comes before its default: "--mqtt-host", default="X"
+SETTING = re.compile(r"""(?<![\w-])(--?[\w-]+)["']?[= ,]|(?!default\b)\b([\w.-]+)(?:["']?\s*=|["']\s*:|:\s)""")
+# A bare name such as hsb1 is an address only in such a setting, with a port or in a URL: HOSTNAME=hsb1 is a label.
+ADDRESS = re.compile(r"(?:host|broker|server|address|addr|url|endpoint)$", re.I)
 # Settings with addresses that the unit itself answers on, or that it lets in.
 LISTENING = re.compile(r"listen|bind|allow", re.I)
 TOP_LEVEL = {"version", "name", "include", "services", "networks", "volumes", "configs", "secrets", "models"}
@@ -162,32 +168,63 @@ def blocked_ports(specs, address, allowed):
     return ports
 
 
+def named_port(setting, before, after, text):
+    """The port that belongs to a host setting: --mqtt-host X --mqtt-port 1883, "host": "X", "port": 1883."""
+    prefix = ADDRESS.sub("", setting)
+    port = re.compile(rf"""(?<![\w-]){re.escape(prefix)}port["'\s=:,]+(\d+)""", re.I)
+    # On the same line and in the same braces, or anywhere in the file if the name is specific: MQTT_HOST, MQTT_PORT.
+    found = port.search(re.split("[{}]", after)[0]) or port.search(re.split("[{}]", before)[-1])
+    found = found or re.search(r"\w", prefix) and port.search(text)
+    return found[1] if found else None
+
+
 def own_address_problems(scope, specs, own, units):
     """Units with an IP allow-list that use an own address of the host for a published port."""
     found = [] if own else [f"{scope}: the evaluated host has no address, so its units cannot be checked"]
-    for unit, text in units.items():
-        # Scripts and settings come as their derivation, which escapes quotes and line ends.
-        lines = re.sub(r"\\+n", "\n", text).replace("\\", "").splitlines()
-        allowed = list(allow_list(lines))
+    for unit, files in units.items():
+        known = {path[44:].removesuffix(".drv") for path in files}  # Without /nix/store/ and the hash.
+        found += [f"{scope}: {unit}: the check did not get the text of {script}"
+                  for script in re.findall(r"/nix/store/\w{32}-([^/\s\"']+\.(?:py|mjs|js|sh))(?![\w/.-])", files["unit"]) if script not in known]
+        allowed = list(allow_list(files["unit"].splitlines()))
         for address, names in own.items():
             blocked = blocked_ports(specs, address, allowed)
-            uses = re.compile(  # neither a part of a longer name or path nor a network such as 192.168.1.101/32
-                rf"(?<![\w.-])(?<![^/]/)\[?(?:{'|'.join(map(re.escape, [address, *names]))})\]?(?::(\d+))?(?![\w-]|\.\w|/\d)"
-            )
-            for line in lines if blocked else []:
-                for use in uses.finditer(line):
-                    keys = SETTING.findall(line[: use.start()])
-                    setting = "".join(keys[-1]) if keys else "a script"
-                    port = use[1]
-                    if line.lstrip().startswith("#") or LISTENING.search(setting) or port and int(port) not in blocked:
+            for text in files.values() if blocked else []:
+                # Generated files come as their derivation, which escapes quotes and line ends.
+                text = re.sub(r"\\+n", "\n", text).replace("\\", "")
+                for setting, used, port in address_uses(text, [address, *names]):
+                    if port and int(port) not in blocked:
                         continue
                     found.append(
-                        f"{scope}: {unit}: {setting} uses the host's own address {use[0]}, "
+                        f"{scope}: {unit}: {setting} uses the host's own address {used}, "
                         + (f"where a container publishes port {port}" if port else f"names no port, and containers publish {sorted(blocked)}")
                         + ". Docker rewrites that to the bridge address, which IPAddressAllow drops (OPS-895). "
                         "Use 127.0.0.1, or allow the bridge network"
                     )
     return found
+
+
+def address_uses(text, names):
+    """Yield (setting, address, port or None) for every own address that is a destination in this text."""
+    uses = re.compile(  # neither a part of a longer name or path nor a network such as 192.168.1.101/32
+        rf"(?<![\w.-])(?<![^/]/)\[?({'|'.join(map(re.escape, names))})\]?(?::(\d+))?(?![\w-]|\.\w|/\d)", re.I
+    )
+    last = None
+    for line in text.splitlines():
+        for use in uses.finditer(line):
+            before = line[: use.start()]
+            # A list over several lines has its name in an earlier one. An address with a port stands for itself.
+            setting = setting_in(before) or not use[2] and last or "a script"
+            is_label = re.fullmatch(r"[a-z][^.]*", use[1], re.I) and not (
+                use[2] or before.endswith(("/", "@")) or ADDRESS.search(setting)
+            )
+            if not (line.lstrip().startswith("#") or LISTENING.search(setting) or is_label):
+                yield setting, use[0], use[2] or named_port(setting, before, line[use.end() :], text)
+        last = (setting_in(line) or last) if line.strip() else None
+
+
+def setting_in(text):
+    keys = SETTING.findall(text)
+    return "".join(keys[-1]) if keys else None
 
 
 def compose_files():
