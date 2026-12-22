@@ -405,11 +405,12 @@ mode 0700, is mounted at
 `/etc/ci-vm-private/secrets`; its root-owned guest parent is 0700 so virtiofs
 cannot expose host-owned token files to job users. The separate
 `${config.xdg.stateHome}/ci-host-load` directory is mounted at
-`/var/lib/ci-host-load` for numeric host-load samples. The host home is not shared. SSH-agent forwarding,
-Docker/Kubernetes context activation, Rosetta and application port forwarding
-are disabled. The starter copies the declared config into
-`~/.config/colima/ci/colima.yaml` before each stopped start; Colima may rewrite this
-regular writable file. An existing profile without `.nixcfg-ci-vm` is refused.
+`/var/lib/ci-host-load` for numeric host-load samples. The host home is not
+shared. SSH-agent forwarding, Docker/Kubernetes context activation, Rosetta and
+application port forwarding are disabled. The starter copies the declared config
+into `~/.config/colima/ci/colima.yaml` before each stopped start; Colima may
+rewrite this regular writable file. An existing profile without `.nixcfg-ci-vm`
+is refused.
 The module explicitly sets `COLIMA_HOME` to `${config.xdg.configHome}/colima`
 and `LIMA_HOME` to `$COLIMA_HOME/_lima` for the command, dispatcher and QoS
 helper. With this host's XDG configuration, `ci` lives alongside the other
@@ -472,11 +473,15 @@ uses `NoNewPrivileges`, a read-only system with its runner directory writable,
 The runner uses `MemoryHigh=5G` / `MemoryMax=6G` with 2048 tasks, allowing room
 for Nix evaluation in the client process.
 The Nix daemon and its builds use `MemoryHigh=8G` / `MemoryMax=9G`, 4096 tasks
-and low CPU/I/O weights, leaving 1 GiB outside the combined runner/daemon caps.
-`ssh.service` and `lima-guestagent.service` use `OOMScoreAdjust=-900` to protect
-the control path during guest-wide OOM. Provisioning applies the adjustment to
-their running main processes and saves systemd drop-ins for future starts,
-without restarting either service. Guest nftables
+and low CPU/I/O weights. The combined runner/daemon caps leave 1 GiB on paper;
+the guest sees less than 16 GiB, so roughly 0.5 to 0.7 GiB remains for the kernel
+and other services.
+`ssh.service` and `lima-guestagent.service` have `OOMScoreAdjust=-900` drop-ins
+that protect the control path during guest-wide OOM from their next start on.
+Provisioning also applies the value to the running guest agent, without a
+restart; this matters on the first boot. It leaves sshd alone: the listener
+already runs at -1000, and with socket activation it may not run yet. Guest
+nftables
 blocks the `ci-*` and `nixbld*` UIDs from Lima's Mac-localhost alias
 `192.168.5.2` (`host.lima.internal`), while leaving guest DNS destinations allowed.
 Provisioning waits for Ubuntu DNS, bounds apt operations with retries, and runs
@@ -484,18 +489,29 @@ Provisioning waits for Ubuntu DNS, bounds apt operations with retries, and runs
 
 Chromium/Playwright's namespace sandbox needs unprivileged user namespaces;
 Ubuntu's AppArmor restriction otherwise prevents the nixpkgs `headless_shell`
-from mapping its sandbox UID. As on GitHub's hosted `ubuntu-24.04` images,
-the guest sets `kernel.apparmor_restrict_unprivileged_userns = 0` using
+from mapping its sandbox UID. The guest sets
+`kernel.apparmor_restrict_unprivileged_userns = 0` using
 `/etc/sysctl.d/99-ci-vm-userns.conf` (see
 [Ubuntu's description of the persistent override](https://discourse.ubuntu.com/t/ubuntu-24-04-lts-noble-numbat-release-notes/39890)).
-Every provisioned boot rewrites this drop-in idempotently, applies it immediately
-with `sysctl --system`, and requires a read-back value of `0` before writing the
-boot readiness marker. The readiness helper checks the live value again before
-opening the runner gate, including during provision-only inspection. A failed
-apply, missing sysctl or value other than `0` refuses readiness. This relaxation
+Every provisioned boot rewrites this drop-in idempotently, applies it
+immediately with `sysctl -p` for this file only, and requires a read-back value
+of `0` before writing the boot readiness marker. The readiness helper checks the
+live value again before opening the runner gate, including during provision-only
+inspection. A failed apply, missing sysctl or value other than `0` refuses
+readiness. This relaxation
 applies only inside the capped **4-vCPU, 16-GiB CI guest**; the runner unit,
 firewall, resource limits, host-mount isolation and Mac configuration retain
 their existing hardening.
+
+The relaxation relies on `NoNewPrivileges=true` and the empty
+`CapabilityBoundingSet=` of the runner unit; do not change either. They keep a
+job from using setuid helpers such as `newuidmap` to obtain other UIDs, which
+the UID-based firewall rule above would not match. A test pins both.
+
+To roll the relaxation back, remove the drop-in block from `provision.sh` and
+the value checks from `provision.sh` and `control.sh`. The guest disk persists,
+so also delete `/etc/sysctl.d/99-ci-vm-userns.conf` in the guest and restart
+`ci`, or recreate the VM.
 
 The launchd agent `org.nix-community.home.ci-vm-dispatcher` polls every 60 s.
 With `services.ciVm.githubApp.enable`, set `githubApp.appId` and
@@ -542,8 +558,9 @@ one `CI_VM_STATUS` stdout record and exits 0: `worker-busy`, `no-worker`,
 (an empty suffix means none). The host requires exactly that one newline-ended
 record, the expected status for the operation, and configured, unique enrollment
 IDs. SSH failure, missing/extra output and malformed records mean unknown;
-among guest responses, only a verified `no-worker` record can clear the local-worker cap. Unknown drain
-state still follows the bounded shutdown policy and never claims verified idle.
+among guest responses, only a verified `no-worker` record can clear the
+local-worker cap. Unknown drain state still follows the bounded shutdown policy
+and never claims verified idle.
 Runner 2.338.2 sessions use `ACTIONS_RUNNER_INPUT_ONCE=true` through the shipped
 `bin/runsvc.sh`: each listener exits after one job, retaining its registration.
 Systemd restarts clean exits while enabled. `RestartSec=60` also applies after
@@ -580,7 +597,8 @@ on both PIDs. A single `taskpolicy -B -p` attempt clears only the external
 flag (`0x10000`), then `proc_pidinfo` re-verifies. An inherited internal flag
 (`0x8000`) fails closed and requires restarting ci from the new starter.
 A remaining flag or failed verification stops `ci`. For rollout, switch while
-ci is stopped, then restart ci after this change. The `/run/ci-vm-host-qos-ready` marker means host policy verified.
+ci is stopped, then restart ci after this change. The
+`/run/ci-vm-host-qos-ready` marker means host policy verified.
 Runner services retain `Nice=10`,
 `CPUWeight=10` and `IOWeight=10` inside the VM.
 
@@ -721,6 +739,15 @@ automatic dispatch, set `services.ciVm.enable =
 false` through the reviewed Home Manager path and stop `ci` when its jobs
 finish. Keep the VM disk/enrollment for rollback. No other profile is managed.
 
+A manual diagnostic run in the guest is not a `Runner.Worker`, so idle shutdown
+ignores it. To keep a running VM for up to 60 minutes, write the current time to
+the acceptance lease. After that `ci` stops, even if the run is still active or
+the lease was renewed:
+
+```bash
+date +%s >"$HOME/.local/state/ci-vm/acceptance-demand"
+```
+
 Exit 75 also reports dispatcher-lock contention (for example during another
 boot or poll); retry the command after it finishes. A contended disable saves
 the flag with drain pending; a contended enable leaves the flag set and must
@@ -757,8 +784,9 @@ other runner; mbp2607's heavy lock must not cancel their whole workflow. The
 and all other workflows wait 10 minutes. At the limit, the dispatcher cancels
 the run and comments with its URL and the holder/reason on the PR, or, for runs
 without a PR, on the open issue titled `CI nightly: host busy / cancellations`
-in the same repository (created once if absent). Only a confirmed HTTP 202 cancellation permits a comment. Definite HTTP 4xx
-failures are logged once as `cancel_failed`, without a comment. Uncertain
+in the same repository (created once if absent). Only a confirmed HTTP 202
+cancellation permits a comment. Definite HTTP 4xx failures are logged once as
+`cancel_failed`, without a comment. Uncertain
 cancellations retry on subsequent ticks, at most three times per run attempt,
 then remain marked uncertain for operator inspection. Comment failures are
 logged and retried up to three times. Confirmed outcomes prevent repeated
@@ -820,8 +848,9 @@ nix-shell -p bash jq python3 coreutils --run 'bash tests/ci-vm-dispatcher-test.s
 The test evaluates the actual module, executes guest helpers and the rendered
 service start path in filesystem fixtures, and checks demand, pagination,
 uptime caps, backoff, token retirement, deadlines and daemon-lock isolation.
-The Colima stub preserves stdout and maps every nonzero exit to 1; a mutant
-that restores guest exit-code parsing fails the drain-retention contract.
+The Colima stub preserves stdout and maps every nonzero exit to 1; mutants that
+restore guest exit-code parsing at the drain or the worker check fail the status
+protocol contract.
 Mutants cover labels, timing, the runner path, nixbld KVM access, token isolation,
 archive verification, the Colima home, and missing, restrictive or unapplied
 user-namespace policy. CI runs it in

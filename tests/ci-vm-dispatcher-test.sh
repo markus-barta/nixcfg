@@ -102,6 +102,13 @@ PY_LOAD_EVAL
     grep -q 'Host-load helper must pin its per-user XDG state directory' "$work/$mutation.err" || fail "$mutation host-load eval failed for the wrong reason"
   done
   echo 'ok eval host-load must-fail: helpers fixed to the default or custom home rejected'
+  cp "$root/modules/ci-vm/files/host-load.py" "$mutant_root/modules/ci-vm/files/host-load.py"
+  grep -v 'apparmor_restrict_unprivileged_userns' "$root/modules/ci-vm/files/control.sh" >"$mutant_root/modules/ci-vm/files/control.sh"
+  if nix-instantiate --readonly-mode --eval --strict --json --arg root "$mutant_root" "$root/tests/mbp2607-ci-vm-eval.nix" >"$work/userns-ready.json" 2>"$work/userns-ready.err"; then
+    fail 'readiness helper without the user-namespace check survived'
+  fi
+  grep -q 'OPS-669 eval failed: userNamespaceReadiness' "$work/userns-ready.err" || fail 'user-namespace readiness eval failed for the wrong reason'
+  echo 'ok eval readiness must-fail: a control helper without the user-namespace check rejected'
 else
   echo 'SKIP full module evaluation and its mutants: identity-only mode'
 fi
@@ -786,6 +793,22 @@ export CI_TEST_NOW=2200
 run_tick
 [[ "$(calls 'colima stop')" == 1 && "$(<"$case_dir/vm")" == stopped ]] || fail 'did not stop at 20-minute grace'
 echo 'ok idle: retains ci at 1199 s, stops at 1200 s'
+
+# The documented operator lease: keeps an idle VM for 60 minutes, renewed or not.
+new_case
+echo running >"$case_dir/vm"
+echo 1000 >"$case_dir/state/last-demand"
+echo 1000 >"$case_dir/state/acceptance-demand"
+for time in 1000 3000 4599; do
+  export CI_TEST_NOW=$time
+  run_tick
+  unchanged || fail 'acceptance lease did not retain an idle VM'
+done
+echo 4590 >"$case_dir/state/acceptance-demand"
+export CI_TEST_NOW=4600
+run_tick
+[[ "$(calls 'colima stop')" == 1 ]] || fail 'renewed acceptance lease bypassed the 60-minute cap'
+echo 'ok operator lease: an acceptance stamp retains idle ci for 60 minutes and cannot extend that cap'
 
 for scenario in failure malformed malformed-jobs truncated short-runs short-jobs negative-count huge-count missing-token; do
   new_case
@@ -1631,6 +1654,7 @@ for name, old, new in [('labels', 'all(.labels[]; ascii_downcase', 'any(.labels[
                        ('active-ssh', 'if [ "$running" = true ] && [ "$qos_failed" = false ]; then', 'if false; then'),
                        ('worker-cap', '-ge 3600 ]\n}', '-ge 3601 ]\n}'),
                        ('guest-exit-code', 'status=$(guest_status 150 drain)', 'if guest 150 drain; then status=drained; else rc=$?; if [ "$rc" -eq 3 ]; then status=worker-busy; else status=unknown; fi; fi'),
+                       ('worker-exit-code', 'status=$(guest_status 15 worker-active)', 'if guest 15 worker-active; then status=worker-busy; else rc=$?; if [ "$rc" -eq 1 ]; then status=no-worker; else status=unknown; fi; fi'),
                        ('token-retirement', 'trash "$token" || return 1', ': "$token" || return 1'),
                        ('colima-home', '# Keep the CLI', 'export COLIMA_HOME="$HOME/.colima"\n# Keep the CLI')]:
     assert old in source
@@ -1669,8 +1693,9 @@ echo 'ok uptime mutants: resetting the unknown timer and delaying the pickup cap
 if active_ssh_contract "$work/active-ssh-mutant.sh"; then fail 'active SSH mutant survived the active-job retention contract'; fi
 if worker_cap_contract "$work/worker-cap-mutant.sh" empty; then fail 'local-only worker cap mutant survived the absolute-cap contract'; fi
 if status_protocol_contract "$work/guest-exit-code-mutant.sh"; then fail 'guest exit-code parsing mutant survived the status protocol contract'; fi
+if status_protocol_contract "$work/worker-exit-code-mutant.sh"; then fail 'worker exit-code parsing mutant survived the status protocol contract'; fi
 echo 'ok regression mutants: direct stop on a single active-job SSH failure and an extended local-worker cap violate their contracts'
-echo 'ok Colima mutant: parsing guest exit codes instead of stdout loses drain retention and violates the shared protocol contract'
+echo 'ok Colima mutants: parsing guest exit codes instead of stdout at the drain or the worker check violates the shared protocol contract'
 
 new_case
 mkdir -p "$CI_VM_STATE_DIR/secrets"
