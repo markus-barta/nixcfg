@@ -448,7 +448,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # JOED-149 — deliver to amy through the hsb0 mailbox self-address sender.
   nixcfg.joedeskWatcher = {
     enable = true;
-    opsMailboxUrl = with config.nixcfg.agentMailbox; "http://${listenAddress}:${toString listenPort}/v1/messages";
+    opsMailboxUrl =
+      with config.nixcfg.agentMailbox;
+      "http://${listenAddress}:${toString listenPort}/v1/messages";
     mailboxReady = true;
   };
 
