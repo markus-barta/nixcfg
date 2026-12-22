@@ -84,6 +84,7 @@ in
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
+    ./pixdcon-tailnet.nix # OPS-1126 — who may open the picture page over Tailscale
     ./hausnetz.nix # OPS-506 — network map of the parents' house, own pin and state
     ../../modules/uzumaki # Consolidated module: fish, zellij, stasysmo
     # nixfleet-agent is now loaded via flake input (inputs.nixfleet.nixosModules.nixfleet-agent)

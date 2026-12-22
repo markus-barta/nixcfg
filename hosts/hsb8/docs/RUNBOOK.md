@@ -516,14 +516,14 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 Picture page for an e-paper frame in this LAN: it mirrors one shared photo album
 and renders the pictures that the frame fetches. No pixel displays, no MQTT.
 
-| Item         | Value                                                                              |
-| ------------ | ---------------------------------------------------------------------------------- |
-| **Page**     | <http://192.168.1.100:8080/>, no login                                             |
-| **Reach**    | this LAN only: port 8080 is published on 192.168.1.100, not on the tailnet address |
-| **Data**     | `/var/lib/pixdcon`, `/data` in the container, root only                            |
-| **Outgoing** | HTTPS to Apple, every 15 minutes                                                   |
-| **Memory**   | limit 1 GB; it uses about 40 MB when idle                                          |
-| **Pin**      | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it   |
+| Item             | Value                                                                            |
+| ---------------- | -------------------------------------------------------------------------------- |
+| **At home**      | <http://192.168.1.100:8080/> for every device in this LAN, no login              |
+| **On Tailscale** | <http://100.64.0.3:8080/>, only for the devices listed in `pixdcon-tailnet.nix`  |
+| **Data**         | `/var/lib/pixdcon`, `/data` in the container, root only                          |
+| **Outgoing**     | HTTPS to Apple, every 15 minutes                                                 |
+| **Memory**       | limit 1 GB; it uses about 40 MB when idle                                        |
+| **Pin**          | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it |
 
 `frames/` under the data directory holds everything entered on the page: the
 album link (`album/source.json`), paired frames with their token hashes
@@ -532,24 +532,49 @@ nothing from there goes into Git, a ticket or a chat. `config.json` is for pixel
 displays and stays empty. The system creates it when it is missing and never
 overwrites it.
 
-Do not open 8080 in the NixOS firewall: Docker forwards the LAN address past it.
-After a switch, check both sides:
+Do not open 8080 in the NixOS firewall: Docker forwards both addresses past it.
+After a switch, check from all sides:
 
 ```bash
 curl -sS -m 5 http://192.168.1.100:8080/api/health # on hsb8 or in its LAN: "status":"ok"
-curl -sS -m 5 http://100.64.0.3:8080/              # from the tailnet: must fail
-ssh mba@192.168.1.100 "docker ps --filter name=pixdcon --format '{{.Status}}'" # (healthy)
+curl -sS -m 5 http://100.64.0.3:8080/api/health    # on a listed device: the same
+ssh -p 2222 mba@100.64.0.4 curl -sS -m 5 http://100.64.0.3:8080/ # from csb1: must time out
+ssh mba@100.64.0.3 "docker ps --filter name=pixdcon --format '{{.Status}}'" # (healthy)
+ssh mba@100.64.0.3 sudo iptables -t raw -vnL pixdcon-tailnet # one RETURN per device, DROP last
 ```
+
+**Who may open it over Tailscale.** Only the addresses in `devices` in
+`hosts/hsb8/pixdcon-tailnet.nix`. To add a device, add one line with its address
+from `tailscale status`, merge and switch. That reloads
+`pixdcon-tailnet-guard.service` and restarts nothing. The tailnet policy is wider
+and does not protect this page: it lets the user devices and the servers reach
+every port here.
+
+The guard drops TCP 8080 from `tailscale0` for everyone else, before Docker and
+Tailscale accept it. Its rules stay when the service stops, until the next boot.
+The container mounts `/run/pixdcon-tailnet-guard`, which exists only while the
+guard is active, so after a failed guard the page does not start at all, in the
+LAN neither. Look at `journalctl -u pixdcon-tailnet-guard`, then:
+
+```bash
+sudo systemctl restart pixdcon-tailnet-guard && sudo systemctl restart compose-hsb8
+```
+
+**Tailnet address off again.** Remove `"100.64.0.3:8080:8080"` and the guard's
+mount from `docker/compose-spec.nix`, and `pixdcon-tailnet.nix` with its import
+and tests; or roll back to the previous generation. Both recreate the container
+and leave its data alone. The rules for 8080 stay until the next boot and do no
+harm.
 
 **Stop for now.** `docker stop pixdcon`, and `docker start pixdcon` to bring it
 back. A boot, the weekly update or a switch that changes the compose stack also
 starts it again; other switches leave it stopped.
 
 **Take it out.** Remove the `pixdcon` service from `docker/compose-spec.nix`, its
-two tmpfiles rules from `configuration.nix` and its test
-(`tests/hsb8-pixdcon.py`, called in T37), then switch: `removeOrphans` removes
-the container. The data stays in `/var/lib/pixdcon` until someone deletes it, and
-in the backups for as long as they are kept.
+two tmpfiles rules from `configuration.nix`, `pixdcon-tailnet.nix` with its script
+and import, and its test (`tests/hsb8-pixdcon.py`, called in T37), then switch:
+`removeOrphans` removes the container. The data stays in `/var/lib/pixdcon` until
+someone deletes it, and in the backups for as long as they are kept.
 
 **Restore `frames/`.** Paired frames and the album link come back with it. Not
 between 02:30 and 04:00, when backup and cleanup run. `latest` is last night's
@@ -595,7 +620,7 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 # - hsb8-home (nginx: HostDash on 80, hausnetz on 8378)
 # - pharos-beacon (fleet reporting, outbound only)
 # - restic-cron-hetzner (backups)
-# - pixdcon (picture page for an e-paper frame, LAN only)
+# - pixdcon (picture page for an e-paper frame, LAN and two tailnet devices)
 #
 # NOT watchtower. It was retired and is actively reaped by
 # composeStack removeOrphans = true. If it ever reappears, something
