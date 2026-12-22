@@ -446,6 +446,8 @@ class AdapterTests(unittest.TestCase):
         check(v2, ("--schema", v2["schema"]), (
             ("unknown schema last", [v2, v3], 1),
             ("unreadable object last", [v2, unreadable], 1),
+            ("unknown schema over several lines last", [v2, json.dumps(v3, indent=2)], 1),
+            ("other output over several lines last", [v2, json.dumps({"timing": {"ms": 5}}, indent=2)], 0),
             # Chatter and an earlier unknown result do not overrule the last one.
             ("own schema last", [v3, v2, "done", {"ok": False}], 0),
         ))
@@ -1343,7 +1345,9 @@ def mutants():
         ("OPS811 pass without its outcome", "acceptance-guest.py", ' and outcome == "pass" else 1', ' else 1', "test_v2_status_table", 1),
         ("OPS811 other schema accepted", "acceptance-guest.py", 'if value is not None and value["schema"] != schema:', 'if False:', "test_v2_result_crosses_the_transport", 1),
         ("OPS811 earlier PASS outlives another schema", "acceptance-guest.py", 'isinstance(candidate, dict) and "schema" in candidate:', 'isinstance(candidate, dict) and candidate.get("schema") == schema:', "test_last_result_decides", 1),
-        ("OPS811 earlier PASS outlives an unreadable object", "acceptance-guest.py", 'candidate = {"schema": None} if line.lstrip().startswith("{") else None', 'candidate = None', "test_last_result_decides", 1),
+        ("OPS811 earlier PASS outlives an unreadable object", "acceptance-guest.py", 'candidate = {"schema": None} if names_schema else None', 'candidate = None', "test_last_result_decides", 1),
+        ("OPS811 earlier PASS outlives a result over several lines", "acceptance-guest.py", """head.startswith(("{", '"schema"'))""", 'head.startswith("{")', "test_last_result_decides", 1),
+        ("OPS811 output over several lines refuses a valid PASS", "acceptance-guest.py", """ and '"schema"' in head""", "", "test_last_result_decides", 1),
         ("OPS811 v2 asked of every revision", "acceptance-guest.py", 'if listed.is_file() and SCHEMA_V2.encode() in listed.read_bytes().split(b"\\n")', 'if True', "test_v2_only_when_the_trusted_revision_lists_it", 1),
         ("OPS811 schema matched by substring", "acceptance-guest.py", 'listed.read_bytes().split(b"\\n")', 'listed.read_bytes()', "test_v2_only_when_the_trusted_revision_lists_it", 1),
         ("OPS811 not-reached stays FAIL", "acceptance-adapter.py", 'if rc == 69:', 'if False:', "test_v2_result_crosses_the_transport", 1),

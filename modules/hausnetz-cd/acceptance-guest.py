@@ -222,14 +222,17 @@ def main():
                     print("acceptance: timeout cleanup failed", file=sys.stderr)
                 print(json.dumps({"schema": ADAPTER_SCHEMA, "ok": False, "reason": "checker_timeout"}))
                 return 1
-            # The last result decides. One in another schema, or an object that
-            # cannot be read, must not leave an earlier PASS in force.
+            # The last result decides. One in another schema, or one that cannot be
+            # read, must not leave an earlier PASS in force. A result names its
+            # schema; other output, also JSON over several lines, is chatter.
             value = None
             for line in stdout.splitlines():
                 try:
                     candidate = parse_json(line)
                 except ValueError:
-                    candidate = {"schema": None} if line.lstrip().startswith("{") else None
+                    head = line.lstrip()
+                    names_schema = head.startswith(("{", '"schema"')) and '"schema"' in head
+                    candidate = {"schema": None} if names_schema else None
                 if isinstance(candidate, dict) and "schema" in candidate:
                     if value is not None:
                         print(json.dumps(value), file=sys.stderr)
