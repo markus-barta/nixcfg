@@ -107,6 +107,9 @@ in
     # OPS-125: the one updater — weekly pull+up through compose replaces
     # watchtower. Same Saturday cadence.
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # when scripts/container-root-check.sh says ok for its image without this.
+    hostRootCertificates.services = [ "restic-cron-hetzner" ];
     # OPS-430 (eMudhra): Home Assistant's own certifi bundle still trusts "emSign ECC Root CA - G3"
     # (upstream image, certifi < 2026.10.19). Mount the system bundle, which no longer trusts the
     # OPS-424 eMudhra roots, read-only over it. The source is the bundle's immutable store path: a bundle change
