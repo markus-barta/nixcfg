@@ -535,8 +535,9 @@ curl -sS -m 5 http://100.64.0.3:8080/              # from the tailnet: must fail
 ssh mba@192.168.1.100 "docker ps --filter name=pixdcon --format '{{.Status}}'" # (healthy)
 ```
 
-**Stop for now.** `docker stop pixdcon`. The next switch, boot or weekly update
-starts it again.
+**Stop for now.** `docker stop pixdcon`, and `docker start pixdcon` to bring it
+back. A boot, the weekly update or a switch that changes the compose stack also
+starts it again; other switches leave it stopped.
 
 **Take it out.** Remove the `pixdcon` service from `docker/compose-spec.nix`, its
 two tmpfiles rules from `configuration.nix` and its test
@@ -554,7 +555,7 @@ ssh mba@192.168.1.100 'sudo bash -euo pipefail -s' <<'EOF'
 new=$(mktemp -d /var/lib/pixdcon-restore.XXXXXX)
 docker exec restic-cron-hetzner restic dump latest /backup/var/lib/pixdcon/frames |
   tar -xp -C "$new" --strip-components 4
-test -s "$new/frames/clients.json"
+test -s "$new/frames/clients.json" || test -s "$new/frames/album/source.json"
 docker stop pixdcon
 if [ -e /var/lib/pixdcon/frames ]; then mv /var/lib/pixdcon/frames "$new/frames.before"; fi
 mv "$new/frames" /var/lib/pixdcon/frames
