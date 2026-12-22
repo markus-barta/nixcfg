@@ -1297,10 +1297,14 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             else:
                 # OPS-711: never replace a bare number across a whole document
                 # (revCount 1800 also occurs in an unrelated RUNBOOK image tag).
-                # The 40-hex rev and the narHash are unique; the integers only
-                # change on T99's own assertion lines.
+                # The 40-hex rev and the narHash are unique, except in flake.nix: hsb8
+                # may have the same release pinned (OPS-1139), so only the hausnetz
+                # input changes there. The integers only change on T99's own
+                # assertion lines.
+                start = text.index("\n    hausnetz = {\n") if path == "flake.nix" else 0
                 for before, after in replacements[:2]:
-                    text = text.replace(before, after)
+                    limit = 1 if path == "flake.nix" else -1
+                    text = text[:start] + text[start:].replace(before, after, limit)
                 for key, (before, after) in zip(("lastModified", "revCount"), replacements[2:]):
                     text = re.sub(r"(\['" + key + r"'\] == )" + before + r"\b", r"\g<1>" + after, text)
             (self.f.repo / path).write_text(text)
