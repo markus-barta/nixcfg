@@ -30,7 +30,7 @@ import {
   normalizePeer,
   peerAllowed,
 } from "./security.mjs";
-import { admitIntent, openLedger, CAPTURE_DEGRADED_ADMISSION_BYTES, MAX_STATE_BYTES } from "./state.mjs";
+import { admitIntent, ledgerFull, openLedger, CAPTURE_DEGRADED_ADMISSION_BYTES, MAX_STATE_BYTES } from "./state.mjs";
 import { createAlertDelivery, deliveryHealth } from "./mailbox-alerts.mjs";
 import { configuredMailboxSocket } from "./local-mailbox-client.mjs";
 import { createMarketData, validMarketSymbol } from "./market-data.mjs";
@@ -228,8 +228,9 @@ export function createServer(options) {
   }
 
   // Recon runs only when a desk asks for it, so health reports its age without
-  // judging it. Recon is failing while the latest attempt failed (OPS-333). A
-  // refused admission leaves no ledger row; the rows answer after a restart.
+  // judging it. Recon is failing while the latest attempt failed (OPS-333); the
+  // ledger rows answer after a restart. A full ledger refuses recon without
+  // leaving a row, so that is read from the ledger itself.
   let lastReconFailed;
 
   function trackRecon(intent, work) {
@@ -246,13 +247,13 @@ export function createServer(options) {
     };
   }
 
-  function reconHealth(state) {
+  function reconHealth(state, ledgerBytes) {
     const rows = [...state.intents.values()].filter((row) => row.action === "recon");
     const newest = (list, field) => list.reduce((last, row) => !last || Date.parse(row[field]) >= Date.parse(last[field]) ? row : last, null);
     const ageSeconds = (at) => at ? Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 1000)) : null;
     const lastSuccessAt = newest(rows.filter((row) => row.status === "done"), "finishedAt")?.finishedAt ?? null;
     return {
-      failing: lastReconFailed ?? (newest(rows, "claimedAt")?.status ?? "done") !== "done",
+      failing: ledgerFull(state, "recon", ledgerBytes) || (lastReconFailed ?? (newest(rows, "claimedAt")?.status ?? "done") !== "done"),
       lastSuccessAt,
       lastSuccessAgeSeconds: ageSeconds(lastSuccessAt),
       concurrentObservedAgeSeconds: ageSeconds(state.concurrentObservedAt),
@@ -269,7 +270,7 @@ export function createServer(options) {
         const degraded = !!ledger.beforePrune && state.resultsCapture?.ok === false;
         const newAdmissionsBlocked = degraded && usage.ledgerBytes >= CAPTURE_DEGRADED_ADMISSION_BYTES;
         const { revision: _revision, ...captureDiagnostics } = ledger.captureDiagnostics();
-        const recon = reconHealth(state);
+        const recon = reconHealth(state, usage.ledgerBytes);
         return {
           status: degraded || recon.failing ? "degraded" : "ok", gatewayReachable: false, gatewayHost, gatewayPort,
           account: ACCOUNT, ...usage, halt: currentHalt(), recon,

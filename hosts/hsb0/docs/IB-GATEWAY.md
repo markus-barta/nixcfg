@@ -473,8 +473,9 @@ the executor logs one warning per crossing of 75% usage.
 `recon` in the same answer shows whether reconciliation works: `lastSuccessAt`,
 `lastSuccessAgeSeconds` and `concurrentObservedAgeSeconds` (the age of
 `brakes.concurrentObservedAt`), and `failing`. `failing` is true while the latest
-recon attempt failed, also when it was refused before it was claimed; health is
-then `degraded` until a recon succeeds. A replayed intent does not count. Desks
+recon attempt failed, also when it was refused before it was claimed, and while
+the ledger is too full to accept another recon; health is then `degraded` until
+a recon succeeds. A replayed intent does not count. Desks
 trigger recon, so its age alone never degrades health. `lastSuccessAt` is `null`
 when no successful recon is left in the ledger (48-hour retention).
 

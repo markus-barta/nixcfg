@@ -188,6 +188,13 @@ export function pruneState(state, now = Date.now(), { reconRetentionMs = reconRe
   } catch (error) { captureFailure(state, error, now); }
 }
 
+// A full recon receipt budget must not consume the state-changing claim
+// budget. Both remain bounded; only another recon is refused at its cap.
+export function ledgerFull(state, action, bytes = Buffer.byteLength(serializeState(state))) {
+  const claims = [...state.intents.values()].filter((row) => (row.action === "recon") === (action === "recon")).length;
+  return claims >= MAX_INTENTS || state.executions.length >= 50000 || bytes > MAX_STATE_BYTES - 262144;
+}
+
 export function admitIntent(state, action, options) {
   pruneState(state, Date.now(), options);
   // A failed capture skips retention, but admission still accepts the same
@@ -200,10 +207,7 @@ export function admitIntent(state, action, options) {
       publicCode: "results_capture_degraded_ledger_cap", statusCode: 422,
     });
   }
-  // A full recon receipt budget must not consume the state-changing claim
-  // budget. Both remain bounded; only another recon is refused at its cap.
-  const claims = [...state.intents.values()].filter((row) => (row.action === "recon") === (action === "recon")).length;
-  if (claims >= MAX_INTENTS || state.executions.length >= 50000 || Buffer.byteLength(serializeState(state)) > MAX_STATE_BYTES - 262144) throw new Error("ledger capacity reached; new intents refused while evidence is retained");
+  if (ledgerFull(state, action)) throw new Error("ledger capacity reached; new intents refused while evidence is retained");
 }
 
 const STATE_SCHEMA = "barta.paper-desk-executor-state.v1";

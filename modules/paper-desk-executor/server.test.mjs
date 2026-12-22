@@ -421,9 +421,13 @@ test("OPS-333 health shows the last successful recon and degrades while recon at
   writeFileSync(ledger.statePath, JSON.stringify({ ...full, intents: Object.fromEntries(full.intents), firstOrders: {} }));
   assert.equal((await recon("refused", restarted.url)).status, 500);
   assert.equal(ledger.load().intents.has("j-recon-refused"), false);
-  const frozen = await health(restarted.url);
-  assert.equal(frozen.status, "degraded");
-  assert.equal(frozen.recon.failing, true);
+  // No row tells of the refusal, so after a restart the full ledger itself does.
+  const afterRefusal = await start(t, { execute, stateDir: ctx.stateDir });
+  for (const url of [restarted.url, afterRefusal.url]) {
+    const frozen = await health(url);
+    assert.equal(frozen.status, "degraded");
+    assert.equal(frozen.recon.failing, true);
+  }
 });
 
 test("KEEP and schema failures are rejected before execution", async (t) => {
