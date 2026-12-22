@@ -627,6 +627,31 @@ test("client validation is identical to the executor's policy", () => {
   }
 });
 
+test("client validation errors exit 2 before any request; refusals and transport errors exit 1", async () => {
+  let calls = 0, output;
+  const run = (args, fetch = async () => { calls++; return new Response('{"status":"ok"}'); }) => runClient(args, { fetch, write: (line) => { output = JSON.parse(line); } });
+  const id = ["--intent-id", "j-exit-code"];
+  const place = (change = {}) => ["place", ...Object.entries({ desk: "j", "intent-id": "j-exit-code", symbol: "AAPL", side: "BUY", quantity: "2", limit: "100", stop: "99", ...change }).flatMap(([key, value]) => [`--${key}`, value])];
+  assert.equal(await run(place()), 0);
+  assert.equal(calls, 1);
+  for (const [args, reason] of [
+    [place({ stop: "101" }), /stopPrice must protect/], [place({ stop: "99.9" }), /at least 0\.5%/], [place({ symbol: "TSLA" }), /KEEP/],
+    [place({ side: "HOLD" }), /side must be/], [place({ currency: "EUR" }), /only USD/], [place({ desk: "j9" }), /desk is invalid/],
+    [place({ "order-ref": "joe|261222|other" }), /another desk/], [place({ "entry-type": "STP_LMT" }), /triggerPrice/],
+    [["flatten", "--desk", "j", ...id, "--symbol", "SXR8"], /KEEP/], [["cancel", "--desk", "j", ...id], /exactly one/],
+    [["recon", "--desk", "j", ...id, "--order-ref", "j|261222|thesis"], /orderRef is allowed only/],
+    [["modify-stop", "--desk", "j", ...id, "--symbol", "KO", "--breakeven"], /exactly one/],
+    [["status", "--intent-id", "short"], /intentId is invalid/],
+  ]) {
+    assert.equal(await run(args), 2, args.join(" "));
+    assert.equal(output.status, "rejected");
+    assert.match(output.reason, reason);
+  }
+  assert.equal(calls, 1, "nothing was sent");
+  assert.equal(await run(place(), async () => new Response('{"status":"rejected","reason":"HALT"}', { status: 422 })), 1);
+  assert.equal(await run(place(), async () => { throw new TypeError("fetch failed"); }), 1);
+});
+
 test("client pins the origin and paths and permits only a validated environment override", async () => {
   const previous = process.env.PAPER_DESK_EXECUTOR_ORIGIN;
   const requests = [];

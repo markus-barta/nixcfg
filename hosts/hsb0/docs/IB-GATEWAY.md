@@ -249,6 +249,12 @@ The CLI is one self-contained file: a desk can copy it anywhere, and it needs no
 executor setting such as `IB_DESK_ACCOUNT`. It carries the intent rules of
 `policy.mjs` (tested for parity) and the executor checks every intent again.
 Replace copies when those rules change.
+Without `--order-ref`, `place` and `flatten` get their order reference in the CLI:
+`desk|yymmdd|intent-id`, with the New York date of `createdAt`.
+
+Exit codes: 0 for `ok` or `halted`; 1 when the executor did not confirm success or
+the request failed, so the outcome may be open; 2 for usage and validation errors,
+where nothing was sent.
 
 | Item    | Value                                                                                                   |
 | ------- | ------------------------------------------------------------------------------------------------------- |
