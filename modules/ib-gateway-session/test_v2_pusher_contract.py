@@ -100,7 +100,6 @@ for (const gateway of [
             container_started_at=now - 3 * 3600,
             relay_open=True,
             api_listening=True,
-            login_state=sup.LOGIN_LOGGED_OUT,
             pusher=view,
             clock_ok=True,
             logs_until=now,

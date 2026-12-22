@@ -4,8 +4,8 @@
 # 02:00 New York, with a daily budget on disk, through the composeStack lock.
 # It stops the gateway at 22:55 Vienna. The compose profile and restart = "no"
 # (asserted below) keep every other path (switch, weekly update, reboot) from
-# starting it, and its entry script (asserted too) submits the password at most
-# once per container. Runbook: hosts/hsb0/docs/IB-GATEWAY.md.
+# starting it, and its entry script (asserted too) starts Java, and with it the
+# password login, at most once per container. Runbook: hosts/hsb0/docs/IB-GATEWAY.md.
 {
   config,
   pkgs,
@@ -16,7 +16,7 @@ let
   cfg = config.nixcfg.ibGatewaySession;
   stack = config.nixcfg.composeStack;
   fleetEngine = ../shared/fleet-alerts/engine.py;
-  blocker = "alert adapter disabled: nixcfg.ibGatewaySession.alert.enable is false. hsb0 has no declared WATCHTOWER_NOTIFICATION_URL secret. To activate Amy paging, add an agenix env decryptable by hsb0 with WATCHTOWER_NOTIFICATION_URL (same fleet-alerts shape as csb1-watchtower-env / hsb1-tailnet-watch-env), then set alert.enable=true, alert.transport=shoutrrr, alert.notificationEnvFile to that path. openclaw-gateway is retired (OPS-860) so agent-bus is not a live receiver. Do not invent an endpoint.";
+  alerting = cfg.alert.enable && cfg.alert.transport == "email-agent-bus";
   gateway = stack.spec.services.ib-gateway or { };
   passwordFile = "/run/agenix/hsb0-ib-gateway-password";
   supervisor = pkgs.runCommand "ib-gateway-session-supervisor" { } ''
@@ -42,17 +42,10 @@ in
       transport = lib.mkOption {
         type = lib.types.enum [
           "none"
-          "agent-bus"
-          "shoutrrr"
           "email-agent-bus"
         ];
         default = "none";
-        description = ''
-          Declared mechanic only. `none` is the default: hsb0 has no
-          WATCHTOWER_NOTIFICATION_URL secret, and OpenClaw is retired (OPS-860). Do not
-          invent a Telegram URL. The shoutrrr path uses the existing
-          fleet-alerts engine once notificationEnvFile is set.
-        '';
+        description = "`email-agent-bus` sends through the managed house relay and Amy's Aeon inbox.";
       };
       destinationFile = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
@@ -69,8 +62,8 @@ in
         default = null;
         description = ''
           Agenix env file containing WATCHTOWER_NOTIFICATION_URL in the same
-          shoutrrr form as csb1-watchtower-env / hsb1-tailnet-watch-env. Null
-          means no receiver is declared on this host.
+          shoutrrr form as csb1-watchtower-env / hsb1-tailnet-watch-env. Only
+          hosts/hsb0/lg-devmode-renew.nix sends there, this supervisor does not.
         '';
       };
     };
@@ -79,9 +72,7 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion =
-          !(cfg.alert.enable && cfg.alert.transport == "email-agent-bus")
-          || cfg.alert.destinationFile != null;
+        assertion = !alerting || cfg.alert.destinationFile != null;
         message = "ibGatewaySession email-agent-bus requires managed destinations";
       }
       {
@@ -131,7 +122,7 @@ in
       wants = [ "docker.service" ];
       serviceConfig = {
         Type = "oneshot";
-        LoadCredential = lib.optionals (cfg.alert.enable && cfg.alert.transport == "email-agent-bus") (
+        LoadCredential = lib.optionals alerting (
           [ "destinations.json:${toString cfg.alert.destinationFile}" ]
           ++ lib.optional (
             cfg.alert.aeonNotifierKeyFile != null
@@ -163,21 +154,14 @@ in
           stack.projectDirectory != null
         ) stack.projectDirectory;
         IBGSS_COMPOSE_BIN = "${pkgs.docker-compose}/bin/docker-compose";
-        IBGSS_FLOCK_BIN = "${pkgs.util-linux}/bin/flock";
         IBGSS_DOCKER_BIN = "${config.virtualisation.docker.package}/bin/docker";
         IBGSS_STARTUP_GRACE_SEC = "720";
         IBGSS_STALE_GENERATED_AT_SEC = "600";
-        IBGSS_ALERT_ENABLE = if cfg.alert.enable then "1" else "0";
-        IBGSS_ALERT_TRANSPORT = cfg.alert.transport;
-        IBGSS_NOTIFICATION_ENV = lib.optionalString (cfg.alert.notificationEnvFile != null) (
-          toString cfg.alert.notificationEnvFile
-        );
-        IBGSS_ALERT_BLOCKER = blocker;
+        IBGSS_ALERT_ENABLE = if alerting then "1" else "0";
       };
       path = [
         config.virtualisation.docker.package
         pkgs.docker-compose
-        pkgs.util-linux
         pkgs.coreutils
       ];
     };

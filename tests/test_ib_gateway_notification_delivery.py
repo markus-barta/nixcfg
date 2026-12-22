@@ -63,16 +63,16 @@ class DeliveryTests(unittest.TestCase):
 
     def test_supervisor_waits_then_notifies_and_only_real_readiness_clears(self):
         import test_ib_gateway_session_supervisor as fixture
+        import notification_delivery  # the module that the supervisor itself uses
         sup = fixture.sup
         with tempfile.TemporaryDirectory() as directory:
-            config = fixture.cfg(Path(directory), alert_enable=True, alert_transport="email-agent-bus")
+            config = fixture.cfg(Path(directory), alert_enable=True)
             sent = {"email": [], "grok": []}
             senders = {name: (lambda text, event, name=name: sent[name].append((text, event)) or True) for name in sent}
 
             def run(state, **observed):
-                _, decision, code = sup.run_cycle(
-                    lambda: fixture.obs(**observed), config, state, notification_senders=senders,
-                )
+                with mock.patch.object(notification_delivery, "declared_senders", return_value=senders):
+                    _, decision, code = sup.run_cycle(lambda: fixture.obs(**observed), config, state)
                 return decision.persist, code
 
             state, code = run(fixture.state(unhealthy_since=fixture.NOW), now=fixture.NOW + 599)

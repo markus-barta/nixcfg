@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -26,8 +27,6 @@ SPEC.loader.exec_module(sup)
 # Thursday 2026-05-28, 18:26 Vienna and 12:26 New York: open, and past the automatic start.
 NOW = 1_779_985_600.0
 TODAY = "2026-05-28"
-# Same shape as tests/test_fleet_alerts_engine.py — tests only, never the helper.
-FAKE_SHOUTRRR = "telegram://12345:AAbb--cc_ddeeffgghhiijj@telegram?chats=-100123"
 PROC_RELAY_ONLY = """
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000:0FA4 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1
@@ -80,24 +79,10 @@ def cfg(directory: Path, **overrides) -> sup.Config:
         compose_project="docker",
         compose_project_dir="/home/mba/Code/nixcfg/hosts/hsb0/docker",
         compose_bin="docker-compose",
-        flock_bin="flock",
         alert_enable=False,
-        alert_transport="none",
     )
     values.update(overrides)
     return sup.Config(**values)
-
-
-def alert_ready_cfg(directory: Path, **overrides) -> sup.Config:
-    env_path = directory / "watchtower.env"
-    env_path.write_text(f"WATCHTOWER_NOTIFICATION_URL={FAKE_SHOUTRRR}\n", encoding="utf-8")
-    return cfg(
-        directory,
-        alert_enable=True,
-        alert_transport="shoutrrr",
-        notification_env=str(env_path),
-        **overrides,
-    )
 
 
 def obs(**overrides) -> sup.Observation:
@@ -107,7 +92,6 @@ def obs(**overrides) -> sup.Observation:
         container_started_at=NOW - 3 * 3600,
         relay_open=True,
         api_listening=False,
-        login_state=sup.LOGIN_LOGGED_OUT,
         clock_ok=True,
     )
     values.update(overrides)
@@ -198,20 +182,26 @@ class LoginLogTests(unittest.TestCase):
         stamped = [line if line[:2] == "20" else "2026-05-28T12:00:01.5Z " + line for line in lines]
         return sup.scan_login_log("\n".join(stamped), self.SINCE)
 
-    def test_login_states_and_completion(self) -> None:
-        self.assertEqual(self.scan("LOGGED_OUT", "Attempt2Authenticating").login_state, sup.LOGIN_AUTHENTICATING)
-        done = self.scan("Authenticating", "Login has completed", *["socat[7] N opening connection"] * 90)
-        self.assertEqual((done.login_state, done.login_completed_at), (sup.LOGIN_LOGGED_IN, self.SINCE + 1.5))
-        # A completed login stays completed even when the session is lost later.
-        lost = self.scan("Login has completed", "Re-login is required")
-        self.assertEqual((lost.login_state, lost.login_completed_at), (sup.LOGIN_LOGGED_OUT, self.SINCE + 1.5))
+    def test_completion_relogins_and_the_end_of_the_log(self) -> None:
+        flood = ["socat[7] N opening connection"] * 90
+        done = self.scan("Login attempt: 1", "2026-05-28T12:00:02Z IBC: Login has completed", *flood)
+        self.assertEqual((done.login_completed_at, done.relogins, done.end), (self.SINCE + 2, [], self.SINCE + 2))
+        # Three lines of one dialog are one click, and the title alone is none.
+        again = self.scan(
+            "IBC: detected dialog entitled: Re-login is required; event=Activated",
+            "IBC: detected dialog entitled: Re-login is required; event=Opened", "IBC: Re-login to session",
+            "2026-05-28T12:00:09Z IBC: Re-login to session", "2026-05-28T12:00:30Z socat[7] N closing",
+        )
+        self.assertEqual((again.relogins, again.end), ([self.SINCE + 1.5, self.SINCE + 9], self.SINCE + 30))
+        self.assertIsNone(again.login_completed_at)
+        self.assertIsNone(self.scan("IBC: Login has not completed: exiting immediately").login_completed_at)
 
     def test_lines_before_the_start_or_without_a_time_do_not_count(self) -> None:
         scan = self.scan(
             "2026-05-28T11:59:59.9Z Second Factor Authentication initiated", "2026-05-28T11:59:59Z Login has completed",
-            "20 Unrecognized Username or Password",
+            "2026-05-28T11:59:59Z Re-login to session", "20 Unrecognized Username or Password",
         )
-        self.assertEqual((scan.halts, scan.login_completed_at, scan.login_state), ([], None, sup.LOGIN_UNKNOWN))
+        self.assertEqual(scan, sup.LogScan())
 
     def test_halt_lines_keep_their_time_and_survive_any_flood(self) -> None:
         scan = self.scan(
@@ -223,7 +213,7 @@ class LoginLogTests(unittest.TestCase):
         for reason, lines in {
             "rejected": (
                 "Unrecognized Username or Password", "Invalid credentials", "Incorrect password",
-                "Authentication failed", "Login failed", "Login error message", "Cold restart in progress",
+                "Authentication failed", "Login failed", "Login error message",
             ),
             "locked": ("Too many failed login attempts", "You are locked out", "The account has been locked"),
             "second factor": ("Second Factor Authentication", "2FA dialog", "two-factor", "TWOFA"),
@@ -232,15 +222,12 @@ class LoginLogTests(unittest.TestCase):
                 with self.subTest(line):
                     self.assertIn(reason, self.scan("IBC: " + line).halts[0][1])
 
-    def test_failure_classes_are_for_the_journal(self) -> None:
-        for line, name, halts in (
-            ("Connectivity between TWS and server is broken 2110", sup.AUTH_CLASS_UPSTREAM_UNAVAILABLE, 0),
-            ("session conflict: already logged in from another computer", sup.AUTH_CLASS_SESSION_CONFLICT, 0),
-            ("SSL handshake failed", sup.AUTH_CLASS_TLS, 0),
-            ("invalid username or password", sup.AUTH_CLASS_INVALID_CREDENTIALS, 1),
-        ):
-            scan = self.scan(line)
-            self.assertEqual((scan.auth_failure_class, len(scan.halts)), (name, halts))
+    def test_network_fault_is_no_refusal(self) -> None:
+        # IBC 3.24.2 writes this line also after "Connection to server failed".
+        self.assertEqual(self.scan(
+            "IBC: Connection to server failed: Server disconnected, please try again.",
+            "IBC: Cold restart in progress", "IBC: Login has not completed: exiting immediately",
+        ).halts, [])
 
     def test_real_process_both_streams_exit_code_and_time_limit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -297,37 +284,34 @@ class DecisionMatrix(unittest.TestCase):
                 self.assertFalse(decision.failed)
 
     def test_startup_grace_is_starting(self) -> None:
-        for login in (sup.LOGIN_UNKNOWN, sup.LOGIN_AUTHENTICATING, sup.LOGIN_LOGGED_IN):
-            decision = sup.decide(
-                obs(container_started_at=NOW - 8 * 60, login_state=login), state(), self.cfg
-            )
-            self.assertObservedOnly(decision, sup.PHASE_STARTING)
+        decision = sup.decide(obs(container_started_at=NOW - 8 * 60), state(), self.cfg)
+        self.assertObservedOnly(decision, sup.PHASE_STARTING)
 
     def test_exec_refused_right_after_a_start_is_starting(self) -> None:
         unknown = dict(api_listening=None, container_started_at=None, probe_unknown=True, probe_reason="docker exec")
         opened = dict(attempt_open=True)
         for observation, persist, phase in (
-            (obs(**unknown), state(last_start_at=NOW - 5, **opened), sup.PHASE_STARTING),
-            (obs(**unknown), state(last_start_at=NOW - 3600, **opened), sup.PHASE_OUTAGE),
-            (obs(**unknown), state(last_start_at=NOW - 5), sup.PHASE_OUTAGE),
+            (obs(**unknown), state(last_login_at=NOW - 5, **opened), sup.PHASE_STARTING),
+            (obs(**unknown), state(last_login_at=NOW - 3600, **opened), sup.PHASE_OUTAGE),
+            (obs(**unknown), state(last_login_at=NOW - 5), sup.PHASE_OUTAGE),
         ):
             decision = sup.decide(observation, persist, self.cfg)
             self.assertObservedOnly(decision, phase)
 
     def test_working_session_closes_the_attempt(self) -> None:
         healthy = obs(api_listening=True, pusher=pusher(gateway=True))
-        decision = sup.decide(healthy, state(last_start_at=NOW - 60, attempt_open=True), self.cfg)
+        decision = sup.decide(healthy, state(last_login_at=NOW - 60, attempt_open=True), self.cfg)
         self.assertObservedOnly(decision, sup.PHASE_API_READY)
         self.assertFalse(decision.persist.attempt_open)
 
     def test_unfinished_own_login_stops_after_the_startup_time(self) -> None:
         started = NOW - 13 * 60
-        current = obs(container_started_at=started, login_state=sup.LOGIN_AUTHENTICATING)
-        decision = sup.decide(current, state(last_start_at=started - 2, attempt_open=True), self.cfg)
+        current = obs(container_started_at=started)
+        decision = sup.decide(current, state(last_login_at=started - 2, attempt_open=True), self.cfg)
         self.assertEqual((decision.phase, decision.action), (sup.PHASE_HALTED, sup.ACTION_STOP))
         self.assertEqual(decision.reason, sup.UNFINISHED_REASON)
         # After a completed login, or without an own start, a lost API is only observed.
-        self.assertObservedOnly(sup.decide(current, state(last_start_at=started - 2), self.cfg), sup.PHASE_OUTAGE)
+        self.assertObservedOnly(sup.decide(current, state(last_login_at=started - 2), self.cfg), sup.PHASE_OUTAGE)
 
     def test_rejection_replaces_a_halt_without_a_log_line(self) -> None:
         # The log was unreadable when the state file turned out to be bad.
@@ -341,12 +325,6 @@ class DecisionMatrix(unittest.TestCase):
         decision = sup.decide(obs(api_listening=True, pusher=pusher(gateway=True)), state(), self.cfg)
         self.assertObservedOnly(decision, sup.PHASE_API_READY)
         self.assertIsNone(decision.persist.unhealthy_since)
-
-    def test_start_argv_names_only_ib_gateway_without_a_profile_flag(self) -> None:
-        argv = sup.compose_start_argv(self.cfg)
-        self.assertEqual(argv[-5:], ["up", "-d", "--no-deps", "--force-recreate", "ib-gateway"])
-        self.assertNotIn("--profile", argv)
-        self.assertNotIn("--remove-orphans", argv)
 
 
 class DockerProbes(unittest.TestCase):
@@ -434,93 +412,65 @@ class DockerProbes(unittest.TestCase):
         decision = sup.decide(observation, sup.SupervisorState(), self.cfg)
         self.assertEqual((decision.phase, decision.action), (sup.PHASE_OUTAGE, sup.ACTION_NONE))
 
-class AlertAndCycle(unittest.TestCase):
-    def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp())
-        self.sent: list[tuple[str, str]] = []
-        self.deliver = True
 
-    def send(self, text: str, identifier: str) -> bool:
-        if not self.deliver:
-            return False
-        self.sent.append((text, identifier))
-        return True
+class CommandTests(unittest.TestCase):
+    """Every command line and time limit, once and exactly: no other test sees a wrong option."""
 
-    def cycle(self, conf: sup.Config, at: float, persist: sup.SupervisorState, *, gateway: bool = False):
-        """One timer run; any start or stop would be an error in these cases."""
-        observation = obs(now=at, api_listening=True, pusher=pusher(gateway=gateway, observed_at=at))
-        forbidden = mock.Mock(side_effect=AssertionError("the gateway must be left alone"))
-        with mock.patch.multiple(sup, start_gateway=forbidden, stop_gateway=forbidden):
-            _, decision, code = sup.run_cycle(lambda: observation, conf, persist, sender=self.send)
-        return decision, code
+    PS = (["docker", "ps", "-a", "--filter", "name=^ib-gateway$", "--format", "{{.Status}}"], 15)
+    CLOCK = (["timedatectl", "show", "--property=NTPSynchronized", "--value"], 10)
+    LOG = (["docker", "logs", "--timestamps", "--since", "2026-05-28T16:21:40Z", "ib-gateway"], 60)
+    PUSHER = (["docker", "logs", "--timestamps", "--since", "20m", "--tail", "80", "joe-board-pusher"], 15)
+    PORTS = (["docker", "exec", "ib-gateway", "sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null"], 15)
+    PROCESS = (["docker", "exec", "ib-gateway", "sh", "-c", "cat /proc/1/stat; echo; grep ^btime /proc/stat"], 15)
+    IMAGE = (["docker", "image", "inspect", "--format", "{{.Id}}", "registry.invalid/gateway@sha256:0"], 15)
+    START = ([
+        "docker-compose", "-p", "docker", "-f", "/etc/compose/hsb0/docker-compose.yml",
+        "--project-directory", "/home/mba/Code/nixcfg/hosts/hsb0/docker",
+        "up", "-d", "--no-deps", "--force-recreate", "ib-gateway",
+    ], 300)
+    STOP = (["docker", "stop", "-t", "90", "ib-gateway"], 120)
 
-    def test_disabled_adapter_reports_blocker_and_does_not_claim_delivery(self) -> None:
-        decision, code = self.cycle(cfg(self.dir), NOW, state())
-        self.assertEqual(decision.phase, sup.PHASE_OUTAGE)
-        self.assertEqual(decision.alert, "not-sent:alert-enable-false")
-        self.assertEqual(self.sent, [])
-        self.assertEqual(code, 0)
-
-    def test_alert_failure_is_retried_and_not_double_announced(self) -> None:
-        conf = alert_ready_cfg(self.dir)
-        first, _ = self.cycle(conf, NOW, state())
-        self.assertEqual(self.sent, [])  # Below the outage threshold.
-        second, _ = self.cycle(conf, NOW + 600, first.persist)
-        self.assertEqual(self.sent, [])  # CONFIRM_RUNS = 2
-
-        self.deliver = False
-        third, code = self.cycle(conf, NOW + 900, second.persist)
-        self.assertEqual(code, sup.engine.EXIT_UNDELIVERED)
-        self.assertIsNotNone(json.loads(Path(conf.alert_state_path).read_text()).get("pending"))
-
-        self.deliver = True
-        fourth, _ = self.cycle(conf, NOW + 1200, third.persist)
-        self.assertEqual(len(self.sent), 1)
-        self.assertNotIn("2FA", self.sent[0][0])
-        fifth, _ = self.cycle(conf, NOW + 1500, fourth.persist)
-        self.assertEqual(len(self.sent), 1, "must not re-announce while the outage persists")
-
-        healthy, code = self.cycle(conf, NOW + 1800, fifth.persist, gateway=True)
-        self.assertEqual((healthy.phase, code), (sup.PHASE_API_READY, 0))
-        self.assertEqual(len(self.sent), 2)
-        self.assertIn("CLEARED", self.sent[1][0])
-
-
-class ActivationBlockers(unittest.TestCase):
-    def test_agent_bus_names_openclaw_parked(self) -> None:
-        conf = cfg(Path(tempfile.mkdtemp()), alert_enable=True, alert_transport="agent-bus")
-        blocker = sup.resolve_alert_blocker(conf, {"openclaw_running": False})
-        self.assertIn("openclaw-gateway is not running", blocker)
-
-    def test_shoutrrr_names_missing_env(self) -> None:
-        conf = cfg(Path(tempfile.mkdtemp()), alert_enable=True, alert_transport="shoutrrr")
-        blocker = sup.resolve_alert_blocker(conf, {"notification_env_present": False})
-        self.assertIn("no notification env file", blocker)
-        sender, missing = sup.construct_declared_sender(conf)
-        self.assertIsNone(sender)
-        self.assertIn("notificationEnvFile", missing)
-
-    def test_construct_declared_sender_from_declared_env(self) -> None:
+    def cycle(self, status: str, log: str = "", manual: bool = False) -> list:
         directory = Path(tempfile.mkdtemp())
-        conf = alert_ready_cfg(directory)
-        sender, blocker = sup.construct_declared_sender(conf)
-        self.assertIsNone(blocker)
-        self.assertIsNotNone(sender)
-        self.assertTrue(callable(sender))
-
-    def test_construct_declared_sender_missing_key(self) -> None:
-        directory = Path(tempfile.mkdtemp())
-        env_path = directory / "watchtower.env"
-        env_path.write_text("OTHER=1\n", encoding="utf-8")
+        password = directory / "password"
+        password.write_text("x")
         conf = cfg(
-            directory,
-            alert_enable=True,
-            alert_transport="shoutrrr",
-            notification_env=str(env_path),
+            directory, password_file=str(password), gateway_uid=os.getuid(),
+            gateway_image="registry.invalid/gateway@sha256:0",
         )
-        sender, blocker = sup.construct_declared_sender(conf)
-        self.assertIsNone(sender)
-        self.assertIn("WATCHTOWER_NOTIFICATION_URL missing", blocker)
+        begun = state(logs_from=NOW - 300)
+        calls = []
+
+        def run(argv, **options):
+            calls.append((argv, options.pop("timeout")))
+            self.assertIs(options["capture_output"], True)
+            text = {
+                "ps": status, "show": "yes", "logs": log if argv[-1] == "ib-gateway" else "",
+                "exec": fake_proc1_stat(100) + f"btime {int(NOW - 3600)}\n",
+            }.get(argv[1], "")
+            return subprocess.CompletedProcess(argv, 0, stdout=text, stderr="")
+
+        with mock.patch.object(sup.subprocess, "run", side_effect=run), \
+                mock.patch.object(sup.time, "time", return_value=NOW), mock.patch("builtins.print"):
+            sup.run_cycle(
+                lambda: sup.replace(sup.observe_runtime(conf, begun), manual_request=manual), conf, begun,
+            )
+        return calls
+
+    def test_look_at_a_running_gateway(self) -> None:
+        self.assertEqual(
+            self.cycle("Up 1 hour"), [self.PS, self.CLOCK, self.PORTS, self.PROCESS, self.LOG, self.PUSHER],
+        )
+
+    def test_start(self) -> None:
+        look = [self.PS, self.CLOCK, self.LOG, self.PUSHER]
+        self.assertEqual(
+            self.cycle("Exited (0) 1 hour ago", manual=True), [*look, *look, self.IMAGE, self.START],
+        )
+
+    def test_stop(self) -> None:
+        calls = self.cycle("Up 1 hour", log="2026-05-28T16:24:00Z IBC: Login failed")
+        self.assertEqual(calls[-2:], [self.STOP, self.PS])
 
 
 if __name__ == "__main__":

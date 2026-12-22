@@ -1,4 +1,4 @@
-"""OPS-1127: one Java start, so one password login, per start of the ib-gateway container.
+"""OPS-1127: at most one Java start, and with it the typed password, per ib-gateway container.
 
 Runs the real ibcstart.sh of IBC 3.24.2 (the same file as in the pinned image) through
 the container's entry script, with a fake java that ends in each way that makes IBC

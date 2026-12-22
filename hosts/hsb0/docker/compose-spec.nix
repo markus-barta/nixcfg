@@ -257,7 +257,7 @@
       container_name = "ib-gateway";
       profiles = [ "ib" ];
       restart = "no";
-      # One password login per container, then the image's own scripts/run.sh.
+      # At most one Java start with the password, by the image's own scripts/run.sh.
       entrypoint = [
         "/bin/bash"
         "/ib-gateway-once.sh"

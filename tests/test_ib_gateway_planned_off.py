@@ -2,8 +2,9 @@
 
 A simulated host drives the real main() through whole days: real schedule, state
 file, log scan, reservation and paging. Docker commands take time. A container
-submits the password once and then stays or ends, as test_ib_gateway_once.py proves
-for the real script. No broker, no network, no credentials.
+starts Java once and then stays or ends, as test_ib_gateway_once.py proves for the
+real script; inside a session IBC logs in again when IB asks for it. No broker, no
+network, no credentials.
 """
 
 from __future__ import annotations
@@ -35,6 +36,11 @@ REJECTED = "IBC: detected dialog entitled: Unrecognized Username or Password; ev
 GOOD_LOGIN = ((2, FULL_LOGIN), (20, "IBC: Login attempt: 1"), (60, "IBC: Login has completed"))
 REJECTED_LOGIN = ((2, FULL_LOGIN), (30, REJECTED))  # IBC leaves this dialog open
 ENDS = "Gateway finished"
+# What IBC 3.24.2 logs when the network fails during the login. It is not a refusal.
+NO_NETWORK = (
+    (30, "IBC: Connection to server failed: Server disconnected, please try again."),
+    (30, "IBC: Cold restart in progress"), (31, "IBC: Login has not completed: exiting immediately"), (33, ENDS),
+)
 RED = sup.EXIT_SESSION_PROBLEM
 
 
@@ -65,7 +71,7 @@ class Host:
         self.password.write_text("x")
         self.password.chmod(0o400)
         self.config = fixture.cfg(
-            self.root, alert_enable=True, alert_transport="email-agent-bus",
+            self.root, alert_enable=True,
             password_file=str(self.password), gateway_uid=os.getuid(),
             gateway_image="registry.invalid/gateway:1@sha256:0", **config,
         )
@@ -79,7 +85,8 @@ class Host:
         self.login = GOOD_LOGIN      # (seconds after the start, log line) of the next container
         self.lines: list[tuple[float, str]] = []
         self.api_after: float | None = 70
-        self.gateway_ok = True
+        self.session_lost = self.session_back = 0.0
+        self.last_publish = float("inf")  # of the pusher
         self.submissions: list[float] = []
         self.halt_lines: list[float] = []
         # Docker and host
@@ -147,6 +154,7 @@ class Host:
         self.exists = self.running = True
         self.generation += 1
         self.started_at = self.now
+        self.session_lost = self.session_back = 0.0
         self.lines = []
         self.submissions.append(self.now)
         for delay, text in self.login:
@@ -159,6 +167,20 @@ class Host:
             self.halt_lines.append(self.now)
         if text == ENDS:
             self.running = False
+
+    def relogin(self, back: float | None = 40, then: tuple = ()) -> None:
+        """IB ends the session, and IBC logs in again by itself. The API port stays open.
+
+        `back` is when the session works again, `then` what is logged after the click.
+        """
+        self.log("IBC: detected dialog entitled: Re-login is required; event=Activated")
+        self.log("IBC: detected dialog entitled: Re-login is required; event=Opened")
+        self.log("IBC: Re-login to session")
+        self.submissions.append(self.now)
+        self.session_lost = self.now
+        self.session_back = float("inf") if back is None else self.now + back
+        for delay, text in then:
+            self.at(self.now + delay, lambda text=text: self.log(text))
 
     def api_up(self) -> bool:
         return self.running and self.api_after is not None and self.now >= self.started_at + self.api_after
@@ -206,8 +228,10 @@ class Host:
         if args[-1] == self.config.container_name:
             text = "".join(f"{sup.docker_since_stamp(at)} {line}\n" for at, line in self.lines if at <= self.now)
             return ok(text) if self.logs_ok else sup.DockerResult(kind="timeout", stdout=text)
-        push = json.dumps({"generatedAt": "x", "gateway": self.api_up() and self.gateway_ok})
-        return ok(sup.docker_since_stamp(self.now) + " " + push)
+        at = min(self.now, self.last_publish)
+        connected = at < self.session_lost or at >= self.session_back
+        push = json.dumps({"generatedAt": "x", "gateway": self.api_up() and connected})
+        return ok(sup.docker_since_stamp(at) + " " + push)
 
     # Driving ------------------------------------------------------------------
     def tick(self, *, clear: str | None = None, manual: bool = False) -> dict:
@@ -295,6 +319,16 @@ class ScheduleTests(unittest.TestCase):
                 self.assertTrue(self.at(f"{day} 22:54").open)
                 self.assertFalse(self.at(f"{day} 22:55").open)
                 self.assertEqual(self.at(f"{day} 22:54").next_stop, vienna(f"{day} 22:55"))
+
+    def test_hours_for_a_start_by_hand(self) -> None:
+        for text, allowed in (
+            ("2026-12-22 07:59:59", False), ("2026-12-22 08:00", True), ("2026-12-22 22:44:59", True),
+            ("2026-12-22 22:45", False), ("2026-12-22 23:30", False), ("2026-12-23 05:59", False),
+            ("2026-12-23 06:00", False), ("2026-12-19 07:59", False), ("2026-12-19 08:00", True),
+            ("2026-12-20 22:44", True), ("2026-12-20 22:45", False), ("2026-12-21 07:00", False),
+            ("2026-03-09 06:59", False), ("2026-03-09 07:00", True),
+        ):
+            self.assertIs(self.at(text).by_hand, allowed, text)
 
     def test_skipped_opening_hour_uses_the_first_valid_time(self) -> None:
         # Sunday 2027-03-14 has no 02:00 in New York.
@@ -424,14 +458,12 @@ class BudgetTests(HostTest):
         host.run_until(vienna("2026-12-22 22:30"), coarse=True)
         self.assertEqual(host.starts, [])
 
-    def test_gateway_that_runs_on_from_the_day_before_uses_the_day(self) -> None:
-        host = Host(self, vienna("2026-12-20 23:11"))  # Sunday night, until Monday 22:55
-        host.login_run(manual=True)
-        host.run_until(vienna("2026-12-21 09:30"), coarse=True)
-        self.assertEqual((host.running, host.summary["phase"]), (True, "api_ready"))
-        host.running = False
-        host.run_until(vienna("2026-12-21 22:30"), coarse=True)
-        self.assertEqual(len(host.starts), 1)
+    def test_gateway_that_ran_without_a_line_in_its_log_uses_the_day(self) -> None:
+        host = Host(self, vienna("2026-12-22 07:11"))
+        host.login = ()
+        host.boot_container()
+        host.run_until(vienna("2026-12-22 12:00"))
+        self.assertEqual((host.running, host.starts, len(host.stops)), (False, [], 1))
 
     def test_supervisor_killed_between_reservation_and_start(self) -> None:
         host = Host(self, vienna("2026-12-22 07:58"))
@@ -463,32 +495,21 @@ class BudgetTests(HostTest):
         host.run_until(vienna("2026-12-22 10:10"))
         self.assertEqual([local(at) for at in host.starts], ["Tue 2026-12-22 10:05"])
 
-    def test_login_after_new_york_midnight_uses_that_day(self) -> None:
-        # Codex round 2, 4: reserved at 05:59:58, the container starts at 06:00:03, a Docker restart ends it.
-        for killed in (False, True):
-            with self.subTest(killed=killed):
-                host = Host(self, vienna("2026-12-22 05:59:55"))
-                boot = host.boot_container
-
-                def slow(host=host, boot=boot, killed=killed) -> int:
-                    host.now = max(host.now, vienna("2026-12-22 05:59:58"))
-                    boot()
-                    if killed:  # the supervisor dies before it can note the new day
-                        raise Crash
-                    return 0
-
-                host.start_effect = slow
-                try:
-                    host.tick(manual=True)
-                except Crash:
-                    host.start_effect = None
-                self.assertEqual(host.state().manual_day, "2026-12-21")
-                self.assertGreater(host.submissions[0], vienna("2026-12-22 06:00"))
-                host.now = vienna("2026-12-22 06:35")
+    def test_state_file_from_a_backup_gives_no_second_login(self) -> None:
+        # The log of the gateway says that it ran today, however that login ended.
+        for name, login in (("finished", GOOD_LOGIN), ("cut off", GOOD_LOGIN[:2])):
+            with self.subTest(name):
+                host = Host(self, vienna("2026-12-22 07:58"))
+                backup = Path(host.config.state_path).read_text()
+                host.login = login
+                host.run_until(vienna("2026-12-22 08:00"))
+                host.now += 90
                 host.running = False
+                Path(host.config.state_path).write_text(backup)
                 host.run_until(vienna("2026-12-22 22:30"), coarse=True)
                 self.assertEqual((len(host.starts), host.state().auto_day), (1, "2026-12-22"))
-                self.assertEqual(host.summary["phase"], "outage")
+                host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+                self.assertEqual([local(at) for at in host.starts][1:], ["Wed 2026-12-23 08:00"])
 
     def test_login_of_yesterday_leaves_today_s_start(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
@@ -540,16 +561,12 @@ class BudgetTests(HostTest):
         self.assertEqual((host.starts, len(host.submissions)), ([], 1))
         self.assertEqual(host.summary["phase"], "starting")
 
-    def test_day_change_while_waiting_for_the_lock_charges_the_new_day(self) -> None:
-        # Codex 7: a request at 05:59:50, the lock 20 s later, New York midnight in between.
-        self.host = host = Host(self, vienna("2026-12-22 05:59:50"))
+    def test_start_by_hand_that_waits_for_the_lock_until_2245_is_refused(self) -> None:
+        self.host = host = Host(self, vienna("2026-12-22 22:44:50"))
         with self.waiting(20):
             host.tick(manual=True)
-        self.assertEqual((len(host.starts), host.state().manual_day), (1, "2026-12-22"))
-        host.running = False
-        host.now = vienna("2026-12-22 06:30")
-        host.tick(manual=True)
-        self.assertEqual(len(host.starts), 1)
+        self.assertEqual((host.starts, host.state().manual_day, host.codes), ([], None, [RED]))
+        self.assertIn("22:45 Vienna", host.summary["reason"])
 
     def test_no_automatic_start_when_the_lock_is_free_only_after_noon(self) -> None:
         self.host = host = Host(self, vienna("2026-12-22 17:59:50"))
@@ -617,7 +634,7 @@ class BudgetTests(HostTest):
             {"phase": "halted"},  # Codex 9: the reason was lost
             {"phase": "halted", "halt_reason": "x"}, {"halt_reason": "x", "halt_at": 1.0},
             {"attempt_open": True}, {"attempt_open": 1}, {"auto_day": "22.12.2026"}, {"logs_from": "1"},
-            {"last_start_at": 1e300}, {"version": 1}, {"extra": 1},
+            {"last_login_at": 1e300}, {"version": 1}, {"extra": 1}, {"relogins": None}, {"relogins": ["1"]},
         ):
             with self.subTest(change=change):
                 self.assertTrue(sup.SupervisorState.from_dict({**good, **change}).corrupt)
@@ -640,7 +657,7 @@ class BudgetTests(HostTest):
 
     def test_state_whose_days_contradict_its_last_start(self) -> None:
         # Codex round 2, 5: auto_day is two days old, but the last start was today.
-        for change in ({"last_start_at": vienna("2026-12-22 06:10")}, {"manual_day": "2026-12-22"}):
+        for change in ({"last_login_at": vienna("2026-12-22 06:10")}, {"manual_day": "2026-12-22"}):
             with self.subTest(change=change):
                 host = Host(self, vienna("2026-12-22 07:31"))
                 sup.save_supervisor_state(host.config.state_path, sup.SupervisorState(auto_day="2026-12-20", **change))
@@ -716,12 +733,15 @@ class ManualStartTests(HostTest):
         self.assertFalse(host.running)
         self.assertEqual(len(host.starts), 2)
 
-    def test_manual_start_before_the_opening_is_that_day_s_automatic_one(self) -> None:
-        host = Host(self, vienna("2026-12-22 06:31"))
-        host.login_run(manual=True)
-        host.running = False
-        host.run_until(vienna("2026-12-22 12:00"), coarse=True)
-        self.assertEqual(len(host.starts), 1, "a second login that day needs a person")
+    def test_no_start_by_hand_between_2245_and_the_opening(self) -> None:
+        for text in ("2026-12-22 22:46", "2026-12-22 23:11", "2026-12-23 03:01", "2026-12-23 06:31", "2026-12-23 07:59"):
+            with self.subTest(text):
+                host = Host(self, vienna(text))
+                host.tick(manual=True)
+                self.assertEqual((host.starts, host.codes, host.summary["phase"]), ([], [RED], "planned_off" if text[-5:] != "22:46" else "outage"))
+                self.assertIn("22:45 Vienna", host.summary["reason"])
+                host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+                self.assertEqual([local(at) for at in host.starts], ["Wed 2026-12-23 08:00"])
 
     def test_second_login_of_a_day_is_the_last_one(self) -> None:
         host = self.opened()
@@ -752,7 +772,6 @@ class ManualStartTests(HostTest):
 class HaltTests(HostTest):
     EVIDENCE = {
         "rejected": ((30, REJECTED),),
-        "rejected after the re-login dialog": ((30, "IBC: Re-login is required"), (31, REJECTED)),
         "login failed dialog": ((30, "IBC: Login failed"), (30, "IBC: Cold restart in progress"), (33, ENDS)),
         "login error dialog": ((30, "IBC: Login error message:"), (33, ENDS)),
         "locked": ((30, "IBC: Too many failed login attempts. Please wait 4 minutes & 47 seconds"),),
@@ -830,8 +849,8 @@ class HaltTests(HostTest):
         self.assertEqual((host.summary["phase"], len(host.starts)), ("api_ready", 2))
 
     def test_lost_container_and_log_of_an_open_attempt(self) -> None:
-        # Manual start, supervisor killed, rejection, then a cleanup deletes container and log.
-        host = Host(self, vienna("2026-12-22 07:30"))
+        # Supervisor killed, rejection, then a cleanup deletes container and log.
+        host = Host(self, vienna("2026-12-22 08:00"))
         host.login = REJECTED_LOGIN
 
         def crash() -> int:
@@ -840,8 +859,8 @@ class HaltTests(HostTest):
 
         host.start_effect = crash
         with self.assertRaises(Crash):
-            host.tick(manual=True)
-        host.now = vienna("2026-12-22 07:33")
+            host.tick()
+        host.now = vienna("2026-12-22 08:03")
         host.running, host.exists, host.lines = False, False, []
         host.run_until(vienna("2026-12-22 09:00"))
         self.assertNoLoginAfter(host)
@@ -906,12 +925,39 @@ class HaltTests(HostTest):
         self.assertEqual((host.summary["phase"], len(host.starts), len(host.mails)), ("halted", 1, 1))
         self.assertIn(sup.GONE_REASON, host.mails[0])
 
+    def test_container_that_vanished_before_its_last_lines_were_read_is_a_halt(self) -> None:
+        # Seen stopped once, but without its log; then it is gone.
+        host = self.opened()
+        host.now = vienna("2026-12-22 14:03")
+        host.log(REJECTED)
+        host.running = False
+        text, host.lines, host.logs_ok = host.lines, [], False
+        self.assertTrue(text)
+        host.run_until(vienna("2026-12-22 14:05"))
+        self.assertEqual(host.summary["phase"], "outage")
+        host.exists, host.logs_ok = False, True
+        host.run_until(vienna("2026-12-22 14:10"))
+        self.assertEqual(host.summary["phase"], "halted")
+        self.assertIn(sup.GONE_REASON, host.mails[-1])
+        # One clear by a person who checked is enough.
+        host.clear(sup.LOG_CHECKED)
+        host.run_until(vienna("2026-12-23 08:30"), coarse=True)
+        self.assertEqual((len(host.starts), host.summary["phase"]), (2, "api_ready"))
+
     def test_container_removed_after_the_evening_stop_is_no_halt(self) -> None:
         host = self.opened()
         host.run_until(vienna("2026-12-22 23:30"), coarse=True)
         host.exists, host.lines = False, []
         host.run_until(vienna("2026-12-23 08:30"), coarse=True)
         self.assertEqual((host.summary["phase"], len(host.starts), host.mails), ("api_ready", 2, []))
+
+    def test_network_fault_at_the_login_is_no_refusal(self) -> None:
+        host = Host(self, vienna("2026-12-22 08:00"))
+        host.login = NO_NETWORK
+        host.login_run()
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
+        self.assertIn(sup.UNCLEAR_REASON, host.mails[0])
+        self.assertNotIn("rejected", host.mails[0])
 
     def test_unfinished_login_is_a_halt_of_its_own_kind(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
@@ -974,9 +1020,189 @@ class HaltTests(HostTest):
         for text in (
             ".>\t\ton2fatimeout: exit", "IBC: Auto logoff time set to 11:00 PM",
             "IBC: Configuration tasks completed: Lock and Exit", "IBC: Login dialog WINDOW_OPENED: LoginState is LOGGED_OUT",
-            "socat[4711] N opening connection to AF=2 127.0.0.1:4002", FULL_LOGIN, "IBC: Re-login is required",
+            "socat[4711] N opening connection to AF=2 127.0.0.1:4002", FULL_LOGIN, "IBC: Re-login to session",
         ):
             self.assertFalse(halts(text), text)
+
+
+class ReloginTests(HostTest):
+    """IBC answers IB's "Re-login is required" by itself, without a setting."""
+
+    def test_two_relogins_that_complete_change_nothing(self) -> None:
+        # Seen by the session that works again, or by IBC's line alone.
+        for evidence in ("session", "line"):
+            with self.subTest(evidence):
+                host = self.opened()
+                for text in ("2026-12-22 10:04:30", "2026-12-22 13:01:00"):
+                    host.now = vienna(text)
+                    host.relogin(40) if evidence == "session" else host.relogin(None, ((40, "IBC: Login has completed"),))
+                    host.run_until(host.now + 600)
+                    self.assertFalse(host.summary["login_open"])
+                    host.session_back = 0.0
+                host.run_until(vienna("2026-12-22 22:50"), coarse=True)
+                self.assertEqual((host.running, host.stops, host.summary["relogins"]), (True, [], 2))
+                self.assertEqual((host.summary["phase"], host.mails, set(host.codes)), ("api_ready", [], {0}))
+                host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+                self.assertEqual((len(host.starts), host.summary["relogins"], host.mails), (2, 0, []))
+
+    def test_third_relogin_ends_the_day_with_one_page(self) -> None:
+        # Spread over the day, or five within one timer interval.
+        for times in (("10:04:30", "10:09:30", "19:33"), ("10:01", "10:01:30", "10:02", "10:02:30", "10:03")):
+            with self.subTest(times=times):
+                host = self.opened()
+                for text in times:
+                    self.assertTrue(host.running)
+                    host.run_until(vienna("2026-12-22 " + text))
+                    host.relogin(5 if text != times[-1] else None)  # how the last one ends is not asked
+                host.run_until(host.now + 300)
+                self.assertEqual((host.running, len(host.stops), len(host.mails)), (False, 1, 1))
+                self.assertIn(sup.RELOGINS_REASON, host.mails[0])
+                self.assertEqual((host.published()["state"], host.published()["incident"]), ("outage", None))
+                host.run_until(vienna("2026-12-22 20:01"), coarse=True)
+                self.assertEqual(set(host.codes), {0})
+                host.tick(manual=True)
+                self.assertEqual((host.codes[-1], len(host.starts)), (RED, 1))
+                self.assertIn("2 re-logins", host.summary["reason"])
+                host.run_until(vienna("2026-12-23 07:55"), coarse=True)
+                self.assertEqual(len(host.mails), 1)
+                host.run_until(vienna("2026-12-23 09:00"))
+                self.assertEqual([local(at) for at in host.starts][1:], ["Wed 2026-12-23 08:00"])
+                self.assertEqual((host.summary["phase"], len(host.mails)), ("api_ready", 2))
+                self.assertIn("recovered", host.mails[1])
+
+    def test_relogins_count_across_the_containers_of_a_day(self) -> None:
+        host = self.opened()
+        for _ in range(2):
+            host.run_until(host.now + 1000)
+            host.relogin()
+        host.run_until(host.now + 600)
+        host.running = False
+        host.login_run(manual=True)
+        self.assertEqual((host.summary["phase"], len(host.starts), host.summary["relogins"]), ("api_ready", 2, 2))
+        host.relogin()
+        host.run_until(host.now + 300)
+        self.assertEqual((host.running, len(host.mails)), (False, 1))
+
+    def test_third_relogin_after_a_start_by_hand_at_the_weekend(self) -> None:
+        host = Host(self, vienna("2026-12-19 10:01"))
+        host.login_run(manual=True)
+        for _ in range(3):
+            host.now += 1
+            host.relogin()
+        host.run_until(vienna("2026-12-21 09:00"), coarse=True)
+        self.assertEqual([local(at) for at in host.starts][1:], ["Mon 2026-12-21 08:00"])
+        self.assertEqual([sup.RELOGINS_REASON in text for text in host.mails], [True, False])
+
+    def test_third_relogin_holds_at_the_weekend_also_without_the_state_file(self) -> None:
+        host = Host(self, vienna("2026-12-19 10:01"))
+        backup = Path(host.config.state_path).read_text()
+        host.login_run(manual=True)
+        for _ in range(3):
+            host.now += 1
+            host.relogin()
+        host.run_until(host.now + 300)
+        self.assertFalse(host.running)
+        Path(host.config.state_path).write_text(backup)
+        host.tick(manual=True)
+        self.assertEqual((len(host.starts), host.codes[-1]), (1, RED))
+
+    def test_third_relogin_ends_a_session_with_a_corrupt_state(self) -> None:
+        host = self.opened()
+        Path(host.config.state_path).write_text("{")
+        host.run_until(host.now + 300)
+        self.assertTrue(host.running)
+        for _ in range(3):
+            host.now += 1
+            host.relogin()
+        host.run_until(host.now + 300)
+        self.assertEqual((host.running, host.summary["phase"], len(host.mails)), (False, "halted", 1))
+
+    def test_third_relogin_whose_stop_fails(self) -> None:
+        host = self.opened()
+        host.stop_works = False
+        for _ in range(3):
+            host.now += 1
+            host.relogin()
+        host.run_until(host.now + 300)
+        self.assertEqual((host.codes[-1], len(host.mails)), (RED, 1))
+        self.assertIn("STILL RUNNING", host.mails[0])
+        host.stop_works = True
+        host.run_until(host.now + 300)
+        self.assertEqual((host.running, host.codes[-1]), (False, 0))
+
+    def test_relogin_that_does_not_complete_is_an_unfinished_login(self) -> None:
+        # The API port, the success line and the healthy publish from before it prove nothing.
+        host = self.opened()
+        host.now = vienna("2026-12-22 10:04:59")
+        host.log("IBC: Login has completed")
+        host.now += 0.9
+        host.relogin(None)
+        host.run_until(vienna("2026-12-22 10:15"), lambda: self.assertEqual(host.summary["phase"], "starting"))
+        self.assertEqual((host.running, host.mails), (True, []))
+        host.run_until(vienna("2026-12-22 10:20"))
+        self.assertEqual((host.running, host.summary["phase"], len(host.mails)), (False, "halted", 1))
+        self.assertIn(sup.UNFINISHED_REASON, host.mails[0])
+        host.clear()
+        host.login_run(manual=True)
+        self.assertEqual(host.summary["phase"], "api_ready")
+
+    def test_publish_from_before_a_relogin_proves_nothing(self) -> None:
+        host = self.opened()
+        host.now = vienna("2026-12-22 10:04:00")
+        host.last_publish = host.now
+        host.now += 30
+        host.relogin()
+        host.run_until(vienna("2026-12-22 10:05"))
+        self.assertEqual((host.summary["phase"], host.summary["login_open"]), ("starting", True))
+        host.run_until(vienna("2026-12-22 10:20"))
+        self.assertEqual((host.running, host.summary["phase"]), (False, "halted"))
+
+    def test_relogin_that_ends_the_container_is_an_unclear_login(self) -> None:
+        host = self.opened()
+        host.now = vienna("2026-12-22 10:01")
+        host.relogin(None, NO_NETWORK)
+        host.run_until(vienna("2026-12-22 10:05"))
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
+        self.assertIn(sup.UNCLEAR_REASON, host.mails[0])
+
+    def test_refusal_after_any_relogin_is_a_halt(self) -> None:
+        # Also after the third, when the refusal comes between the last look and the stop.
+        for count in (1, 3):
+            with self.subTest(count=count):
+                host = self.opened()
+                host.now = vienna("2026-12-22 10:04:30")
+                for _ in range(count - 1):
+                    host.relogin()
+                    host.now += 1
+                host.relogin(None, ((35, REJECTED),))
+                host.run_until(vienna("2026-12-22 10:10"))
+                self.assertEqual((host.running, host.summary["phase"]), (False, "halted"))
+                self.assertIn("the login was rejected", host.mails[-1])
+                host.run_until(vienna("2026-12-23 12:00"), coarse=True)
+                self.assertNoLoginAfter(host)
+
+    def test_relogin_does_not_replace_a_refusal(self) -> None:
+        # The stop fails, IBC goes on, and then the container ends: Markus still has to look.
+        host = self.opened()
+        host.stop_works = False
+        host.log(REJECTED)
+        host.run_until(host.now + 300)
+        host.relogin(None)
+        host.stop_works = True
+        host.run_until(host.now + 600)
+        self.assertEqual((host.running, host.summary["phase"]), (False, "halted"))
+        self.assertIn("the login was rejected", host.summary["reason"])
+        host.clear()
+        host.run_until(host.now + 300)
+        self.assertEqual(host.summary["phase"], "outage", "the clear covers what came with the refusal")
+
+    def test_relogin_that_the_evening_stop_cuts_off_is_unclear(self) -> None:
+        host = self.opened()
+        host.run_until(vienna("2026-12-22 22:54:30"), coarse=True)
+        host.relogin(None)
+        host.run_until(vienna("2026-12-22 23:00"))
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
+        self.assertIn(sup.UNCLEAR_REASON, host.mails[0])
 
 
 class ClearTests(HostTest):
@@ -1002,18 +1228,6 @@ class ClearTests(HostTest):
         host.run_until(vienna("2026-12-23 09:00"), coarse=True)
         self.assertEqual([local(at) for at in host.starts][2:], ["Wed 2026-12-23 08:00"])
 
-    def test_rejected_manual_start_before_the_opening(self) -> None:
-        # Codex 1: 07:30 manual login, rejected, 07:45 clear, 08:00 nothing.
-        host = Host(self, vienna("2026-12-22 07:30"))
-        host.login = REJECTED_LOGIN
-        host.login_run(manual=True)
-        host.now = vienna("2026-12-22 07:45")
-        host.clear()
-        self.assertEqual((host.summary["phase"], host.codes[-1]), ("planned_off", 0))
-        host.run_until(vienna("2026-12-22 22:30"), coarse=True)
-        host.tick(manual=True)
-        self.assertNoLoginAfter(host)
-
     def test_rejection_after_a_clear_pages_again(self) -> None:
         host = self.halted()
         host.run_until(vienna("2026-12-23 07:51"), coarse=True)
@@ -1022,6 +1236,7 @@ class ClearTests(HostTest):
         host.run_until(vienna("2026-12-23 12:00"), coarse=True)
         self.assertEqual(len(host.starts), 1)
         mails = len(host.mails)
+        host.now += 1
         host.login_run(manual=True)
         self.assertEqual((len(host.starts), len(host.mails)), (2, mails + 1))
         self.assertEqual(host.summary["phase"], "halted")

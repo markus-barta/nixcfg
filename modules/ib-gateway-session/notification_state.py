@@ -147,7 +147,6 @@ def retire_notifications(
     reason: str,
     *,
     channels: tuple[str, ...] = ("email", "grok"),
-    retire_legacy: bool = True,
 ) -> None:
     """Retire recovered events only when the caller proves the adapter disabled.
 
@@ -168,15 +167,6 @@ def retire_notifications(
             "outage": state.get("outage") is not None,
         }
         _save(directory, channel, {**_empty_state(), "retired": retired})
-
-    # The single-channel fleet-alerts WAL predates the independent channels.
-    # A transport change must not resurrect its stale transition on re-enable.
-    legacy = engine.load_state(state_path) if retire_legacy else {}
-    if legacy.get("pending") is not None or legacy.get("seen"):
-        engine.atomic_write_state(state_path, {
-            "seen": {}, "pending": None,
-            "retired": {"at": now, "reason": reason, "transition": True},
-        })
 
 
 def _run_channel(

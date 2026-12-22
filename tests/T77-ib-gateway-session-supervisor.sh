@@ -34,15 +34,12 @@ grep -Fq 'OnCalendar = "*:0/5"' "${module}"
 # Match literal Nix interpolation, not a shell variable.
 # shellcheck disable=SC2016
 grep -Fq '/run/lock/compose-${stack.stackName}.lock' "${module}"
-grep -Fq 'notificationEnvFile' "${module}"
-grep -Fq 'IBGSS_NOTIFICATION_ENV' "${module}"
 grep -Fq 'LoadCredential' "${module}"
 grep -Fq 'hsb0-gateway-notify-config.age' "${host}"
 grep -Fq 'ALLOWED_SERVICE = "ib-gateway"' "${helper}"
 grep -Fq '"--no-deps"' "${helper}"
 grep -Fq 'PORT_API = 4002' "${helper}"
 grep -Fq 'PORT_RELAY = 4004' "${helper}"
-grep -Fq 'construct_declared_sender' "${helper}"
 grep -Fq 'observed_at' "${helper}"
 grep -Fq 'LISTEN_STATE = "0A"' "${helper}"
 grep -Fq 'fsync_directory' "${helper}"
@@ -130,11 +127,13 @@ if not wanted <= set(spec["environment"]):
     sys.exit("ib-gateway login environment misses " + repr(wanted - set(spec["environment"])))
 '
 
-# "system prune" deletes the stopped gateway container.
-if grep -Eq '^[^#]*system prune' "${host}" || ! grep -Fq 'image prune -f"' "${host}" ||
-  ! grep -Fq 'builder prune -f"' "${host}"; then
-  printf 'hsb0 docker-prune must prune only images and build cache\n' >&2
-  exit 1
-fi
+# "system prune" deletes the stopped gateway container, then its image can go too.
+for file in "${host}" "${repo}/justfile"; do
+  if grep -Eq '^[^#]*system prune' "${file}" || ! grep -Fq 'image prune -f' "${file}" ||
+    ! grep -Fq 'builder prune -f' "${file}"; then
+    printf '%s must prune only images and build cache\n' "${file}" >&2
+    exit 1
+  fi
+done
 
 printf 'HOSTD-58 / OPS-1127 ib-gateway session supervisor contract: OK\n'

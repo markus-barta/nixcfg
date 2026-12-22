@@ -1,5 +1,7 @@
 #!/bin/bash
-# Entry of the ib-gateway container: one password login per container (OPS-1127).
+# Entry of the ib-gateway container: at most one start of Java, and Java types the
+# password once (OPS-1127). A re-login inside the running session is not stopped here: IBC
+# clicks it, supervisor.py counts it.
 #
 # IBC's ibcstart.sh runs Java in an endless loop. After a refused login, a timeout or
 # a saved token it starts Java again, which submits the password again. Here the loop
