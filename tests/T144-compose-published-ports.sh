@@ -22,7 +22,7 @@ for host in "$@"; do
     config:
     let
       stack = "compose/${config.nixcfg.composeStack.stackName}/docker-compose.yml";
-      isOther = name: name != stack && builtins.match "compose/.*" name != null;
+      isOther = name: name != stack && builtins.match "compose/.*|.*compose[^/]*[.](ya?ml|json)" name != null;
       others = builtins.filter isOther (builtins.attrNames config.environment.etc);
       read = name: { inherit name; value = builtins.fromJSON config.environment.etc.${name}.text; };
     in

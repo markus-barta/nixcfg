@@ -3,7 +3,7 @@
 Docker's published ports bypass the NixOS firewall, so `ports = [ "5432:5432" ]` puts a
 database on every interface whatever networking.firewall says. This reads declarations
 only: no live listener, and no `network_mode: host` service, whose sockets do go through
-the firewall. A port that names a loopback, tailnet or LAN address passes: that is a
+the firewall, and no Compose file that a host builds outside environment.etc. A port that names a loopback, tailnet or LAN address passes: that is a
 choice, not an accident. No address, 0.0.0.0, :: or a public address needs an exception.
 
 Usage: compose_published_ports.py HOST < {"compose/csb1": {"services": {...}}, ...}
@@ -74,7 +74,8 @@ def published(entry):
     else:
         # Split like Docker: target last, published port before it, the rest is the
         # address. That also covers IPv6, with or without brackets.
-        mapping, _, protocol = str(entry).partition("/")
+        # The colon of a default such as ${PORT:-8080} separates nothing.
+        mapping, _, protocol = re.sub(r"\$\{([^}:]*)[^}]*\}", r"${\1}", str(entry)).partition("/")
         *host, target = mapping.split(":")
         address, port = ":".join(host[:-1]), host[-1] if host else None
     # Without a published port Docker picks a random one.
@@ -120,7 +121,14 @@ def compose_files():
     names = subprocess.run(
         ["git", "-C", REPO, "ls-files", "-z", "*.yml", "*.yaml"], check=True, capture_output=True, text=True
     ).stdout.split("\0")
-    return [n for n in names if n and n != EXAMPLE and re.search(r"^services:", (REPO / n).read_text(), re.M)]
+    return [
+        n for n in names if n and n != EXAMPLE and re.search(r"^[\"']?(services|include)\b", (REPO / n).read_text(), re.M)
+    ]
+
+
+def is_compose(name, spec):
+    """Other YAML files may include something or have a list called services."""
+    return isinstance(spec, dict) and (isinstance(spec.get("services"), dict) or "include" in spec and "compose" in name)
 
 
 def main(scope):
@@ -128,7 +136,9 @@ def main(scope):
         checks = {}
         for name in compose_files():
             parsed = subprocess.run(["yq", "-o=json", ".", REPO / name], check=True, capture_output=True, text=True)
-            checks[name] = {"file": json.loads(parsed.stdout)}
+            spec = json.loads(parsed.stdout)
+            if is_compose(name, spec):
+                checks[name] = {"file": spec}
     elif scope in ALLOWED:
         checks = {scope: json.load(sys.stdin)}
     else:

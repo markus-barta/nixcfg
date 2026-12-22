@@ -63,6 +63,17 @@ class PublishedPortsTest(unittest.TestCase):
             with self.subTest(entry=entry):
                 self.assertEqual(check(entry), [])
 
+    def test_defaults_of_variables_are_read_whole(self):
+        self.assertEqual(check("127.0.0.1:${PORT:-8080}:80"), [])
+        self.assertIn("db publishes ${PORT}:80/tcp on all interfaces", check("${PORT:-8080}:80")[0])
+        self.assertTrue(check("${ADDRESS:-127.0.0.1}:8080:80"))
+
+    def test_only_compose_files_are_checked(self):
+        self.assertTrue(rule.is_compose("app/compose.yml", {"include": ["other.yml"]}))
+        self.assertTrue(rule.is_compose("app/stack.yml", {"services": {"db": {}}}))
+        self.assertFalse(rule.is_compose("app/config.yml", {"services": ["db"]}))
+        self.assertFalse(rule.is_compose("ci.yml", {"include": ["other.yml"]}))
+
     def test_exception_is_exact(self):
         self.assertEqual(check("443:443", ["db 443:443/tcp"]), [])
         for entry in ["443:443/udp", "443:5432", "5432:443"]:
