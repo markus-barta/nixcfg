@@ -85,12 +85,11 @@ class PublishedPortsTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 rule.host_specs({name: content})
 
-    def test_repository_scan_sees_json_in_any_layout(self):
+    def test_repository_scan_sees_every_layout(self):
         spec = {"services": {"db": {"ports": ["5432:5432"]}}}
-        for text in (json.dumps(spec), json.dumps(spec, indent=2)):
-            self.assertTrue(rule.mentions_compose_keys("relay/relay.json", text))
-        self.assertFalse(rule.mentions_compose_keys("relay/relay.json", '{"note": "services"}'))
-        self.assertTrue(rule.mentions_compose_keys("stack.yml", "name: a\nservices:\n"))
+        for text in (json.dumps(spec), json.dumps(spec, indent=2), "name: a\nservices:\n", "{services: {db: {}}}", "'include': [a.yml]\n"):
+            self.assertTrue(rule.mentions_compose_keys(text), text)
+        self.assertFalse(rule.mentions_compose_keys('{"note": "services"}'))
 
     def test_exception_is_exact(self):
         self.assertEqual(check("443:443", ["db 443:443/tcp"]), [])

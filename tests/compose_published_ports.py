@@ -122,13 +122,12 @@ def compose_files():
     names = subprocess.run(
         ["git", "-C", REPO, "ls-files", "-z", "*.yml", "*.yaml", "*.json"], check=True, capture_output=True, text=True
     ).stdout.split("\0")
-    return [n for n in names if n and n != EXAMPLE and mentions_compose_keys(n, (REPO / n).read_text())]
+    return [n for n in names if n and n != EXAMPLE and mentions_compose_keys((REPO / n).read_text())]
 
 
-def mentions_compose_keys(name, text):
-    """A cheap first look; is_compose decides. JSON may be indented or on one line."""
-    pattern = r'"(services|include)"\s*:' if name.endswith(".json") else r"^[\"']?(services|include)\b"
-    return re.search(pattern, text, re.M)
+def mentions_compose_keys(text):
+    """A cheap first look at any depth, because YAML files may hold JSON on one line; is_compose decides."""
+    return re.search(r"\b(services|include)[\"']?\s*:", text)
 
 
 def is_compose(spec):
@@ -156,7 +155,7 @@ def host_specs(files):
             try:
                 content = json.loads(content)
             except ValueError:
-                if re.search(r"^[\"']?(services|include)\b", content, re.M):
+                if re.search(r"^[\"']?(services|include)[\"']?\s*:", content, re.M):
                     sys.exit(f"{name} looks like a Compose file but is not JSON, so its ports cannot be checked")
                 continue
         if is_compose(content):
