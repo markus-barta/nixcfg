@@ -12,6 +12,7 @@ done
 python3 - <<'CHECK'
 from pathlib import Path
 import ast
+import re
 module = Path('hosts/csb1/docker-image-gc.nix').read_text()
 source = Path('hosts/csb1/docker-image-gc.py').read_text()
 assert './docker-image-gc.nix' in Path('hosts/csb1/configuration.nix').read_text()
@@ -64,6 +65,9 @@ assert len(calls) == 2
 assert {ast.literal_eval(node.args[1]) for node in calls} == {'DELETE', 'POST'}
 assert 'PRUNE_PATH = "/build/prune?"' in source
 assert '"all": "1"' in source and '"until": [f"{KEEP_DAYS * 24}h"]' in source
+# OPS-289: no csb1 page may tell anybody to run a manual prune.
+advice = re.compile(r'^\s*(?:\$ )?(?:sudo )?docker (?:\w+ )?prune\b', re.M)
+assert [str(path) for path in Path('hosts/csb1').rglob('*.md') if advice.search(path.read_text())] == []
 print('T115 static r34 contract ok')
 CHECK
 if [ "$(uname -s)" = Linux ]; then

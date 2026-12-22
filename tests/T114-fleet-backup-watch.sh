@@ -19,7 +19,8 @@ grep -Fq 'ReadOnlyPaths = [ storePath ]' "${mod}"
 grep -Fq 'OnUnitActiveSec = "1h"' "${mod}"
 grep -Fq 'StateDirectory = "fleet-backup-watch"' "${mod}"
 grep -Fq 'SuccessExitStatus = [' "${mod}"
-for ph in '@STORE_PATH@' '@NOTIFICATION_ENV@'; do
+grep -Eq 'SYSTEMCTL_BIN = .*pkgs\.systemd.*/bin/systemctl' "${mod}"
+for ph in '@STORE_PATH@' '@NOTIFICATION_ENV@' '@SYSTEMCTL_BIN@'; do
   grep -Fq "${ph}" "${checks}"
 done
 if grep -Fq 'PAGED_BY_PHAROS' "${checks}"; then

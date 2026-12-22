@@ -72,7 +72,7 @@ hsb0 provides comprehensive DNS/DHCP infrastructure for the entire network:
 ## Web routing (OPS-774)
 
 HostDash uses the shared default nginx server at `/`, including `/status/`,
-`/inflight/`, `/videos/` and `/pharosfleet/`. hausnetz has its own server for
+`/inflight/`, `/videos/` and `/fleet/`. hausnetz has its own server for
 `hausnetz.lan` and `hausnetz`, with the same LAN-only access, API/SSE routing,
 legacy `/ops` handling and import limits. `/hausnetz` and `/hausnetz/` on hsb0
 serve a small redirect page that preserves browser fragments and offers a plain

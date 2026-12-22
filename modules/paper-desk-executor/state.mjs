@@ -71,7 +71,7 @@ function firstOrderDictionary(value) {
 
 // Maps stay in memory; the ledger keeps its existing plain JSON dictionaries.
 function serializeState(state) {
-  const { attributionConfig: _runtimeConfig, ...persisted } = state;
+  const { attributionConfig: _runtimeConfig, pruned: _unpublished, ...persisted } = state;
   return JSON.stringify({
     ...persisted,
     intents: Object.fromEntries(dictionary(state.intents, "intentId")),
@@ -159,11 +159,28 @@ function pruneRetainedState(state, now, reconRetentionMs) {
   pruneForeignAlerts(state, undefined, now);
   state.intents = dictionary(state.intents, "intentId");
   rememberFirstOrders(state);
+  const pruned = { intents: 0, reconIntents: 0, placements: 0, ...state.pruned };
+  const placements = state.placements.length;
   for (const [id, row] of state.intents) {
     const recon = row.action === "recon";
-    if ((recon || !["claimed", "uncertain"].includes(row.status)) && now - Date.parse(row.finishedAt || row.claimedAt) > (recon ? reconRetentionMs : RETENTION_MS)) state.intents.delete(id);
+    if ((recon || !["claimed", "uncertain"].includes(row.status)) && now - Date.parse(row.finishedAt || row.claimedAt) > (recon ? reconRetentionMs : RETENTION_MS)) {
+      state.intents.delete(id);
+      pruned.intents++;
+      if (recon) pruned.reconIntents++;
+    }
   }
   state.placements = state.placements.filter((row) => ["reserved", "uncertain", "partial"].includes(row.status) || row.stopHistory?.some((change) => ["reserved", "uncertain"].includes(change.status)) || now - Date.parse(row.reservedAt || `${row.day}T00:00:00Z`) <= RETENTION_MS);
+  pruned.placements += placements - state.placements.length;
+  if (pruned.intents || pruned.placements) state.pruned = pruned;
+}
+
+// One line, so that a smaller ledger explains itself (OPS-460). The counts wait
+// in memory until a ledger without those rows is published.
+function logPruned(state) {
+  if (!state.pruned) return;
+  try { console.warn(JSON.stringify({ event: "ledger_retention_pruned", ...state.pruned, intentsKept: state.intents.size })); }
+  catch { /* A log failure must not refuse an intent. */ }
+  delete state.pruned;
 }
 
 export function pruneState(state, now = Date.now(), { reconRetentionMs = reconRetention(), beforePrune } = {}) {
@@ -178,6 +195,24 @@ export function pruneState(state, now = Date.now(), { reconRetentionMs = reconRe
   } catch (error) { captureFailure(state, error, now); }
 }
 
+// A full recon receipt budget must not consume the state-changing claim
+// budget. Both remain bounded; only another recon is refused at its cap.
+function ledgerFull(state, action, bytes = Buffer.byteLength(serializeState(state))) {
+  const claims = [...state.intents.values()].filter((row) => (row.action === "recon") === (action === "recon")).length;
+  return claims >= MAX_INTENTS || state.executions.length >= 50000 || bytes > MAX_STATE_BYTES - 262144;
+}
+
+// Would admission refuse this action? It prunes first, so judge a pruned copy;
+// nothing is captured, logged or written. Admission keeps every row if the
+// results capture fails, but whether an earlier failure is over shows only in the
+// next attempt: until then health is degraded for it, and a refused recon counts.
+export function admissionFull(state, action, bytes, { reconRetentionMs = reconRetention() } = {}) {
+  if (!ledgerFull(state, action, bytes)) return false; // Retention only removes rows.
+  const view = { ...state };
+  pruneRetainedState(view, Date.now(), reconRetentionMs);
+  return ledgerFull(view, action);
+}
+
 export function admitIntent(state, action, options) {
   pruneState(state, Date.now(), options);
   // A failed capture skips retention, but admission still accepts the same
@@ -190,10 +225,7 @@ export function admitIntent(state, action, options) {
       publicCode: "results_capture_degraded_ledger_cap", statusCode: 422,
     });
   }
-  // A full recon receipt budget must not consume the state-changing claim
-  // budget. Both remain bounded; only another recon is refused at its cap.
-  const claims = [...state.intents.values()].filter((row) => (row.action === "recon") === (action === "recon")).length;
-  if (claims >= MAX_INTENTS || state.executions.length >= 50000 || Buffer.byteLength(serializeState(state)) > MAX_STATE_BYTES - 262144) throw new Error("ledger capacity reached; new intents refused while evidence is retained");
+  if (ledgerFull(state, action)) throw new Error("ledger capacity reached; new intents refused while evidence is retained");
 }
 
 const STATE_SCHEMA = "barta.paper-desk-executor-state.v1";
@@ -468,6 +500,7 @@ export function openLedger(root, { reconRetentionMs = reconRetention(), beforePr
       // Adopt visible bytes before propagating a ledger durability warning.
       // In particular, a claim stays visible but cannot reach the broker.
       Object.assign(target, state);
+      logPruned(target);
       rememberDurableCapture(body, state, outcome.publishedAt);
       pendingCaptureFailure = pendingCaptureAnchor = undefined;
       if (durabilityRevision === warningSince) durabilityWarning = undefined;
@@ -614,6 +647,7 @@ export function openLedger(root, { reconRetentionMs = reconRetention(), beforePr
     return value;
   }
 
+  // null means that there is no HALT file; an empty one returns "".
   function haltBody() {
     try {
       const handle = openSync(haltPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -622,7 +656,7 @@ export function openLedger(root, { reconRetentionMs = reconRetention(), beforePr
         return readFileSync(handle, "utf8");
       } finally { closeSync(handle); }
     } catch (error) {
-      if (error?.code === "ENOENT") return "";
+      if (error?.code === "ENOENT") return null;
       throw error;
     }
   }

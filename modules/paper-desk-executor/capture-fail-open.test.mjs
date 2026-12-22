@@ -1,13 +1,13 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { admitIntent, openLedger, pruneState, RETENTION_MS, MAX_STATE_BYTES, CAPTURE_DEGRADED_ADMISSION_BYTES } from "./state.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { hash, readJournal } from "../joe-results-producer/journal.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const start = "2026-10-16T10:00:00.000Z";
 const at = "2026-10-16T14:00:00.000Z";
@@ -28,7 +28,7 @@ function evidence(state) {
 for (const mode of ["invalid-date", "missing-execId", "ENOSPC", "EIO"]) {
   test(`capture ${mode} fails open at admission/save and recovers before catch-up pruning`, t => {
     const logs = t.mock.method(console, "error", () => {});
-    const root = mkdtempSync(path.join(tmpdir(), "joed43-capture-"));
+    const root = tempDir("joed43-capture-");
     const filename = path.join(root, "results-input.jsonl");
     let capture = createCapture(filename, config, dependencies), failing = true;
     t.after(() => capture.close());
@@ -103,7 +103,7 @@ for (const mode of ["invalid-date", "missing-execId", "ENOSPC", "EIO"]) {
 test("failure class transitions are value-free, deduplicated, bounded and retained like foreign alerts", t => {
   const logs = t.mock.method(console, "error", () => {});
   let saveCode;
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "joed43-classes-")), { beforePrune: () => {
+  const ledger = openLedger(tempDir("joed43-classes-"), { beforePrune: () => {
     if (saveCode) throw { code: saveCode, message: "synthetic-private-value" };
   } });
   const state = ledger.load();
@@ -142,7 +142,7 @@ test("failure class transitions are value-free, deduplicated, bounded and retain
 
 test("legacy migration leaves disk byte-identical on capture failure; exclusive save publishes diagnostics", t => {
   const logs = t.mock.method(console, "error", () => {});
-  const root = mkdtempSync(path.join(tmpdir(), "joed43-migration-"));
+  const root = tempDir("joed43-migration-");
   const initial = openLedger(root), state = initial.load();
   evidence(state);
   const legacy = { ...state, intents: Object.fromEntries(state.intents), firstOrders: {}, reconStorageVersion: undefined };
@@ -185,7 +185,7 @@ test("capture-degraded admissions refuse new placements at 90% without pruning; 
   t.mock.method(console, "error", () => {});
   t.mock.method(console, "warn", () => {});
   const beforePrune = () => { throw Object.assign(new Error("synthetic-private-value"), { code: "ENOSPC" }); };
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "joed43-bound-")), { beforePrune });
+  const ledger = openLedger(tempDir("joed43-bound-"), { beforePrune });
   const state = ledger.load();
   evidence(state);
   state.intents.get("expired-recon").result.padding = "x".repeat(CAPTURE_DEGRADED_ADMISSION_BYTES + 1024);
@@ -208,7 +208,7 @@ test("capture-degraded admissions refuse new placements at 90% without pruning; 
 
 test("capture success followed by failed catch-up preserves degraded health and evidence until full recovery", t => {
   const logs = t.mock.method(console, "error", () => {});
-  const root = mkdtempSync(path.join(tmpdir(), "joed43-catchup-"));
+  const root = tempDir("joed43-catchup-");
   const filename = path.join(root, "results-input.jsonl");
   const capture = createCapture(filename, config, dependencies);
   t.after(() => capture.close());
@@ -267,11 +267,11 @@ test("capture success followed by failed catch-up preserves degraded health and 
 
 test("capture disabled preserves ledger bytes and failing capture preserves admission limits", t => {
   t.mock.method(console, "error", () => {});
-  const root = mkdtempSync(path.join(tmpdir(), "joed43-off-"));
+  const root = tempDir("joed43-off-");
   const control = openLedger(root, { beforePrune: () => {} });
   const state = control.load();
   evidence(state);
-  const offRoot = mkdtempSync(path.join(tmpdir(), "joed43-off-"));
+  const offRoot = tempDir("joed43-off-");
   const off = openLedger(offRoot);
   // Feed the exact same initialized state through the previous no-op-hook
   // behavior and capture disabled, including recon compaction and retention.
@@ -293,7 +293,7 @@ test("capture disabled preserves ledger bytes and failing capture preserves admi
 test("capture and catch-up preserve live placement, claim and stop-change identities across saves", t => {
   t.mock.method(console, "error", () => {});
   let failing = false;
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "joed43-live-")), { beforePrune: () => {
+  const ledger = openLedger(tempDir("joed43-live-"), { beforePrune: () => {
     if (failing) throw { code: "EIO" };
   } });
   const state = ledger.load();
@@ -321,7 +321,7 @@ test("capture and catch-up preserve live placement, claim and stop-change identi
 test("retention-prune failure after successful capture remains degraded and preserves rows for retry", t => {
   t.mock.method(console, "error", () => {});
   let failing = true;
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "joed43-prune-")), { beforePrune: () => {
+  const ledger = openLedger(tempDir("joed43-prune-"), { beforePrune: () => {
     if (failing) throw { code: "EIO" };
   } });
   const state = ledger.load();
@@ -352,7 +352,7 @@ test("retention-prune failure after successful capture remains degraded and pres
 test("failed ledger publication cannot clear degraded state or resolve alerts after successful catch-up", t => {
   t.mock.method(console, "error", () => {});
   let failing = true;
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "joed43-publish-")), { beforePrune: () => {
+  const ledger = openLedger(tempDir("joed43-publish-"), { beforePrune: () => {
     if (failing) throw { code: "EIO" };
   } });
   const state = ledger.load();

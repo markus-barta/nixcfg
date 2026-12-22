@@ -1,11 +1,10 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import test from "node:test";
 import { MAX_STATE_BYTES, openLedger } from "./state.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 function snapshot(intentId, at) {
   const positions = Array.from({ length: 8 }, (_, index) => ({ account: "DU0000001", conId: 265598 + index, symbol: "AAPL", secType: "STK", currency: "USD", exchange: "SMART", primaryExch: "NASDAQ", position: index + 1, averageCost: 100.25, keep: false, desks: [{ desk: "j", quantity: index + 1 }] }));
@@ -60,7 +59,7 @@ const measure = `
 `;
 
 test("near-16-MiB object-shaped migration and crash retry have a bounded peak working set", async (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "ops331-memory-"));
+  const root = tempDir("ops331-memory-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const ledger = openLedger(root);
   ledger.load();

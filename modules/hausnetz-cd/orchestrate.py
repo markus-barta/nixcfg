@@ -113,8 +113,11 @@ case "$action" in
   export) sudo -n cat "$state/export" ;;
   ack)
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 2
-    printf '%s\n' "$digest" | sudo -n tee "$state/ack-$run_id" >/dev/null
-    sudo -n chmod 0600 "$state/ack-$run_id" || true
+    # The executor polls for this path and reads it once: publish it complete.
+    partial=$(sudo -n mktemp "$state/.ack-$run_id.XXXXXX")
+    printf '%s\n' "$digest" | sudo -n tee "$partial" >/dev/null
+    sudo -n chmod 0600 "$partial"
+    sudo -n mv -fT "$partial" "$state/ack-$run_id"
     ;;
   *) exit 2 ;;
 esac
@@ -147,7 +150,11 @@ def g1_pause_message(result):
 def log_line(result):
     if result.get("g1_retryable"):
         return g1_pause_message(result)
-    gates = result.get("gates", {})
+    gates = dict(result.get("gates", {}))
+    if gates.get("G4") == "manual":
+        # Fixed words, never exception text or command output.
+        gates["G4"] += (" (nix files changed)" if result.get("reason") == "G4_nix_changed"
+                        else " (git command failed)")
     prefix = "TEST (no action): " if result.get("rehearsal") else ""
     hausnetz = result.get("old_hausnetz_rev") if result.get("rehearsal") else result["hausnetz_rev"]
     return (prefix + "hausnetz-cd nixcfg=" + result["nixcfg_rev"] + " hausnetz=" + (hausnetz or "unknown")
@@ -422,6 +429,19 @@ def ledger(config, kind, key):
     return Path(config["state_file"]).parent / "hausnetz-cd-ledger" / kind / (key + ".json")
 
 
+def infra_counts(state):
+    """Failed acceptance infrastructure after a switch, per pair, newest last."""
+    newest = state.get("post_switch_infra")
+    return [*newest.get("earlier", []), {name: newest[name] for name in ("run_key", "count")}] if newest else []
+
+
+def keep_infra_counts(state, counts):
+    # The newest pair keeps the place and form that an older controller reads.
+    state.pop("post_switch_infra", None)
+    if counts:
+        state["post_switch_infra"] = {**counts[-1], "earlier": counts[-200:-1]}
+
+
 def save_state(config, state):
     state["failed"] = state["failed"][-200:]
     for name in ("attempted", "reports"):
@@ -670,11 +690,12 @@ def finish(config, state, result):
                     ("rollback succeeded" if result.get("rollback") == "succeeded" else "no switch"))
         retryable_stop = True
         if result.get("switched"):
-            pair = {"run_key": key}
-            counter = state.get("post_switch_infra", {})
-            count = counter.get("count", 0) if all(counter.get(k) == v for k, v in pair.items()) else 0
-            counter = state["post_switch_infra"] = {**pair, "count": count + 1}
-            if counter["count"] >= 2:
+            pair = key  # running and target revision, whatever else was pinned in between
+            counts = infra_counts(state)
+            count = 1 + next((entry["count"] for entry in counts if entry["run_key"] == pair), 0)
+            keep_infra_counts(state, [*(entry for entry in counts if entry["run_key"] != pair),
+                                      {"run_key": pair, "count": count}])
+            if count >= 2:
                 retryable_stop = False
                 result.update(status="failed", reason="acceptance_infrastructure_failed_after_switch_twice")
                 queue_alarm(config, state, key + "-infra-manual-" + result["run_id"], result,
@@ -752,14 +773,23 @@ def reconcile(config, state):
         finish(config, state, {**pending, "status": "unknown", "phase": "complete",
                                "completed_at": now(), "reason": reason})
 
+    def operator_stopped():
+        pending["operator_disabled"] = True
+        finish(config, state, {**pending, "status": "operator_disabled", "phase": "complete",
+                               "completed_at": now(), "reason": "operator_disabled"})
+
+    # A run that still awaits its ack has no executor. Only a stop brings it
+    # here, and then an expired deadline leaves nothing unknown.
+    if pending.get("phase") == "awaiting_ack" and merge_disable(config, state):
+        operator_stopped()
+        return
     while time.time() < pending["deadline"]:
         try:
             operator_disabled = merge_disable(config, state)
             if operator_disabled:
                 pending["operator_disabled"] = True
-                if pending["mode"] == "dry-run" or pending.get("phase") == "awaiting_ack":
-                    finish(config, state, {**pending, "status": "operator_disabled", "phase": "complete",
-                                           "completed_at": now(), "reason": "operator_disabled"})
+                if pending["mode"] == "dry-run":
+                    operator_stopped()
                     return
                 # The executor already accepts fail as an immediate rollback
                 # request. Persisted stop intent always overrides acceptance.
@@ -1146,7 +1176,9 @@ def acceptance(config, pending):
             return "infra_unavailable"
         require(code == 0, "acceptance_exit")
         require(isinstance(value, dict) and value.get("ok") is True, "acceptance_red_or_schema")
-        require(value.get("schema") == "hausnetz.acceptance.v1", "acceptance_schema")
+        require(value.get("schema") == "hausnetz.acceptance.v1"
+                or (value.get("schema") == "hausnetz.acceptance.v2" and value.get("outcome") == "pass"),
+                "acceptance_schema")
         return "pass"
     except (Manual, OSError, KeyError, TypeError, ValueError):
         return "fail"
@@ -1402,8 +1434,8 @@ def tick_owned(config, child_record):
             state["failed"] = [rev for rev in state["failed"] if rev != target]
             state["attempted"] = {key: entry for key, entry in state["attempted"].items()
                                   if not matches_attempt(key)}
-            if matches_attempt(state.get("post_switch_infra", {}).get("run_key", "")):
-                state.pop("post_switch_infra", None)
+            keep_infra_counts(state, [entry for entry in infra_counts(state)
+                                      if not matches_attempt(entry["run_key"])])
             state.pop("evaluated", None)
             state.setdefault("failed_cleared", []).append({"at": now(), "rev": target, "reason": config["clear_reason"]})
             state["failed_cleared"] = state["failed_cleared"][-200:]
@@ -1517,11 +1549,13 @@ def tick_owned(config, child_record):
             return
         # Nothing is a delivery attempt until both hausnetz revisions are known
         # and different. Transport/source failures must remain retryable.
+        source_phase = "fetch"
         try:
             repo = cache_repo(directory / "nixcfg.git", config["nixcfg_url"])
             new = revision(git(repo, "rev-parse", "refs/heads/main").strip())
             expected, new_lock = lock_pin(blob(repo, new, "flake.lock"))
             evaluated = state.get("evaluated", {})
+            source_phase = "evidence"
             old = evidence(remote(config, "evidence")) if evaluated.get("check_running") else None
             if (evaluated.get("main") == new and time.time() - evaluated.get("at", 0) < 30 * 60
                     and evaluated.get("mode", config["mode"]) == config["mode"]
@@ -1531,13 +1565,19 @@ def tick_owned(config, child_record):
                 revision(evaluated["running"])
                 return
             old = old or evidence(remote(config, "evidence"))
+            source_phase = "fetch"
             cache_repo(repo, config["nixcfg_url"], old, new)
             running = lock_pin(blob(repo, old, "flake.lock"))[0]
+            source_phase = "generation"
             generation = remote(config, "generation", new, run_id=uuid.uuid4().hex).strip()
             require(generation and len(generation) <= 200, "running_generation_unavailable")
-        except (Manual, OSError, KeyError, TypeError, ValueError):
+        except (Manual, OSError, KeyError, TypeError, ValueError) as exc:
             pre_pair_failure(config, state)
-            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)
+            # Manual carries a closed reason word; any other exception text may
+            # hold a URL or a path and never reaches the log.
+            print("hausnetz-cd: tick skipped; source or running evidence unavailable at=" + now()
+                  + " phase=" + source_phase
+                  + " reason=" + (str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)
             return
         state.pop("pre_pair_failure", None)
         def evaluated_tick():
@@ -1603,6 +1643,14 @@ def tick_owned(config, child_record):
                 evaluated_tick()
             result["trial"] = bool(config.get("manual_dry_run"))
             finish(config, state, result)
+            if result.get("g1_retryable"):
+                # An acceptance by hand during the pause takes its checker from
+                # this cache. The pause is already recorded and stays as it is.
+                try:
+                    cache_repo(directory / "hausnetz", config["hausnetz_url"], running, expected, worktree=True)
+                except (Manual, OSError) as exc:
+                    print("hausnetz-cd: G1 pause; hausnetz commits not fetched at=" + now() + " reason="
+                          + (str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)
             return
         state.pop("vm_test_wait", None)
         if config["mode"] == "live":
@@ -1625,12 +1673,8 @@ def tick_owned(config, child_record):
             finish(config, state, {**pending, "status": "operator_disabled", "phase": "complete",
                                    "completed_at": now(), "reason": "operator_disabled", "operator_disabled": True})
             return
-        if config["mode"] == "live":
-            counter = state.get("post_switch_infra", {})
-            if counter.get("run_key") != key:
-                state.pop("post_switch_infra", None)
-            if not startup_preflight(config, state):
-                return
+        if config["mode"] == "live" and not startup_preflight(config, state):
+            return
         if config["mode"] == "live" and state["attended_remaining"] > 0:
             pending.update(phase="awaiting_ack", attended_required=True, ack_requested_at=time.time(),
                            ack_deadline=time.time() + 60 * config.get("attended_ack_minutes", 30))

@@ -29,7 +29,8 @@ Home automation hub running Node-RED, Zigbee2MQTT, MQTT broker, and related serv
 | **Web Interface - Home Assistant** | [http://192.168.1.101:8123](http://192.168.1.101:8123)   |
 | **Web Interface - Scrypted**       | [http://192.168.1.101:10443](http://192.168.1.101:10443) |
 | **Aqara nightlight UI**            | [http://192.168.1.101:8765](http://192.168.1.101:8765)   |
-| **Farbspiel UI**                   | [http://192.168.1.101:8766](http://192.168.1.101:8766)   |
+| **Farbspiel UI**                   | [hausnetz, Control](http://hausnetz.lan/#/control)       |
+| **Farbspiel API**                  | `192.168.1.101:8766`, API only since contract v3         |
 
 ## Features
 
@@ -301,7 +302,7 @@ leftovers are archived (OPS-830); see the
 
 Interactive system that plays sounds when keys are pressed on the ACME BK03 Bluetooth keyboard.
 
-**Hardware**: ACME BK03 (MAC: `20:73:00:04:21:4F`) at `/dev/input/event0`
+**Hardware**: ACME BK03 (MAC: `<KEYBOARD_MAC>`) at `/dev/input/event0`
 
 **Setup**:
 

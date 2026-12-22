@@ -293,6 +293,6 @@ if grep -Fq '10.253.253.4' "$compose"; then
   exit 1
 fi
 grep -Fq 'privateBind "/run/inspr-shared-flow/dynamic.yml" "/etc/traefik/dynamic/inspr-shared-flow.yml"' "$compose"
-grep -Fq 'image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042"' "$compose"
+grep -Fq 'image = "ghcr.io/inspr-at/pharos/pharosd:261221205824.0.0@sha256:5de41b3e9989c5ccabea7afa966f75f15c079bf616b91660e031dabcd4be8229"' "$compose"
 
 printf 'shared_flow_activation=passed active=true runtime_proof_required=true\n'

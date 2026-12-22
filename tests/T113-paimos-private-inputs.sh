@@ -37,12 +37,19 @@ step, = action['runs']['steps']
 assert step['shell'] == 'bash'
 assert step['env'] == {
     'PAIMOS_DEPLOY_KEY': '${{ inputs.paimos-key }}',
-    'PAIMOS_LEGACY_DEPLOY_KEY': '${{ inputs.paimos-legacy-key }}',
     'REQUIRE_KEYS': '${{ inputs.require-keys }}',
 }
-assert set(action['inputs']) == {'paimos-key', 'paimos-legacy-key', 'require-keys'}
+assert set(action['inputs']) == {'paimos-key', 'require-keys'}
+# NIX-585: the classic repository and its deploy key stay out of CI, and the
+# lock holds no Paimos source that this action would not prefetch.
+for path in sorted(p for p in Path('.github').rglob('*') if p.is_file()):
+    assert not re.search(r'paimos[-_]legacy', path.read_text(errors='replace'), re.I), (path, 'classic Paimos access returned')
+real_lock = json.loads(Path('flake.lock').read_text())
+paimos_nodes = {name for name, node in real_lock['nodes'].items()
+                if node.get('locked', {}).get('repo', '').lower().startswith('paimos')}
+assert paimos_nodes == {real_lock['nodes'][real_lock['root']]['inputs']['aeon']}, paimos_nodes
 script = step['run']
-assert 'flake.lock' in script and '.nodes[.root].inputs[$node]' in script
+assert 'flake.lock' in script and '.nodes[.root].inputs.aeon' in script
 assert '.owner' in script and '.repo' in script and '.rev' in script and '.narHash' in script
 assert '[ "$hash" != "$nar_hash" ]' in script
 assert 'GIT_SSH_COMMAND="$ssh_command" nix flake prefetch --json' in script
@@ -59,6 +66,8 @@ standalone = {
     ('check.yml', 'farbspiel-v3-vm'):
         'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
     ('emergency-login-vm.yml', 'emergency-login-vm'):
+        'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
+    ('hostdash-export-vm.yml', 'hostdash-export-vm'):
         'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
     # T125 parses modules and evaluates hausnetz-cd-eval.nix with stubbed inputs;
     # its PATH-fake transactions/mutants never evaluate the repository flake.
@@ -78,6 +87,13 @@ offline = {'tests/T113-paimos-private-inputs.sh', 'tests/test_aeon_pin_gate.py',
            'tests/test_pharos_ci.py', 'tests/test_hausnetz_cd.py',
            'tests/test_hsb0_deploy_lock.py'}
 
+# The Pharos release tools move the pin inside this test and never run it, so
+# naming it is not a flake consumer there. Everywhere else it still counts.
+pin_target = 'tests/T80-shared-flow-activation.sh'
+pin_editors = {'scripts/update-pharos-release.sh', 'scripts/prepare-pharos-release-candidates.sh',
+               'scripts/select-pharos-release-candidates.sh', 'scripts/pharos-release-metadata.py',
+               'tests/T22-pharos-release-update.sh', 'tests/T51-pharos-release-proposals.sh'}
+
 
 def expand(text, seen=None):
     seen = set() if seen is None else seen
@@ -87,7 +103,10 @@ def expand(text, seen=None):
         seen.add(name)
         path = Path(name)
         if path.is_file():
-            text += '\n' + expand(path.read_text().replace('$SCRIPT_DIR/', str(path.parent) + '/'), seen)
+            source = path.read_text().replace('$SCRIPT_DIR/', str(path.parent) + '/')
+            if name in pin_editors:
+                source = source.replace(pin_target, '')
+            text += '\n' + expand(source, seen)
     for name in re.findall(r'\./\.github/actions/[\w/-]+', text):
         if name.endswith('/paimos-private-inputs') or name in seen:
             continue
@@ -145,7 +164,6 @@ for path in sorted(Path('.github/workflows').glob('*')):
         assert all(index < i for i in consumers if i != setup), (identity, consumers)
         assert configured['with'] == {
             'paimos-key': '${{ secrets.PAIMOS_DEPLOY_KEY }}',
-            'paimos-legacy-key': '${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}',
             'require-keys': trusted_keys if path.name == 'check.yml' else 'true',
         }, identity
         assert 'continue-on-error' not in configured
@@ -249,85 +267,78 @@ for source in (yaml('.github/workflows/update-flake-lock.yml')['jobs']['update-a
                [{'run': Path('scripts/prepare-pharos-system-update.sh').read_text()}]):
     selection, = re.findall(r"jq -r '(\.nodes\[\.root\]\.inputs[^']+)' flake.lock", '\n'.join(s.get('run', '') for s in source))
     selected = subprocess.check_output(['jq', '-r', selection, 'flake.lock'], text=True).split()
-    assert selected and not {'hausnetz', 'aeon', 'paimos'}.intersection(selected)
+    assert selected and not {'hausnetz', 'aeon'}.intersection(selected)
 # The public cache must finish synchronously before any private input is fetched.
 public_setup = yaml('.github/actions/pharos-nix/action.yml')
 assert public_setup['runs']['steps'][-1]['uses'].startswith('nix-community/cache-nix-action/save@')
 assert all('paimos-private-inputs' not in json.dumps(s) for s in public_setup['runs']['steps'])
 print('OPS-480 workflow coverage, ordering, secrets and public-cache boundary: OK')
 
-lock = json.loads(Path('flake.lock').read_text())
-# Different revisions prove that the executed action uses the lock, not pins.
-for node, revision in (('aeon', '1' * 40), ('paimos', '2' * 40)):
-    lock['nodes'][node]['locked']['rev'] = revision
-fixture_keys = {'aeon': 'OPS-480 synthetic current key', 'paimos': 'OPS-480 synthetic legacy key'}
+lock = copy.deepcopy(real_lock)
+# A synthetic revision proves that the executed action uses the lock, not pins.
+lock['nodes']['aeon']['locked']['rev'] = '1' * 40
+fixture_key = 'OPS-480 synthetic key'
 
 mock = r'''
 import json, os, pathlib, shlex, stat, sys
 command = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 lock = json.loads(pathlib.Path('flake.lock').read_text())
+locked = lock['nodes'][lock['nodes'][lock['root']]['inputs']['aeon']]['locked']
 if command == 'curl':
     assert '--head' in args and '--fail' in args and '--location' in args
     assert '--max-time' in args and '--output' in args
-    node = 'paimos' if '/paimos-legacy/' in args[-1] else 'aeon'
-    locked = lock['nodes'][lock['nodes'][lock['root']]['inputs'][node]]['locked']
     assert args[-1] == f"https://github.com/{locked['owner']}/{locked['repo']}/archive/{locked['rev']}.tar.gz"
-    record = {'command': command, 'node': node}
+    record = command
 elif args[0] == 'eval':
     assert '--offline' in args and '--raw' in args
     assert not list(pathlib.Path(os.environ['RUNNER_TEMP']).glob('paimos-inputs-ssh.*'))
     assert os.environ['GIT_SSH_COMMAND'] == 'false'
     assert os.environ['GIT_CONFIG_VALUE_0'] == 'never'
     assert os.environ['https_proxy'] == 'http://127.0.0.1:9'
-    assert 'PAIMOS_DEPLOY_KEY' not in os.environ and 'PAIMOS_LEGACY_DEPLOY_KEY' not in os.environ
+    assert 'PAIMOS_DEPLOY_KEY' not in os.environ
     assert args[args.index('substituters') + 1] == args[args.index('access-tokens') + 1] == ''
     assert '--no-update-lock-file' in args
     assert args[args.index('flake-registry') + 1] == args[args.index('netrc-file') + 1] == ''
     assert args[-1].startswith('path:') and args[-1].endswith('#sourcePath')
     canary = pathlib.Path(args[-1][5:].split('#')[0])
     copied = json.loads((canary / 'flake.lock').read_text())['nodes']['source']
-    node = 'paimos' if copied['locked']['repo'] == 'paimos-legacy' else 'aeon'
-    locked = lock['nodes'][lock['nodes'][lock['root']]['inputs'][node]]['locked']
     assert copied['locked'] == locked and copied['flake'] is False
     assert f"github:{locked['owner']}/{locked['repo']}/{locked['rev']}" in (canary / 'flake.nix').read_text()
-    record = {'command': 'canary', 'node': node}
+    record = 'canary'
 else:
     assert args[:3] == ['flake', 'prefetch', '--json'] and len(args) == 4
-    node = 'paimos' if '/paimos-legacy?' in args[-1] else 'aeon'
-    locked = lock['nodes'][lock['nodes'][lock['root']]['inputs'][node]]['locked']
     assert args[-1] == f"git+ssh://git@github.com/{locked['owner']}/{locked['repo']}?rev={locked['rev']}&allRefs=1"
     ssh = shlex.split(os.environ['GIT_SSH_COMMAND'])
     assert ssh[:3] == ['ssh', '-F', '/dev/null']
     assert all(x in ssh for x in ['IdentitiesOnly=yes', 'BatchMode=yes',
                                   'StrictHostKeyChecking=yes', 'GlobalKnownHostsFile=/dev/null', 'ConnectTimeout=15'])
     key = pathlib.Path(ssh[ssh.index('-i') + 1])
-    assert key.name == node
-    assert key.read_text() == json.loads(os.environ['FIXTURE_KEYS'])[node] + '\n'
+    assert key.read_text() == os.environ['FIXTURE_KEY'] + '\n'
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert stat.S_IMODE(key.parent.stat().st_mode) == 0o700
     known_hosts = next(x.split('=', 1)[1] for x in ssh if x.startswith('UserKnownHostsFile='))
     assert pathlib.Path(known_hosts).read_text() == os.environ['FIXTURE_HOST_KEY'] + '\n'
-    assert 'PAIMOS_DEPLOY_KEY' not in os.environ and 'PAIMOS_LEGACY_DEPLOY_KEY' not in os.environ
-    record = {'command': command, 'node': node}
+    assert 'PAIMOS_DEPLOY_KEY' not in os.environ
+    record = command
 with open(os.environ['FIXTURE_LOG'], 'a') as output:
-    output.write(json.dumps(record) + '\n')
-if record['command'] == 'canary':
-    sys.exit(1 if os.environ.get('FIXTURE_CANARY_FAIL') == node else 0)
-if command == 'curl':
-    sys.exit(0 if node in json.loads(os.environ['FIXTURE_PUBLIC']) else 22)
-if os.environ.get('FIXTURE_FAIL') == node:
-    print('Permission denied; ' + json.dumps(json.loads(os.environ['FIXTURE_KEYS'])), file=sys.stderr)
+    output.write(record + '\n')
+fault = os.environ['FIXTURE_FAULT']
+if record == 'canary':
+    sys.exit(1 if fault == 'canary' else 0)
+if record == 'curl':
+    sys.exit(0 if os.environ['FIXTURE_PUBLIC'] == 'true' else 22)
+if fault == 'ssh':
+    print('Permission denied; ' + os.environ['FIXTURE_KEY'], file=sys.stderr)
     sys.exit(1)
-if os.environ.get('FIXTURE_BAD_JSON') == node:
+if fault == 'json':
     print('malformed fixture')
     sys.exit(0)
-print(json.dumps({'hash': 'sha256-wrong' if os.environ.get('FIXTURE_MISMATCH') == node else locked['narHash']}))
+print(json.dumps({'hash': 'sha256-wrong' if fault == 'hash' else locked['narHash']}))
 '''
 
 
-def exercise(label, keys=('aeon', 'paimos'), public=(), changed=None, failure=None,
-             mismatch=None, bad_json=None, error=None, expected_calls=None, require_keys=False, canary_failure=None):
+def exercise(label, expected_calls, key=True, public=False, changed=None, fault='', error=None, require_keys=False):
     with tempfile.TemporaryDirectory(prefix='ops480-contract-') as tmp:
         root = Path(tmp)
         (root / 'bin').mkdir()
@@ -344,80 +355,56 @@ def exercise(label, keys=('aeon', 'paimos'), public=(), changed=None, failure=No
                          RUNNER_TEMP=str(root), GITHUB_ENV=str(github_env),
                          GITHUB_OUTPUT=str(github_output),
                          GIT_SSH_COMMAND='existing hausnetz override',
-                         PAIMOS_DEPLOY_KEY=fixture_keys['aeon'] if 'aeon' in keys else '',
-                         PAIMOS_LEGACY_DEPLOY_KEY=fixture_keys['paimos'] if 'paimos' in keys else '',
-                         FIXTURE_LOG=str(root / 'calls'), FIXTURE_KEYS=json.dumps(fixture_keys),
-                         FIXTURE_HOST_KEY=host_key, FIXTURE_PUBLIC=json.dumps(public),
-                         FIXTURE_FAIL=failure or '', FIXTURE_MISMATCH=mismatch or '',
-                         FIXTURE_BAD_JSON=bad_json or '', REQUIRE_KEYS=str(require_keys).lower(),
-                         FIXTURE_CANARY_FAIL=canary_failure or '')
+                         PAIMOS_DEPLOY_KEY=fixture_key if key else '',
+                         FIXTURE_LOG=str(root / 'calls'), FIXTURE_KEY=fixture_key,
+                         FIXTURE_HOST_KEY=host_key, FIXTURE_PUBLIC=str(public).lower(),
+                         FIXTURE_FAULT=fault, REQUIRE_KEYS=str(require_keys).lower())
         result = subprocess.run([os.environ['CONTRACT_BASH'], '-c', script], cwd=root,
                                 env=child_env, text=True, capture_output=True, timeout=15)
         output = result.stdout + result.stderr
-        assert all(key not in output for key in fixture_keys.values()), label
+        assert fixture_key not in output, label
         assert github_env.read_text() == github_output.read_text() == 'unchanged\n', label
         if error:
             assert result.returncode != 0 and '::error::' in output and error in output, (label, output)
         else:
             assert result.returncode == 0, (label, output)
-            assert output.count('::notice::') == sum(c == 'curl' for c, _ in expected_calls), (label, output)
+            assert output.count('::notice::') == expected_calls.count('curl'), (label, output)
         log = root / 'calls'
-        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-        if not error:
-            expected_calls = expected_calls + [('canary', node) for command, node in expected_calls if command == 'nix']
-        assert [(c['command'], c['node']) for c in calls] == expected_calls, (label, calls)
-        # Success and every failure path remove keys before any later step.
+        calls = log.read_text().splitlines() if log.exists() else []
+        assert calls == expected_calls, (label, calls)
+        # Success and every failure path remove the key before any later step.
         assert not list(root.glob('paimos-inputs-ssh.*')), label
         assert not list(root.glob('paimos-inputs-canary.*')), label
         print(f'OPS-480 {label}: OK')
 
 
-exercise('two isolated keys and lock-driven revisions', expected_calls=[('nix', 'aeon'), ('nix', 'paimos')])
-exercise('no secrets while public', keys=(), public=('aeon', 'paimos'),
-         expected_calls=[('curl', 'aeon'), ('curl', 'paimos')])
-exercise('missing current key after privacy flip', keys=(), error='PAIMOS_DEPLOY_KEY is required',
-         expected_calls=[('curl', 'aeon')])
-exercise('missing legacy key after privacy flip', keys=('aeon',),
-         error='PAIMOS_LEGACY_DEPLOY_KEY is required', expected_calls=[('nix', 'aeon'), ('curl', 'paimos')])
-exercise('legacy-only key while current input public', keys=('paimos',), public=('aeon',),
-         expected_calls=[('curl', 'aeon'), ('nix', 'paimos')])
-exercise('current-only key while legacy input public', keys=('aeon',), public=('paimos',),
-         expected_calls=[('nix', 'aeon'), ('curl', 'paimos')])
-for node in ('aeon', 'paimos'):
-    calls = [('nix', 'aeon')] + ([('nix', 'paimos')] if node == 'paimos' else [])
-    exercise(f'{node} hash mismatch fails closed', mismatch=node, error='hash does not match', expected_calls=calls)
-    exercise(f'{node} malformed prefetch JSON fails closed', bad_json=node, error='hash does not match', expected_calls=calls)
-    exercise(f'{node} SSH failure names its secret and redacts diagnostics', failure=node, error='authentication_denied', expected_calls=calls)
-for node in ('aeon', 'paimos'):
-    for field, value in (('rev', 'main'), ('owner', 'unexpected-owner'), ('repo', 'unexpected-repo'),
-                         ('narHash', None), ('rev', 'a' * 40 + '\n'), ('type', 'git'),
-                         ('narHash', lock['nodes'][node]['locked']['narHash'] + '\n')):
-        changed = copy.deepcopy(lock)
-        changed['nodes'][node]['locked'][field] = value
-        exercise(f'invalid locked {node}.{field} rejected before its fetch', changed=changed,
-                 error='Invalid locked Paimos input', expected_calls=[] if node == 'aeon' else [('nix', 'aeon')])
-for node in ('aeon', 'paimos'):
-    for mapping in (None, [], 'missing-node'):
-        changed = copy.deepcopy(lock)
-        changed['nodes'][changed['root']]['inputs'][node] = mapping
-        exercise(f'invalid root {node} mapping rejected', changed=changed,
-                 error='Invalid locked Paimos input', expected_calls=[] if node == 'aeon' else [('nix', 'aeon')])
+exercise('isolated key and lock-driven revision', ['nix', 'canary'])
+exercise('no secret while public', ['curl'], key=False, public=True)
+exercise('missing key after privacy flip', ['curl'], key=False, error='PAIMOS_DEPLOY_KEY is required')
+exercise('trusted key present', ['nix', 'canary'], require_keys=True)
+exercise('trusted missing key fails even while public', [], key=False, public=True,
+         require_keys=True, error='PAIMOS_DEPLOY_KEY is required on trusted runs')
+exercise('hash mismatch fails closed', ['nix'], fault='hash', error='hash does not match')
+exercise('malformed prefetch JSON fails closed', ['nix'], fault='json', error='hash does not match')
+exercise('SSH failure names its secret and redacts diagnostics', ['nix'], fault='ssh',
+         error='(authentication_denied); check PAIMOS_DEPLOY_KEY')
+exercise('offline github reuse fails closed', ['nix', 'canary'], fault='canary',
+         error='Offline github source reuse failed')
+for field, value in (('rev', 'main'), ('owner', 'unexpected-owner'), ('repo', 'unexpected-repo'),
+                     ('narHash', None), ('rev', 'a' * 40 + '\n'), ('type', 'git'),
+                     ('narHash', lock['nodes']['aeon']['locked']['narHash'] + '\n')):
+    changed = copy.deepcopy(lock)
+    changed['nodes']['aeon']['locked'][field] = value
+    exercise(f'invalid locked {field} rejected before its fetch', [], changed=changed,
+             error='Invalid locked Paimos input')
+for mapping in (None, [], 'missing-node'):
+    changed = copy.deepcopy(lock)
+    changed['nodes'][changed['root']]['inputs']['aeon'] = mapping
+    exercise('invalid root mapping rejected', [], changed=changed, error='Invalid locked Paimos input')
 renamed = copy.deepcopy(lock)
-for node in ('aeon', 'paimos'):
-    renamed['nodes'][node + '_2'] = renamed['nodes'].pop(node)
-    renamed['nodes'][renamed['root']]['inputs'][node] = node + '_2'
-exercise('renamed lock nodes follow root mapping', changed=renamed,
-         expected_calls=[('nix', 'aeon'), ('nix', 'paimos')])
-retired = copy.deepcopy(lock)
-del retired['nodes'][retired['root']]['inputs']['paimos']
-exercise('NIX-584 legacy input retired', changed=retired, keys=('aeon',), require_keys=True,
-         expected_calls=[('nix', 'aeon')])
-exercise('trusted missing legacy key fails even while public', keys=('aeon',), public=('paimos',),
-         require_keys=True, error='PAIMOS_LEGACY_DEPLOY_KEY is required on trusted runs', expected_calls=[('nix', 'aeon')])
-exercise('trusted missing keys fail even while public', keys=(), public=('aeon', 'paimos'),
-         require_keys=True, error='PAIMOS_DEPLOY_KEY is required on trusted runs', expected_calls=[])
-exercise('offline github reuse fails closed', canary_failure='aeon', error='Offline github source reuse failed',
-         expected_calls=[('nix', 'aeon'), ('nix', 'paimos'), ('canary', 'aeon')])
+renamed['nodes']['aeon_2'] = renamed['nodes'].pop('aeon')
+renamed['nodes'][renamed['root']]['inputs']['aeon'] = 'aeon_2'
+exercise('renamed lock node follows root mapping', ['nix', 'canary'], changed=renamed)
 # Exercise the SSH verifier with real local Git objects, never a network request.
 subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests',
                 '-p', 'test_aeon_pin_gate.py', '-k', 'GitTransportFixtures', '-v'], check=True)
@@ -451,8 +438,7 @@ if real_nix:
         revision = run(['git', '-C', str(source), 'rev-parse', 'HEAD'])
         modified = int(run(['git', '-C', str(source), 'log', '-1', '--format=%ct']))
         actual_lock = copy.deepcopy(lock)
-        for node in ('aeon', 'paimos'):
-            actual_lock['nodes'][node]['locked'].update(rev=revision, narHash=nar_hash, lastModified=modified)
+        actual_lock['nodes']['aeon']['locked'].update(rev=revision, narHash=nar_hash, lastModified=modified)
         (root / 'flake.lock').write_text(json.dumps(actual_lock))
         binary = root / 'bin'
         binary.mkdir()
@@ -481,16 +467,15 @@ sys.exit(result.returncode)
 ''')
         wrapper.chmod(0o700)
         child.update(PATH=str(binary) + os.pathsep + child['PATH'], RUNNER_TEMP=str(root),
-                     PAIMOS_DEPLOY_KEY=fixture_keys['aeon'],
-                     PAIMOS_LEGACY_DEPLOY_KEY=fixture_keys['paimos'], REQUIRE_KEYS='true',
+                     PAIMOS_DEPLOY_KEY=fixture_key, REQUIRE_KEYS='true',
                      FIXTURE_REAL_NIX=real_nix, FIXTURE_STORE=str(root / 'store'),
                      FIXTURE_SOURCE=str(source))
         try:
             output = run([os.environ['CONTRACT_BASH'], '-c', script], cwd=root)
         except subprocess.CalledProcessError as error:
             raise AssertionError('real Nix composite/canary fixture failed: ' + error.stderr) from None
-        assert output.count('Verified offline github source reuse') == 2
-        assert all(key not in output for key in fixture_keys.values())
+        assert output.count('Verified offline github source reuse') == 1
+        assert fixture_key not in output
         assert not list(root.glob('paimos-inputs-ssh.*'))
         assert not list(root.glob('paimos-inputs-canary.*'))
         print('OPS-480 real Nix Git prefetch + locked github reuse: OK (isolated store/cache; no network)')

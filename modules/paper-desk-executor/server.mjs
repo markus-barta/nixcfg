@@ -30,7 +30,7 @@ import {
   normalizePeer,
   peerAllowed,
 } from "./security.mjs";
-import { admitIntent, openLedger, CAPTURE_DEGRADED_ADMISSION_BYTES, MAX_STATE_BYTES } from "./state.mjs";
+import { admissionFull, admitIntent, openLedger, CAPTURE_DEGRADED_ADMISSION_BYTES, MAX_STATE_BYTES } from "./state.mjs";
 import { createAlertDelivery, deliveryHealth } from "./mailbox-alerts.mjs";
 import { configuredMailboxSocket } from "./local-mailbox-client.mjs";
 import { createMarketData, validMarketSymbol } from "./market-data.mjs";
@@ -58,7 +58,7 @@ const PUBLIC_ERRORS = new Map([
 function publicFailure(error) {
   const code = error?.code === "uncertain" ? "uncertain"
     : PUBLIC_ERRORS.has(error?.publicCode) ? error.publicCode : "executor_error";
-  return { code, reason: ["modify_stop_refused", "attribution_refused", "placement_refused"].includes(code) ? error.publicReason || PUBLIC_ERRORS.get(code) : PUBLIC_ERRORS.get(code) };
+  return { code, reason: ["modify_stop_refused", "attribution_refused", "placement_refused"].includes(code) ? error.publicReason || PUBLIC_ERRORS.get(code) : PUBLIC_ERRORS.get(code), ...(code === "invalid_intent" ? error.publicRule : {}) };
 }
 
 function send(response, status, body) {
@@ -220,6 +220,65 @@ export function createServer(options) {
     return run;
   }
 
+  // A HALT file that cannot be read halts like any other (OPS-333): no new
+  // orders, while recon, flatten and cancel stay possible.
+  function currentHalt() {
+    try { return activeHalt(ledger.haltBody()); }
+    catch { return { active: true, source: "local", reason: "unreadable" }; }
+  }
+
+  // Recon runs only when a desk asks for it, so health reports its age without
+  // judging it. Recon is failing while the latest attempt failed (OPS-333); the
+  // ledger rows answer after a restart. A full ledger refuses recon without
+  // leaving a row, so that is read from the ledger itself. A recon without
+  // complete ownership history knows no desk position or P&L: no success.
+  let lastReconFailed;
+  const reconSucceeded = (status, result) => ["ok", "done"].includes(status) && result?.ownershipComplete !== false;
+
+  // Such a recon never starts and says nothing about reconciliation, so it is
+  // refused before the claim and does not count. An intent that has a row gets
+  // its replay; if no desk has client IDs the executor itself is at fault.
+  function refuseRecon(intent) {
+    if (intent.action !== "recon") return null;
+    try {
+      assertSideEffect(intent);
+      if (DESKS.some((desk) => attribution.ownership[desk]?.length) && !attribution.ownership[intent.desk]?.length) throw new Error("desk has no ownership client IDs");
+      return null;
+    } catch (error) {
+      if (ledger.load().intents.has(intent.intentId)) return null;
+      logError(error);
+      return { status: "rejected", intentId: intent.intentId, desk: intent.desk, action: intent.action, observedAt: new Date().toISOString(), ...publicFailure(error) };
+    }
+  }
+
+  function trackRecon(intent, work) {
+    if (intent.action !== "recon") return work;
+    return async () => {
+      try {
+        const result = await work();
+        if (!result.idempotentReplay) lastReconFailed = !reconSucceeded(result.status, result);
+        return result;
+      } catch (error) {
+        if (error?.publicCode !== "intent_conflict") lastReconFailed = true;
+        throw error;
+      }
+    };
+  }
+
+  function reconHealth(state, ledgerBytes) {
+    const rows = [...state.intents.values()].filter((row) => row.action === "recon");
+    const newest = (list, field) => list.reduce((last, row) => !last || Date.parse(row[field]) >= Date.parse(last[field]) ? row : last, null);
+    const ageSeconds = (at) => at ? Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 1000)) : null;
+    const succeeded = (row) => reconSucceeded(row.status, row.result);
+    const lastSuccessAt = newest(rows.filter(succeeded), "finishedAt")?.finishedAt ?? null;
+    return {
+      failing: admissionFull(state, "recon", ledgerBytes, ledger) || (lastReconFailed ?? (rows.length > 0 && !succeeded(newest(rows, "claimedAt")))),
+      lastSuccessAt,
+      lastSuccessAgeSeconds: ageSeconds(lastSuccessAt),
+      concurrentObservedAgeSeconds: ageSeconds(state.concurrentObservedAt),
+    };
+  }
+
   async function readHealth() {
     const [reachable, body] = await Promise.all([
       Promise.resolve().then(() => gatewayReachable()).then((value) => value === true).catch(() => false),
@@ -230,9 +289,10 @@ export function createServer(options) {
         const degraded = !!ledger.beforePrune && state.resultsCapture?.ok === false;
         const newAdmissionsBlocked = degraded && usage.ledgerBytes >= CAPTURE_DEGRADED_ADMISSION_BYTES;
         const { revision: _revision, ...captureDiagnostics } = ledger.captureDiagnostics();
+        const recon = reconHealth(state, usage.ledgerBytes);
         return {
-          status: degraded ? "degraded" : "ok", gatewayReachable: false, gatewayHost, gatewayPort,
-          account: ACCOUNT, ...usage, halt: activeHalt(ledger.haltBody()),
+          status: degraded || recon.failing ? "degraded" : "ok", gatewayReachable: false, gatewayHost, gatewayPort,
+          account: ACCOUNT, ...usage, halt: currentHalt(), recon,
           brakes: brakeUsage(state, Date.now(), { blockOnInitDay: process.env.PAPER_DESK_BLOCK_ON_INIT_DAY === "true" }),
           ...(state.resultsCapture || ledger.beforePrune ? { resultsCapture: {
             ...state.resultsCapture, degraded, ...captureDiagnostics,
@@ -402,7 +462,7 @@ export function createServer(options) {
           send(response, 400, { status: "rejected", ...publicFailure(error) });
           return;
         }
-        const outcome = await exclusive(async () => {
+        const outcome = await exclusive(async () => refuseRecon(intent) ?? trackRecon(intent, async () => {
           const state = ledger.load();
           const claimed = claimRecord(state, intent, ledger);
           if (claimed.replay) return claimed.replay;
@@ -414,15 +474,19 @@ export function createServer(options) {
             desk: intent.desk,
             hash: claimed.hash,
           });
-          const halt = activeHalt(ledger.haltBody());
+          const halt = currentHalt();
           if (intent.action === "place" && halt.active) {
+            const reason = "HALT is active: new orders are refused";
             const result = {
               status: "rejected",
               intentId: intent.intentId,
               desk: intent.desk,
               action: "place",
               observedAt: new Date().toISOString(),
-              reason: "HALT is active: new orders are refused",
+              code: "invalid_intent",
+              reason,
+              rule: "halt",
+              detail: reason,
             };
             finish(state, intent, "rejected", result);
             ledger.save(state);
@@ -457,8 +521,8 @@ export function createServer(options) {
           const runner = execute || (await import("./executor.mjs")).executeIntent;
           let result;
           try {
-            assertSideEffect(intent, { getHalt: () => activeHalt(ledger.haltBody()) });
-            result = await runner(intent, state, { halt, getHalt: () => activeHalt(ledger.haltBody()), submission, saveState: ledger.save, audit: ledger.audit, alertForeign: options.alertForeign });
+            assertSideEffect(intent, { getHalt: currentHalt });
+            result = await runner(intent, state, { halt, getHalt: currentHalt, submission, saveState: ledger.save, audit: ledger.audit, alertForeign: options.alertForeign });
           } catch (error) {
             // Never finish over a published claim, even if its durability is uncertain.
             if (error?.published === true) return failureResult(error, { responseOnly: true });
@@ -474,7 +538,7 @@ export function createServer(options) {
             return failureResult(error, { responseOnly: true });
           }
           return result;
-        });
+        })());
         send(response, httpStatus(outcome), outcome);
         return;
       }

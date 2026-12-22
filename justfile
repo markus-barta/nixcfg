@@ -833,7 +833,7 @@ flake-update:
 cleanup:
     bash scripts/hsb0-deploy-lock.sh just _cleanup
 
-# No "system prune" (OPS-1127): it deletes stopped containers, on hsb0 the planned-off ib-gateway.
+# Not `docker system prune`: it also deletes containers that were stopped on purpose, on hsb0 the planned-off ib-gateway (OPS-1127).
 _cleanup:
     duf
     sudo journalctl --vacuum-time=3d

@@ -844,5 +844,200 @@ class EngineIntegrationTest(unittest.TestCase):
                 self.assertNotIn("raw", output.getvalue())
 
 
+def webhook_failure(step="webhook_projection"):
+    """The two lines aeon logs for one delivery answered 502."""
+    return json.dumps({"level": "ERROR", "msg": "request failed", "route": "POST /api/github/webhook",
+                       "step": step, "error_class": "internal"}) + "\n" + request_line(
+                           502, "POST /api/github/webhook", "POST")
+
+
+def webhook_gave_up(step="projection"):
+    return json.dumps({"level": "WARN", "msg": "GitHub webhook delivery gave up", "event": "check_run",
+                       "step": step, "attempts": 12, "outcome": "gave_up", "error_class": "retry_exhausted",
+                       "cause_class": "record_missing"}) + "\n"
+
+
+class WebhookTest(unittest.TestCase):
+    """OPS-316: run the real engine over 30-second log windows."""
+
+    IMAGE = "ghcr.io/inspr-at/aeon:261012180000.0.0-cli\n"
+    ACCEPTED = request_line(204, "POST /api/github/webhook", "POST")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name) / "state.json"
+        self.sent = []
+        self.now = 1000
+
+    def window(self, logs, running=True):
+        def docker(args):
+            if args[0] == "logs" and isinstance(logs, Exception):
+                raise logs
+            # The watcher's own probes are in every readable window.
+            return subprocess.CompletedProcess([], 0, logs + request_line(401) if args[0] == "logs" else self.IMAGE, "")
+
+        self.now += 30
+        with patch.object(checks, "STATE_PATH", str(self.state)), \
+             patch.object(checks.time, "time", return_value=self.now), \
+             patch.object(checks, "check_container", return_value=(0, 0, []) if running else (None, None, [])), \
+             patch.object(checks, "check_probes", return_value=(True, [])), \
+             patch.object(checks, "docker_command", side_effect=docker), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            engine.run_cycle(str(self.state), self.now, checks.collect, checks.render,
+                             lambda text, _: self.sent.append(text) or True, clear_confirm_runs=2)
+        return output.getvalue()
+
+    def windows(self, count, logs):
+        for _ in range(count):
+            self.window(logs)
+
+    def test_night_of_release_131_pages_once_within_five_minutes(self):
+        # ~670 deliveries/h, then ~600/h answered 502 and ~60/h accepted.
+        self.windows(20, self.ACCEPTED * 5)
+        self.windows(10, webhook_failure() * 5 + self.ACCEPTED)
+        self.assertEqual(len(self.sent), 1)
+        self.assertRegex(self.sent[0], r"POST /api/github/webhook: \d+/\d+ deliveries answered 5xx in 10 min "
+                                       r"\(steps: webhook_projection \d+; release 261012180000\.0\.0\)")
+        self.windows(60, webhook_failure() * 5 + self.ACCEPTED)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_exhausted_retries_page_although_every_delivery_is_accepted(self):
+        # Release 130: GitHub saw 204 while ~90 % of the receipts gave up.
+        self.windows(39, self.ACCEPTED * 5 + webhook_gave_up() * 4 + webhook_gave_up("metrics"))
+        self.assertEqual(self.sent, [])
+        self.windows(3, self.ACCEPTED * 5 + webhook_gave_up() * 4 + webhook_gave_up("metrics"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertRegex(self.sent[0], r"2\d\d deliveries ran out of retries in 60 min \(steps: projection 1\d\d, metrics \d+; release")
+        self.assertNotIn("5xx in", self.sent[0])
+
+    def test_bursts_of_give_ups_seen_on_csb1_never_page(self):
+        # 2026-12-18 22:30: 137 in ten minutes, 35 in the next ten. 2026-12-20: 48, 18, 26.
+        for name, bins in [("largest burst", (137, 35)), ("evening", (48, 18, 26))]:
+            with self.subTest(name):
+                for count in bins:
+                    self.window(self.ACCEPTED * 60 + webhook_gave_up() * count)
+                    self.windows(19, self.ACCEPTED)
+                self.windows(120, self.ACCEPTED)
+                self.assertEqual(self.sent, [])
+
+    def test_single_failures_never_page(self):
+        self.window(webhook_failure() + webhook_gave_up())
+        self.windows(25, "")
+        self.window(webhook_failure() + self.ACCEPTED)
+        self.windows(25, self.ACCEPTED)
+        self.assertEqual(self.sent, [])
+
+    def test_release_restart_never_pages(self):
+        # One full window of failures is longer than the ~21 s restart. Rates per
+        # window: the incident night, and the busiest rate on record (2,400/h).
+        for name, rate in [("incident night", 6), ("busiest", 20)]:
+            with self.subTest(name):
+                self.windows(20, self.ACCEPTED * rate)
+                self.window(webhook_failure() * rate)
+                self.windows(20, self.ACCEPTED * rate)
+        self.windows(20, "")
+        self.window(webhook_failure() * 6)
+        self.windows(20, "")
+        self.assertEqual(self.sent, [])
+
+    def test_thresholds_and_refusals_that_do_not_dilute(self):
+        refused = request_line(401, "POST /api/github/webhook", "POST") * 500
+        for failed, accepted, gave_up, found in [
+            (9, 0, 0, []), (10, 0, 0, ["failed"]), (10, 30, 0, ["failed"]), (10, 31, 0, []),
+            (0, 0, 199, []), (0, 50, 200, ["gave_up"]), (10, 0, 200, ["failed", "gave_up"]),
+        ]:
+            with self.subTest(failed=failed, accepted=accepted, gave_up=gave_up), \
+                 tempfile.TemporaryDirectory() as directory, \
+                 patch.object(checks, "STATE_PATH", directory + "/state.json"), \
+                 patch.object(checks, "running_release", return_value="1.0.0"):
+                # Failures count only when at least three windows hold some.
+                spread = min(failed, 2)
+                for at in range(spread):
+                    self.assertEqual(checks.check_webhook(webhook_failure(), 940 + 30 * at), [])
+                logs = (webhook_failure() * (failed - spread) + self.ACCEPTED * accepted
+                        + webhook_gave_up() * gave_up + refused)
+                self.assertEqual([p.key for p in checks.check_webhook(logs, 1000)],
+                                 [f"aeon:webhook:{kind}" for kind in found])
+
+    def test_only_successful_deliveries_end_the_alert(self):
+        self.windows(4, webhook_failure() * 10)
+        self.assertEqual(len(self.sent), 1)
+        # Silence, unreadable logs and a stopped container are no recovery.
+        self.windows(25, "")
+        self.windows(3, OSError("raw diagnostic"))
+        for _ in range(3):
+            self.window("", running=False)
+        self.assertEqual([text for text in self.sent if "deliveries" in text], self.sent[:1])
+        self.windows(2, self.ACCEPTED)
+        self.assertIn("recovered:", self.sent[-1])
+        self.assertIn("POST /api/github/webhook", self.sent[-1])
+
+    def test_one_burst_in_a_quiet_night_never_pages(self):
+        self.windows(20, "")
+        self.windows(2, webhook_failure() * 10)
+        self.windows(25, "")
+        self.assertEqual(self.sent, [])
+
+    def test_no_recovery_while_every_new_delivery_fails(self):
+        self.windows(4, webhook_failure() * 3)
+        self.window(self.ACCEPTED * 30)
+        self.assertEqual(len(self.sent), 1)
+        for _ in range(12):
+            self.window(webhook_failure())
+            self.windows(3, "")
+        self.assertEqual(len(self.sent), 1)
+        self.windows(16, self.ACCEPTED)  # the last failure is still less than ten minutes old
+        self.assertEqual(len(self.sent), 1)
+        self.windows(6, self.ACCEPTED)
+        self.assertIn("recovered:", self.sent[-1])
+
+    def test_unreadable_logs_never_end_the_failure_alert(self):
+        self.windows(4, webhook_failure() * 3)
+        self.window(self.ACCEPTED * 30)
+        self.windows(25, OSError("raw diagnostic"))
+        self.assertFalse(any("recovered" in text for text in self.sent))
+
+    def test_one_more_failure_right_after_the_outage_is_no_recovery(self):
+        self.windows(4, webhook_failure() * 3)
+        self.window(self.ACCEPTED * 30)
+        self.window(self.ACCEPTED * 12)
+        self.windows(3, webhook_failure())
+        self.assertEqual(len(self.sent), 1)
+
+    def test_unreadable_logs_never_end_the_give_up_alert(self):
+        self.windows(3, webhook_gave_up() * 100)
+        self.assertEqual(len(self.sent), 1)
+        self.windows(130, OSError("raw diagnostic"))
+        self.assertFalse(any("recovered" in text for text in self.sent))
+        self.windows(3, self.ACCEPTED)
+        self.assertIn("ran out of retries", self.sent[-1])
+        self.assertIn("recovered:", self.sent[-1])
+
+    def test_alert_and_state_hold_no_log_text(self):
+        self.windows(4, "not json\n[]\n" + webhook_failure("secret step: token") * 10 + webhook_gave_up(None) * 200)
+        self.assertRegex("\n".join(self.sent), r"5xx in 10 min \(steps: unknown \d+;")
+        written = self.state.with_name("webhook.json").read_text()
+        self.assertNotIn("secret", "".join(self.sent) + written)
+
+    def test_corrupt_state_is_reset_once_without_diagnostics(self):
+        path = self.state.with_name("webhook.json")
+        for raw in ["{raw synthetic", "[]", '{"samples":[]}', '{"samples":[{"at":"raw synthetic"}],"active":[]}',
+                    '{"samples":[{"at":1,"counts":{"failed":"raw synthetic"}}],"active":[]}']:
+            with self.subTest(raw=raw):
+                path.write_text(raw)
+                output = self.window("") + self.window("")
+                self.assertEqual(output.count("resetting webhook.json"), 1)
+                self.assertNotIn("raw synthetic", output)
+
+    def test_release_comes_from_the_image_tag_only(self):
+        for image, release in [("ghcr.io/inspr-at/aeon:261220052022.0.0-cli@sha256:" + "5" * 64, "261220052022.0.0"),
+                               ("ghcr.io/inspr-at/aeon", "unknown"), ("", "unknown")]:
+            with patch.object(checks, "docker_command", return_value=subprocess.CompletedProcess([], 0, image, "")):
+                self.assertEqual(checks.running_release(), release)
+        with patch.object(checks, "docker_command", side_effect=OSError("raw diagnostic")):
+            self.assertEqual(checks.running_release(), "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

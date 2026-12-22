@@ -96,11 +96,6 @@
       url = "github:inspr-at/janus/rust-engine-v0.1.17";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-    paimos = {
-      url = "github:inspr-at/paimos-legacy/v260922071824.0.0";
-      flake = false;
-    };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
     # tag; upstream flake with a pinned vendorHash. Its own nixpkgs is kept
     # (not followed) so that hash is built with the Go it was pinned against.
@@ -119,11 +114,12 @@
     # (fresh history); earlier commits live only in the archived repository.
     # The inspr CLI's checkout paths come from inspr.cli.fleet (NIX-607).
     # INSPR-483: keep this input synchronized with the doctrine gitlink.
-    # Rollback: previous pair 9eedb7f8 (v261008075622.0.0) resolves only while
-    # the archive is reachable under this name (INSPR-299 runbook).
+    # INSPR-598: v261222033439.0.0 lets agent-secrets open files sealed to a native
+    # age identity and replaces files only after all of them could be decrypted.
+    # Rollback: previous pair 4b3c7ef3 (v261009132555.0.0), same public history.
     # Bump the agm-nixcfg agent-kernel pin (its inspr-modules flake input) in the
     # same change window; its gate-time check compares the two pins (OPS-759).
-    inspr-modules.url = "github:inspr-at/inspr-modules/4b3c7ef3bba1c45055a7a31a21121d6dbef1216f"; # v261009132555.0.0
+    inspr-modules.url = "github:inspr-at/inspr-modules/2ce971efba622d0616c6dd1ff54173c990f13a73"; # v261222033439.0.0
     inspr-modules.inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -171,10 +167,6 @@
       overlays-local = final: prev: {
         pingt = final.callPackage ./pkgs/pingt { };
         tokstat = final.callPackage ./pkgs/tokstat { };
-        # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-        paimos-cli = final.callPackage ./pkgs/paimos-cli {
-          src = inputs.paimos;
-        };
         # OPS-231 / NIX-584: see modules/uzumaki/aeon.nix for PATH ownership.
         aeon-cli = aeonCli final;
         # NIX-584: `paimos` is the Aeon client in paimos mode.
@@ -455,10 +447,6 @@
         # pingt - Timestamped ping with color-coded output
         pingt = pkgs.callPackage ./pkgs/pingt { };
 
-        # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-        paimos-cli = pkgs.callPackage ./pkgs/paimos-cli {
-          src = inputs.paimos;
-        };
         aeon-cli = aeonCli pkgs;
         inherit (inputs.aeon.packages.x86_64-linux) aeon-agentd;
         claude-agent-sdk = pkgs.callPackage ./pkgs/claude-agent-sdk { };
@@ -526,10 +514,6 @@
         in
         {
           pingt = pkgsDarwin.callPackage ./pkgs/pingt { };
-          # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-          paimos-cli = pkgsDarwin.callPackage ./pkgs/paimos-cli {
-            src = inputs.paimos;
-          };
           claude-agent-sdk = pkgsDarwin.callPackage ./pkgs/claude-agent-sdk { };
           higgsfield-cli = pkgsDarwin.callPackage ./pkgs/higgsfield-cli { };
         };
@@ -545,10 +529,6 @@
         in
         {
           pingt = pkgsDarwin.callPackage ./pkgs/pingt { };
-          # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-          paimos-cli = pkgsDarwin.callPackage ./pkgs/paimos-cli {
-            src = inputs.paimos;
-          };
           aeon-cli = aeonCli pkgsDarwin;
           aeon-agentd = pkgsDarwin.callPackage ./pkgs/aeon-agentd-signed { }; # NIX-588
           claude-agent-sdk = pkgsDarwin.callPackage ./pkgs/claude-agent-sdk { };

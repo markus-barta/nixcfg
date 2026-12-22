@@ -156,6 +156,10 @@ assert builtins.elem "f /run/hsb0-deploy.lock 0644 root root -"
       limaVersion = (builtins.head runner.runtimeInputs).selectedLima.version;
       settings = runner.derivationArgs.passthru.settings.text;
       entrypoint = runner.derivationArgs.passthru.entrypoint.text;
+      # Store paths the built entrypoint depends on, so garbage collection keeps them.
+      entrypointInputs = builtins.attrNames (
+        builtins.getContext runner.derivationArgs.passthru.entrypoint.text
+      );
     };
   adapterVersionChecks =
     let
