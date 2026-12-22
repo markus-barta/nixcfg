@@ -1791,9 +1791,9 @@ the page is regenerated from that commit's `fleet.json`.
 
 ---
 
-## IB Gateway (paper) — enabled
+## IB Gateway (paper)
 
-**Status (2026-09-09)**: Compose service `ib-gateway` is **enabled** (paper) on default compose. Credentials via agenix. Full notes: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
+**Status (OPS-1127)**: planned off from 22:55 Vienna to 02:00 New York and at weekends; only `ib-gateway-session` starts it, once per day. 🔴 A generation from before OPS-1127 logs in by itself, also from the boot menu: read "Rollback" in the file below first. Credentials via agenix. After a daytime reboot of hsb0 or a switch that restarts Docker it stays off until it is started by hand. Schedule, manual start, clear and rollback: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
 
 **Container**: `ib-gateway` | **API**: `100.64.0.6:4002` (Tailscale only) | **Data**: `/var/lib/ib-gateway/tws_settings` (uid/gid 1000)
 
@@ -1801,7 +1801,7 @@ Mac must **not** run Gateway or an SSH `-L` tunnel. Desks connect directly over 
 
 Alerts on this host are enabled with transport `email-agent-bus`: email uses the managed house relay, while chat stays skipped until the Aeon notifier key is enrolled. When `destinations.json` loads, a null key path or absent key file logs exactly one `grok notification not enrolled: Aeon notifier key absent, chat channel skipped` line per run, even if the private chat section is missing or unusable. If the destination file cannot load, both channels report `notification unavailable: configuration or receiver missing` when delivery is attempted. On confirmed recovery, skipped chat's pending state retires with a value-free record without claiming delivery; email still completes its own delivery and recovery sequence.
 
-A healthy `api_ready` run exits 0 once email succeeds. Expected startup and authentication waits also exit 0 until both the outage and any restart recovery have lasted at least ten minutes. Halts and restarts exit 3 immediately; otherwise a known unhealthy session exits 3 once that alert threshold is reached. An enrolled but unusable chat configuration, an unreadable enrolled key, or failed email delivery retains the configured channel's retries and exits 2 while its event is undelivered, including when a session problem occurs in the same run. A nonzero mail relay result logs only `email notification failed: relay exit status N`. This unit accepts only exit 0, so an uncaught Python crash (exit 1) is red. Other fleet units retain their own exit conventions. Intentionally disabled adapters still log one `warning: alert adapter disabled; reason=...` line and retire stale alerts only on confirmed recovery.
+A healthy `api_ready` run exits 0 once email succeeds; the planned off time and a normal startup exit 0 and send nothing. A `halted` gateway or an outage also exits 0 once its page is delivered (hausnetz deploys refuse a host with failed units), so read the state in `/run/ib-gateway-session/status.json`, not `systemctl --failed`. Errors of the supervisor, a gateway that does not stop and a refused request exit 3. An enrolled but unusable chat configuration, an unreadable enrolled key, or failed email delivery retains the configured channel's retries and exits 2 while its event is undelivered, including when a session problem occurs in the same run. A nonzero mail relay result logs only `email notification failed: relay exit status N`. This unit accepts only exit 0, so an uncaught Python crash (exit 1) is red. Other fleet units retain their own exit conventions. Intentionally disabled adapters still log one `warning: alert adapter disabled; reason=...` line and retire stale alerts only on confirmed recovery.
 
 ## Paper desk executor admission (OPS-384)
 

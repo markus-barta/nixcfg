@@ -707,6 +707,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     enable = true;
     dates = "weekly";
   };
+  # OPS-1127: "system prune" also deletes stopped containers, on 2026-12-21 the planned-off
+  # ib-gateway with its image. Images and build cache only; an image that a stopped
+  # container uses is kept.
+  systemd.services.docker-prune.serviceConfig.ExecStart = lib.mkForce [
+    "${lib.getExe config.virtualisation.docker.package} image prune -f"
+    "${lib.getExe config.virtualisation.docker.package} builder prune -f"
+  ];
 
   # ============================================================================
   # UZUMAKI MODULE - Fish functions, zellij, stasysmo (all-in-one)
@@ -1414,7 +1421,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   };
 
   # ============================================================================
-  # IB Gateway (paper) — enabled on default compose (see IB-GATEWAY.md)
+  # IB Gateway (paper) — started by ib-gateway-session only (see IB-GATEWAY.md)
   # ============================================================================
   # Password via agenix (do NOT invent passwords here). Paste via:
   #   just edit-secret hsb0-ib-gateway-password.age
@@ -1465,7 +1472,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # longer fails loudly at bind time.
   boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
 
-  # HOSTD-58/59: recovery remains paper-only and lock/budget guarded. Alerts
+  # HOSTD-58/59, OPS-1127: off 22:55 Vienna to 02:00 New York and at weekends
+  # (weekendOff), one automatic login per day, no restart during the day. Alerts
   # use the managed house mail relay and Aeon inbox (NIX-584). Addresses are
   # encrypted; the inbox sender key is enrolled separately.
   age.secrets.hsb0-gateway-notify-config = {
