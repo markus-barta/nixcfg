@@ -80,21 +80,21 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c50d3d99410032db08feee4539e260461c9bcb1b";
       flake = false;
     };
-    # HNET pin 136: v261222095901.0.0 (sequence 208; hausnetz main 0d7e3ed5). Since 135: HNET PRs #711, #713 to #715.
-    # internal/server and scripts/publish-sheet.sh change; no new option, listener, outbound host, right or data format
-    # (capability review by MAC-LEAD: ok). Manual switch by MAC-OPS under standing approval (Desk 45df1430; OPS-1136).
-    # Rollback: previous generation (pin 135; r135 reads r136 data).
+    # HNET pin 137: v261222201225.0.0 (sequence 210; hausnetz main 3f8be16b). Since 136: no change is lost while
+    # saving (HNET-779), and more. No new option, listener, outbound host, credential, right or data format (capability
+    # review by MAC-LEAD: ok). Manual switch by MAC-OPS under standing approval (Desk 45df1430; OPS-1139).
+    # Rollback: previous generation (pin 136; r136 reads r137 data).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0d7e3ed5abdb153cee30abdc5b00620b078f752f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, one accepted release behind hsb0, so a bump of
-    # the pin above never changes hsb8. Pin 134: v261219081440.0.0 (hausnetz main bcafd4cc). hsb8 has no key for the
+    # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin and gets a release only after hsb0, so a bump
+    # of the pin above never changes hsb8. Pin 137: v261222201225.0.0 (hausnetz main 3f8be16b). hsb8 has no key for the
     # private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=bcafd4cc0c8db7bce230b1f9d9bf83383993338f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release

@@ -454,16 +454,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797934800,
-        "narHash": "sha256-1LYN6bzSIGMBLuBF1txKM8YexjC9pDXAQR1GNLwomUw=",
+        "lastModified": 1797971374,
+        "narHash": "sha256-WZJWs+YH50HrS/HtfpVlTN8Mx/DlKkKOZzlJngGcTEQ=",
         "ref": "refs/heads/main",
-        "rev": "0d7e3ed5abdb153cee30abdc5b00620b078f752f",
-        "revCount": 3228,
+        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
+        "revCount": 3340,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "0d7e3ed5abdb153cee30abdc5b00620b078f752f",
+        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
@@ -475,16 +475,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797672756,
-        "narHash": "sha256-RQOTohBnIfpGAWStzheDu09AFB+wHpKdP0lSsKDA3rs=",
+        "lastModified": 1797971374,
+        "narHash": "sha256-WZJWs+YH50HrS/HtfpVlTN8Mx/DlKkKOZzlJngGcTEQ=",
         "ref": "refs/heads/main",
-        "rev": "bcafd4cc0c8db7bce230b1f9d9bf83383993338f",
-        "revCount": 3161,
+        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
+        "revCount": 3340,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "bcafd4cc0c8db7bce230b1f9d9bf83383993338f",
+        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
