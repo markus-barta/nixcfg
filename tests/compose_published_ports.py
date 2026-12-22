@@ -6,7 +6,14 @@ only: no live listener, and no `network_mode: host` service, whose sockets do go
 the firewall, and no Compose file that a host builds outside environment.etc. A port that names a loopback, tailnet or LAN address passes: that is a
 choice, not an accident. No address, 0.0.0.0, :: or a public address needs an exception.
 
-Usage: compose_published_ports.py HOST < {"compose/csb1/docker-compose.yml": {"services": {...}}, ...}
+A second rule keeps units with an IP allow-list away from these ports on the host's own address
+(OPS-895): Docker rewrites that destination to the container's bridge address before the filter of the
+unit sees it, and the filter drops it without a word. Allowed are loopback, which goes through
+docker-proxy, or an allow-list with the bridge network. The rule sees the unit and the scripts and
+settings files it names directly, not an address that a program reads from a secret at run time.
+
+Usage: compose_published_ports.py HOST < {"files": {"compose/csb1/docker-compose.yml": {"services": {...}}, ...},
+                                          "own": {"192.168.1.101": ["hsb1.lan"]}, "units": {"a.service": "..."}}
        compose_published_ports.py files    (every Compose YAML file in the repository; needs yq)
 """
 
@@ -57,6 +64,12 @@ ALLOWED = {
         "mosquitto 1883:1883/tcp": "MQTT broker for home automation, also open in the host firewall",
     },
 }
+# Docker takes the network of a stack from here, unless the Compose file names a subnet.
+DOCKER_POOL = "172.16.0.0/12"
+# The setting that an address belongs to is the last one before it: --mqtt-host X, "host": "X", HOSTS=a,X
+SETTING = re.compile(r"""(?<![\w-])(--?[\w-]+)["']?[= ]|([\w.-]+)(?:["']?\s*=|["']\s*:|:\s)""")
+# Settings with addresses that the unit itself answers on, or that it lets in.
+LISTENING = re.compile(r"listen|bind|allow", re.I)
 TOP_LEVEL = {"version", "name", "include", "services", "networks", "volumes", "configs", "secrets", "models"}
 PRIVATE = [ipaddress.ip_network(net) for net in (
     "127.0.0.0/8", "::1/128",  # loopback
@@ -117,6 +130,66 @@ def problems(scope, specs):
     return found
 
 
+def allow_list(lines):
+    """The networks in IPAddressAllow; its other words (localhost, link-local, multicast) hold no bridge network."""
+    for line in lines:
+        name, _, words = line.partition("=")
+        for word in words.replace("any", "0.0.0.0/0 ::/0").split() if name == "IPAddressAllow" else []:
+            try:
+                yield ipaddress.ip_network(word)
+            except ValueError:
+                continue
+
+
+def blocked_ports(specs, address, allowed):
+    """Published ports that this allow-list closes when a unit uses one of the host's own addresses."""
+
+    def is_open(subnet):
+        subnet = ipaddress.ip_network(subnet)
+        return any(subnet.version == net.version and subnet.subnet_of(net) for net in allowed)
+
+    ports = set()
+    for spec in specs.values():
+        for definition in (spec.get("services") or {}).values():
+            networks = [(spec.get("networks") or {}).get(name) or {} for name in definition.get("networks") or ["default"]]
+            subnets = [part.get("subnet", DOCKER_POOL) for net in networks for part in (net.get("ipam") or {}).get("config") or [{}]]
+            if definition.get("network_mode") == "host" or all(map(is_open, subnets)):
+                continue
+            for bound, port in map(published, definition.get("ports") or []):
+                numbers = re.match(r"(\d+)(?:-(\d+))?:", port)  # Not random: no unit can name that one.
+                if numbers and bound in ("", "0.0.0.0", "::", address):
+                    ports.update(range(int(numbers[1]), int(numbers[2] or numbers[1]) + 1))
+    return ports
+
+
+def own_address_problems(scope, specs, own, units):
+    """Units with an IP allow-list that use an own address of the host for a published port."""
+    found = [] if own else [f"{scope}: the evaluated host has no address, so its units cannot be checked"]
+    for unit, text in units.items():
+        # Scripts and settings come as their derivation, which escapes quotes and line ends.
+        lines = re.sub(r"\\+n", "\n", text).replace("\\", "").splitlines()
+        allowed = list(allow_list(lines))
+        for address, names in own.items():
+            blocked = blocked_ports(specs, address, allowed)
+            uses = re.compile(  # neither a part of a longer name or path nor a network such as 192.168.1.101/32
+                rf"(?<![\w.-])(?<![^/]/)\[?(?:{'|'.join(map(re.escape, [address, *names]))})\]?(?::(\d+))?(?![\w-]|\.\w|/\d)"
+            )
+            for line in lines if blocked else []:
+                for use in uses.finditer(line):
+                    keys = SETTING.findall(line[: use.start()])
+                    setting = "".join(keys[-1]) if keys else "a script"
+                    port = use[1]
+                    if line.lstrip().startswith("#") or LISTENING.search(setting) or port and int(port) not in blocked:
+                        continue
+                    found.append(
+                        f"{scope}: {unit}: {setting} uses the host's own address {use[0]}, "
+                        + (f"where a container publishes port {port}" if port else f"names no port, and containers publish {sorted(blocked)}")
+                        + ". Docker rewrites that to the bridge address, which IPAddressAllow drops (OPS-895). "
+                        "Use 127.0.0.1, or allow the bridge network"
+                    )
+    return found
+
+
 def compose_files():
     """YAML and JSON files in the repository that may be Compose files, such as csb1's hausv-next preview."""
     names = subprocess.run(
@@ -172,12 +245,15 @@ def main(scope):
             if is_compose(spec):
                 checks[name] = {"file": spec}
     elif scope in ALLOWED:
-        checks = {scope: host_specs(json.load(sys.stdin))}
+        host = json.load(sys.stdin)
+        checks = {scope: host_specs(host["files"])}
     else:
         return f"{scope} has no entry in ALLOWED in tests/compose_published_ports.py"
     if not checks:
         return "no Compose file found"
     found = [problem for name, specs in checks.items() for problem in problems(name, specs)]
+    if scope != "files":
+        found += own_address_problems(scope, checks[scope], host["own"], host["units"])
     if found:
         return "\n".join(found)
     print(f"T144 {scope}: published Compose ports OK in", *(checks if scope == "files" else checks[scope]))

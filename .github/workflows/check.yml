@@ -1461,7 +1461,7 @@ jobs:
       - name: Verify that no secret is readable by every account (OPS-1106)
         run: bash tests/T141-secret-file-modes.sh ${{ matrix.host }}
 
-      - name: Verify that no container port is published by accident (OPS-246)
+      - name: Verify that no container port is published by accident or blocked by a unit's IP allow-list (OPS-246, OPS-895)
         run: bash tests/T144-compose-published-ports.sh ${{ matrix.host }}
 
       - name: Verify csb1 HAUSV runner retirement and preservation (OPS-678)
