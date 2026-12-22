@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-PASSWORD = 'lab p@ss "q" $x #1'
+LAB_VALUE = 'lab p@ss "q" $x #1'  # synthetic, stands in for MQTT_PASS
 STUBS = {
     "docker": "",
     # `timeout 5 command`, as a process of its own whose arguments anybody can read.
@@ -17,21 +17,24 @@ STUBS = {
         printf "%s\\n" "${MQTT_PASS-}" >>"$LAB/argv"
         while [ $# -gt 0 ]; do case "$1" in -o) options=$(cat "$2") ;; esac; shift; done
         [ "$options" = "$(cat "$LAB/expected")" ] && echo '{"health":"OK"}'""",
-    # Property values as systemctl 262 prints them.
-    "systemctl": """unit=${@: -1}; property=$1
-        [ "$1" != show ] || { shift; while [ "$1" != -P ]; do style=$1; shift; done; property=$2; }
-        case $property,$unit in
-        is-active,daemon.service | is-active,watch.timer) echo active ;;
-        is-active,failed.service) echo failed; exit 3 ;;
-        is-active,*) echo inactive; exit 3 ;;
-        is-enabled,*) echo enabled ;;
-        Type,daemon.service) echo notify ;;
-        Type,*.service) echo oneshot ;;
-        Result,failed.service) echo exit-code ;;
-        Result,*) echo success ;;
-        ExecMainExitTimestamp,finished.service | ExecMainExitTimestamp,failed.service)
-            [ "$style" = --timestamp=unix ] && echo @1786200000 || echo "Sat 2026-08-08 16:00:00 CEST" ;;
-        ExecMainExitTimestamp,*) echo ;;
+    # Properties as systemctl 262 prints them, in its own order. starting.service and stopping.service
+    # are past a good ExecStart, but ExecStartPost or ExecStopPost still runs.
+    "systemctl": """unit=${@: -1}
+        case $unit in
+        daemon.service) state=active type=notify exit= ;;
+        watch.timer) state=active ;;
+        finished.service) state=inactive ;;
+        failed.service) state=failed result=exit-code ;;
+        never.service) state=inactive exit= ;;
+        starting.service) state=activating ;;
+        stopping.service) state=deactivating ;;
+        esac
+        case "$*" in
+        "is-active $unit") echo "$state"; [ "$state" = active ] || exit 3 ;;
+        "is-enabled $unit") echo enabled ;;
+        "show --timestamp=unix -p ActiveState,ExecMainExitTimestamp,Result,Type $unit")
+            printf "%s\\n" "Type=${type-oneshot}" "Result=${result-success}" \
+                "ExecMainExitTimestamp=${exit-@1786200000}" "ActiveState=$state" ;;
         *) echo "unexpected systemctl $*" >&2; exit 1 ;;
         esac""",
 }
@@ -47,8 +50,8 @@ class StatusTest(unittest.TestCase):
             stub = self.lab / "bin" / name
             stub.write_text("#!/usr/bin/env bash\n" + body + "\n")
             stub.chmod(0o755)
-        (self.lab / "env").write_text(f"MQTT_HOST=127.0.0.1\nMQTT_USER=lab\nMQTT_PASS='{PASSWORD}'\n")
-        (self.lab / "expected").write_text(f"-h 127.0.0.1\n-u lab\n-P {PASSWORD}\n")
+        (self.lab / "env").write_text(f"MQTT_HOST=127.0.0.1\nMQTT_USER=lab\nMQTT_PASS='{LAB_VALUE}'\n")
+        (self.lab / "expected").write_text(f"-h 127.0.0.1\n-u lab\n-P {LAB_VALUE}\n")
         (self.lab / "argv").touch()
 
     def generate(self):
@@ -68,7 +71,7 @@ class StatusTest(unittest.TestCase):
         status = self.generate()
         arguments = (self.lab / "argv").read_text()
         self.assertIn("home/lab/babycam/health", arguments)
-        self.assertNotIn(PASSWORD, arguments)
+        self.assertNotIn(LAB_VALUE, arguments)
         self.assertEqual(status["extras"], {"babycam": {"health": "OK"}})
 
     def test_services_carry_their_type_and_oneshots_their_last_result(self):
@@ -82,9 +85,11 @@ class StatusTest(unittest.TestCase):
             "finished.service": unit("inactive", type="oneshot"),
             "failed.service": unit("failed", type="oneshot"),
             "never.service": unit("inactive", type="oneshot"),
+            "starting.service": {**unit("activating", type="oneshot"), "running": True},
+            "stopping.service": unit("deactivating", type="oneshot"),
             "watch.timer": unit("active"),
         })
-        self.assertEqual(status["jobs"], {
+        self.assertEqual(status["jobs"], {  # none while a unit starts or stops
             "finished.service": {"ok": True, "last": 1786200000},
             "failed.service": {"ok": False, "last": 1786200000},
         })

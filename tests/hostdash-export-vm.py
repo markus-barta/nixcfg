@@ -22,12 +22,20 @@ def never_activated():
     machine.succeed(f"test ! -e {DIRECTORY}")
 
 
+def first_start(name):
+    """Exit code of a first switch to `name`, and what early-status recorded before tmpfiles ran."""
+    never_activated()
+    return switch(name), machine.succeed("cat /run/first-start").split()
+
+
 def failures():
     return machine.execute("journalctl -q -o cat -u hostdash-export.service | grep -c 'status=226/NAMESPACE'")[1].strip()
 
 
 def refresh():
-    machine.succeed("systemctl start hostdash-status.service", "systemctl start hostdash-export.service")
+    """A status run, and the export that its trigger starts."""
+    machine.succeed("touch /run/refresh", "systemctl start hostdash-status.service")
+    machine.wait_until_succeeds(f"test {DIRECTORY}/services.json -nt /run/refresh", timeout=30)
 
 
 def stat(path=DIRECTORY):
@@ -63,15 +71,14 @@ with subtest("unit types and job results from the real systemctl (OPS-772)"):
     assert status["jobs"] == {}, status
 
 with subtest("without the fix a start before tmpfiles fails as on 2026-12-16"):
-    switch("early-before-fix")  # reports the failed unit
-    assert machine.succeed("cat /run/first-start").split() == ["absent", "226"]
+    outcome = first_start("early-before-fix")
+    assert outcome == (4, ["absent", "226"]), outcome  # 4: the switch reports a failed unit
     before_fix = failures()  # none may be added from here on
     assert before_fix != "0"
 
 with subtest("the first start before tmpfiles succeeds"):
-    never_activated()
-    assert switch("early") == 0
-    assert machine.succeed("cat /run/first-start").split() == ["absent", "0"]
+    outcome = first_start("early")  # the same sequence as above, with the fix
+    assert outcome == (0, ["absent", "exported"]), outcome
     exports()
 
 with subtest("tmpfiles first, then the first start"):

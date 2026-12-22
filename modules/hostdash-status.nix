@@ -145,24 +145,30 @@ let
         active="$(systemctl is-active "$u" 2>/dev/null || true)"
         enabled="$(systemctl is-enabled "$u" 2>/dev/null || true)"
         # OPS-772: with the type and the last result the board can tell a oneshot that has
-        # finished from a daemon that is down. Only services have a type.
-        type=""
+        # finished from a daemon that is down. Only services have a type. One call, so that
+        # state and result belong to the same moment.
+        type="" result="" last=""
         if [[ "$u" == *.service ]]; then
-          type="$(systemctl show -P Type "$u" 2>/dev/null || true)"
+          while IFS='=' read -r name value; do
+            case "$name" in
+              ActiveState) active="$value" ;;
+              ExecMainExitTimestamp) last="$value" ;;
+              Result) result="$value" ;;
+              Type) type="$value" ;;
+            esac
+          done < <(systemctl show --timestamp=unix \
+            -p ActiveState,ExecMainExitTimestamp,Result,Type "$u" 2>/dev/null)
         fi
         units_json="$(jq -c \
           --arg u "$u" --arg a "''${active:-unknown}" --arg e "''${enabled:-unknown}" --arg t "$type" \
           '. + {($u): ({running: ($a == "active" or $a == "activating"), active: $a, enabled: $e}
             + (if $t == "" then {} else {type: $t} end))}' \
           <<<"$units_json")"
-        if [ "$type" = oneshot ]; then
-          # Empty during a run and before the first one since boot: then there is no result.
-          last="$(systemctl show --timestamp=unix -P ExecMainExitTimestamp "$u" 2>/dev/null || true)"
-          if [[ "$last" == @* ]]; then
-            result="$(systemctl show -P Result "$u" 2>/dev/null || true)"
-            jobs_json="$(jq -c --arg u "$u" --arg r "$result" --argjson last "''${last#@}" \
-              '. + {($u): {ok: ($r == "success"), last: $last}}' <<<"$jobs_json")"
-          fi
+        # No result before the first run since boot, and none while the unit starts or stops:
+        # ExecStartPost or ExecStopPost can still fail after ExecStart has succeeded.
+        if [[ "$type" == oneshot && "$last" == @* && "$active" != *activating ]]; then
+          jobs_json="$(jq -c --arg u "$u" --arg r "$result" --argjson last "''${last#@}" \
+            '. + {($u): {ok: ($r == "success"), last: $last}}' <<<"$jobs_json")"
         fi
       done
 

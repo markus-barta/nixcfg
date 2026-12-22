@@ -23,14 +23,26 @@ let
         ];
         unitConfig.DefaultDependencies = false;
         serviceConfig.Type = "oneshot";
+        # A switch also starts the targets that were active before it, sysinit-reactivation.target
+        # among them. Without this a second run, after tmpfiles, replaces the record of the first.
+        serviceConfig.RemainAfterExit = true;
         path = [ config.systemd.package ];
         script = ''
           exec >/run/first-start
           [ -e /var/lib/hostdash-pharos ] || echo absent
-          # The status run triggers the export; the second line only waits for it.
+          # Only the trigger of the status run starts the export. Its unit may be unloaded as
+          # soon as a run succeeds, so success is read from the file and not from the unit.
           systemctl start hostdash-status.service
-          systemctl start hostdash-export.service || true
-          systemctl show -P ExecMainStatus hostdash-export.service
+          for _ in {1..100}; do
+            if [ -e /var/lib/hostdash-pharos/services.json ]; then
+              echo exported
+              break
+            elif systemctl --quiet is-failed hostdash-export.service; then
+              systemctl show -P ExecMainStatus hostdash-export.service
+              break
+            fi
+            sleep 0.1
+          done
         '';
       };
     };

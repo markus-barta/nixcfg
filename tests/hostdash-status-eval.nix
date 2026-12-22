@@ -23,6 +23,8 @@ let
             "finished.service"
             "failed.service"
             "never.service"
+            "starting.service"
+            "stopping.service"
             "watch.timer"
           ];
           mqttEnvFile = envFile;
