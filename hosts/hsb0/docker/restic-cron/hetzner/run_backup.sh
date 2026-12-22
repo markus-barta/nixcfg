@@ -157,6 +157,10 @@ for home in '/backup/home/*' /backup/root; do
     --exclude "$home/.local/share/atuin/key"
 done
 
+# The daily login budget of the paper gateway (OPS-1127). An old copy could allow another login
+# with the owner's real-money account; without the file the gateway stays off.
+set -- "$@" --exclude '/backup/var/lib/ib-gateway-session'
+
 # Scope development caches to home directories, including nested projects.
 for base in /backup/home /backup/root; do
   for cache in .cache .npm .cargo/registry node_modules .local/share/Trash go/pkg/mod; do
