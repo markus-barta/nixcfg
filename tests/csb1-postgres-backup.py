@@ -47,7 +47,7 @@ let
       timer = host.systemd.timers.${unit};
       db = spec.services.${if name == "zitadel" then "zitadel-postgres" else name + "-db"};
     in
-    assert builtins.match "postgres:16-alpine.*" db.image != null;
+    assert builtins.match "postgres:16(\\.[0-9]+)?-alpine.*" db.image != null;
     assert builtins.elem "d /var/lib/csb1-docker/${unit} 0700 root root -" host.systemd.tmpfiles.rules;
     assert builtins.elem (unit + ".timer") host.services.hostdash.status.units;
     assert service.requires == [ "docker.service" ];
