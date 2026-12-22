@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 4ebc630 (PIXD-205 one page per display, PIXD-206 history, PIXD-207 solar layouts,
-  # PIXD-208); rollback: sha-c3bd2cb, keeping the current store; multi-arch image built by CI;
+  # pixdcon main 672a9da (PIXD-212 one photo gallery, PIXD-216 OpenPaper photos in coloured light);
+  # rollback: sha-7c7036d, keeping the current store; multi-arch image built by CI;
   # updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-4ebc630@sha256:c4b06b6f7a745548f5022bf34821f874175b65740402958ff9d3923112ada515";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-672a9da@sha256:99d50a0ab8ca55c9b14fea9be43127b61a232551b9b87169ceb129354cbbe3f1";
 in
 {
   services = {
@@ -62,6 +62,7 @@ in
       ];
       restart = "unless-stopped";
       #restart: "no"
+      oom_score_adj = -500; # OPS-216, see homeassistant
       ports = [
         "8888:8888"
       ];
@@ -87,6 +88,7 @@ in
       # OPS-1119: PIXD-190 dither renders peak ~300 MB each; cap the container so a
       # runaway hits only pixdcon, not hsb1's global OOM killer (INSPR-461).
       mem_limit = "2g";
+      oom_score_adj = -500; # OPS-216, see homeassistant
       environment = [
         "TZ=Europe/Vienna"
         "MQTT_PORT=1883"
@@ -153,6 +155,10 @@ in
         "/run/dbus:/run/dbus:ro"
       ];
       restart = "unless-stopped";
+      # OPS-216: when hsb1 runs out of memory (INSPR-461), the kernel kills by size, and Home
+      # Assistant is the largest. The house (this, nodered, mosquitto, zigbee2mqtt, pixdcon2-edge)
+      # goes after everything else; -500 is what dockerd has. Test: T147.
+      oom_score_adj = -500;
       privileged = true;
       network_mode = "host";
       env_file = [
@@ -243,6 +249,7 @@ in
       image = "eclipse-mosquitto:latest";
       container_name = "mosquitto";
       restart = "unless-stopped";
+      oom_score_adj = -500; # OPS-216, see homeassistant
       ports = [
         "1883:1883"
         "9001:9001"
@@ -360,6 +367,7 @@ in
       image = "ghcr.io/markus-barta/node-red-miniserver24:main";
       container_name = "nodered";
       network_mode = "host";
+      oom_score_adj = -500; # OPS-216, see homeassistant
       # The access gate's Telegram path runs csb0 Node-RED -> csb0 mosquitto ->
       # this container's `csb0+` MQTT subscriber. Resolving that name was the
       # single point of failure that broke the gate for two days, so take DNS out

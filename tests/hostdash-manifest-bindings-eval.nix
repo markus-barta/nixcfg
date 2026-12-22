@@ -37,6 +37,13 @@ let
               id = "ops";
               name = "Operations";
             }
+            {
+              id = "home";
+              name = {
+                en = "Home";
+                de = "Zuhause";
+              };
+            }
           ];
           services = [
             {
@@ -61,6 +68,22 @@ let
               wing = "ops";
               name = "Unbound service";
               passive = true;
+            }
+            {
+              wing = "home";
+              name = {
+                en = "Updates";
+                de = "Aktualisierungen";
+              };
+              purpose = {
+                en = "Weekly";
+                de = "Wöchentlich";
+              };
+              passive = true;
+              foot = {
+                en = "Sat";
+                de = "Sa";
+              };
             }
           ];
         };

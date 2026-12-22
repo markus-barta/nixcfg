@@ -19,6 +19,8 @@ import sys
 import tempfile
 import time
 
+import yaml
+
 
 PLACEHOLDER = "[REDACTED]"
 AUTHOR = "hsb1-home-config"
@@ -31,6 +33,18 @@ YAML_DIRS = {"themes", "blueprints", "packages"}
 STEM = r"[A-Za-z0-9_-]+"
 BCRYPT = re.compile(r"\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}")
 AUTH_KEYS = {"adminAuth", "httpNodeAuth", "httpStaticAuth"}
+# Keys are compared in snake case. "pass" counts as a word (wifi_pass_2) or at the end: passive is no credential.
+PASSWORD_KEY = r"passw(?:or)?d|passphrase|(?<![a-z])pass(?![a-z])|pass$"
+CREDENTIAL_KEY = re.compile(PASSWORD_KEY + r"|secret|token|api[^a-z0-9]?key")
+# The one place where a number is a credential: four or more digits under such a key.
+PIN_KEY = re.compile(PASSWORD_KEY + r"|(?<![a-z])(?:pin|(?:pin|pass)?code)s?(?:_?\d+)?$")
+PUBLIC_CODES = {"device_code", "postal_code", "zip_code"}  # Whole keys only. SmartIR numbers its infrared models.
+# Numbers and times (max_tokens: 300, token_refresh: 00:05:00) and switches, also in quotes as Home Assistant writes them.
+PLAIN = re.compile(r"[-+]?\d[\d_.:]*|true|false|yes|no|on|off", re.I)
+# An object that only has such a name (script renew_token, helper wifi_password, blueprint input mqtt_password)
+# has one of these keys. The name then speaks for its value keys and not for its texts and actions.
+OBJECT_KEYS = {"name", "alias", "friendly_name", "description", "icon", "selector", "sequence", "url", "value_template"}
+VALUE_KEYS = {"default", "initial", "value", "state", "<<"}
 
 
 @dataclass(frozen=True)
@@ -432,7 +446,9 @@ def prepare_repo(args, verify):
         success = git_dir / "snapshot-success"
         objects = git_dir / "objects"
         with directory(objects):
-            populated = any(not path.is_dir() or path.is_symlink() for path in objects.rglob("*"))
+            # git gc writes info/packs even when there is nothing to pack (OPS-679).
+            populated = any(path.is_symlink() or not path.is_dir() and path != objects / "info/packs"
+                            for path in objects.rglob("*"))
         if success.exists() or success.is_symlink() or populated:
             # Check before writing the first blob. Publication rechecks HEAD
             # after creating objects, so it must retain its normal None result.
@@ -480,6 +496,55 @@ def write_tree(target, contents):
                     temporary.unlink(missing_ok=True)
 
 
+def yaml_findings(content):
+    """Yield (rule, line) for every literal credential, never the key or the value.
+
+    The scanner rules read text and miss password_hash, "password": x, mqtt.password and
+    api_tokens: {kitchen: x}. This reads the keys with the parser of Home Assistant. A key speaks for
+    all that is below it. A default in !env_var NAME default is refused under every key. What that
+    parser cannot read cannot be judged, which is a finding too (OPS-679).
+    """
+    try:
+        documents = list(yaml.compose_all(content.decode("utf-8"), getattr(yaml, "CSafeLoader", yaml.SafeLoader)))
+    except (yaml.YAMLError, UnicodeError, RecursionError) as error:
+        mark = getattr(error, "problem_mark", None)
+        yield "home-config-yaml-unreadable", mark.line + 1 if mark else 0
+        return
+    pending, seen = [(node, False, False) for node in documents], set()
+    while pending:
+        node, credential, pin = entry = pending.pop()
+        if entry in seen:  # Aliases can repeat a node, even inside itself.
+            continue
+        seen.add(entry)
+        if isinstance(node, yaml.MappingNode):
+            is_object = any(key.value in OBJECT_KEYS for key, _ in node.value if isinstance(key, yaml.ScalarNode))
+            for key, value in node.value:
+                if not isinstance(key, yaml.ScalarNode):
+                    yield "home-config-yaml-unreadable", key.start_mark.line + 1
+                    continue
+                word = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key.value).lower()
+                inherits = not is_object or word in VALUE_KEYS
+                pending += [(key, False, False),
+                            (value, CREDENTIAL_KEY.search(word) is not None or credential and inherits,
+                             word not in PUBLIC_CODES and PIN_KEY.search(word) is not None or pin and inherits)]
+        elif isinstance(node, yaml.SequenceNode):
+            pending.extend((item, credential, pin) for item in node.value)
+        elif is_literal_credential(node, credential, pin):
+            yield "home-config-yaml-key", node.start_mark.line + 1
+
+
+def is_literal_credential(node, credential, pin):
+    if node.tag == "!env_var":
+        return len(node.value.split()) > 1  # A second word is the default value itself.
+    if (node.tag in {"tag:yaml.org,2002:null", "tag:yaml.org,2002:timestamp", "!secret", "!input"}
+            or node.tag.startswith("!include")
+            or node.value in {"", PLACEHOLDER, PLACEHOLDER.strip("[]")}):  # Without quotes the placeholder is a list.
+        return False
+    if re.fullmatch(r"\d{4,}", re.sub(r"[ ._:-]", "", node.value)) and pin:
+        return True
+    return credential and not PLAIN.fullmatch(node.value)
+
+
 def scan_tree(args, tree):
     # Captured output and 100% redacted JSON never enter the journal. Only safe fields below do.
     with tempfile.TemporaryDirectory(prefix="scan-", dir=args.runtime) as report_dir:
@@ -511,6 +576,11 @@ def scan_tree(args, tree):
             safe_file = name if allowed_path(name) else "unknown"
             line = finding.get("StartLine", 0)
             log(f"secret gate: rule={safe_rule} file={safe_file} line={line if type(line) is int else 0}")
+        for path in sorted(tree.rglob("*")):
+            if path.suffix in {".yaml", ".yml"}:
+                for rule, line in yaml_findings(path.read_bytes()):
+                    findings.append(rule)
+                    log(f"secret gate: rule={rule} file={path.relative_to(tree)} line={line}")
         if findings or result.returncode != 0:
             raise Refused("secret gate rejected tree; no commit")
 
@@ -678,6 +748,9 @@ def run(args, verify_only=False, gc_only=False, debounce_seconds=20):
             # not retain unscanned candidate copies until the next reboot.
             clean_stale(args, True)
             if gc_only:
+                if not (args.repo / ".git/snapshot-success").exists():
+                    log("no successful snapshot yet; maintenance skipped")
+                    return 0
                 prepare_repo(args, True)
                 clean_stale(args, False)
                 git(args, "gc", "--prune=2.weeks.ago", timeout=27 * 60)

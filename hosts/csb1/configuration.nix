@@ -1565,8 +1565,10 @@ in
   };
 
   # Despite the name: watchtower is gone (OPS-129 ⑥, 2026-08-02). This env
-  # feeds the pharosd alert webhook and the hausv alert poller (T34 asserts
-  # both). Rename only together with a deliberate secret rotation.
+  # feeds the hausv alert poller (T34) and the other csb1 pollers. Rename only
+  # together with a deliberate secret rotation.
+  # OPS-523: pharosd no longer mounts it since Pharos 2 (PHAROS-345), so the
+  # owner 10001 explained below has no reader left; the root pollers remain.
   # NIX-353: 0440 with pharosd's container uid as OWNER (the signing-key
   # pattern below), deliberately NOT group pharos-container — gid 992 is
   # ALSO held by the dynamically allocated mandb group on live csb1, so a

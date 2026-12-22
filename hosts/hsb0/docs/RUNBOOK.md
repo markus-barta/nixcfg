@@ -322,7 +322,6 @@ The action precedes flake consumers in these workflows/jobs:
   Nix installation. The matrix has no Nix cache. Exact image-only pin
   replacements still skip the four contract shards.
 - `pharos-system-update.yml` / `propose`: host discovery, update and fleet
-  evaluation; `pharos-host-settings.yml` / `update-and-merge`: hsb8 manifest and target
   evaluation; `pharos-release-rollout.yml` / `propose`: release contracts.
 - `update-flake-lock.yml` / `update-and-merge`: selected lock updates.
   Both this weekly updater and the Pharos system updater exclude `hausnetz`
@@ -747,14 +746,8 @@ Expect the hausnetz deploy-key greeting (`Hi markus-barta/hausnetz!`); GitHub
 returns status 1 even on successful authentication because it offers no shell.
 Check resolved identities because root's personal SSH config is read first.
 
-hsb8 has no hausnetz access. Guarded system updates declare hsb0 in
-`inspr.pharosGuardedDeploy.privateInputHosts` and log
-`hsb0 skipped: private input, covered by CI` during the on-host fleet check.
-Every other host is still evaluated. Skips remain in stdout and the detail log;
-the published plan keeps Pharos's accepted keys. `all_host_eval_passed` means
-every host evaluated on that machine passed. A credentialed
-evaluator sets `canEvaluatePrivateInputs`; the deployment target itself is never skipped.
-CI's full fleet evaluation remains mandatory and includes hsb0.
+hsb8 has no hausnetz access either: seed the source before a build there
+(hsb8 RUNBOOK, "hausnetz"). CI's full fleet evaluation remains mandatory and includes hsb0.
 
 `ncps-warmer` runs as `mba`, which has **no hausnetz access**. Warming hsb0 can
 work only while the pinned private source is already available to that user;
@@ -1791,9 +1784,9 @@ the page is regenerated from that commit's `fleet.json`.
 
 ---
 
-## IB Gateway (paper) — enabled
+## IB Gateway (paper)
 
-**Status (2026-09-09)**: Compose service `ib-gateway` is **enabled** (paper) on default compose. Credentials via agenix. Full notes: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
+**Status (OPS-1127)**: planned off from 22:55 Vienna to 02:00 New York and at weekends; only `ib-gateway-session` starts it, once per day. 🔴 A generation from before OPS-1127 logs in by itself, also from the boot menu: read "Rollback" in the file below first. Credentials via agenix. After a daytime reboot of hsb0 or a switch that restarts Docker it stays off until it is started by hand. Schedule, manual start, clear and rollback: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
 
 **Container**: `ib-gateway` | **API**: `100.64.0.6:4002` (Tailscale only) | **Data**: `/var/lib/ib-gateway/tws_settings` (uid/gid 1000)
 
@@ -1801,7 +1794,7 @@ Mac must **not** run Gateway or an SSH `-L` tunnel. Desks connect directly over 
 
 Alerts on this host are enabled with transport `email-agent-bus`: email uses the managed house relay, while chat stays skipped until the Aeon notifier key is enrolled. When `destinations.json` loads, a null key path or absent key file logs exactly one `grok notification not enrolled: Aeon notifier key absent, chat channel skipped` line per run, even if the private chat section is missing or unusable. If the destination file cannot load, both channels report `notification unavailable: configuration or receiver missing` when delivery is attempted. On confirmed recovery, skipped chat's pending state retires with a value-free record without claiming delivery; email still completes its own delivery and recovery sequence.
 
-A healthy `api_ready` run exits 0 once email succeeds. Expected startup and authentication waits also exit 0 until both the outage and any restart recovery have lasted at least ten minutes. Halts and restarts exit 3 immediately; otherwise a known unhealthy session exits 3 once that alert threshold is reached. An enrolled but unusable chat configuration, an unreadable enrolled key, or failed email delivery retains the configured channel's retries and exits 2 while its event is undelivered, including when a session problem occurs in the same run. A nonzero mail relay result logs only `email notification failed: relay exit status N`. This unit accepts only exit 0, so an uncaught Python crash (exit 1) is red. Other fleet units retain their own exit conventions. Intentionally disabled adapters still log one `warning: alert adapter disabled; reason=...` line and retire stale alerts only on confirmed recovery.
+A healthy `api_ready` run exits 0 once email succeeds; the planned off time and a normal startup exit 0 and send nothing. A `halted` gateway or an outage also exits 0 once its page is delivered (hausnetz deploys refuse a host with failed units), so read the state in `/run/ib-gateway-session/status.json`, not `systemctl --failed`. Errors of the supervisor, a gateway that does not stop and a refused request exit 3. An enrolled but unusable chat configuration, an unreadable enrolled key, or failed email delivery retains the configured channel's retries and exits 2 while its event is undelivered, including when a session problem occurs in the same run. A nonzero mail relay result logs only `email notification failed: relay exit status N`. This unit accepts only exit 0, so an uncaught Python crash (exit 1) is red. Other fleet units retain their own exit conventions. Intentionally disabled adapters still log one `warning: alert adapter disabled; reason=...` line and retire stale alerts only on confirmed recovery.
 
 ## Paper desk executor admission (OPS-384)
 
@@ -2731,8 +2724,7 @@ For the historical r22 promotion, rollback activated the
 asserted pre-switch generation with its retained r21 image through the
 [OPS-557 rollback procedure](../docker/joe-board-pusher/README.md#ops-557-rollback-to-the-pre-change-image)
 (archive/move-aside; moving only the pointer cannot recover). Earlier
-promotions rolled back to r19a; that is historical. Do not use the separate
-r16d/v1 variant B rollback below.
+promotions rolled back to r19a; that is historical.
 
 In v2 mode, only the `current.json` committed pair is eligible. The existing
 stager reader validates it and returns the exact snapshot bytes for POST.
@@ -2791,7 +2783,10 @@ recovered only when the next published snapshot shows desk J's
 once SOD proof exists) with all-desk aggregates no longer withheld; transport
 recovery alone is not desk-money recovery. r21 also rejects a live j3/j4 intent without a saved proof.
 
-The r17 rollback image is `household-v2-switch-set-r16d-202610201800`.
+**History, do not use:** since the v2 activation there is no way back to r16d and
+the v1 board (OPS-410); r16d posts v1, which the v2 board refuses.
+
+The r17 rollback image was `household-v2-switch-set-r16d-202610201800`.
 **Before activation, r17 → r16d needs no move-aside. After activation, it does:**
 r16d's receipt validator rejects `not_posted_v2_active`, including in the
 append-only stager log. The new sibling posting-state file and its `.tmp` are
@@ -2982,8 +2977,7 @@ truncate either journal or reset sequence state to clear a delivery failure.
 Rollback, producer only: `git revert -m 1 <#1059 merge>` through a reviewed PR
 and the separately approved hsb0 switch. A JoeDesk v2 rollback (release set
 `active` away from `v2`) turns the producer off in the same switch, because
-`enable` follows `joeRelease.active == "v2"`; a variant B rollback also restores
-hsb0's configuration.nix to the pre-cutover bytes (T100). Retain
+`enable` follows `joeRelease.active == "v2"`. Retain
 `/var/lib/joe-results-producer/results.jsonl` and
 `/var/lib/paper-desk-executor/results-input.jsonl`; executor capture remains
 explicitly enabled. Keep the prior generation and compatible pins for recovery.
@@ -3378,10 +3372,10 @@ saved locally at `/var/lib/joe-results-producer/equity-close-diagnostics.json`
 including dropped ones. Writes start only after outcomes evaluation, including
 failed publication attempts after evaluation; an evaluated empty list clears
 old warnings. Unchanged content is not rewritten. Startup removes only matching
-`<filename>.*.tmp` regular files in that directory, ignoring cleanup errors.
-A lost or corrupt diagnostics file is replaced by the next evaluated content;
-the writer does not read or preserve the previous copy. Preserve any corrupt
-copy manually before replacement if needed for investigation. Write failures
+`<filename>.<uuid>.tmp` regular files in that directory, ignoring cleanup errors.
+A missing diagnostics file is written again after the next evaluation. The
+writer never reads the file, so a corrupt one stays until the content changes
+or the service restarts; copy it first if an investigation needs it. Write failures
 log at most once per 15 minutes and do not stop Results publication.
 Private observations still fsync each tick.
 The side file contains only closes and clock evidence, no ledger or credentials.
