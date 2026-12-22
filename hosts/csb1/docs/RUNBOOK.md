@@ -661,7 +661,7 @@ There is no `aeon-rollout` unit and no automatic lane. Both were planned (NIX-59
 ### Deploy a release
 
 1. **Rehearse the migrations** on a lab machine with a fresh dump of this database (see "Restore drill" below).
-2. **Pin PR:** change only the `aeon` image line to `ghcr.io/inspr-at/aeon:<version>-cli@sha256:<digest>`. ⚠️ The check `aeon-pin-gate` recognises only tags without `-cli`. Since release 155 it reports `not_applicable` and passes without comparing anything, so compare the digest with the published release by hand.
+2. **Pin PR:** change only the `aeon` image line to `ghcr.io/inspr-at/aeon:<version>-cli@sha256:<digest>`. The check `aeon-pin-gate` must say `verified` and name this digest. ⚠️ `not_applicable` means it compared nothing, as it did for every `-cli` tag from release 155 until NIX-614: then compare the digest with the published release by hand.
 3. **Release kit:** `csb1-switch-<seq>.sh` from the OPS tooling (`ops-qa/csb1/`), copied from the previous release's kit. Only labels, run-file names and the two expectations change: `EXPECT_MAX` (newest migration) and `EXPECT_NEW` (exactly the new ones). Another model family reviews it. Start it detached, so a dropped connection cannot interrupt the switch:
 
    ```bash
