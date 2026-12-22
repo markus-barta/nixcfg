@@ -15,16 +15,16 @@ fi
 cd "$REPO_ROOT"
 for host in "$@"; do
   # The host evaluation needs a commit (NIX-348): commit local changes first.
-  # Separate projects such as csb0's push relay put their spec in /etc/compose as text;
-  # one that does not fails here instead of going unchecked.
+  # Separate projects such as csb0's push relay put their spec in /etc as text. The name says
+  # nothing reliable, so every YAML or JSON file goes to the rule, which looks at the content.
   # shellcheck disable=SC2016 # Nix interpolation
   specs=$(nix eval --no-update-lock-file --json ".#nixosConfigurations.$host.config" --apply '
     config:
     let
       stack = "compose/${config.nixcfg.composeStack.stackName}/docker-compose.yml";
-      isOther = name: name != stack && builtins.match "compose/.*|.*compose[^/]*[.](ya?ml|json)" name != null;
+      isOther = name: name != stack && builtins.match "compose/.*|.*[.](ya?ml|json)" name != null;
       others = builtins.filter isOther (builtins.attrNames config.environment.etc);
-      read = name: { inherit name; value = builtins.fromJSON config.environment.etc.${name}.text; };
+      read = name: { inherit name; value = config.environment.etc.${name}.text; };
     in
     builtins.listToAttrs (map read others) // { ${stack} = config.nixcfg.composeStack.renderedSpec; }
   ')

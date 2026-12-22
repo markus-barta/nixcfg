@@ -1,5 +1,6 @@
 """OPS-246: the rule must see every way in which Compose can publish a port."""
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -68,11 +69,18 @@ class PublishedPortsTest(unittest.TestCase):
         self.assertIn("db publishes ${PORT}:80/tcp on all interfaces", check("${PORT:-8080}:80")[0])
         self.assertTrue(check("${ADDRESS:-127.0.0.1}:8080:80"))
 
-    def test_only_compose_files_are_checked(self):
-        self.assertTrue(rule.is_compose("app/compose.yml", {"include": ["other.yml"]}))
-        self.assertTrue(rule.is_compose("app/stack.yml", {"services": {"db": {}}}))
-        self.assertFalse(rule.is_compose("app/config.yml", {"services": ["db"]}))
-        self.assertFalse(rule.is_compose("ci.yml", {"include": ["other.yml"]}))
+    def test_content_decides_what_a_compose_file_is(self):
+        self.assertTrue(rule.is_compose({"include": ["/opt/vendor/compose.yaml"]}))
+        self.assertTrue(rule.is_compose({"services": {"db": {}}, "x-common": {}}))
+        self.assertFalse(rule.is_compose({"services": ["db"]}))
+        self.assertFalse(rule.is_compose({"include": ["other.yml"], "stages": ["build"]}))
+        db = {"services": {"db": {"ports": ["5432:5432"]}}}
+        files = {"compose/x/docker-compose.yml": db, "docker-compose/relay.yml": json.dumps(db), "stack.json": json.dumps(db),
+                 "app/settings.json": "{}", "app/list.yml": "a: 1\n", "app/generated.yml": None}
+        self.assertEqual(list(rule.host_specs(files)), ["compose/x/docker-compose.yml", "docker-compose/relay.yml", "stack.json"])
+        for name, content in {"relay.yml": "services:\n  db: {}\n", "docker-compose/relay.yml": None}.items():
+            with self.assertRaises(SystemExit):
+                rule.host_specs({name: content})
 
     def test_exception_is_exact(self):
         self.assertEqual(check("443:443", ["db 443:443/tcp"]), [])

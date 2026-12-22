@@ -6,7 +6,7 @@ only: no live listener, and no `network_mode: host` service, whose sockets do go
 the firewall, and no Compose file that a host builds outside environment.etc. A port that names a loopback, tailnet or LAN address passes: that is a
 choice, not an accident. No address, 0.0.0.0, :: or a public address needs an exception.
 
-Usage: compose_published_ports.py HOST < {"compose/csb1": {"services": {...}}, ...}
+Usage: compose_published_ports.py HOST < {"compose/csb1/docker-compose.yml": {"services": {...}}, ...}
        compose_published_ports.py files    (every Compose YAML file in the repository; needs yq)
 """
 
@@ -57,6 +57,7 @@ ALLOWED = {
         "mosquitto 1883:1883/tcp": "MQTT broker for home automation, also open in the host firewall",
     },
 }
+TOP_LEVEL = {"version", "name", "include", "services", "networks", "volumes", "configs", "secrets", "models"}
 PRIVATE = [ipaddress.ip_network(net) for net in (
     "127.0.0.0/8", "::1/128",  # loopback
     "100.64.0.0/10", "fd7a:115c:a1e0::/48",  # tailnet (csb0 headscale config.yaml)
@@ -126,9 +127,29 @@ def compose_files():
     ]
 
 
-def is_compose(name, spec):
-    """Other YAML files may include something or have a list called services."""
-    return isinstance(spec, dict) and (isinstance(spec.get("services"), dict) or "include" in spec and "compose" in name)
+def is_compose(spec):
+    """Other YAML files may have a list called services, or include something next to keys of their own."""
+    return isinstance(spec, dict) and (isinstance(spec.get("services"), dict) or "include" in spec and spec.keys() <= TOP_LEVEL)
+
+
+def host_specs(files):
+    """Pick the Compose specs out of a host's files: {name: evaluated spec, or the text of a file in /etc}."""
+    specs = {}
+    for name, content in files.items():
+        if content is None:  # built from a derivation: only its name is known here
+            if "compose" in name:
+                sys.exit(f"{name} is not declared as text, so its ports cannot be checked")
+            continue
+        if isinstance(content, str):
+            try:
+                content = json.loads(content)
+            except ValueError:
+                if re.search(r"^[\"']?(services|include)\b", content, re.M):
+                    sys.exit(f"{name} looks like a Compose file but is not JSON, so its ports cannot be checked")
+                continue
+        if is_compose(content):
+            specs[name] = content
+    return specs
 
 
 def main(scope):
@@ -137,10 +158,10 @@ def main(scope):
         for name in compose_files():
             parsed = subprocess.run(["yq", "-o=json", ".", REPO / name], check=True, capture_output=True, text=True)
             spec = json.loads(parsed.stdout)
-            if is_compose(name, spec):
+            if is_compose(spec):
                 checks[name] = {"file": spec}
     elif scope in ALLOWED:
-        checks = {scope: json.load(sys.stdin)}
+        checks = {scope: host_specs(json.load(sys.stdin))}
     else:
         return f"{scope} has no entry in ALLOWED in tests/compose_published_ports.py"
     if not checks:
