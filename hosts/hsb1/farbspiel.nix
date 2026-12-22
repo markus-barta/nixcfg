@@ -108,9 +108,14 @@
 # PY
 {
   config,
-  inputs,
   lib,
   pkgs,
+  # OPS-846: always passed by the module system (flake commonArgs, private nixcfg-secrets
+  # input). A direct import (tests) must pass stubs; these defaults only explain that.
+  secretPath ? (
+    rel:
+    throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
+  ),
   ...
 }:
 let
@@ -175,7 +180,9 @@ let
   ];
   # Non-secret identities/bindings belong only in the private flake input.
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
-  v3DevicesFile = "${inputs.nixcfg-secrets}/lightycon-v3-devices.json";
+  # OPS-991: secretPath gives the file its own content-addressed store path, so a
+  # secrets pin that leaves it unchanged does not restart farbspiel.
+  v3DevicesFile = secretPath "lightycon-v3-devices.json";
   v3Config =
     pkgs.runCommand "farbspiel-v3-config.json"
       {

@@ -708,28 +708,36 @@ test("allowed peer health exposes agreed names, cap reason and recovery; disable
   assert.equal((await executorRequest(app, "GET", "/v1/health", undefined, "192.0.2.1")).status, 403);
 });
 
-test("a stalled mailbox never holds an intent, save or health poll; timeout leaves pending health", async t => {
+test("a stalled mailbox never holds an intent, save or health poll; timeout leaves pending health", { timeout: 30000 }, async t => {
   t.mock.method(console, "error", () => {});
-  let destroyed = false, attempted = false;
+  let destroyed = false, attempted = false, expire;
+  // The test fires the mailbox timeout itself: until then the peer stays stalled,
+  // so an intent or health poll that waited for it could never finish (OPS-996).
+  // The test timeout only turns such a hang into a failure.
+  const post = (socket, body, key) => {
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (callback, milliseconds) => { assert.equal(milliseconds, 150); expire = callback; };
+    try {
+      return postLocalMessage(socket, body, key, { timeoutMs: 150,
+        request() { attempted = true; const request = new EventEmitter(); request.end = () => {}; request.destroy = () => { destroyed = true; }; return request; } });
+    } finally { globalThis.setTimeout = realSetTimeout; }
+  };
   const app = executor(t, { beforePrune() { throw { code: "EIO" }; }, mailboxSocket: MAILBOX_SOCKET_PATH,
-    execute: async intent => ({ status: "ok", intentId: intent.intentId }),
-    alertDelivery: { pollMs: 5, post: (socket, body, key) => postLocalMessage(socket, body, key, { timeoutMs: 150,
-      request() { attempted = true; const request = new EventEmitter(); request.end = () => {}; request.destroy = () => { destroyed = true; }; return request; } }) } });
+    execute: async intent => ({ status: "ok", intentId: intent.intentId }), alertDelivery: { pollMs: 5, post } });
   app.ledger.save(app.ledger.load());
   await until(() => attempted);
   const now = Date.now();
   const intent = { schema: "barta.paper-desk-intent.v2", intentId: "synthetic-delivery-recon", desk: "j", action: "recon",
     createdAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60000).toISOString() };
-  const before = Date.now();
   const response = await executorRequest(app, "POST", "/v1/intents", intent);
   assert.equal(response.status, 200);
   assert.equal(response.body.status, "ok");
-  assert.equal(destroyed, false);
   const health = await executorRequest(app, "GET", "/v1/health");
   assert.equal(health.status, 200);
   assert.equal(health.body.resultsCapture.alertDelivery, "pending");
-  assert.ok(Date.now() - before < 150);
-  await until(() => destroyed);
+  assert.equal(destroyed, false);
+  expire();
+  assert.equal(destroyed, true);
   assert.equal((await app.readHealth()).resultsCapture.alertDelivery, "pending");
 });
 

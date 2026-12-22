@@ -147,7 +147,7 @@ assert 'assert "service.nanoleaf_panel_readout" not in sys.modules' in packaging
 assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-panel-readout"' in packaging
 assert '--add-flags "$out/scripts/nanoleaf-panel-readout.py"' in packaging
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
-assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
+assert 'v3DevicesFile = secretPath "lightycon-v3-devices.json";' in packaging, "private device bindings, staged by content"
 for guard in ('set(hue) <= {"mac", "direct_endpoint", "binding"}',
               'HueBinding(binding["area"], tuple(HueElement(**element)',
               'hue_row["options"]["binding"] = binding',
@@ -1292,6 +1292,32 @@ with tempfile.TemporaryDirectory(prefix="ops967-pure-") as temporary:
     }''')
     assert evaluate(["--option", "pure-eval", "true", "path:" + str(fixture) + "#contract"]) == dict(absent=False, present=True)
 print("T134: pure flake declaration contract passed for both closed source trees (no NixOS/build)")
+
+# OPS-991: evaluate the module with the flake's real secretPath over three synthetic
+# secrets revisions. Only a changed devices file may change the generated v3 config
+# (and so restart farbspiel). Evaluation only; the real devices file is not involved.
+with tempfile.TemporaryDirectory(prefix="ops991-pins-") as temporary:
+    pinned = os.environ.get("FARBSPIEL_TEST_NIXPKGS")
+    nixpkgs = ('builtins.toPath ' + json.dumps(pinned) if pinned
+               else '(builtins.getFlake ' + json.dumps(str(repo)) + ').inputs.nixpkgs.outPath')
+    module = '''args: (import (builtins.toPath %s) rec {
+      pkgs = import (%s) { system = "x86_64-linux"; };
+      inherit (pkgs) lib;
+      inherit (args) secretPath secretsDir;
+      inputs.nixcfg-secrets = args.secretsDir;
+      config = { };
+    }).system.build.farbspielV3Config.drvPath''' % (json.dumps(str(repo / "hosts/hsb1/farbspiel.nix")), nixpkgs)
+    configs = {}
+    for name, devices, other in (("base", "{}", "1"), ("other-secret", "{}", "2"), ("devices", "[]", "1")):
+        tree = Path(temporary) / name
+        tree.mkdir()
+        (tree / "lightycon-v3-devices.json").write_text(devices)
+        (tree / "unrelated.age").write_text(other)
+        configs[name] = evaluate(["--impure", "--override-input", "nixcfg-secrets", "path:" + str(tree.resolve()),
+                                  str(repo) + "#commonArgs", "--apply", module])
+assert configs["other-secret"] == configs["base"], "an unrelated secret must not change the v3 config"
+assert configs["devices"] != configs["base"], "a changed devices file must change the v3 config"
+print("T134: only a changed devices file changes the v3 config across secrets revisions (no build)")
 
 def verify(result, *, v3_enabled, sky_present):
     service = result["service"]
