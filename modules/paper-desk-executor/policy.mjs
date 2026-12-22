@@ -34,6 +34,12 @@ function fail(message, publicCode = "invalid_intent") {
   throw error;
 }
 
+// A refusal that names its rule to the desk (OPS-816). The detail and numbers
+// are sent out: use only the intent's own values, the desk's use and the limits.
+function refuse(rule, detail, numbers = {}) {
+  throw Object.assign(new Error(detail), { publicCode: "invalid_intent", publicRule: { rule, detail, ...numbers } });
+}
+
 const BRAKE_TOP_FIELDS = Object.freeze(["fleetConcurrent", "fleetDailyRiskEur", "desks"]);
 const BRAKE_DESK_FIELDS = Object.freeze(["newPerDay", "concurrent", "dailyRiskEur"]);
 
@@ -245,20 +251,20 @@ export function parseIntent(raw, now = Date.now()) {
     const symbol = validateKey(order.symbol, "symbol");
     if (KEEP.includes(symbol)) fail(`${symbol} is KEEP and can never be traded`, "keep_protected");
     const side = text(order.side, "side").toUpperCase();
-    if (!["BUY", "SELL"].includes(side)) fail("side must be BUY or SELL");
-    if (!Number.isSafeInteger(order.quantity) || order.quantity <= 0) fail("quantity must be a positive integer");
+    if (!["BUY", "SELL"].includes(side)) refuse("side", "side must be BUY or SELL");
+    if (!Number.isSafeInteger(order.quantity) || order.quantity <= 0) refuse("quantity", "quantity must be a positive integer", typeof order.quantity === "number" ? { quantity: order.quantity } : {});
     const limitPrice = positive(order.limitPrice, "limitPrice");
     const stopPrice = positive(order.stopPrice, "stopPrice");
     const entryType = order.entryType === undefined ? "LMT" : text(order.entryType, "entryType").toUpperCase();
     if (!["LMT", "STP_LMT"].includes(entryType)) fail("entryType must be LMT or STP_LMT");
     if (entryType === "LMT" && order.triggerPrice !== undefined) fail("triggerPrice requires STP_LMT");
     const triggerPrice = entryType === "STP_LMT" ? positive(order.triggerPrice, "triggerPrice") : limitPrice;
-    if (entryType === "STP_LMT" && (side === "BUY" ? triggerPrice > limitPrice : triggerPrice < limitPrice)) fail("triggerPrice must be on the protected side of limitPrice");
+    if (entryType === "STP_LMT" && (side === "BUY" ? triggerPrice > limitPrice : triggerPrice < limitPrice)) refuse("trigger_side", "triggerPrice must be on the protected side of limitPrice", { triggerPrice, limitPrice });
     if ((side === "BUY" && stopPrice >= triggerPrice) || (side === "SELL" && stopPrice <= triggerPrice)) {
-      fail("stopPrice must protect the entry side");
+      refuse("stop_side", "stopPrice must protect the entry side", { stopPrice, entryPrice: triggerPrice });
     }
     const stopFraction = Math.abs(triggerPrice - stopPrice) / triggerPrice;
-    if (stopFraction + Number.EPSILON < LIMITS.minStopFraction) fail("protective stop must be at least 0.5% from entry");
+    if (stopFraction + Number.EPSILON < LIMITS.minStopFraction) refuse("min_stop_fraction", "protective stop must be at least 0.5% from entry", { value: Math.floor(stopFraction * 1e6) / 1e6, limit: LIMITS.minStopFraction });
     if (order.currency !== "USD") fail("only USD Stage-0 stocks are accepted");
     order = { symbol, side, quantity: order.quantity, limitPrice, stopPrice, currency: "USD", ...(entryType === "STP_LMT" ? { entryType, triggerPrice } : {}) };
   }
@@ -277,7 +283,7 @@ export function parseIntent(raw, now = Date.now()) {
 }
 
 export function placementBudget(order, usdToEur) {
-  if (typeof usdToEur !== "number" || !Number.isFinite(usdToEur) || usdToEur <= 0) fail("fresh IB USD/EUR rate is required");
+  if (typeof usdToEur !== "number" || !Number.isFinite(usdToEur) || usdToEur <= 0) refuse("fx_rate", "fresh IB USD/EUR rate is required");
   const bufferedFx = usdToEur * LIMITS.fxSafetyBuffer;
   const riskEur = Math.abs(order.limitPrice - order.stopPrice) * order.quantity * bufferedFx;
   // The limit is the worse fill for either side; notional uses the higher price.
@@ -302,10 +308,12 @@ function activeSymbols(snapshot) {
   return result;
 }
 
+const cents = (value) => Math.round(value * 100) / 100;
+
 export function brakeUsage(state, epoch = Date.now(), { blockOnInitDay = false } = {}) {
   const day = newYorkDay(epoch);
   const today = (state?.placements || []).filter((row) => row.day === day && row.status !== "rejected");
-  const sumRisk = (rows) => Math.round(rows.reduce((sum, row) => sum + Number(row.riskEur || 0), 0) * 100) / 100;
+  const sumRisk = (rows) => cents(rows.reduce((sum, row) => sum + Number(row.riskEur || 0), 0));
   const dailyRiskEur = sumRisk(today);
   const initializedAt = Date.parse(state?.initializedAt);
   // Top-level newPerDay and concurrent stay the Stage-0 desk defaults so
@@ -351,26 +359,27 @@ export function brakeUsage(state, epoch = Date.now(), { blockOnInitDay = false }
 
 export function evaluatePlacement(intent, snapshot, state, { halt = false, stockType, usdToEur, blockOnInitDay = false } = {}) {
   if (intent.action !== "place") fail("placement evaluation requires a place intent");
-  if (halt) fail("HALT is active: new orders are refused");
-  if (!["COMMON", "ADR"].includes(String(stockType || "").toUpperCase())) fail("contract is not proven to be a non-ETF stock");
+  if (halt) refuse("halt", "HALT is active: new orders are refused");
+  if (!["COMMON", "ADR"].includes(String(stockType || "").toUpperCase())) refuse("contract_type", "contract is not proven to be a non-ETF stock");
   const budget = placementBudget(intent.order, usdToEur);
-  if (budget.riskEur > LIMITS.perNameRiskEur) fail(`per-name risk ${budget.riskEur} exceeds EUR ${LIMITS.perNameRiskEur}`);
-  if (budget.notionalEur > LIMITS.notionalEur) fail(`notional ${budget.notionalEur} exceeds EUR ${LIMITS.notionalEur}`);
+  const { quantity } = intent.order;
+  if (budget.riskEur > LIMITS.perNameRiskEur) refuse("per_name_risk_eur", `per-name risk ${budget.riskEur} exceeds EUR ${LIMITS.perNameRiskEur}`, { value: budget.riskEur, limit: LIMITS.perNameRiskEur, quantity });
+  if (budget.notionalEur > LIMITS.notionalEur) refuse("notional_eur", `notional ${budget.notionalEur} exceeds EUR ${LIMITS.notionalEur}`, { value: budget.notionalEur, limit: LIMITS.notionalEur, quantity });
   // Daily brakes are keyed from the host clock, never the caller-controlled timestamp.
   const day = newYorkDay();
   if (blockOnInitDay && (!Number.isFinite(Date.parse(state.initializedAt)) || newYorkDay(Date.parse(state.initializedAt)) === day)) {
-    fail("new orders are refused on the ledger initialization day; prior daily risk is unproven");
+    refuse("init_day", "new orders are refused on the ledger initialization day; prior daily risk is unproven");
   }
   const today = (state.placements || []).filter((row) => row.day === day && row.status !== "rejected");
   const limits = deskLimits(intent.desk);
   const deskToday = today.filter((row) => row.desk === intent.desk);
-  if (deskToday.length >= limits.newPerDay) fail(`daily new-order limit ${limits.newPerDay} reached`);
+  if (deskToday.length >= limits.newPerDay) refuse("new_per_day", `daily new-order limit ${limits.newPerDay} reached`, { value: deskToday.length, limit: limits.newPerDay });
   const deskRisk = deskToday.reduce((sum, row) => sum + Number(row.riskEur || 0), 0);
-  if (deskRisk + budget.riskEur > limits.dailyRiskEur) fail(`desk daily risk would exceed EUR ${limits.dailyRiskEur}`);
+  if (deskRisk + budget.riskEur > limits.dailyRiskEur) refuse("desk_daily_risk_eur", `desk daily risk would exceed EUR ${limits.dailyRiskEur}`, { value: cents(deskRisk + budget.riskEur), limit: limits.dailyRiskEur, quantity });
   const fleetRisk = today.reduce((sum, row) => sum + Number(row.riskEur || 0), 0);
-  if (fleetRisk + budget.riskEur > brakeConfig.fleetDailyRiskEur) fail(`fleet daily risk would exceed EUR ${brakeConfig.fleetDailyRiskEur}`);
+  if (fleetRisk + budget.riskEur > brakeConfig.fleetDailyRiskEur) refuse("fleet_daily_risk_eur", `fleet daily risk would exceed EUR ${brakeConfig.fleetDailyRiskEur}`, { value: cents(fleetRisk + budget.riskEur), limit: brakeConfig.fleetDailyRiskEur, quantity });
   const symbols = activeSymbols(snapshot);
-  if (symbols.has(intent.order.symbol)) fail("symbol already has account position or working order; piling is refused");
+  if (symbols.has(intent.order.symbol)) refuse("piling", "symbol already has account position or working order; piling is refused");
   const deskSymbols = new Set((snapshot.deskPositions || []).filter((row) => row.desk === intent.desk && row.quantity !== 0 && !KEEP.includes(row.symbol)).map((row) => row.symbol));
   if (snapshot.ownershipComplete === false) for (const symbol of symbols) deskSymbols.add(symbol);
   for (const row of snapshot.openOrders || []) {
@@ -382,11 +391,11 @@ export function evaluatePlacement(intent, snapshot, state, { halt = false, stock
       if (row.desk === intent.desk) deskSymbols.add(row.symbol);
     }
   }
-  if (symbols.has(intent.order.symbol)) fail("symbol already has account position, working order or unresolved placement; piling is refused");
-  if (deskSymbols.size >= limits.concurrent) fail(`desk concurrent-name limit ${limits.concurrent} reached`);
-  if (symbols.size >= brakeConfig.fleetConcurrent) fail(`fleet concurrent-name limit ${brakeConfig.fleetConcurrent} reached`);
-  if ((state.placements || []).some((row) => thesisKey(row.orderRef) === thesisKey(intent.orderRef) && ["reserved", "uncertain", "partial"].includes(row.status))) fail("thesis has an unresolved intent; reconcile before retry");
-  if ([...(state.intents || new Map())].some(([id, row]) => id !== intent.intentId && thesisKey(row.orderRef) === thesisKey(intent.orderRef) && ["claimed", "uncertain"].includes(row.status))) fail("thesis has an unresolved intent; reconcile before retry");
+  if (symbols.has(intent.order.symbol)) refuse("piling", "symbol already has account position, working order or unresolved placement; piling is refused");
+  if (deskSymbols.size >= limits.concurrent) refuse("desk_concurrent", `desk concurrent-name limit ${limits.concurrent} reached`, { value: deskSymbols.size, limit: limits.concurrent });
+  if (symbols.size >= brakeConfig.fleetConcurrent) refuse("fleet_concurrent", `fleet concurrent-name limit ${brakeConfig.fleetConcurrent} reached`, { value: symbols.size, limit: brakeConfig.fleetConcurrent });
+  if ((state.placements || []).some((row) => thesisKey(row.orderRef) === thesisKey(intent.orderRef) && ["reserved", "uncertain", "partial"].includes(row.status))) refuse("thesis_unresolved", "thesis has an unresolved intent; reconcile before retry");
+  if ([...(state.intents || new Map())].some(([id, row]) => id !== intent.intentId && thesisKey(row.orderRef) === thesisKey(intent.orderRef) && ["claimed", "uncertain"].includes(row.status))) refuse("thesis_unresolved", "thesis has an unresolved intent; reconcile before retry");
   return { ...budget, day, concurrentBefore: symbols.size, usdToEur, fxSafetyBuffer: LIMITS.fxSafetyBuffer };
 }
 
@@ -408,7 +417,7 @@ function executionSecond(value, cache) {
   let epoch = NaN;
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(source)) epoch = Date.parse(source);
   else {
-    const match = source.match(/^(\d{4})(\d{2})(\d{2})([ -]+)(\d{2}):(\d{2}):(\d{2})(?:\s+(.+))?$/);
+    const match = source.match(/^(\d{4})(\d{2})(\d{2})([ -]+)(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:\s+(.+))?$/);
     if (match) {
       const expected = [match[1], match[2], match[3], match[5], match[6], match[7]].map(Number);
       // IB's hyphen format is UTC; unzoned legacy gateway times are New York local.
@@ -489,12 +498,15 @@ export function mergeExecutions(...collections) {
   return [...latest.values()].map(({ row }) => row);
 }
 
-// Only a matching same-session account position proves a flat boundary. Keep
-// full history on malformed evidence or a mismatch so reconciliation stays closed.
-export function ownershipSinceFlat(executions, snapshot, account = ACCOUNT, executorClientId = null, attribution = {}) {
-  if (snapshot?.account !== account || !Array.isArray(snapshot.positions) || snapshot.ownershipComplete === false) return executions;
+// Only a matching same-session account position proves a flat boundary. Without
+// that evidence there is no result. after(row) is the second of the first
+// confirmed flat at or after a fill, undefined when the account was not flat since.
+// after(row, false) is the same for a flat that the fills show but the broker's
+// position contradicts.
+export function confirmedFlats(executions, snapshot, account = ACCOUNT, executorClientId = null, attribution = {}) {
+  if (snapshot?.account !== account || !Array.isArray(snapshot.positions) || snapshot.ownershipComplete === false) return null;
   const rows = mergeExecutions(executions);
-  const contracts = new Map(), timeCache = new Map(), resets = new Map();
+  const contracts = new Map(), timeCache = new Map(), flats = new Map();
   for (const row of rows) {
     const { contract, execution } = row;
     const symbol = String(contract.symbol || "").toUpperCase(), conId = Number(contract.conId);
@@ -511,7 +523,8 @@ export function ownershipSinceFlat(executions, snapshot, account = ACCOUNT, exec
     const actual = snapshot.positions.filter((row) => Number(row.conId) === conId);
     if (actual.length > 1 || actual.some((row) => row.symbol !== group.symbol || !Number.isFinite(row.position) || row.account && row.account !== account)) continue;
     group.fills.sort((a, b) => a.second - b.second);
-    let net = 0, flat = -Infinity, foreignAtSecond = false;
+    const seconds = [];
+    let net = 0, foreignAtSecond = false;
     for (let i = 0; i < group.fills.length; i++) {
       if (i === 0 || group.fills[i - 1].second !== group.fills[i].second) foreignAtSecond = false;
       foreignAtSecond ||= group.fills[i].needsAttribution;
@@ -519,11 +532,21 @@ export function ownershipSinceFlat(executions, snapshot, account = ACCOUNT, exec
       // IB time has second precision; an intermediate fill cannot prove flat.
       // A foreign close cannot erase desk lots. An executor/admin close can
       // retire a legacy opening once the same-session broker confirms flatness.
-      if (group.fills[i + 1]?.second !== group.fills[i].second && Math.abs(net) <= 1e-9 && !foreignAtSecond) flat = group.fills[i].second;
+      if (group.fills[i + 1]?.second !== group.fills[i].second && Math.abs(net) <= 1e-9 && !foreignAtSecond) seconds.push(group.fills[i].second);
     }
-    if (Math.abs(net - (actual[0]?.position || 0)) <= 1e-9 && flat !== -Infinity) resets.set(conId, flat);
+    flats.set(conId, { seconds, confirmed: Math.abs(net - (actual[0]?.position || 0)) <= 1e-9 });
   }
-  return rows.filter((row) => row.execution.acctNumber !== account || KEEP.includes(String(row.contract.symbol || "").toUpperCase()) || !resets.has(Number(row.contract.conId)) || executionSecond(row.execution.time, timeCache) > resets.get(Number(row.contract.conId)));
+  function after({ contract, execution }, confirmed = true) {
+    const group = execution.acctNumber === account && !KEEP.includes(String(contract.symbol || "").toUpperCase()) && flats.get(Number(contract.conId));
+    return group && group.confirmed === confirmed ? group.seconds.find((second) => second >= executionSecond(execution.time, timeCache)) : undefined;
+  }
+  return { rows, after };
+}
+
+// Keep full history on malformed evidence or a mismatch so reconciliation stays closed.
+export function ownershipSinceFlat(executions, ...evidence) {
+  const flats = confirmedFlats(executions, ...evidence);
+  return flats ? flats.rows.filter((row) => flats.after(row) === undefined) : executions;
 }
 
 export function ownedPositions(executions, ownershipClientIds, account = ACCOUNT, desk = null, executorClientId = null, snapshot, attribution = {}) {
@@ -562,9 +585,10 @@ export function ownedPositions(executions, ownershipClientIds, account = ACCOUNT
 
 // Halt is host-local. Desks may set the file through the API. Clearing it is
 // removing /var/lib/paper-desk-executor/HALT on hsb0. There is no remote halt.
+// A file that is there halts, even an empty one; only a missing one does not (OPS-333).
 export function activeHalt(localBody) {
-  if (String(localBody || "").trim()) return { active: true, source: "local" };
-  return { active: false, source: null };
+  if (localBody === null || localBody === undefined) return { active: false, source: null };
+  return { active: true, source: "local" };
 }
 
 export function activityAttribution(row, { ownership = {}, executorClientId, ownClientIds = HOST_EXECUTOR_CLIENT_IDS, foreignAlertSince = process.env.PAPER_DESK_FOREIGN_ALERT_SINCE || FOREIGN_ALERT_SINCE } = {}) {
@@ -595,7 +619,7 @@ export function belongsToDesk(row, desk, legacyClientIds, executorClientId, attr
 export function assertSideEffect(intent, { getHalt = () => ({ active: false }), now = Date.now } = {}) {
   if (!Number.isFinite(Date.parse(intent.expiresAt)) || Date.parse(intent.expiresAt) <= now()) fail("intent is expired before broker side effect");
   const halt = getHalt();
-  if (intent.action === "place" && halt.active) fail("HALT is active: new orders are refused");
+  if (intent.action === "place" && halt.active) refuse("halt", "HALT is active: new orders are refused");
   return halt;
 }
 

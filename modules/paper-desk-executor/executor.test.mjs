@@ -3,20 +3,20 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { createExecutorAttribution } from "../../hosts/hsb0/docker/joe-board-pusher/executor-attribution.mjs";
 import { createServer } from "./server.mjs";
 import { executeIntent } from "./executor.mjs";
-import { deskPositions, flattenOwned, freshMarks, openSession, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
+import { deskPositions, flattenOwned, freshMarks, openSession, pnlPerDesk, publicSnapshot, readPusherExecutions, reconcileDeskPositions } from "./ib.mjs";
 import { brakeUsage, digest, parseIntent, newYorkDay } from "./policy.mjs";
 import { runClient } from "./client/paper-intent.mjs";
 import { openLedger } from "./state.mjs";
 import { attributionConfig } from "./attribution.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const ACCOUNT = "DU0000001";
 
@@ -406,7 +406,7 @@ test("results history persists only bounds and gaps, excluding receipt lists; le
   coverage.knownIntervals = [{ ...coverage.target, receiptIds: ["synthetic-known-receipt"] }];
   coverage.gaps[0].receiptIds = ["synthetic-gap-receipt"];
   coverage.target.receiptIds = ["synthetic-target-receipt"];
-  const root = mkdtempSync(path.join(tmpdir(), "results-history-projection-"));
+  const root = tempDir("results-history-projection-");
   const store = openLedger(root), state = store.load();
   assert.equal(state.resultsHistoryCoverage, undefined);
   // Simulate an old round-4 ledger; reconciliation replaces the extra fields.
@@ -485,7 +485,7 @@ test("OPS-313 incident replay stays foreign across recon/restart; assigning its 
   const cover = { contract: nvda, execution: fill({ execId: "test-outside.01.01", clientId: 28, orderId: 101, permId: 102, orderRef: "", side: "BOT", shares: 4, price: 98, time: "2026-10-12T19:50:12Z" }).execution };
   const h = harness({ history: [short, cover], executions: [short, cover], commissions: [short, cover].map((row) => ({ execId: row.execution.execId, commission: 0.1, currency: "USD" })) });
   h.config.ownership.j.push(28);
-  const saved = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-recon-")));
+  const saved = openLedger(tempDir("ops313-recon-"));
   const alerts = [];
   const context = { saveState: saved.save, audit: saved.audit, alertForeign: (event) => alerts.push(event) };
   const result = await h.run(intent("recon", { desk: "joe" }), saved.load(), context);
@@ -508,7 +508,7 @@ test("OPS-313 incident replay stays foreign across recon/restart; assigning its 
 test("admin-assigned executor fills with a missing tag remain usable by the owned flatten path", async () => {
   const untagged = fill({ orderRef: "" });
   const h = harness({ history: [untagged], executions: [untagged], positions: [{ ...contract(), position: 2 }] });
-  const saved = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-owned-attribution-")));
+  const saved = openLedger(tempDir("ops313-owned-attribution-"));
   const context = { saveState: saved.save, audit: saved.audit, alertForeign: () => {} };
   const before = await h.run(intent("recon", { desk: "joe" }), saved.load(), context);
   assert.deepEqual(before.deskPositions, []);
@@ -531,7 +531,7 @@ test("place blocks only the incident contract until admin assigns or acknowledge
   const cover = { contract: nvda, execution: fill({ execId: "place-cover.01.01", clientId: 28, orderId: 9204, permId: 102, orderRef: "", side: "BOT", shares: 4, time: "2026-10-12T19:50:12Z" }).execution };
   const h = harness({ history: [short, cover], executions: [short, cover], resolve: (request) => request.symbol === "NVDA" ? nvda : contract(request.symbol) });
   h.config.ownership.j.push(28);
-  const saved = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-place-gate-")));
+  const saved = openLedger(tempDir("ops313-place-gate-"));
   const context = { saveState: saved.save, audit: saved.audit, alertForeign: () => {} };
   const nvdaIntent = () => intent("place", { desk: "joe", intentId: "joe-place-nvda", orderRef: ref("joe", "nvda-place"), order: { symbol: "NVDA", side: "BUY", quantity: 2, limitPrice: 100, stopPrice: 99, currency: "USD" } });
   await assert.rejects(h.run(nvdaIntent(), saved.load(), context), (error) => error.publicCode === "placement_refused" && /unassigned foreign activity for NVDA/.test(error.publicReason));
@@ -539,7 +539,7 @@ test("place blocks only the incident contract until admin assigns or acknowledge
   assert.equal((await h.run(intent(), saved.load(), context)).status, "ok");
   assert.ok(h.broker.placed.every((row) => row.contract.symbol === "AAPL"));
   const applied = saved.reattribute({ execId: cover.execution.execId, ...(disposition === "external" ? { disposition } : { desk: "joe" }), actor: "ops-test", reason: "Test incident cover", dryRun: false }, { config: attributionConfig(h.config), peer: "100.64.0.14" });
-  if (disposition === "external") assert.deepEqual(applied.after.pnlPerDesk, applied.before.pnlPerDesk);
+  if (disposition === "external") for (const field of ["realized", "grossRealized"]) assert.equal(applied.after.pnlPerDesk.joe[field], applied.before.pnlPerDesk.joe[field]);
   assert.equal((await h.run(nvdaIntent(), saved.load(), context)).status, "ok");
   assert.equal(h.broker.placed.filter((row) => row.contract.symbol === "NVDA").length, 2);
   assert.deepEqual(h.broker.cancelled, []);
@@ -631,7 +631,7 @@ test("runtime client IDs and cutover stay consistent across recon, ownership, Pn
 
 test("recon alerts on a resting foreign order without waiting for any execution", async () => {
   const h = harness({ orders: [order({ account: ACCOUNT, clientId: 28, orderId: 9204, permId: 102, orderRef: "" })] });
-  const saved = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-order-alert-")));
+  const saved = openLedger(tempDir("ops313-order-alert-"));
   const alerts = [], context = { saveState: saved.save, audit: saved.audit, alertForeign: (row) => alerts.push(row) };
   await h.run(intent("recon"), saved.load(), context);
   await h.run(intent("recon"), openLedger(saved.root).load(), context);
@@ -1289,8 +1289,85 @@ test("recon includes tagged positions, order legs, FX time, executions and desk 
   assert.equal(result.pnlPerDesk.j.realized, 1.8); assert.equal(result.pnlPerDesk.j.unrealized, 1);
 });
 
+test("OPS-318 a confirmed flat retires the lots of desk PnL like those of desk positions", async () => {
+  const tagged = (execId, desk, side, shares, price, hour) => fill({ execId, orderRef: ref(desk), side, shares, price, time: `${newYorkDay().replaceAll("-", "")} ${hour}:00:00` });
+  // joe's sale closes j's last share: the account is flat, but no desk sold its own lot.
+  const closed = [tagged("a.1", "j", "BOT", 2, 100, "10"), tagged("b.1", "j", "SLD", 1, 102, "11"), tagged("c.1", "joe", "SLD", 1, 103, "12")];
+  const reopened = [...closed, tagged("d.1", "joe", "BOT", 3, 100, "13")];
+  const recon = (rows, position) => harness({ history: rows, executions: rows, commissions: rows.map((row) => ({ execId: row.execution.execId, commission: 0.1, currency: "USD" })), positions: position ? [{ ...contract(), position }] : [] }).run(intent("recon"));
+  const book = ({ grossRealized, unrealized, status }) => [grossRealized, unrealized, status];
+
+  const flat = await recon(closed, 0);
+  assert.deepEqual(flat.deskPositions, []);
+  // The three dollars between j's lot and joe's sale are in no desk, so neither figure is complete.
+  assert.deepEqual([book(flat.pnlPerDesk.j), book(flat.pnlPerDesk.joe)], [[2, 0, "unavailable"], [0, 0, "unavailable"]]);
+  assert.match(flat.pnlPerDesk.j.reason, /closed outside its desk/);
+
+  const held = await recon(reopened, 3);
+  assert.deepEqual(held.deskPositions.map((row) => [row.desk, row.quantity]), [["joe", 3]]);
+  assert.deepEqual([book(held.pnlPerDesk.j), book(held.pnlPerDesk.joe)], [[2, 0, "unavailable"], [0, 3, "unavailable"]]);
+
+  // Without the broker's confirmation the full history stays for positions; the P&L is not known.
+  const unconfirmed = await recon(reopened, 2);
+  assert.deepEqual(unconfirmed.deskPositions.map((row) => [row.desk, row.quantity]), [["j", 1], ["joe", 2]]);
+  assert.deepEqual([book(unconfirmed.pnlPerDesk.j), book(unconfirmed.pnlPerDesk.joe)], [[null, null, "unavailable"], [null, null, "unavailable"]]);
+});
+
+test("OPS-318 every confirmed flat starts a new FIFO book, not only the latest", () => {
+  const compact = (day) => day.replaceAll("-", "");
+  const today = compact(newYorkDay()), earlier = compact(newYorkDay(Date.now() - 3 * 86_400_000));
+  const pnl = (trades, position = 0) => {
+    const rows = trades.map(([desk, side, price, day = today], index) => fill({ execId: `flat${index}.1`, orderRef: ref(desk), side, shares: 1, price, time: `${day} ${10 + index}:00:00` }));
+    const { j, joe } = pnlPerDesk(rows, rows.map((row) => ({ execId: row.execution.execId, commission: 0, currency: "USD" })), { [contract().conId]: { price: 115 } }, { j: [], joe: [] }, 705, true, {}, { account: ACCOUNT, positions: position ? [{ ...contract(), position }] : [] });
+    return [j, joe].map(({ realized, unrealized, status }) => [realized, unrealized, status]);
+  };
+  const reopened = [["j", "BOT", 110], ["j", "SLD", 112]];
+  // joe closes j's lot at 103; j's next trade earns 2, not 12. The 3 in between are in no desk.
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103], ...reopened]), [[2, 0, "unavailable"], [0, 0, "unavailable"]]);
+  // Two such flats in a row: neither j's lots nor joe's sales meet a later fill.
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103], ["j", "BOT", 104], ["joe", "SLD", 109], ...reopened]), [[2, 0, "unavailable"], [0, 0, "unavailable"]]);
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103], ["joe", "BOT", 104], ["joe", "SLD", 109]]), [[0, 0, "unavailable"], [5, 0, "unavailable"]]);
+  // Realized covers today only, so a lot closed that way on an earlier day leaves no gap in it.
+  assert.deepEqual(pnl([["j", "BOT", 100, earlier], ["joe", "SLD", 103, earlier], ...reopened]), [[2, 0, "complete"], [0, 0, "complete"]]);
+  // The broker's position contradicts the flat of the fills: 2 or 12, nobody can tell. Also for a lot that is still open.
+  const unknown = [[null, null, "unavailable"], [null, null, "unavailable"]];
+  assert.deepEqual(pnl([["j", "BOT", 100, earlier], ["joe", "SLD", 103, earlier], ...reopened], 1), unknown);
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103]], 1), unknown);
+  // A position callback behind the last fill changes nothing for desks that close their own lots.
+  assert.deepEqual(pnl([["j", "BOT", 100], ["j", "SLD", 102], ["joe", "SLD", 109], ["joe", "BOT", 108], ["j", "BOT", 110]]), [[2, 5, "complete"], [1, 0, "complete"]]);
+  assert.deepEqual(pnl([["j", "BOT", 100], ["j", "SLD", 102]], 1), [[2, 0, "complete"], [0, 0, "complete"]]);
+});
+
+test("OPS-318 FIFO follows the instants of the fills, not the text of their times", (t) => {
+  // 19:30 in New York, already the next day in UTC.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-16T00:30:00Z") });
+  const rowsOf = (trades) => trades.map(([execId, side, price, time]) => fill({ execId, side, shares: 1, price, time }));
+  const pnl = (trades) => {
+    const rows = rowsOf(trades);
+    const { realized, unrealized, status, reason } = pnlPerDesk(rows, rows.map((row) => ({ execId: row.execution.execId, commission: 0, currency: "USD" })), { [contract().conId]: { price: 104 } }, { j: [] }, 705).j;
+    return [realized, unrealized, status, reason];
+  };
+  // A retained broker fill, then a corrected pusher fill: the share at 100 is sold first.
+  const retained = ["b.1", "BOT", 100, "20261215 10:00:00 US/Eastern"], sold = ["c.1", "SLD", 103, "20261215-17:00:00"];
+  for (const time of ["2026-12-15T16:00:00Z", "20261215-16:00:00", "20261215 11:00:00", "2026-12-15T11:00:00-05:00"]) {
+    assert.deepEqual(pnl([retained, ["a.2", "BOT", 101, time], sold]), [3, 3, "complete", null], time);
+  }
+  // Within one second the execution ID decides, whatever the format or the order of delivery.
+  const second = [["a.1", "BOT", 100, "20261215 10:00:00"], ["b.1", "BOT", 101, "2026-12-15T15:00:00.900Z"], sold];
+  for (const trades of [second, [...second].reverse()]) assert.deepEqual(pnl(trades), [3, 3, "complete", null]);
+  // An evening fill belongs to its New York day, also when its text shows the next UTC day.
+  const evening = [["a.1", "BOT", 100, "20261215-15:00:00"], ["b.1", "SLD", 103, "20261216-00:10:00.123"]];
+  assert.deepEqual(pnl(evening), [3, 0, "complete", null]);
+  // The recon answer lists it as today's, and a fill without a readable time too, marked as such.
+  const listed = [...evening, ["c.1", "BOT", 100, "20261214 11:00:00 Nowhere/Zone"], ["d.1", "BOT", 100, "20261214 11:00:00 US/Eastern"], ["e.1", "BOT", 100, "2026-12-16T00:10:00Z"], ["f.1", "BOT", 100, "2026-12-15T00:10:00Z"]];
+  const snapshot = publicSnapshot({ account: ACCOUNT, positions: [], openOrders: [], errors: [], executions: rowsOf(listed) });
+  assert.deepEqual(snapshot.executions.map((row) => [row.execution.execId, row.timeUnreadable]), [["a.1", undefined], ["b.1", undefined], ["c.1", true], ["e.1", undefined]]);
+  // Without a readable time nobody knows which lot a sale closed.
+  assert.deepEqual(pnl([retained, ["a.1", "BOT", 101, "20261215 11:00:00 Nowhere/Zone"], sold]), [null, null, "unavailable", "execution times unavailable"]);
+});
+
 function executorHttp(t, h) {
-  const stateDir = mkdtempSync(path.join(tmpdir(), "ops266-real-http-"));
+  const stateDir = tempDir("ops266-real-http-");
   const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir, execute: (value, state, context) => executeIntent(value, state, context, h.runtime) });
   t.after(() => app.close().catch(() => {}));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
@@ -2192,7 +2269,7 @@ test("modify-stop blocks another intent while the same stop has an unresolved mo
 
 test("HTTP modify-stop stores the result, replays once, conflicts on changed content and permits a new ID", async (t) => {
   const h = modifyFixture();
-  const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir: mkdtempSync(path.join(tmpdir(), "ops266-modify-http-")), execute: (value, state, context) => executeIntent(value, state, context, h.runtime) });
+  const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir: tempDir("ops266-modify-http-"), execute: (value, state, context) => executeIntent(value, state, context, h.runtime) });
   const stored = app.ledger.load(); stored.placements = h.state.placements; app.ledger.save(stored);
   async function request(method, url, body) {
     const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
@@ -2261,7 +2338,7 @@ test("modify-stop fails closed on reservation failure and retains uncertainty on
 test("HTTP modify-stop validation explains missing selector, extra order fields and expiry", async (t) => {
   t.mock.method(console, "error", () => {});
   const h = modifyFixture();
-  const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir: mkdtempSync(path.join(tmpdir(), "ops266-stop-validation-")), execute: () => assert.fail("invalid intent reached executor") });
+  const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir: tempDir("ops266-stop-validation-"), execute: () => assert.fail("invalid intent reached executor") });
   for (const [body, reason] of [
     [{ ...h.value, orderId: undefined }, /exactly one/],
     [{ ...h.value, order: { stopPrice: 100, quantity: 3 } }, /unsupported field/],
@@ -2278,7 +2355,7 @@ test("HTTP modify-stop validation explains missing selector, extra order fields 
 test('capture OFF reconciliation and placement save no capture-only executor state or ledger fields', async () => {
   for (const action of ['recon', 'place']) {
     const h = harness(); h.config.resultsCaptureEnabled = false;
-    const root = mkdtempSync(path.join(tmpdir(), 'joed20-capture-off-'));
+    const root = tempDir('joed20-capture-off-');
     const store = openLedger(root), state = store.load();
     // Also remove prior additive capture metadata when capture is switched off.
     Object.assign(state, { resultsFx: {}, resultsHistoryCoverage: null, resultsFxSampler: {} });
@@ -2325,7 +2402,7 @@ for (const action of ["place", "modify-stop", "cancel", "flatten"]) {
       ...(action === "place" ? {} : { history: [fill()], executions: [fill()], positions: [{ ...contract(), position: 2 }], orders: [order({ action: "SELL", orderType: "STP" })] }),
     });
     const value = h.value || intent(action, action === "cancel" ? { orderId: 30 } : {});
-    const root = mkdtempSync(path.join(tmpdir(), "joed43-runner-publication-"));
+    const root = tempDir("joed43-runner-publication-");
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0,
       allowlist: ["127.0.0.1"], stateDir: root, mailboxSocket: "", beforePrune() {},
@@ -2375,7 +2452,7 @@ for (const action of ["place", "modify-stop", "cancel", "flatten"]) {
 
 test("real runner publication: flatten preserves the error from a closing plan after cancellation", async t => {
   const h = harness({ history: [fill()], executions: [fill()], positions: [{ ...contract(), position: 2 }], orders: [order({ action: "SELL", orderType: "STP" })] });
-  const root = mkdtempSync(path.join(tmpdir(), "joed43-closing-plan-"));
+  const root = tempDir("joed43-closing-plan-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = openLedger(root), state = store.load(), value = intent("flatten");
   state.intents.set(value.intentId, { action: "flatten", status: "claimed", claimedAt: new Date().toISOString() });
@@ -2397,7 +2474,7 @@ test("real runner publication: flatten preserves the error from a closing plan a
 test("real runner publication: legacy recon replay propagates a published attribution save", async t => {
   const foreign = { contract: contract("AMD", 2), execution: fill({ execId: "legacy-replay-foreign.01", clientId: 28, orderRef: "" }).execution };
   const h = harness({ onSnapshot(session) { if (session.api.clientId === 28) session.state.executions.push(foreign); } });
-  const root = mkdtempSync(path.join(tmpdir(), "joed43-legacy-replay-"));
+  const root = tempDir("joed43-legacy-replay-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = openLedger(root), state = store.load();
   state.intents.set("pending-legacy-cancel", { action: "cancel", status: "uncertain", claimedAt: new Date().toISOString(),
@@ -2584,7 +2661,7 @@ test("STP-LMT rechecks HALT and expiry between parent and protective child", asy
 test("HTTP breakeven replay preserves one stop modification and conflicts with a numeric replacement", async (t) => {
   const h = modifyFixture({ mark: 100.2 });
   h.value.order = { breakeven: true };
-  const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir: mkdtempSync(path.join(tmpdir(), "ops441-breakeven-http-")), execute: (value, state, context) => executeIntent(value, state, context, h.runtime) });
+  const app = createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6", allowlist: ["127.0.0.1"], stateDir: tempDir("ops441-breakeven-http-"), execute: (value, state, context) => executeIntent(value, state, context, h.runtime) });
   const stored = app.ledger.load(); stored.placements = h.state.placements; app.ledger.save(stored);
   const request = async (body) => {
     const req = Readable.from([Buffer.from(JSON.stringify(body))]); req.method = "POST"; req.url = "/v1/intents"; req.socket = { remoteAddress: "127.0.0.1" };

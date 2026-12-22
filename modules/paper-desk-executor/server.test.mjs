@@ -2,19 +2,19 @@ import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
-import fs, { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseIntent as clientParseIntent, runClient, validateKey as clientValidateKey } from "./client/paper-intent.mjs";
 
-import { DESKS, KEEP, LIMITS, digest, parseIntent, validateKey } from "./policy.mjs";
+import { DESKS, KEEP, LIMITS, assertSideEffect, digest, evaluatePlacement, parseIntent, validateKey } from "./policy.mjs";
 import { createServer, createResultsSampler } from "./server.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { createFxSampler } from "./fx-sampler.mjs";
 import { MAX_STATE_BYTES, CAPTURE_DEGRADED_ADMISSION_BYTES, openLedger } from "./state.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 // Capture bytes through one descriptor so a concurrent atomic publication
 // cannot replace the file between a metadata check and its read.
@@ -42,10 +42,6 @@ async function fetch(url, options = {}) {
   const response = { headersSent: false, writeHead(code, values) { status = code; headers = values; this.headersSent = true; }, end(value) { body = value; } };
   await handler(request, response);
   return new Response(body, { status, headers });
-}
-
-function tempDir() {
-  return mkdtempSync(path.join(tmpdir(), "paper-desk-"));
 }
 
 function removeTemp(stateDir) {
@@ -85,7 +81,7 @@ function okResult(intent) {
 }
 
 async function start(t, overrides = {}) {
-  const stateDir = overrides.stateDir ?? tempDir();
+  const stateDir = overrides.stateDir ?? tempDir("paper-desk-");
   let calls = 0;
   const execute = overrides.execute ?? (async (intent) => {
     calls += 1;
@@ -355,6 +351,173 @@ test("HALT blocks place and still allows recon and flatten", async (t) => {
   assert.equal(health.halt.source, "local");
 });
 
+test("OPS-333 a HALT file halts while it is there, even empty or unreadable; without one nothing halts", async (t) => {
+  const halts = {
+    missing: () => {},
+    empty: (file) => writeFileSync(file, ""),
+    blank: (file) => writeFileSync(file, " \n"),
+    symlink: (file) => fs.symlinkSync("/dev/null", file),
+    directory: (file) => fs.mkdirSync(file),
+  };
+  for (const [name, write] of Object.entries(halts)) await t.test(name, async (t) => {
+    const seen = [];
+    const ctx = await start(t, { execute: async (intent) => { seen.push(intent.action); return okResult(intent); } });
+    write(path.join(ctx.stateDir, "HALT"));
+    const halted = name !== "missing", unreadable = ["symlink", "directory"].includes(name);
+    const response = await fetch(`${ctx.url}/v1/health`);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).halt, halted ? { active: true, source: "local", ...(unreadable ? { reason: "unreadable" } : {}) } : { active: false, source: null });
+    const place = await post(ctx.url, valid());
+    assert.equal(place.status, halted ? 422 : 200);
+    if (halted) assert.match(place.body.reason, /HALT/);
+    for (const action of ["recon", "flatten"]) assert.equal((await post(ctx.url, valid({ intentId: `j-halt-${action}`, action, order: undefined }))).status, 200);
+    assert.deepEqual(seen, [...(halted ? [] : ["place"]), "recon", "flatten"]);
+  });
+});
+
+test("OPS-333 health shows the last successful recon and degrades while recon attempts fail", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let fails = false, ownershipComplete = true;
+  const execute = async (intent) => { if (fails) throw new Error("broker reconciliation has errors"); return { ...okResult(intent), ownershipComplete }; };
+  const ctx = await start(t, { execute });
+  const body = (id) => valid({ intentId: `j-recon-${id}`, action: "recon", order: undefined });
+  const recon = (id, url = ctx.url) => post(url, body(id));
+  const health = async (url = ctx.url) => (await fetch(`${url}/v1/health`)).json();
+  const quiet = await health();
+  assert.equal(quiet.status, "ok");
+  assert.deepEqual(quiet.recon, { failing: false, lastSuccessAt: null, lastSuccessAgeSeconds: null, concurrentObservedAgeSeconds: null });
+
+  const first = body("good");
+  assert.equal((await post(ctx.url, first)).status, 200);
+  const ledger = openLedger(ctx.stateDir), state = ledger.load();
+  const at = state.intents.get("j-recon-good").finishedAt;
+  state.concurrentObservedAt = new Date(Date.now() - 7_200_000).toISOString();
+  ledger.save(state);
+  const good = await health();
+  assert.equal(good.status, "ok", "an old observation alone is no fault");
+  assert.equal(good.recon.failing, false);
+  assert.equal(good.recon.lastSuccessAt, at);
+  assert.ok(good.recon.lastSuccessAgeSeconds >= 0 && good.recon.lastSuccessAgeSeconds < 60);
+  assert.ok(good.recon.concurrentObservedAgeSeconds >= 7200 && good.recon.concurrentObservedAgeSeconds < 7260);
+
+  fails = true;
+  assert.equal((await recon("bad")).status, 422);
+  assert.equal((await post(ctx.url, first)).body.idempotentReplay, true, "a replay is no new reconciliation");
+  const restarted = await start(t, { execute, stateDir: ctx.stateDir });
+  for (const url of [ctx.url, restarted.url]) {
+    const failed = await health(url);
+    assert.equal(failed.status, "degraded");
+    assert.equal(failed.recon.failing, true);
+    assert.equal(failed.recon.lastSuccessAt, at);
+  }
+
+  // Without complete ownership history the answer is 200, but it has no positions and no P&L.
+  fails = ownershipComplete = false;
+  assert.equal((await recon("stale-history")).status, 200);
+  for (const url of [ctx.url, (await start(t, { execute, stateDir: ctx.stateDir })).url]) {
+    const stale = await health(url);
+    assert.deepEqual([stale.status, stale.recon.failing, stale.recon.lastSuccessAt], ["degraded", true, at]);
+  }
+
+  // The newest attempt decides, also after a restart: the older failures stay in the ledger.
+  ownershipComplete = true;
+  assert.equal((await recon("again", restarted.url)).status, 200);
+  for (const url of [restarted.url, (await start(t, { execute, stateDir: ctx.stateDir })).url]) assert.equal((await health(url)).status, "ok");
+
+  // The outage of 2026-10-14: a full ledger, by its size or its rows, refused recon before it was claimed.
+  const roomy = readFileSync(ledger.statePath, "utf8");
+  for (const [name, extra] of [["bytes", { padding: "x".repeat(MAX_STATE_BYTES - 200_000 - roomy.length) }], ["rows", { executions: Array(50_000).fill({}) }]]) {
+    writeFileSync(ledger.statePath, JSON.stringify({ ...JSON.parse(roomy), ...extra }));
+    const running = await start(t, { execute, stateDir: ctx.stateDir });
+    assert.equal((await recon(`refused-${name}`, running.url)).status, 500);
+    assert.equal(ledger.load().intents.has(`j-recon-refused-${name}`), false);
+    // No row tells of the refusal, so after a restart the full ledger itself does.
+    const afterRefusal = await start(t, { execute, stateDir: ctx.stateDir });
+    for (const url of [running.url, afterRefusal.url]) {
+      const frozen = await health(url);
+      assert.deepEqual([frozen.status, frozen.recon.failing], ["degraded", true], name);
+    }
+    // With room again, the process that saw the refusal still waits for a success.
+    writeFileSync(ledger.statePath, roomy);
+    assert.equal((await health(running.url)).status, "degraded", name);
+    assert.equal((await recon(`room-${name}`, running.url)).status, 200);
+    assert.equal((await health(running.url)).status, "ok", name);
+    writeFileSync(ledger.statePath, roomy);
+  }
+});
+
+test("OPS-333 a recon that can never start is refused without a row and does not degrade health", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const seen = [];
+  const execute = async (intent) => { seen.push(intent.intentId); if (intent.action === "flatten") await blocked; return okResult(intent); };
+  const ctx = await start(t, { execute, attributionConfig: { ownership: { j: [28] } } });
+  const body = (intentId, more = {}) => ({ ...valid({ intentId, action: "recon", order: undefined, createdAt: new Date(now).toISOString() }), ...more });
+  const recon = await post(ctx.url, body("j-recon-ran"));
+  assert.equal(recon.status, 200);
+
+  const refused = [await post(ctx.url, body("joel-recon-unowned", { desk: "joel" }))];
+  const flatten = post(ctx.url, body("j-flatten-slow", { action: "flatten" }));
+  const queued = post(ctx.url, body("j-recon-queued")), replay = post(ctx.url, body("j-recon-ran"));
+  // All three are parsed and queued behind the flatten before they expire.
+  for (let i = 0; i < 100; i++) await new Promise(setImmediate);
+  t.mock.timers.setTime(now + 6 * 60_000);
+  release();
+  assert.equal((await flatten).status, 200);
+  refused.push(await queued);
+  assert.deepEqual(refused.map(({ status, body: { observedAt: _observedAt, ...rest } }) => [status, rest]), [
+    [422, { status: "rejected", intentId: "joel-recon-unowned", desk: "joel", action: "recon", code: "executor_error", reason: "executor operation failed" }],
+    [422, { status: "rejected", intentId: "j-recon-queued", desk: "j", action: "recon", code: "invalid_intent", reason: "intent validation failed" }],
+  ]);
+  assert.equal((await replay).body.idempotentReplay, true, "a stored recon keeps its replay");
+  assert.deepEqual(seen, ["j-recon-ran", "j-flatten-slow"]);
+  assert.deepEqual([...openLedger(ctx.stateDir).load().intents.keys()], ["j-recon-ran", "j-flatten-slow"]);
+  assert.equal((await (await fetch(`${ctx.url}/v1/health`)).json()).status, "ok");
+  // Without any known desk's client IDs every recon fails in the executor, and that counts.
+  for (const ownership of [{}, { j: [], joe: [] }, { retired: [28] }]) {
+    const unconfigured = await start(t, { execute: async () => { throw new Error("desk has no ownership client IDs"); }, attributionConfig: { ownership } });
+    assert.equal((await post(unconfigured.url, body("j-recon-unconfigured", { createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 300_000).toISOString() }))).status, 422);
+    assert.equal((await (await fetch(`${unconfigured.url}/v1/health`)).json()).status, "degraded", JSON.stringify(ownership));
+  }
+});
+
+test("OPS-333 health judges the capacity after retention, like admission, and writes nothing", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  const seed = await start(t, { execute: async (intent) => okResult(intent) });
+  const { statePath } = openLedger(seed.stateDir);
+  assert.equal((await fetch(`${seed.url}/v1/health`)).status, 200);
+  const empty = JSON.parse(readFileSync(statePath, "utf8"));
+  const receipt = (hours) => { const at = new Date(Date.now() - hours * 3_600_000).toISOString(); return { action: "recon", desk: "j", hash: "h", status: "done", claimedAt: at, finishedAt: at, result: { resultCompacted: true } }; };
+  const recons = (expired) => Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`j-recon-${i}`, receipt(i < expired ? 60 : 1)]));
+  const note = "x".repeat(MAX_STATE_BYTES - 200_000);
+  const failedCapture = { ok: false, since: new Date().toISOString(), code: "EIO", count: 1 };
+  const failing = () => { throw Object.assign(new Error("full"), { code: "EIO" }); };
+  for (const [name, more, options, admitted, outage = false] of [
+    ["a weekend's receipts", { intents: recons(2) }, {}, true],
+    ["a large expired row", { intents: { "j-recon-0": { ...receipt(60), note } } }, {}, true],
+    ["all current", { intents: recons(0) }, {}, false],
+    ["the capture works", { intents: recons(2) }, { beforePrune() {} }, true],
+    ["the capture failed and works again", { intents: recons(2), resultsCapture: failedCapture }, { beforePrune() {} }, true, true],
+    ["the capture still fails, so nothing expires", { intents: recons(2), resultsCapture: failedCapture }, { beforePrune: failing }, false, true],
+  ]) {
+    const body = JSON.stringify({ ...empty, ...more });
+    writeFileSync(statePath, body);
+    const { url } = await start(t, { execute: async (intent) => okResult(intent), stateDir: seed.stateDir, ...options });
+    const health = async () => { const { status, recon } = await (await fetch(`${url}/v1/health`)).json(); return [status, recon.failing]; };
+    // Only an attempt shows whether an outage of the capture is over; health is degraded for it until then.
+    assert.deepEqual(await health(), [admitted && !outage ? "ok" : "degraded", !admitted && !outage], name);
+    assert.equal(readFileSync(statePath, "utf8") === body, true, `${name}: health wrote the ledger`);
+    assert.equal(warnings.mock.calls.filter(({ arguments: [line] }) => String(line).includes("ledger_retention_pruned")).length, 0, name);
+    assert.equal((await post(url, valid({ intentId: "j-recon-next", action: "recon", order: undefined }))).status, admitted ? 200 : 500, name);
+    assert.deepEqual(await health(), admitted ? ["ok", false] : ["degraded", true], name);
+    warnings.mock.resetCalls();
+  }
+});
+
 test("KEEP and schema failures are rejected before execution", async (t) => {
   let calls = 0;
   const ctx = await start(t, {
@@ -388,7 +551,7 @@ test("KEEP and schema failures are rejected before execution", async (t) => {
 });
 
 test("live port 4001 and non-tailnet binds are refused before listen", () => {
-  const stateDir = tempDir();
+  const stateDir = tempDir("paper-desk-");
   try {
     const base = {
       testMode: true,
@@ -436,7 +599,7 @@ test("live port 4001 and non-tailnet binds are refused before listen", () => {
 });
 
 test("a claim without a stored result returns uncertain and is never replayed", async (t) => {
-  const stateDir = tempDir();
+  const stateDir = tempDir("paper-desk-");
   const raw = valid({ intentId: "j-20261006-crash", action: "recon", order: undefined });
   const intent = parseIntent(raw);
   const ledger = openLedger(stateDir);
@@ -554,7 +717,7 @@ test("client rejects unknown flags, reserved identifiers, and path input before 
 });
 
 test("a copied client runs without the paper account and beside a foreign policy.mjs", (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
+  const root = tempDir("paper-desk-client-");
   t.after(() => removeTemp(root));
   fs.mkdirSync(path.join(root, "bin"));
   writeFileSync(path.join(root, "policy.mjs"), "export {};\n");
@@ -583,7 +746,7 @@ test("a copied client runs without the paper account and beside a foreign policy
 });
 
 for (const node24 of [true, false]) test(`client runs when started through a symlink and stays silent when imported (${node24 ? "import.meta.main" : "older Node"})`, (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
+  const root = tempDir("paper-desk-client-");
   t.after(() => removeTemp(root));
   const original = fileURLToPath(new URL("./client/paper-intent.mjs", import.meta.url));
   const client = node24 ? original : path.join(root, "older", "paper-intent.mjs");
@@ -616,8 +779,8 @@ test("client validation is identical to the executor's policy", () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
   const declarations = (source) => new Map([...source.matchAll(/^(?:export )?(function (\w+)\((?:.*\}|[\s\S]*?^\})|const (\w+) = .*)$/gm)].map((match) => [match[2] || match[3], match[1]]));
   const client = declarations(read("./client/paper-intent.mjs")), policy = declarations(read("./policy.mjs"));
-  // fail() maps to exit codes in the client; LIMITS carries only the one it needs.
-  const mirrored = [...client.keys()].filter((name) => policy.has(name) && !["fail", "LIMITS"].includes(name));
+  // fail() and refuse() map to exit codes in the client; LIMITS carries only the one it needs.
+  const mirrored = [...client.keys()].filter((name) => policy.has(name) && !["fail", "refuse", "LIMITS"].includes(name));
   assert.deepEqual(mirrored.toSorted(), ["DESKS", "KEEP", "RESERVED_KEYS", "SCHEMA", "exactKeys", "instant", "newYorkDay", "normalizeOrderRef", "object", "parseIntent", "positive", "text", "validateKey"]);
   for (const name of mirrored) assert.equal(client.get(name), policy.get(name), `${name} differs: copy it from policy.mjs`);
   assert.deepEqual([...new Set([...client.get("parseIntent").matchAll(/LIMITS\.(\w+)/g)].map((match) => match[1]))], ["minStopFraction"], "copy every limit that parseIntent uses");
@@ -749,6 +912,49 @@ test("internal errors are recorded in audit and journal while clients receive st
   assert.deepEqual(await health.json(), { status: "rejected", code: "executor_error", reason: "executor operation failed" });
 });
 
+test("OPS-816 the 422 answer, its replay and the 400 answer name the rule with its numbers", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const execute = async (intent) => evaluatePlacement(intent, { positions: [], openOrders: [] }, { placements: [] }, { stockType: "COMMON", usdToEur: 0.9205 });
+  const ctx = await start(t, { execute });
+  const intent = valid({ order: { ...valid().order, quantity: 18, limitPrice: 60.87, stopPrice: 60.4 } });
+  const refusal = { code: "invalid_intent", reason: "intent validation failed", rule: "notional_eur", detail: "notional 1028.73 exceeds EUR 1000", value: 1028.73, limit: 1000, quantity: 18 };
+  for (const replay of [{}, { idempotentReplay: true }]) {
+    const { status, body } = await post(ctx.url, intent);
+    assert.equal(status, 422);
+    const { observedAt: _observedAt, ...rest } = body;
+    assert.deepEqual(rest, { status: "rejected", intentId: intent.intentId, desk: "j", action: "place", ...refusal, ...replay });
+    assert.equal(JSON.stringify(body).includes(process.env.IB_DESK_ACCOUNT), false);
+  }
+  const invalid = await post(ctx.url, valid({ order: { ...valid().order, quantity: 0 } }));
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(invalid.body, { status: "rejected", code: "invalid_intent", reason: "intent validation failed", rule: "quantity", detail: "quantity must be a positive integer", quantity: 0 });
+});
+
+test("OPS-816 a HALT names its rule alike before and during a placement", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const ctx = await start(t, { execute: async (intent, _state, { getHalt }) => {
+    openLedger(ctx.stateDir).setHalt("test");
+    assertSideEffect(intent, { getHalt });
+  } });
+  const halt = { status: "rejected", desk: "j", action: "place", code: "invalid_intent", rule: "halt", detail: "HALT is active: new orders are refused" };
+  for (const [intentId, reason] of [["j-halt-during", "intent validation failed"], ["j-halt-before", halt.detail]]) {
+    const { status, body: { observedAt: _observedAt, ...body } } = await post(ctx.url, valid({ intentId }));
+    assert.equal(status, 422);
+    assert.deepEqual(body, { ...halt, intentId, reason });
+  }
+});
+
+test("OPS-816 a rule never names itself once an order was sent or the error is internal", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const publicRule = { rule: "notional_eur", detail: "detail" };
+  for (const [sent, publicCode, code] of [[true, "invalid_intent", "uncertain"], [false, undefined, "executor_error"]]) {
+    const ctx = await start(t, { execute: async (_intent, _state, { submission }) => { submission.sent = sent; throw Object.assign(new Error("internal"), { publicCode, publicRule }); } });
+    const { body } = await post(ctx.url, valid());
+    assert.equal(body.code, code);
+    assert.equal(Object.hasOwn(body, "rule") || Object.hasOwn(body, "detail"), false);
+  }
+});
+
 test("CLI modify-stop produces the exact shape for either selector and rejects malformed options before fetch", async () => {
   const base = ["modify-stop", "--desk", "J", "--intent-id", "j-trail-cli", "--symbol", "aapl", "--stop", "100"];
   const seen = [];
@@ -807,7 +1013,7 @@ for (const mode of ['failure', 'slow', 'pacing']) test(`FX ${mode} cannot change
 });
 
 test('whole simulated paper day with FX and capture running leaves ledgerPercent and health byte-identical', async t => {
-  const stateDir = tempDir();
+  const stateDir = tempDir("paper-desk-");
   let fx;
   const capture = createCapture(path.join(stateDir, 'results-input.jsonl'), {}, {
     account: 'synthetic-account', attribute: () => ({ desk: 'j' }), executionTime: Date.parse,

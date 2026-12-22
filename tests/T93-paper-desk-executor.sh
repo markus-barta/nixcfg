@@ -111,6 +111,10 @@ grep -Fq 'cap_drop = [ "ALL" ]' "$nix_module"
 grep -Fq 'services.paper-desk-executor = config.nixcfg.paperDeskExecutor.serviceSpec' "$host"
 grep -Fq '0700 1000 1000' "$nix_module"
 grep -Fq 'extraGroups = lib.mkForce [ ]' "$nix_module"
+if grep -Eq '"[fF][+]? /var/lib/paper-desk-executor/HALT' "$nix_module"; then
+  printf 'T93 failed: tmpfiles must not create HALT, an empty file halts the desks\n' >&2
+  exit 1
+fi
 if grep -Eq 'extraGroups.*docker|SupplementaryGroups.*docker|docker[.]sock|--user=0:0' "$nix_module"; then
   printf 'T93 failed: executor identity must not grant Docker or root access\n' >&2
   exit 1

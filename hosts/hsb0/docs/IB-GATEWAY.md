@@ -245,6 +245,17 @@ Dictionary keys reject `__proto__`, `constructor`, and `prototype` (including
 order reference thesis IDs). Server exceptions return a stable `code` and
 `reason`; full diagnostics stay in the journal and local audit log.
 
+A refused order rule (`code: "invalid_intent"`) also names itself: `rule` and
+`detail`, and for the caps `value`, `limit` and, where it counts, `quantity`,
+for example `"rule": "notional_eur", "detail": "notional 1028.73 exceeds EUR
+1000", "value": 1028.73, "limit": 1000, "quantity": 18` (OPS-816). EUR values
+include the 2% FX buffer. Rules: `side`, `quantity`, `trigger_side`,
+`stop_side`, `min_stop_fraction`, `fx_rate`, `halt`, `contract_type`,
+`per_name_risk_eur`, `notional_eur`, `init_day`, `new_per_day`,
+`desk_daily_risk_eur`, `fleet_daily_risk_eur`, `piling`, `desk_concurrent`,
+`fleet_concurrent`, `thesis_unresolved`. The caps need the ledger and a fresh FX
+rate, so only the executor checks them; the CLI checks the intent's form.
+
 The CLI is one self-contained file: a desk can copy or link it anywhere; it needs no
 executor setting such as `IB_DESK_ACCOUNT`. It carries the intent rules of
 `policy.mjs` (tested for parity) and the executor checks every intent again.
@@ -338,6 +349,19 @@ submit returns `uncertain` and is not replayed.
 
 ```bash
 sudo trash /var/lib/paper-desk-executor/HALT
+```
+
+The file halts while it is there: an empty or unreadable file halts too, and only
+a missing file means no halt (OPS-333, agreed with Amy on 2026-10-14). Health
+then shows `halt.active: true`, with `reason: "unreadable"` for a file the
+executor cannot read. Generations before OPS-333 created an empty `HALT` at every
+boot and switch and ignored it. **Check before the switch from such a generation,
+and again before rolling forward after a rollback to one**: if this prints the
+path, trash the file as above; otherwise the desks are halted. The rollback
+itself needs no check.
+
+```bash
+sudo find /var/lib/paper-desk-executor/HALT -empty   # prints the path if it is there and empty
 ```
 
 Halt persists immediately, including during broker waits. New `place` orders
@@ -448,6 +472,18 @@ the fleet ceiling.
 It also reports `ledgerBytes`, `ledgerMaxBytes` (16 MiB) and `ledgerPercent`;
 the executor logs one warning per crossing of 75% usage.
 
+`recon` in the same answer shows whether reconciliation works: `lastSuccessAt`,
+`lastSuccessAgeSeconds` and `concurrentObservedAgeSeconds` (the age of
+`brakes.concurrentObservedAt`), and `failing`. `failing` is true while the latest
+recon attempt failed, also when it was refused before it was claimed or answered
+with `ownershipComplete: false` (stale pusher history: no desk positions, no
+PnL), and while the ledger is too full for another recon even after retention; health is then
+`degraded` until a recon succeeds. A replayed intent does not count, nor does a
+recon that expired in the queue or comes from a desk without ownership client IDs:
+both are refused without a ledger row. Desks
+trigger recon, so its age alone never degrades health. `lastSuccessAt` is `null`
+when no successful recon is left in the ledger (48-hour retention).
+
 Recon persistence (OPS-331): the first `POST /v1/intents` response contains the
 full observed snapshot. Repeating its intent ID or looking it up returns a
 compact receipt with `resultCompacted: true`, `snapshot: "omitted"`, the original
@@ -491,6 +527,9 @@ Recon receipts, including interrupted read-only claims, expire after 48 hours.
 fractional hours rounded to milliseconds. The 16-minute minimum covers the
 15-minute validity window plus 60 seconds of accepted future clock skew;
 invalid or out-of-range values fail clearly at evaluation/startup.
+Once a ledger without expired rows is published, the container log has one line
+`ledger_retention_pruned` with `intents` (of which `reconIntents`), `placements`
+and `intentsKept`; a lower intent count without that line is not retention.
 State-changing intents retain their full results for the existing 14 days, and unresolved state-changing
 claims remain retained. Recon has a separate 5000-claim budget: exhausting it
 refuses another recon while preserving admission for state-changing intents.
@@ -552,8 +591,15 @@ span to now count as complete only with the recon session's fresh, completed,
 paper-account execution snapshot (the pusher's ~30 s live polls leave such a
 gap between its ~15 min official receipts). A loaded ledger whose snapshot
 check fails refuses the placement and reports recon history unavailable.
-Their desk positions and concurrency counts use the same account-flat reset;
-FIFO PnL continues to use the full attributed history. An account flat at history
+Their desk positions, concurrency counts and FIFO PnL use the same account-flat
+reset. FIFO starts anew at every confirmed flat, and results realized before it
+stay. Fills are ordered by instant, whatever the format of their time, and within one
+second by execution ID; a fill without a readable time makes the desk's PnL
+`unavailable`. A lot still open at the flat was closed outside its desk: it leaves the
+unrealized PnL, and its result is in no desk. On the New York day of that flat
+the desks with such a lot therefore read `unavailable` with that reason, next to
+their own realized result. If the fills show such a flat but the broker's position
+contradicts it, these desks have no PnL figures (`unavailable`) until both agree. An account flat at history
 end leaves no desk ownership when the broker agrees and the closing fill group
 is executor-tagged or admin-assigned. An unassigned foreign close retains the
 desk's lots; a legacy opening closed by an executor-tagged flatten does not.
@@ -569,7 +615,7 @@ absence remains uncertain. A partial outcome still blocks the same thesis.
 explicit fill evidence for each closing order.
 
 Recon reports KEEP-flagged positions, desk tags, open order legs, today's
-executions, gateway status, FX observation time and FIFO PnL by desk in native
+executions (one without a readable time is listed with `timeUnreadable: true`), gateway status, FX observation time and FIFO PnL by desk in native
 currency. Missing commissions, execution prices or fresh marks produce explicit
 unavailable PnL values. The container uses the pinned pusher runtime, runs as
 UID/GID 1000, and has read-only code and pusher-state mounts, writable executor
@@ -647,8 +693,8 @@ are required; use an operator role in the actor field. Apply requires explicit
 desk/external and reason, preserves the broker execution, and recalculates positions,
 flatness and FIFO PnL through the existing book functions. External disposition
 sets `desk: null, method: "external", needsAttribution: false`; it assigns no
-desk and leaves every desk's FIFO PnL unchanged. A broker-confirmed flat
-boundary may then retire retained desk positions. Its journal event is
+desk and leaves every desk's realized FIFO PnL unchanged. A broker-confirmed flat
+boundary may then retire retained desk positions and their unrealized PnL. Its journal event is
 `execution_acknowledged_external`, with actor, peer, time, execId and reason.
 Missing ownership
 history retains empty desk positions and unavailable PnL; missing economic
