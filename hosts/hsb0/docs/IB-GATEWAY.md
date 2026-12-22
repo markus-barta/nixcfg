@@ -245,6 +245,11 @@ Dictionary keys reject `__proto__`, `constructor`, and `prototype` (including
 order reference thesis IDs). Server exceptions return a stable `code` and
 `reason`; full diagnostics stay in the journal and local audit log.
 
+The CLI is one self-contained file: a desk can copy it anywhere, and it needs no
+executor setting such as `IB_DESK_ACCOUNT`. It carries the intent rules of
+`policy.mjs` (tested for parity) and the executor checks every intent again.
+Replace copies when those rules change.
+
 | Item    | Value                                                                                                   |
 | ------- | ------------------------------------------------------------------------------------------------------- |
 | Bind    | `100.64.0.6:8470`, firewall permits only the listed source IPs on `tailscale0`                          |
