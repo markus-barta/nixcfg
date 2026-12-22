@@ -322,7 +322,6 @@ The action precedes flake consumers in these workflows/jobs:
   Nix installation. The matrix has no Nix cache. Exact image-only pin
   replacements still skip the four contract shards.
 - `pharos-system-update.yml` / `propose`: host discovery, update and fleet
-  evaluation; `pharos-host-settings.yml` / `update-and-merge`: hsb8 manifest and target
   evaluation; `pharos-release-rollout.yml` / `propose`: release contracts.
 - `update-flake-lock.yml` / `update-and-merge`: selected lock updates.
   Both this weekly updater and the Pharos system updater exclude `hausnetz`
@@ -747,14 +746,8 @@ Expect the hausnetz deploy-key greeting (`Hi markus-barta/hausnetz!`); GitHub
 returns status 1 even on successful authentication because it offers no shell.
 Check resolved identities because root's personal SSH config is read first.
 
-hsb8 has no hausnetz access. Guarded system updates declare hsb0 in
-`inspr.pharosGuardedDeploy.privateInputHosts` and log
-`hsb0 skipped: private input, covered by CI` during the on-host fleet check.
-Every other host is still evaluated. Skips remain in stdout and the detail log;
-the published plan keeps Pharos's accepted keys. `all_host_eval_passed` means
-every host evaluated on that machine passed. A credentialed
-evaluator sets `canEvaluatePrivateInputs`; the deployment target itself is never skipped.
-CI's full fleet evaluation remains mandatory and includes hsb0.
+hsb8 has no hausnetz access either: seed the source before a build there
+(hsb8 RUNBOOK, "hausnetz"). CI's full fleet evaluation remains mandatory and includes hsb0.
 
 `ncps-warmer` runs as `mba`, which has **no hausnetz access**. Warming hsb0 can
 work only while the pinned private source is already available to that user;
@@ -2731,8 +2724,7 @@ For the historical r22 promotion, rollback activated the
 asserted pre-switch generation with its retained r21 image through the
 [OPS-557 rollback procedure](../docker/joe-board-pusher/README.md#ops-557-rollback-to-the-pre-change-image)
 (archive/move-aside; moving only the pointer cannot recover). Earlier
-promotions rolled back to r19a; that is historical. Do not use the separate
-r16d/v1 variant B rollback below.
+promotions rolled back to r19a; that is historical.
 
 In v2 mode, only the `current.json` committed pair is eligible. The existing
 stager reader validates it and returns the exact snapshot bytes for POST.
@@ -2791,7 +2783,10 @@ recovered only when the next published snapshot shows desk J's
 once SOD proof exists) with all-desk aggregates no longer withheld; transport
 recovery alone is not desk-money recovery. r21 also rejects a live j3/j4 intent without a saved proof.
 
-The r17 rollback image is `household-v2-switch-set-r16d-202610201800`.
+**History, do not use:** since the v2 activation there is no way back to r16d and
+the v1 board (OPS-410); r16d posts v1, which the v2 board refuses.
+
+The r17 rollback image was `household-v2-switch-set-r16d-202610201800`.
 **Before activation, r17 → r16d needs no move-aside. After activation, it does:**
 r16d's receipt validator rejects `not_posted_v2_active`, including in the
 append-only stager log. The new sibling posting-state file and its `.tmp` are
@@ -2982,8 +2977,7 @@ truncate either journal or reset sequence state to clear a delivery failure.
 Rollback, producer only: `git revert -m 1 <#1059 merge>` through a reviewed PR
 and the separately approved hsb0 switch. A JoeDesk v2 rollback (release set
 `active` away from `v2`) turns the producer off in the same switch, because
-`enable` follows `joeRelease.active == "v2"`; a variant B rollback also restores
-hsb0's configuration.nix to the pre-cutover bytes (T100). Retain
+`enable` follows `joeRelease.active == "v2"`. Retain
 `/var/lib/joe-results-producer/results.jsonl` and
 `/var/lib/paper-desk-executor/results-input.jsonl`; executor capture remains
 explicitly enabled. Keep the prior generation and compatible pins for recovery.
@@ -3378,10 +3372,10 @@ saved locally at `/var/lib/joe-results-producer/equity-close-diagnostics.json`
 including dropped ones. Writes start only after outcomes evaluation, including
 failed publication attempts after evaluation; an evaluated empty list clears
 old warnings. Unchanged content is not rewritten. Startup removes only matching
-`<filename>.*.tmp` regular files in that directory, ignoring cleanup errors.
-A lost or corrupt diagnostics file is replaced by the next evaluated content;
-the writer does not read or preserve the previous copy. Preserve any corrupt
-copy manually before replacement if needed for investigation. Write failures
+`<filename>.<uuid>.tmp` regular files in that directory, ignoring cleanup errors.
+A missing diagnostics file is written again after the next evaluation. The
+writer never reads the file, so a corrupt one stays until the content changes
+or the service restarts; copy it first if an investigation needs it. Write failures
 log at most once per 15 minutes and do not stop Results publication.
 Private observations still fsync each tick.
 The side file contains only closes and clock evidence, no ledger or credentials.

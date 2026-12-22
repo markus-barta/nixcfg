@@ -92,7 +92,20 @@ let
     ];
 in
 {
-  home.packages = lib.optional (!cursorGuarded) pkgs.cursor-agent;
+  home.packages =
+    lib.optional (!cursorGuarded) pkgs.cursor-agent
+    # OPS-1137: `grok-gate BRIEF OUT [--cwd DIR]`, a Grok review that sends the
+    # brief and a clean code export only. It needs the macOS sandbox.
+    ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin (
+      pkgs.writeShellApplication {
+        name = "grok-gate";
+        runtimeInputs = [
+          pkgs.python3
+          pkgs.git
+        ];
+        text = ''exec python3 -I ${../../scripts/grok-gate.py} "$@"'';
+      }
+    );
 
   launchd.agents.codex-doctor-retry = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
     enable = true;

@@ -142,8 +142,10 @@ Nice=10
 CPUWeight=10
 IOWeight=10
 DAEMON_UNIT
-# Protect the control path during a guest-wide OOM. Apply to existing main
-# processes too: restarting the guest agent here would interrupt provisioning.
+# Protect the control path during a guest-wide OOM. The sshd listener already
+# protects itself (-1000), and socket activation can leave ssh.service without a
+# main process here; its sessions get the drop-in's value from the next boot on.
+# Only the guest agent needs it now: a restart would interrupt provisioning.
 for unit in ssh.service lima-guestagent.service; do
   install -d -m 0755 "/etc/systemd/system/$unit.d"
   cat >"/etc/systemd/system/$unit.d/ci-vm.conf" <<'CONTROL_UNIT'
@@ -152,11 +154,9 @@ OOMScoreAdjust=-900
 CONTROL_UNIT
 done
 systemctl daemon-reload
-for unit in ssh.service lima-guestagent.service; do
-  pid=$(systemctl show "$unit" --property=MainPID --value)
-  [[ "$pid" =~ ^[1-9][0-9]*$ ]]
-  printf '%s\n' -900 >"/proc/$pid/oom_score_adj"
-done
+pid=$(systemctl show lima-guestagent.service --property=MainPID --value)
+[[ "$pid" =~ ^[1-9][0-9]*$ ]]
+printf '%s\n' -900 >"/proc/$pid/oom_score_adj"
 systemctl enable --now nix-daemon.socket
 systemctl restart nix-daemon.service
 
@@ -298,7 +298,7 @@ install -d -m 0755 /etc/sysctl.d
 cat >/etc/sysctl.d/99-ci-vm-userns.conf <<'USERNS_SYSCTL'
 kernel.apparmor_restrict_unprivileged_userns = 0
 USERNS_SYSCTL
-sysctl --system
+sysctl -q -p /etc/sysctl.d/99-ci-vm-userns.conf
 test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 0
 cat /proc/sys/kernel/random/boot_id >/var/lib/ci-vm/ready
 printf 'ci-vm provisioning complete: Nix %s; runner %s sha256 verified; KVM ready\n' "$nix_version" "$runner_version"

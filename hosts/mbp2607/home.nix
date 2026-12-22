@@ -545,10 +545,35 @@ in
     pkgs.docker-compose # Compose v2 standalone binary; linked as Docker CLI plugin
     pkgs.colima # Lightweight Docker engine VM for macOS, no Docker Desktop
     pkgs.lima # Colima's VM substrate; useful for limactl diagnostics
+
+    pkgs.cacert # OPS-424: root certificates for NIX_SSL_CERT_FILE below
   ];
 
   # Enable fontconfig
   fonts.fontconfig.enable = true;
+
+  # OPS-305: left out of Time Machine, like the runner VMs on mbp2606 (OPS-303): package caches,
+  # agent worktrees and Codex's own state (Markus, 2026-10-11) change all day. The commits of a
+  # worktree are in its main checkout, which stays in the backup; changes not yet committed in a
+  # worktree are not saved. ~/.aeon stays in the backup.
+  home.activation.timeMachineExclusions = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    for dir in ${
+      lib.escapeShellArgs (
+        map (dir: "${config.home.homeDirectory}/${dir}") [
+          ".codex"
+          ".npm"
+          "Code/.worktrees"
+          "Code/aeon-worktrees"
+          "Code/nixcfg-worktrees"
+          "go"
+        ]
+      )
+    }; do
+      [ -d "$dir" ] || continue
+      run /usr/bin/tmutil addexclusion "$dir" \
+        || echo "time-machine: could not leave out $dir (continuing)"
+    done
+  '';
 
   # Install Hack Nerd Font for macOS
   home.activation.installMacOSFonts = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
@@ -593,6 +618,11 @@ in
 
   home.sessionVariables = {
     EDITOR = "nano";
+    # OPS-424: without this, git, wget, nix and python3 from Nix use the bundle of the default
+    # profile, an old one that still trusts the withdrawn emSign roots (G3, C1, C3). The profile
+    # path instead of a store path, so that long-running shells follow an update and never point to
+    # a collected file. Launchd agents and the Nix daemon do not read this.
+    NIX_SSL_CERT_FILE = "${config.home.profileDirectory}/etc/ssl/certs/ca-bundle.crt";
   }
   # NIX-288: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH → Chromium cask binary, so
   # agents get a stable declarative browser path for headless Playwright QA.

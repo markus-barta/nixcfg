@@ -7,8 +7,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readEquityCloses } from './equity-closes.mjs';
 import { dayCloses } from './fifo.mjs';
-import { openProducer, createRunner } from './producer.mjs';
-import { createEquityCloseDiagnosticsWriter, EQUITY_CLOSE_DIAGNOSTICS_LIMIT } from './main.mjs';
+import { openProducer, createRunner, summarizeCloseDiagnostics, EQUITY_CLOSE_DIAGNOSTICS_LIMIT } from './producer.mjs';
+import { createEquityCloseDiagnosticsWriter } from './main.mjs';
 import { validateResults } from './results-validation.mjs';
 import { verifyContracts } from './verify-contracts.mjs';
 import { createDeskEquityCloseRecorder, closeBoundary } from '../../hosts/hsb0/docker/joe-board-pusher/desk-equity-closes.mjs';
@@ -63,7 +63,7 @@ test('unreadable stream gives all null and still publishes', async () => {
 test('a valid null outcome keeps its reason in diagnostics only', () => {
   const f = fixture(); f.write([outcome({ equityClose: null, reason: 'stale', observedAt: null, oldestInputAt: null })]);
   const snapshot = f.producer.snapshot(now); valid(snapshot); assert.equal(equity(snapshot), null);
-  assert.ok(f.producer.equityCloseDiagnostics.some(row => row.reason === 'stale'));
+  assert.ok(f.producer.equityCloseDiagnostics.diagnostics.some(row => row.reason === 'stale'));
   assert.equal(readEquityCloses(f.filename, now).closes.size, 0);
   assert.equal(JSON.stringify(snapshot).includes('stale'), false); f.producer.close();
 });
@@ -120,7 +120,7 @@ test('pusher outcome stream is consumed end to end without pusher state access',
   const snapshot = f.producer.snapshot(now); valid(snapshot);
   assert.deepEqual(equity(snapshot), { amount: '5001.25', currency: 'EUR' });
   assert.equal(snapshot.days[0].desks.joe, undefined);
-  assert.ok(f.producer.equityCloseDiagnostics.some(d => d.desk === 'joe' && d.reason === 'inexact')); f.producer.close();
+  assert.ok(f.producer.equityCloseDiagnostics.diagnostics.some(d => d.desk === 'joe' && d.reason === 'inexact')); f.producer.close();
 });
 
 function nullControl(read = readEquityCloses) {
@@ -178,7 +178,7 @@ for (const seconds of [119, 121]) test(`producer ${seconds}-second age boundary`
 
 test('missing day/desk records have no_record diagnostics even without activity rows', () => {
   const f = fixture(); f.write([outcome()]); f.producer.snapshot(now);
-  assert.deepEqual(f.producer.equityCloseDiagnostics, ['joe', 'joel'].map(desk => ({ reason: 'no_record', day: '2026-10-16', desk })));
+  assert.deepEqual(f.producer.equityCloseDiagnostics.diagnostics, ['joe', 'joel'].map(desk => ({ reason: 'no_record', day: '2026-10-16', desk })));
   f.producer.close();
 });
 test('producer logs only newly changed close diagnostics', () => {
@@ -197,7 +197,10 @@ test('producer bounds a large missing-history diagnostic batch', () => {
   assert.equal(diagnostics.at(-1).reason, 'diagnostics_truncated');
   assert.deepEqual(diagnostics.at(-1).reasonCounts, { stream_missing: 1, no_record: 867 });
   assert.deepEqual(diagnostics[1], { event: 'desk_equity_close', reason: 'no_record', day: '2026-10-16', desk: 'j' });
-  assert.ok(producer.equityCloseDiagnostics.length > 800);
+  const handoff = producer.equityCloseDiagnostics;
+  assert.equal(handoff.diagnostics.length, EQUITY_CLOSE_DIAGNOSTICS_LIMIT, 'the writer never receives the full list');
+  assert.deepEqual(handoff.diagnostics.slice(0, 2), [{ reason: 'stream_missing' }, { reason: 'no_record', day: '2026-10-16', desk: 'j' }]);
+  assert.deepEqual(handoff.reasonCounts, { no_record: 867, stream_missing: 1 });
   producer.snapshot(now); assert.equal(diagnostics.length, 21); producer.close();
 });
 
@@ -217,30 +220,44 @@ test('recent integrity warnings survive 43 older routine outcomes at startup, ne
   assert.ok(f.diagnostics.slice(2, 20).every((row, i, list) => !i || list[i - 1].day >= row.day));
   assert.deepEqual(f.diagnostics.at(-1), { event: 'desk_equity_close', reason: 'diagnostics_truncated',
     count: 28, reasonCounts: { duplicate_outcome: 2, no_record: 3, stale: 43 } });
-  assert.equal(f.producer.equityCloseDiagnostics.length, 48);
+  assert.equal(f.producer.equityCloseDiagnostics.diagnostics.length, 48);
   f.producer.snapshot(now); assert.equal(f.diagnostics.length, 21);
   writeFileSync(f.filename, 'invalid\n'); f.producer.snapshot(now);
   assert.equal(f.diagnostics.at(-1).reason, 'stream_invalid');
   f.producer.close();
 });
 
+// Content, mode and identity of one file through one descriptor.
+function saved(filename) {
+  const fd = fs.openSync(filename, 'r');
+  try { return { text: fs.readFileSync(fd, 'utf8'), ino: fs.fstatSync(fd).ino, mode: fs.fstatSync(fd).mode & 0o777 }; }
+  finally { fs.closeSync(fd); }
+}
+
 test('producer diagnostics persist locally, unchanged lists skip writes and recovery clears them', () => {
   const f = fixture(), filename = path.join(f.dir, 'diagnostics.json'), calls = [];
   const io = { ...fs, writeFileSync: (...args) => { calls.push(args); fs.writeFileSync(...args); } };
   const save = createEquityCloseDiagnosticsWriter(filename, { io });
   f.producer.snapshot(now); save(f.producer.equityCloseDiagnostics);
-  const fd = fs.openSync(filename, 'r');
-  try {
-    assert.deepEqual(JSON.parse(fs.readFileSync(fd, 'utf8')), {
-      diagnostics: [{ reason: 'stream_missing' }, ...f.producer.equityCloseDiagnostics.filter(row => row.reason !== 'stream_missing')],
-      reasonCounts: { no_record: 3, stream_missing: 1 },
-    });
-    assert.equal(fs.fstatSync(fd).mode & 0o777, 0o600);
-  } finally { fs.closeSync(fd); }
+  const first = saved(filename);
+  assert.deepEqual(JSON.parse(first.text), {
+    diagnostics: [{ reason: 'stream_missing' }, ...f.producer.equityCloseDiagnostics.diagnostics.filter(row => row.reason !== 'stream_missing')],
+    reasonCounts: { no_record: 3, stream_missing: 1 },
+  });
+  assert.equal(first.mode, 0o600);
   save(f.producer.equityCloseDiagnostics); assert.equal(calls.length, 1);
-  save([]); assert.deepEqual(JSON.parse(readFileSync(filename)), { diagnostics: [], reasonCounts: {} });
+  save(summarizeCloseDiagnostics([])); assert.deepEqual(JSON.parse(saved(filename).text), { diagnostics: [], reasonCounts: {} });
   assert.equal(calls.length, 2); assert.deepEqual(readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
   f.producer.close();
+});
+
+test('a deleted diagnostics file is written again without any change of content', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ops597-diagnostics-')), filename = path.join(dir, 'diagnostics.json');
+  const save = createEquityCloseDiagnosticsWriter(filename), summary = summarizeCloseDiagnostics([{ reason: 'stream_missing' }]);
+  save(summary); const first = saved(filename);
+  save(summary); assert.equal(saved(filename).ino, first.ino, 'unchanged content is not rewritten');
+  fs.unlinkSync(filename); save(summary);
+  assert.equal(saved(filename).text, first.text); assert.deepEqual(readdirSync(dir), ['diagnostics.json']);
 });
 
 test('failed local diagnostics writes retain the last list, clean temp files and retry without throwing', t => {
@@ -251,13 +268,14 @@ test('failed local diagnostics writes retain the last list, clean temp files and
       fs.writeFileSync(...args);
       if (fail) throw new Error('injected_write_failure');
     } } });
-  save([]); fail = true;
-  for (let i = 0; i < 10; i++) save([{ reason: 'stream_invalid' }]);
+  const invalid = summarizeCloseDiagnostics([{ reason: 'stream_invalid' }]);
+  save(summarizeCloseDiagnostics([])); fail = true;
+  for (let i = 0; i < 10; i++) save(invalid);
   assert.deepEqual(JSON.parse(readFileSync(filename)), { diagnostics: [], reasonCounts: {} });
   assert.deepEqual(readdirSync(dir), ['diagnostics.json']);
   assert.deepEqual(events, [{ event: 'desk_equity_close', reason: 'local_diagnostics_unavailable' }]);
-  clock = 15 * 60_000; save([{ reason: 'stream_invalid' }]); assert.equal(events.length, 2);
-  fail = false; save([{ reason: 'stream_invalid' }]);
+  clock = 15 * 60_000; save(invalid); assert.equal(events.length, 2);
+  fail = false; save(invalid);
   assert.deepEqual(JSON.parse(readFileSync(filename)), { diagnostics: [{ reason: 'stream_invalid' }], reasonCounts: { stream_invalid: 1 } });
 });
 
@@ -280,22 +298,18 @@ test('failed ticks before outcomes evaluation preserve existing diagnostics unti
   const producer = openProducer(path.join(f.dir, 'empty-results.jsonl'), { now: () => now, equityClosePath: f.filename });
   producer.ingest([{ type: 'start', at: now }, { type: 'authority', at: now, authoritative: true, disagreement: false, evidence: [] }]);
   f.write([]); producer.snapshot(now); save(producer.equityCloseDiagnostics);
-  assert.deepEqual(producer.equityCloseDiagnostics, []); assert.equal(writes.length, 1);
+  assert.deepEqual(producer.equityCloseDiagnostics, { diagnostics: [], reasonCounts: {} }); assert.equal(writes.length, 1);
   assert.deepEqual(JSON.parse(readFileSync(filename)), { diagnostics: [], reasonCounts: {} });
   producer.close();
 });
 
 test('saved diagnostics cap entries with integrity first and count even dropped reasons', () => {
-  let saved;
-  const save = createEquityCloseDiagnosticsWriter('/fixture/diagnostics.json', { io: {
-    readdirSync: () => [], writeFileSync: (_filename, bytes) => { saved = JSON.parse(bytes); }, renameSync: () => {},
-  } });
   const routine = Array.from({ length: EQUITY_CLOSE_DIAGNOSTICS_LIMIT + 5 }, (_, i) => ({ reason: 'no_record',
     day: new Date(Date.parse('2026-01-01T12:00:00Z') + i * 86400_000).toISOString().slice(0, 10), desk: 'j' }));
   const integrity = [{ reason: 'stream_invalid' }, { reason: 'duplicate_outcome', day: '2026-01-01', desk: 'j' },
     { reason: 'day_not_closed', day: '2026-11-16', desk: 'j' }];
   const all = [...routine, { reason: 'stale', day: '2025-12-31', desk: 'j' }, ...integrity], original = structuredClone(all);
-  save(all);
+  const saved = summarizeCloseDiagnostics(all);
   assert.equal(saved.diagnostics.length, EQUITY_CLOSE_DIAGNOSTICS_LIMIT);
   assert.deepEqual(saved.diagnostics.slice(0, 3), [integrity[2], integrity[1], integrity[0]]);
   assert.deepEqual(saved.diagnostics.slice(3), routine.slice().reverse().slice(0, EQUITY_CLOSE_DIAGNOSTICS_LIMIT - 3));
@@ -305,18 +319,18 @@ test('saved diagnostics cap entries with integrity first and count even dropped 
 
 test('startup removes only matching stale temp files and ignores individual cleanup errors', () => {
   const removed = [];
-  const entries = ['diagnostics.json.crash.tmp', 'diagnostics.json.next.tmp', 'diagnostics.json', 'diagnostics.json.tmp',
-    'other.json.crash.tmp', 'diagnostics.json.crash.tmp.keep', 'prefix-diagnostics.json.crash.tmp'];
+  const [crash, next] = ['0b7f3c1e-5d2a-4e8f-9a6b-1c2d3e4f5a6b', '9f8e7d6c-5b4a-4321-8765-0123456789ab'].map(uuid => `diagnostics.json.${uuid}.tmp`);
+  const entries = [crash, next, 'diagnostics.json', 'diagnostics.json.tmp', 'diagnostics.json.operator-copy.tmp',
+    crash.replace('diagnostics', 'other'), `${crash}.keep`, `prefix-${crash}`];
   createEquityCloseDiagnosticsWriter('/fixture/diagnostics.json', { io: {
     readdirSync: (directory, options) => {
       assert.equal(directory, '/fixture'); assert.deepEqual(options, { withFileTypes: true });
       return [...entries.map(name => ({ name, isFile: () => true })),
-        { name: 'diagnostics.json.directory.tmp', isFile: () => false },
-        { name: 'diagnostics.json.symlink.tmp', isFile: () => false }];
+        { name: crash.replace('0b7f', 'dddd'), isFile: () => false }]; // A directory or symlink with a matching name.
     },
     unlinkSync: filename => { removed.push(filename); if (removed.length === 1) throw new Error('cleanup_failed'); },
   } });
-  assert.deepEqual(removed, ['/fixture/diagnostics.json.crash.tmp', '/fixture/diagnostics.json.next.tmp']);
+  assert.deepEqual(removed, [crash, next].map(name => `/fixture/${name}`));
   assert.doesNotThrow(() => createEquityCloseDiagnosticsWriter('/fixture/diagnostics.json', { io: {
     readdirSync: () => { throw new Error('directory_unavailable'); },
   } }));

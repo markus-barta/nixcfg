@@ -302,19 +302,13 @@ NixFleet previously provided centralized monitoring and push-button deployment v
 
 ### Pharos Host Settings
 
-Safe host display preferences live in the versioned
-`modules/pharos-host-preferences.json` registry. The
-`pharos-host-settings.yml` workflow accepts only an existing registry host, a
-six-digit accent color, `server` or `workstation`, and three boolean alert
-preferences. It updates the registry with `jq`, regenerates the declared hsb8
-manifest, evaluates the target NixOS configuration, opens a pull request, waits
-for the repository pull-request checks, and merges without an admin bypass.
-
-This workflow changes declared git state only. It does not run
-`nixos-rebuild`, restart a beacon, or otherwise deploy to a host. Pharos must
-continue to show merged settings as declared but not applied until a later host
-rebuild and beacon report prove the runtime value. Fleet-wide automatic
-pull/rebuild remains a separate, currently unsolved deployment concern.
+Host display preferences live in the versioned
+`modules/pharos-host-preferences.json` registry: a six-digit accent color,
+`server` or `workstation`, three boolean alert preferences, and two optional
+numeric overrides. Change it by hand in a pull request; T08 refuses a registry
+the beacons would reject. Pharos 2 cannot change settings, so the Pharos 1
+settings workflow is gone (OPS-523). A change reaches a host with its next
+switch.
 
 ### Pharos Release Coordination
 
@@ -324,8 +318,10 @@ scheme, monotonic release sequence, source commit, immutable image digest, and
 the v0.2.0 legacy-to-calendar anchor. The workflow accepts the legacy release
 only at that recorded anchor. Calendar releases require a signed
 `release-set.json` plus its `release-set.sigstore.json` Sigstore bundle, a real
-long-form UTC `YY.MM.DD.hh.mm.ss` coordinate, and a strictly increasing
-sequence; missing, ambiguous, short-form, or malformed metadata fails closed.
+UTC `YYMMDDhhmmss.0.0` coordinate, and a strictly increasing sequence; missing,
+ambiguous, or malformed metadata fails closed. New releases declare
+`inspr-calver-3` (INSPR-CalVer3). Records of earlier schemes stay readable as
+history, but a release that declares one after CalVer3 is refused (NIX-587).
 The signed set also binds the Cargo projection, source-lock digest, version and
 source-tag OCI references, OCI index, linux/amd64 image, SPDX artifact, cosign
 signature manifest, provenance/SBOM manifests and layers, and the exact v0.2.0

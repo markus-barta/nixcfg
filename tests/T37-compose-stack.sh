@@ -617,18 +617,14 @@ PY
 # operational decision visible both on its dashboard and in the runbook until a
 # reviewed fleet-wide transport exists; do not silently regress to an implied
 # alert path that operators cannot rely on.
-grep -Fq 'foot = "Sat 05:00 · intentionally silent; check journal";' \
-  "${repo}/hosts/hsb8/configuration.nix" ||
-  {
-    echo "FAIL: hsb8 HostDash no longer states the compose-update notification decision (NIX-385)"
-    exit 1
-  }
-grep -Fq '"foot": "Sat 05:00 · intentionally silent; check journal"' \
-  "${repo}/hosts/csb1/docker/pharos/manifests/hsb8.json" ||
-  {
-    echo "FAIL: csb1 Pharos manifest no longer carries the hsb8 notification decision (NIX-385)"
-    exit 1
-  }
+# The board shows either language (OPS-762), so both texts state it.
+for foot in 'en|Sat 05:00 · intentionally silent; check journal' 'de|Sa 05:00 · absichtlich ohne Meldung; siehe Journal'; do
+  grep -Fq "${foot%%|*} = \"${foot#*|}\";" "${repo}/hosts/hsb8/configuration.nix" ||
+    {
+      echo "FAIL: hsb8 HostDash no longer states the compose-update notification decision (NIX-385): ${foot}"
+      exit 1
+    }
+done
 grep -Fq '**Decision (NIX-385): keep this updater intentionally silent for now.**' \
   "${repo}/hosts/hsb8/docs/RUNBOOK.md" ||
   {

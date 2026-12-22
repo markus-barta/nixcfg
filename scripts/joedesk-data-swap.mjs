@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// OPS-354: the single stopped-writer swap used by rollback and the lab.
+// OPS-354: the single stopped-writer swap used by the cutover procedure and the lab.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
