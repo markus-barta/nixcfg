@@ -1309,8 +1309,9 @@ in
   # /run/agenix/traefik-variables since OPS-121. (Valid regardless of the
   # legacy tree's fate — the NIX-116 archive itself was reverted.)
   # OPS-841 (PQC pilot): host-local ML-KEM-768 + X25519 age identity. csb1 is the
-  # recovery host: hybrid-only files for other hosts also name csb1's recipient, so
-  # csb1 can re-wrap them if their host is lost. No secret uses it yet.
+  # recovery host: hybrid-only files for other servers also name csb1's recipient, so
+  # csb1 can re-wrap them if their host is lost. Not the Macs' files (OPS-905): their
+  # spare key is only in 1Password.
   services.pqAgeIdentity.enable = true;
 
   age.secrets.traefik-variables = {

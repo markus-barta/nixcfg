@@ -67,7 +67,7 @@ in
           "pharos-reporter"
           "janus"
         ];
-        description = "Consumer key basenames; each needs aeon/<name>.age declared in secrets.nix (private nixcfg-secrets input).";
+        description = "Consumer key basenames; each needs aeon/<name>.age declared in secrets.nix or secrets-pq.nix (private nixcfg-secrets input).";
       };
 
       encryptedDir = lib.mkOption {

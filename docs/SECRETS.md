@@ -145,9 +145,10 @@ with the spare key (the note in its 1Password entry has the steps) and sealed ag
 An identity that exists is never replaced: if a switch warns that it "cannot be used", run
 `age-keygen -y ~/.inspr/age/pq-identity.txt | cut -c1-7`. `age1pq1`: the switch had a passing
 problem, switch again. Anything else: prove the tool first, `age-keygen -pq 2>/dev/null |
-age-keygen -y | cut -c1-7` must say `age1pq1`. If it does, ask the existing key once more. If that
-still doesn't say `age1pq1` and `cat` can read the file (output to /dev/null), the file is broken or
-of the old kind: move it aside, switch again, and seal the files again as above.
+age-keygen -y | cut -c1-7` must say `age1pq1`. If it does, ask the existing key once more. Only if
+that says `age1` and something else than `pq1` (the old kind), or its error message is about the content of the file and not
+about reading it: move the file aside, don't delete it, and switch again. The new identity can't
+open the hybrid files until they are sealed again as above.
 
 Architecture details (category × scope, future Paimos / FleetCom integration):
 see `~/Code/inspr/playbook.md → "Architecture — secrets / agent-exception design"`.
