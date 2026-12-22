@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-# T143-mac-pq-identity.sh puts bash >= 5 and age >= 1.3 first on PATH; commands are named, not configured.
+# T145-mac-pq-identity.sh puts bash >= 5 and age >= 1.3 first on PATH; commands are named, not configured.
 
 
 def locked(name):
@@ -22,12 +22,12 @@ def locked(name):
 
 NIXPKGS = locked("nixpkgs")
 # A checkout of inspr-modules with nativeIdentityFiles can be tried before it is pinned.
-PUBLIC = os.environ.get("T143_INSPR_MODULES") or locked("inspr-modules")
+PUBLIC = os.environ.get("T145_INSPR_MODULES") or locked("inspr-modules")
 
 
 class MacIdentity(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="t143-"))
+        self.root = Path(tempfile.mkdtemp(prefix="t145-"))
         self.addCleanup(self.clean)
         self.home, self.secrets, tools = self.root / "home", self.root / "secrets", self.root / "tools/bin"
         for path in (self.home / ".ssh", self.secrets / "agents/shared", self.secrets / "agents/host/mac", self.secrets / "aeon", tools):
@@ -64,10 +64,10 @@ class MacIdentity(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr[-3000:])
         return json.loads(p.stdout)
 
-    def run_steps(self, evaluated, *names, environment=None):
+    def run_steps(self, evaluated, *names, environment=None, tmutil=0):
         """Like Home Manager: one bash with errexit, the steps one after the other."""
         script = "\n".join(evaluated["activation"][n]["data"] for n in names).replace("/usr/bin/tmutil", str(self.root / "tmutil"))
-        (self.root / "tmutil").write_text(f'#!/bin/sh\necho "$@" >> {self.root}/tmutil.log\n')
+        (self.root / "tmutil").write_text(f'#!/bin/sh\necho "$@" >> {self.root}/tmutil.log\nexit {tmutil}\n')
         (self.root / "tmutil").chmod(0o755)
         return subprocess.run(["bash", "-c", "set -eu -o pipefail\n" + script + "\necho REACHED-THE-END"], capture_output=True, text=True,
                               env={"PATH": os.environ["PATH"], "HOME": str(self.home), **(environment or {})})
@@ -125,6 +125,41 @@ class MacIdentity(unittest.TestCase):
             self.assertIn("set aside an unusable identity", self.make_identity(e).stderr)
             self.assertTrue(self.recipient.read_text().startswith("age1pq1"))
         self.assertEqual(len(list(self.identity.parent.glob("pq-identity.txt.invalid-*"))), 2)
+
+    def keygen_failing(self, condition):
+        """age-keygen that fails when the shell condition holds; $N counts the calls with -y."""
+        keygen = self.root / "tools/bin/age-keygen"
+        keygen.unlink()
+        keygen.write_text(f'#!/bin/sh\nN=0\nif [ "$1" = -y ]; then echo x >> {self.root}/calls; N=$(wc -l < {self.root}/calls); fi\n'
+                          f'if {condition}; then exit 1; fi\nexec {shutil.which("age-keygen")} "$@"\n')
+        keygen.chmod(0o755)
+
+    def test_failing_tool_never_moves_a_valid_identity(self):
+        """Pre-review 2.1: age-keygen fails, once or always; the key is fine."""
+        e = self.evaluate()
+        self.make_identity(e)
+        first = self.identity.read_bytes()
+        for condition in ('[ "$N" -eq 1 ]', '[ "$1" = -y ]', "true"):
+            with self.subTest(condition):
+                (self.root / "calls").write_text("")
+                (self.root / "calls").unlink()
+                self.keygen_failing(condition)
+                self.make_identity(e)
+                self.assertEqual(self.identity.read_bytes(), first)
+                self.assertEqual(list(self.identity.parent.glob("*.invalid-*")), [])
+
+    def test_no_new_key_without_the_time_machine_exclusion(self):
+        """Pre-review 2.2: a new key would go into the next backup."""
+        e = self.evaluate()
+        p = self.run_steps(e, "homePqAgeIdentity", tmutil=1)
+        self.assertIn("REACHED-THE-END", p.stdout, p.stderr)
+        self.assertIn("could not leave", p.stderr)
+        self.assertFalse(self.identity.exists())
+        self.make_identity(e)
+        first = self.identity.read_bytes()
+        p = self.run_steps(e, "homePqAgeIdentity", tmutil=1)  # an existing key stays in use
+        self.assertIn("could not leave", p.stderr)
+        self.assertEqual(self.identity.read_bytes(), first)
 
     def test_failure_only_warns(self):
         e = self.evaluate()

@@ -8,13 +8,14 @@
 #   ~/.inspr/age/pq-recipient.txt   0444, the public age1pq1… line for secrets-pq.nix
 #
 # Safety, as on the servers:
-# - a valid identity is never overwritten; a broken one is renamed aside, never deleted;
+# - a valid identity is never overwritten or moved, also not when age-keygen itself fails;
+#   a broken one is renamed aside, never deleted;
 # - a failure here only warns: files sealed to the SSH key keep working;
 # - the consumers (inspr.secrets.agents, uzumaki.aeon) check the file with age-keygen before
 #   they use it, because age refuses every secret when one identity file is malformed.
 #
 # The folder is left out of Time Machine: a backup must not carry the key that opens the
-# secrets (OPS-1100). A Mac restored from a backup makes a new identity; its files are then
+# secrets (OPS-1100). Without that exclusion no key is made. A Mac restored from a backup makes a new identity; its files are then
 # re-encrypted from the recovery host csb1 (scripts/mac-pq-rewrap.py in the ops repository).
 {
   config,
@@ -72,15 +73,24 @@ in
               keygen=${pkgs.age}/bin/age-keygen
               valid() { [ -s "$1" ] && "$keygen" -y "$1" 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^age1pq1'; }
               ${bin}/mkdir -p "$dir" && ${bin}/chmod 0700 "$dir" || exit 1
+              excluded=yes
               ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
-                /usr/bin/tmutil addexclusion "$dir" || echo "pq-age: WARNING — could not leave $dir out of Time Machine" >&2
+                /usr/bin/tmutil addexclusion "$dir" || excluded=no
+                [ "$excluded" = yes ] || echo "pq-age: WARNING — could not leave $dir out of Time Machine" >&2
               ''}
+              if [ -e "$identity" ] && ! valid "$identity"; then
+                # Maybe age-keygen failed (no memory, damaged store path), not the key: prove
+                # the tool on a throwaway key and look a second time before moving anything.
+                "$keygen" -pq 2>/dev/null | "$keygen" -y 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^age1pq1' || exit 1
+              fi
               if [ -e "$identity" ] && ! valid "$identity"; then
                 aside="$(${bin}/mktemp "$identity.invalid-XXXXXX")" || exit 1
                 ${bin}/mv -f "$identity" "$aside" || exit 1
                 echo "pq-age: WARNING — set aside an unusable identity as $aside; files sealed only to it must be re-encrypted (OPS-905)" >&2
               fi
               if [ ! -e "$identity" ]; then
+                # A new key must not get into a backup (OPS-1100): no exclusion, no key.
+                [ "$excluded" = yes ] || exit 1
                 # Stage, check, then publish with one rename.
                 next="$dir/.pq-identity.next"
                 ${bin}/rm -f "$next" || exit 1
