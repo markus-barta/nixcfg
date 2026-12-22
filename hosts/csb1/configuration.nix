@@ -112,8 +112,13 @@ let
 
     ${pkgs.coreutils}/bin/rm -rf "$staging_dir"
     ${pkgs.coreutils}/bin/install -d -m 0700 "$staging_dir"
-    if ! ${pkgs.docker}/bin/docker exec --user postgres "$container" \
-      pg_dump -U postgres -d aeon -Fc >"$staging_dir/aeon.dump"; then
+    # OPS-936: a killed `docker exec` leaves pg_dump running in the container with
+    # its locks. So the container ends it, before the unit's own TimeoutStartSec,
+    # and the session name lets aeonPostgresBackupCleanup find exactly this dump.
+    if ! ${pkgs.docker}/bin/docker exec --user postgres \
+      --env PGAPPNAME=aeon-postgres-backup-snapshot "$container" \
+      timeout --kill-after=15 840 \
+      pg_dump -U postgres -d aeon -Fc --lock-wait-timeout=60s >"$staging_dir/aeon.dump"; then
       echo "aeon-db pg_dump failed; keeping the previous recovery point" >&2
       exit 1
     fi
@@ -129,6 +134,19 @@ let
     ${pkgs.coreutils}/bin/mv "$staging_dir" "$snapshot_dir"
     ${pkgs.coreutils}/bin/rm -rf "$previous_dir"
     echo "aeon-postgres recovery point published"
+  '';
+  # OPS-936: after a stopped or failed run, end a dump session that outlived it.
+  # The session name is set only by the script above, so no other session matches.
+  aeonPostgresBackupCleanup = pkgs.writeShellScript "aeon-postgres-backup-cleanup" ''
+    set -eu
+    [ "$SERVICE_RESULT" != success ] || exit 0
+    ended="$(${pkgs.docker}/bin/docker exec --user postgres aeon-db \
+      timeout 20 psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d aeon -c "
+        SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+        WHERE application_name = 'aeon-postgres-backup-snapshot'
+          AND datname = 'aeon' AND usename = 'postgres'
+          AND backend_type = 'client backend'")"
+    echo "aeon-postgres leftover dump sessions ended: $ended"
   '';
 
   # OPS-1056: these three postgres:16 services use their image's local
@@ -1014,8 +1032,9 @@ in
     };
   };
 
-  # AEON-73: the ~778 MB dump now exceeds 3 minutes; start at 00:50 with a
-  # 900-second timeout to finish by 01:05, before HAUSV's 01:10 dump and Restic's 01:30 backup.
+  # AEON-73: the ~778 MB dump now exceeds 3 minutes. Started at 00:50, it is over by
+  # 01:08:30 even if the timer fires a minute late and all five stop phases time out:
+  # before HAUSV's 01:10 dump and Restic's 01:30 backup.
   systemd.services.aeon-postgres-backup-snapshot = {
     description = "Publish a consistent Aeon PostgreSQL recovery point";
     requires = [ "docker.service" ];
@@ -1026,7 +1045,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStart = aeonPostgresBackupSnapshot;
+      ExecStopPost = aeonPostgresBackupCleanup;
       TimeoutStartSec = "900";
+      TimeoutStopSec = "30";
     };
   };
 

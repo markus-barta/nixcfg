@@ -33,7 +33,9 @@ case "$1" in
       *) echo "${TEST_RUNNING:-true}" ;;
     esac ;;
   exec)
-    [ "$*" = 'exec --user postgres aeon-db pg_dump -U postgres -d aeon -Fc' ] || exit 90
+    if [ "$4 $6" = 'aeon-db 20' ]; then printf '%s\n' "$@" >"$TEST_ROOT/cleanup.args"; echo 1; exit 0; fi
+    # OPS-936: the limits belong inside the container, next to pg_dump.
+    [ "$*" = 'exec --user postgres --env PGAPPNAME=aeon-postgres-backup-snapshot aeon-db timeout --kill-after=15 840 pg_dump -U postgres -d aeon -Fc --lock-wait-timeout=60s' ] || exit 90
     [ "${TEST_DUMP:-ok}" != empty ] || exit 0
     echo 'new recovery point'
     [ "${TEST_DUMP:-ok}" != fail ] ;;
@@ -62,25 +64,43 @@ esac
         )
         self.helper("rm", f"exec python3 {shlex.quote(str(cleanup))} \"$@\"")
         source = (HOST / "configuration.nix").read_text()
-        script = re.search(
-            r'aeonPostgresBackupSnapshot = pkgs.writeShellScript "[^"]+" \'\'(.*?)\n  \'\';',
-            source, re.S,
-        ).group(1)
-        script = re.sub(r"\$\{pkgs\.(?:docker|coreutils|postgresql_18)\}/bin", str(self.bin), script)
-        script = script.replace("/var/lib/csb1-docker", str(self.root))
-        self.script = self.root / "snapshot.sh"
-        self.script.write_text(script)
+        for name in ("Snapshot", "Cleanup"):
+            script = re.search(
+                rf'aeonPostgresBackup{name} = pkgs.writeShellScript "[^"]+" \'\'(.*?)\n  \'\';',
+                source, re.S,
+            ).group(1)
+            script = re.sub(r"\$\{pkgs\.(?:docker|coreutils|postgresql_18)\}/bin", str(self.bin), script)
+            script = script.replace("/var/lib/csb1-docker", str(self.root))
+            (self.root / f"{name}.sh").write_text(script)
 
     def helper(self, name, body):
         path = self.bin / name
         path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
         path.chmod(0o755)
 
-    def run_snapshot(self, **settings):
+    def run_snapshot(self, script="Snapshot", **settings):
         return subprocess.run(
-            ["sh", str(self.script)], capture_output=True, text=True,
-            env={**os.environ, **settings},
+            ["sh", str(self.root / f"{script}.sh")], capture_output=True, text=True,
+            env={**os.environ, "TEST_ROOT": str(self.root), **settings},
         )
+
+    def test_cleanup_ends_only_this_dumps_session(self):
+        args = self.root / "cleanup.args"
+        self.assertEqual(self.run_snapshot("Cleanup", SERVICE_RESULT="success").returncode, 0)
+        self.assertFalse(args.exists(), "a successful run must not touch the database again")
+        for result in ("timeout", "signal", "exit-code"):
+            with self.subTest(result=result):
+                self.assertEqual(self.run_snapshot("Cleanup", SERVICE_RESULT=result).returncode, 0)
+                sent = args.read_text()
+                args.unlink()
+                self.assertEqual(sent.splitlines()[:6], ["exec", "--user", "postgres", "aeon-db", "timeout", "20"])
+                self.assertEqual(
+                    " ".join(sent[sent.index("SELECT"):].split()),
+                    "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity"
+                    " WHERE application_name = 'aeon-postgres-backup-snapshot'"
+                    " AND datname = 'aeon' AND usename = 'postgres'"
+                    " AND backend_type = 'client backend'",
+                )
 
     def test_failures_preserve_published_dump_and_timestamp(self):
         for settings in (

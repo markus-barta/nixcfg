@@ -4203,7 +4203,7 @@ All secrets now materialize from agenix at `/run/agenix/hsb1-*` on boot. `/etc/s
 **Device Details:**
 
 - **Name**: ACME BK03
-- **MAC Address**: `20:73:00:04:21:4F`
+- **MAC Address**: `<KEYBOARD_MAC>`
 - **Type**: Human Interface Device (HID) - Keyboard
 - **Class**: 0x00002540 (keyboard)
 - **Modalias**: usb:v04E8p7021d0001
@@ -4220,20 +4220,20 @@ All secrets now materialize from agenix at `/run/agenix/hsb1-*` on boot. `/etc/s
 ```bash
 ssh mba@hsb1.lan
 
-# Start scanning (look for "ACME BK03" or MAC 20:73:00:04:21:4F)
+# Start scanning (look for "ACME BK03" or MAC <KEYBOARD_MAC>)
 bluetoothctl scan on
 
 # In another terminal or after seeing the device:
-bluetoothctl pair 20:73:00:04:21:4F
-bluetoothctl trust 20:73:00:04:21:4F
-bluetoothctl connect 20:73:00:04:21:4F
+bluetoothctl pair <KEYBOARD_MAC>
+bluetoothctl trust <KEYBOARD_MAC>
+bluetoothctl connect <KEYBOARD_MAC>
 ```
 
 3. **Verify connection:**
 
 ```bash
 # Check Bluetooth status
-bluetoothctl info 20:73:00:04:21:4F
+bluetoothctl info <KEYBOARD_MAC>
 
 # Find input device path
 cat /proc/bus/input/devices | grep -A 10 'ACME'
@@ -4245,7 +4245,7 @@ cat /proc/bus/input/devices | grep -A 10 'ACME'
 4. **Unpair/Remove:**
 
 ```bash
-bluetoothctl remove 20:73:00:04:21:4F
+bluetoothctl remove <KEYBOARD_MAC>
 ```
 
 **Notes:**
