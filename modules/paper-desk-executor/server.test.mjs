@@ -476,10 +476,43 @@ test("OPS-333 a recon that can never start is refused without a row and does not
   assert.deepEqual(seen, ["j-recon-ran", "j-flatten-slow"]);
   assert.deepEqual([...openLedger(ctx.stateDir).load().intents.keys()], ["j-recon-ran", "j-flatten-slow"]);
   assert.equal((await (await fetch(`${ctx.url}/v1/health`)).json()).status, "ok");
-  // Without any desk's client IDs every recon fails in the executor, and that counts.
-  const unconfigured = await start(t, { execute: async () => { throw new Error("desk has no ownership client IDs"); } });
-  assert.equal((await post(unconfigured.url, valid({ intentId: "j-recon-unconfigured", action: "recon", order: undefined }))).status, 422);
-  assert.equal((await (await fetch(`${unconfigured.url}/v1/health`)).json()).status, "degraded");
+  // Without any known desk's client IDs every recon fails in the executor, and that counts.
+  for (const ownership of [{}, { j: [], joe: [] }, { retired: [28] }]) {
+    const unconfigured = await start(t, { execute: async () => { throw new Error("desk has no ownership client IDs"); }, attributionConfig: { ownership } });
+    assert.equal((await post(unconfigured.url, body("j-recon-unconfigured", { createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 300_000).toISOString() }))).status, 422);
+    assert.equal((await (await fetch(`${unconfigured.url}/v1/health`)).json()).status, "degraded", JSON.stringify(ownership));
+  }
+});
+
+test("OPS-333 health judges the capacity after retention, like admission, and writes nothing", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  const seed = await start(t, { execute: async (intent) => okResult(intent) });
+  const { statePath } = openLedger(seed.stateDir);
+  assert.equal((await fetch(`${seed.url}/v1/health`)).status, 200);
+  const empty = JSON.parse(readFileSync(statePath, "utf8"));
+  const receipt = (hours) => { const at = new Date(Date.now() - hours * 3_600_000).toISOString(); return { action: "recon", desk: "j", hash: "h", status: "done", claimedAt: at, finishedAt: at, result: { resultCompacted: true } }; };
+  const recons = (expired) => Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`j-recon-${i}`, receipt(i < expired ? 60 : 1)]));
+  const note = "x".repeat(MAX_STATE_BYTES - 200_000);
+  const failedCapture = { ok: false, since: new Date().toISOString(), code: "EIO", count: 1 };
+  const failing = () => { throw Object.assign(new Error("full"), { code: "EIO" }); };
+  for (const [name, more, options, admitted] of [
+    ["a weekend's receipts", { intents: recons(1) }, {}, true],
+    ["a large expired row", { intents: { "j-recon-0": { ...receipt(60), note } } }, {}, true],
+    ["all current", { intents: recons(0) }, {}, false],
+    ["the capture works", { intents: recons(1) }, { beforePrune() {} }, true],
+    ["the capture fails, so nothing expires", { intents: recons(1), resultsCapture: failedCapture }, { beforePrune: failing }, false],
+  ]) {
+    const body = JSON.stringify({ ...empty, ...more });
+    writeFileSync(statePath, body);
+    const { url } = await start(t, { execute: async (intent) => okResult(intent), stateDir: seed.stateDir, ...options });
+    const health = await (await fetch(`${url}/v1/health`)).json();
+    assert.equal(health.recon.failing, !admitted, name);
+    assert.equal(readFileSync(statePath, "utf8") === body, true, `${name}: health wrote the ledger`);
+    assert.equal(warnings.mock.calls.filter(({ arguments: [line] }) => String(line).includes("ledger_retention_pruned")).length, 0, name);
+    assert.equal((await post(url, valid({ intentId: "j-recon-next", action: "recon", order: undefined }))).status, admitted ? 200 : 500, name);
+    warnings.mock.resetCalls();
+  }
 });
 
 test("KEEP and schema failures are rejected before execution", async (t) => {

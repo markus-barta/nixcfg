@@ -197,9 +197,19 @@ export function pruneState(state, now = Date.now(), { reconRetentionMs = reconRe
 
 // A full recon receipt budget must not consume the state-changing claim
 // budget. Both remain bounded; only another recon is refused at its cap.
-export function ledgerFull(state, action, bytes = Buffer.byteLength(serializeState(state))) {
+function ledgerFull(state, action, bytes = Buffer.byteLength(serializeState(state))) {
   const claims = [...state.intents.values()].filter((row) => (row.action === "recon") === (action === "recon")).length;
   return claims >= MAX_INTENTS || state.executions.length >= 50000 || bytes > MAX_STATE_BYTES - 262144;
+}
+
+// Would admission refuse this action? It prunes first, so judge a pruned copy;
+// nothing is captured, logged or written. While the results capture fails,
+// admission keeps every row (pruneState), and so does this.
+export function admissionFull(state, action, bytes, { reconRetentionMs = reconRetention(), beforePrune } = {}) {
+  if (!ledgerFull(state, action, bytes)) return false; // Retention only removes rows.
+  const view = { ...state };
+  if (!beforePrune || state.resultsCapture?.ok !== false) pruneRetainedState(view, Date.now(), reconRetentionMs);
+  return ledgerFull(view, action);
 }
 
 export function admitIntent(state, action, options) {

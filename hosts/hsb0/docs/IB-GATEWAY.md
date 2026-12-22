@@ -477,7 +477,7 @@ the executor logs one warning per crossing of 75% usage.
 `brakes.concurrentObservedAt`), and `failing`. `failing` is true while the latest
 recon attempt failed, also when it was refused before it was claimed or answered
 with `ownershipComplete: false` (stale pusher history: no desk positions, no
-PnL), and while the ledger is too full to accept another recon; health is then
+PnL), and while the ledger is too full to accept another recon, retention included; health is then
 `degraded` until a recon succeeds. A replayed intent does not count, nor does a
 recon that expired in the queue or comes from a desk without ownership client IDs:
 both are refused without a ledger row. Desks

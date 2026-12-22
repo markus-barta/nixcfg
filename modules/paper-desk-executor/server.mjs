@@ -30,7 +30,7 @@ import {
   normalizePeer,
   peerAllowed,
 } from "./security.mjs";
-import { admitIntent, ledgerFull, openLedger, CAPTURE_DEGRADED_ADMISSION_BYTES, MAX_STATE_BYTES } from "./state.mjs";
+import { admissionFull, admitIntent, openLedger, CAPTURE_DEGRADED_ADMISSION_BYTES, MAX_STATE_BYTES } from "./state.mjs";
 import { createAlertDelivery, deliveryHealth } from "./mailbox-alerts.mjs";
 import { configuredMailboxSocket } from "./local-mailbox-client.mjs";
 import { createMarketData, validMarketSymbol } from "./market-data.mjs";
@@ -237,12 +237,12 @@ export function createServer(options) {
 
   // Such a recon never starts and says nothing about reconciliation, so it is
   // refused before the claim and does not count. An intent that has a row gets
-  // its replay; without any desk's client IDs the executor itself is at fault.
+  // its replay; if no desk has client IDs the executor itself is at fault.
   function refuseRecon(intent) {
     if (intent.action !== "recon") return null;
     try {
       assertSideEffect(intent);
-      if (Object.keys(attribution.ownership).length && !attribution.ownership[intent.desk]?.length) throw new Error("desk has no ownership client IDs");
+      if (DESKS.some((desk) => attribution.ownership[desk]?.length) && !attribution.ownership[intent.desk]?.length) throw new Error("desk has no ownership client IDs");
       return null;
     } catch (error) {
       if (ledger.load().intents.has(intent.intentId)) return null;
@@ -272,7 +272,7 @@ export function createServer(options) {
     const succeeded = (row) => reconSucceeded(row.status, row.result);
     const lastSuccessAt = newest(rows.filter(succeeded), "finishedAt")?.finishedAt ?? null;
     return {
-      failing: ledgerFull(state, "recon", ledgerBytes) || (lastReconFailed ?? (rows.length > 0 && !succeeded(newest(rows, "claimedAt")))),
+      failing: admissionFull(state, "recon", ledgerBytes, ledger) || (lastReconFailed ?? (rows.length > 0 && !succeeded(newest(rows, "claimedAt")))),
       lastSuccessAt,
       lastSuccessAgeSeconds: ageSeconds(lastSuccessAt),
       concurrentObservedAgeSeconds: ageSeconds(state.concurrentObservedAt),
