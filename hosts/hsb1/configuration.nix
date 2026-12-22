@@ -27,6 +27,12 @@ let
       (old: {
         postInstall = (old.postInstall or "") + ''
           rm -rf "$out/share/hostdash-hsb1/joe"
+          # OPS-1097: the lamps are controlled in hausnetz; :8766 is only the API behind it. The
+          # card opens that page and reports the service from host evidence alone, since a browser
+          # probe would now measure hausnetz.
+          substituteInPlace "$out/share/hostdash-hsb1/config.js" \
+            --replace-fail 'url: "http://hsb1.lan:8766/", sameHost: true, port: ":8766"' \
+                           'url: "http://hausnetz.lan/#/control", path: "hausnetz.lan", probe: false'
         '';
       });
 in
@@ -316,6 +322,8 @@ in
       ./docker/hsb1-home-kig.conf
       ./docker/hsb1-home-baustellenspiel.conf
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.hsb1-mailrelay-env.file ];
     # All project-docker services are declared here. PIXD-117: also removes
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;

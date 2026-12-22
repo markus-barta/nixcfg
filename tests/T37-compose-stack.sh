@@ -217,6 +217,17 @@ else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
 
+# OPS-1039: a rotated mail relay key converges the smtp service alone, on every host with a relay.
+[[ "$(nix-instantiate --eval --strict "${repo}/tests/compose-service-trigger-eval.nix")" == true ]]
+while read -r config; do
+  host="$(basename "$(dirname "$config")")"
+  grep -Fq "serviceRestartTriggers.smtp = [ config.age.secrets.${host}-mailrelay-env.file ];" "$config" ||
+    {
+      echo "FAIL: ${host} keeps the old relay key after a rotation (OPS-1039)"
+      exit 1
+    }
+done < <(grep -l 'age.secrets.[a-z0-9]*-mailrelay-env = ' "${repo}"/hosts/*/configuration.nix)
+
 # OPS-1064: every checkout file bind must independently change only Restic's label.
 nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" --apply '
   hosts: builtins.concatStringsSep "" (map (name: (builtins.getAttr name hosts).checkResticBinds)

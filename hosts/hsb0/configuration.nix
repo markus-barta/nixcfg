@@ -469,6 +469,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
       ./docker/hsb0-home-videos.conf
       ./docker/hsb0-home-pharosfleet.conf
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.hsb0-mailrelay-env.file ];
     # ncps must not start on an empty /var/lib/ncps — the old docker-ncps
     # ordering unit was a phantom (QA-2). Wants+After, not Requires: the stack
     # must not fail outright if the cache mount does.
