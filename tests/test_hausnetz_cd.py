@@ -172,8 +172,9 @@ class Fixture:
             "ssh_retry_timeout": 0.4, "backup_preflight_budget": 0.1, "backup_copy_budget": 0.1, "backup_ack_margin": 0.05,
             "acceptance_command": [str(self.bin / "acceptance"), "{trusted_rev}", "just", "acceptance",
                                    "{url}", "{version}", "{caps_sha256}"],
-            # OPS-964: the full production budget, so no live tick judges the fixture's checker by the speed of the
-            # machine; tick() still bounds a hang. A test about this deadline sets its own short one.
+            # OPS-964: the checker gets the production budget, so a slow machine does not make it a red checker. The
+            # clock stays real: a machine that stalls past poll_timeout, the backup ack window or tick()'s own limit
+            # still fails a live tick. A test about the checker's deadline sets its own short one.
             "acceptance_url": "http://fixture.invalid", "acceptance_timeout": ACCEPTANCE_TIMEOUT,
             "alarm_command": [str(self.bin / "alarm")],
             "secondary_telegram_command": [str(self.bin / "ssh"), "-T", "-o", "BatchMode=yes",
@@ -3547,9 +3548,11 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertIn("generation=" + str(self.f.root / "system-2-link"), self.f.events("mailbox")[0]["text"])
         self.assertIn("reason=acceptance_failed_or_timeout", self.f.events("mailbox")[0]["text"])
 
-    def test_checker_deadline_is_opt_in(self):
-        # A short default turns a loaded machine into a red checker (OPS-964).
-        self.assertEqual(self.f.orchestrator["acceptance_timeout"], ACCEPTANCE_TIMEOUT)
+    def test_slow_checker_is_no_red_checker(self):
+        # Longer than the 2 s that the fixture once allowed the checker (OPS-964).
+        self.f.scenario["acceptance_delay"] = 2.5
+        self.f.tick("live")
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
 
     def test_acceptance_red_rolls_back(self):
         self.acceptance_bad(acceptance_output='{"schema":"hausnetz.acceptance.v1","ok":false}')
