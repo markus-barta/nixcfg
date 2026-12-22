@@ -169,7 +169,12 @@ class PublishedPortsTest(unittest.TestCase):
         own = "Environment=MQTT_HOST=192.168.1.101"
         self.assertEqual(self.filtered(own, "Environment=MQTT_PORT=8766"), [])
         self.assertEqual(len(self.filtered(own, "Environment=MQTT_PORT=1883")), 1)
-        # The port of another setting says nothing.
+        # The port of the next command on the same line says nothing.
+        for end in (" | ", "; ", " && "):
+            with self.subTest(end=end):
+                line = end.join(["ExecStart=/bin/x -p 1883 -h 192.168.1.101 -t a", "/bin/y -h 192.168.1.102 -p 8883 -t a"])
+                self.assertEqual(len(self.filtered(line)), 1)
+        # Neither does the port of another setting.
         self.assertEqual(len(self.filtered(own, "Environment=PORT=8766")), 1)
         self.assertEqual(len(self.filtered("ExecStart=/bin/x --mqtt-host 192.168.1.101 --port 8766")), 1)
         self.assertEqual(len(self.filtered('ExecStart=/bin/x {"mqtt":{"host":"192.168.1.101"},"web":{"port":8766}}')), 1)

@@ -173,8 +173,10 @@ def named_port(setting, before, after, text):
     prefix = ADDRESS.sub("", setting)
     option = r"-p\b" if setting == "-h" else re.escape(prefix) + "port"
     port = re.compile(rf"""(?<![\w-]){option}["'\s=:,]+(\d+)""", re.I)
-    # On the same line and in the same braces, or anywhere in the file if the name is specific: MQTT_HOST, MQTT_PORT.
-    found = port.search(re.split("[{}]", after)[0]) or port.search(re.split("[{}]", before)[-1])
+    # On the same line, in the same braces and the same command, or anywhere in the file if the name is
+    # specific: MQTT_HOST, MQTT_PORT.
+    end = r"[{}|;]|&&" if setting == "-h" else r"[{}|]"
+    found = port.search(re.split(end, after)[0]) or port.search(re.split(end, before)[-1])
     found = found or re.search(r"\w", prefix) and port.search(text)
     return found[1] if found else None
 
