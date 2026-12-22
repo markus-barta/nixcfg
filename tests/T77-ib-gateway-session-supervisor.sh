@@ -5,19 +5,9 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 module="${repo}/modules/ib-gateway-session/default.nix"
 helper="${repo}/modules/ib-gateway-session/supervisor.py"
-once="${repo}/modules/ib-gateway-session/ib-gateway-once.sh"
 host="${repo}/hosts/hsb0/configuration.nix"
 compose="${repo}/hosts/hsb0/docker/compose-spec.nix"
 docs="${repo}/hosts/hsb0/docs/IB-GATEWAY.md"
-
-# The real ibcstart.sh of IBC 3.24.2, by the hash the entry script demands. Its loop is
-# what must run only once.
-sha="$(sed -n 's/^known //p' "${once}" | head -n 1)"
-IBCSTART="$(nix-instantiate --eval --expr "builtins.fetchurl {
-  url = \"https://raw.githubusercontent.com/IbcAlpha/IBC/3.24.2/resources/scripts/ibcstart.sh\";
-  sha256 = \"${sha}\";
-}" | tr -d '"')"
-export IBCSTART
 
 # Includes OPS-377 enrollment ordering, live-shape exits and retirement fixtures.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \

@@ -2,11 +2,12 @@
 
 Runs the real ibcstart.sh of IBC 3.24.2 (the same file as in the pinned image) through
 the container's entry script, with a fake java that ends in each way that makes IBC
-start it again. T77 fetches the file and passes its path in IBCSTART.
+start it again. Nix fetches the file, by the hash that the entry script demands.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -15,7 +16,12 @@ import unittest
 from pathlib import Path
 
 ENTRY = Path(__file__).resolve().parents[1] / "modules" / "ib-gateway-session" / "ib-gateway-once.sh"
-IBCSTART = os.environ.get("IBCSTART", "")
+FETCH = """let
+  known = builtins.match ".*\nknown ([0-9a-f]{64})\n.*\nknown .*" (builtins.readFile ./ib-gateway-once.sh);
+in builtins.readFile (builtins.fetchurl {
+  url = "https://raw.githubusercontent.com/IbcAlpha/IBC/3.24.2/resources/scripts/ibcstart.sh";
+  sha256 = builtins.head known;
+})"""
 # What one run of Java leaves behind; the third one always ends for good.
 FAKE_JAVA = """#!/bin/bash
 case "$*" in *XshowSettings*) echo '    java.runtime.version = 17' >&2; exit 0 ;; esac
@@ -38,8 +44,18 @@ wait $!
 """
 
 
-@unittest.skipUnless(IBCSTART, "IBCSTART does not name the real ibcstart.sh")
+@unittest.skipUnless(shutil.which("nix-instantiate"), "only Nix can fetch the real ibcstart.sh")
 class OneLoginTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        fetched = subprocess.run(
+            ["nix-instantiate", "--eval", "--json", "--expr", FETCH],
+            cwd=ENTRY.parent, capture_output=True, text=True, check=False,
+        )
+        if fetched.returncode:
+            raise AssertionError(fetched.stderr)
+        cls.ibcstart = json.loads(fetched.stdout)
+
     def container(self, ending: str) -> dict[str, str]:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -51,7 +67,7 @@ class OneLoginTests(unittest.TestCase):
         (program / "ibgateway.vmoptions").write_text("-Xmx768m\n")
         (program / ".install4j" / "i4jparams.conf").write_text('<variable name="javaOptions" value="" />\n')
         (program / ".install4j" / "inst_jre.cfg").write_text(f"{root}/jre\n")
-        shutil.copyfile(IBCSTART, root / "ibc" / "scripts" / "ibcstart.sh")
+        (root / "ibc" / "scripts" / "ibcstart.sh").write_text(self.ibcstart)
         for path, text in (("scripts/run.sh", RUN), ("jre/bin/java", FAKE_JAVA + ending + "\n")):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text)

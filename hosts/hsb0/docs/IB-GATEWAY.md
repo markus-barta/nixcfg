@@ -242,7 +242,7 @@ host is healthy, or leave it off until the next morning.
    ```
 
    Another hash: the gateway would start nothing. Read what changed around the restart loop, then
-   update both hashes in the script and the IBC version in `tests/T77-ib-gateway-session-supervisor.sh`,
+   update both hashes in the script and the IBC version in `tests/test_ib_gateway_once.py`,
    which proves with the real file that Java starts only once. With a new IBC also check in its
    source that it still logs `Login has completed` and, for each click, `Re-login to session`:
    the supervisor counts these lines.
