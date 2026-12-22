@@ -5971,6 +5971,25 @@ class TestAcceptanceEvidence(unittest.TestCase):
                     record = json.loads(ledger(self.config, "acceptance-evidence", pending["run_id"]).read_text())
                     self.assertEqual(record["evidence_not_stored"], pending["evidence_not_stored"])
 
+    def test_verdict_by_schema_version(self):
+        def result(version, **fields):
+            return json.dumps({"schema": "hausnetz.acceptance.v" + version, **fields})
+        for output, code, expected in (
+            (result("1", ok=True), 0, "pass"),
+            (result("1", ok=True), 1, "fail"),
+            (result("2", ok=True, outcome="pass"), 0, "pass"),
+            (result("2", ok=True, outcome="pass"), 1, "fail"),
+            (result("2", ok=True), 0, "fail"),
+            (result("2", ok=True, outcome="passed"), 0, "fail"),
+            (result("2", ok=False, outcome="pass"), 0, "fail"),
+            (result("3", ok=True, outcome="pass"), 0, "fail"),
+            # Only the adapter's own infrastructure result is retryable.
+            (result("2", ok=False, outcome="not-reached"), 69, "fail"),
+            (result("2", ok=False, outcome="not-reached"), 75, "fail"),
+        ):
+            with self.subTest(output=output, code=code):
+                self.assertEqual(self.accept(output, code, self.pending.copy()), expected)
+
     def test_evidence_sanitisation(self):
         from orchestrate import write_acceptance_evidence
         value = {"schema": "hausnetz.acceptance.v1", "ok": False, "views": {"plan": {
@@ -6740,8 +6759,10 @@ def mutants(only=None, start_after=None):
          [('and not result.get("disable_reason") and result.get("checker_verdict") != "fail"',
            'and not result.get("disable_reason")')], "test_checker_fail_is_not_infra_even_with_infra_marker"),
         ("OPS752 schema check removed", "orchestrate.py",
-         [('require(value.get("schema") == "hausnetz.acceptance.v1", "acceptance_schema")', 'pass')],
+         [('                or (value.get("schema")', '                or True or (value.get("schema")')],
          "test_schemaless_green_rolls_back"),
+        ("OPS811 v2 pass without its outcome", "orchestrate.py",
+         [(' and value.get("outcome") == "pass"),', '),')], "TestAcceptanceEvidence.test_verdict_by_schema_version"),
         ("OPS752 executor reservation without infra decision", "execute.py",
          [('and decision.read_text().strip() == "infra_unavailable"', 'and True')],
          "test_failed_verdict_keeps_executor_reservation"),

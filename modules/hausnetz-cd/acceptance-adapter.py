@@ -21,7 +21,7 @@ from common import Manual, coordinate, digest, revision, strict_json
 
 CONFIG_FILE = "@CONFIG@"
 GUEST_FILE = "@GUEST@"
-SCHEMA = "hausnetz.acceptance.v1"
+SCHEMAS = ("hausnetz.acceptance.v1", "hausnetz.acceptance.v2")
 ADAPTER_SCHEMA = "hausnetz-cd.acceptance-adapter.v1"
 
 
@@ -244,7 +244,7 @@ class Adapter:
                 if type(code) is not int or not 0 <= code <= 255 or not isinstance(result, dict):
                     raise Unavailable("guest_transport_invalid")
                 guest_code, candidate = code, result
-            if isinstance(candidate, dict) and candidate.get("schema") == SCHEMA:
+            if isinstance(candidate, dict) and candidate.get("schema") in SCHEMAS:
                 if value is not None:
                     print(json.dumps(value), file=sys.stderr)
                 value = candidate
@@ -265,6 +265,10 @@ class Adapter:
         self.remote_active = False
         if value is None:
             return 1, error("checker_json_missing", infra=False) if infra is None else infra
+        if rc == 69:
+            # The guest passes 69 on only with a v2 not-reached result: the
+            # instance was never reached, which is no verdict on the build.
+            return 75, {**error("instance_not_reached"), "result": value}
         # A claimed PASS with a failed process must never become PASS.
         return rc, value
 

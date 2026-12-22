@@ -1581,7 +1581,9 @@ Colima SSH stdin to `ci-hausnetz` with HOME `/var/lib/ci-runners/hausnetz`.
 The guest clones into a fresh `cd-acceptance/run-<token>/checkout`, detaches at
 the trusted revision, verifies HEAD and an empty `git status --porcelain`, then runs
 `nix develop -c just acceptance <url> <version> <caps_sha256>` with
-PATH `/nix/var/nix/profiles/default/bin:/usr/bin:/bin`. Its checker timeout is
+PATH `/nix/var/nix/profiles/default/bin:/usr/bin:/bin`. If that revision's
+`scripts/qa-acceptance-schemas` lists `hausnetz.acceptance.v2`, the recipe also gets
+`--schema hausnetz.acceptance.v2` (OPS-811); otherwise v1 runs as before. Its checker timeout is
 below the controller's acceptance timeout. Git ignores global/system config,
 hooks and fsmonitor. A flushed checker-start transport marker distinguishes
 setup expiry (infra 75) from post-start expiry (FAIL 1). The transport uses the
@@ -1595,10 +1597,14 @@ file-based cancellation requires an integer PGID greater than 1 with a
 matching Linux `/proc` leader, session and start time, otherwise sending no signal
 and emitting a closed reason.
 
-The last checker JSON object with `schema=hausnetz.acceptance.v1` is the sole
+The last checker JSON object with the requested schema is the sole
 stdout result; checker chatter and preceding objects go to stderr. Exit 0 plus
-`ok=true` is PASS; a checker FAIL retains its JSON and returns 1. Checker exits
-other than 0/1 normalize to FAIL 1; cleanup errors only reach stderr.
+`ok=true` is PASS, in v2 only with `outcome=pass`; a checker FAIL retains its JSON
+and returns 1. Other checker exits normalize to FAIL 1, with one exception: v2 exit
+69 with `ok=false` and `outcome=not-reached` means that nothing accepted a connection
+on the instance. It becomes infrastructure unavailability (exit 75,
+`instance_not_reached`) and keeps the checker's JSON under `result`. A bare 69, any
+other combination and any other schema stay FAIL. Cleanup errors only reach stderr.
 The guest carries its result and status in an internal zero-exit transport
 envelope because Colima normalizes nonzero guest exits to 1; the Mac unwraps it
 before emitting the public result. A failed SSH transport remains infrastructure

@@ -1158,7 +1158,9 @@ def acceptance(config, pending):
             return "infra_unavailable"
         require(code == 0, "acceptance_exit")
         require(isinstance(value, dict) and value.get("ok") is True, "acceptance_red_or_schema")
-        require(value.get("schema") == "hausnetz.acceptance.v1", "acceptance_schema")
+        require(value.get("schema") == "hausnetz.acceptance.v1"
+                or (value.get("schema") == "hausnetz.acceptance.v2" and value.get("outcome") == "pass"),
+                "acceptance_schema")
         return "pass"
     except (Manual, OSError, KeyError, TypeError, ValueError):
         return "fail"
