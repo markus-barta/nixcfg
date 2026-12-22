@@ -137,14 +137,17 @@ and placed at known paths with strict permissions.
 **Hybrid files on the Macs (OPS-905).** Each Mac makes its own post-quantum age identity
 at activation (`modules/shared/pq-age-identity-home.nix`: `~/.inspr/age/pq-identity.txt`,
 0400, not in Time Machine) and opens files with it next to `~/.ssh/id_ed25519`. A file is
-either old (`secrets.nix`) or hybrid (`secrets-pq.nix`, sealed for every Mac that uses it
-plus csb1), never both. Move files with `scripts/mac-pq-rewrap.py` in the ops repository.
-A Mac that lost its identity makes a new one; its files are then re-encrypted on csb1.
+either old (`secrets.nix`) or hybrid (`secrets-pq.nix`), never both. A hybrid one is sealed for
+every Mac that uses it plus the spare key `mac-recovery`, whose private half is only in
+1Password: no server can open the Macs' files. Move files with `scripts/mac-pq-rewrap.py` in the
+ops repository. A Mac that lost its identity makes a new one; its files are then opened by hand
+with the spare key (the note in its 1Password entry has the steps) and sealed again.
 An identity that exists is never replaced: if a switch warns that it "cannot be used", run
 `age-keygen -y ~/.inspr/age/pq-identity.txt | cut -c1-7`. `age1pq1`: the switch had a passing
 problem, switch again. Anything else: prove the tool first, `age-keygen -pq 2>/dev/null |
-age-keygen -y | cut -c1-7` must say `age1pq1`. If it does and `cat` can read the file (output to
-/dev/null), the file is broken or of the old kind; move it aside, switch again, re-encrypt on csb1.
+age-keygen -y | cut -c1-7` must say `age1pq1`. If it does, ask the existing key once more. If that
+still doesn't say `age1pq1` and `cat` can read the file (output to /dev/null), the file is broken or
+of the old kind: move it aside, switch again, and seal the files again as above.
 
 Architecture details (category × scope, future Paimos / FleetCom integration):
 see `~/Code/inspr/playbook.md → "Architecture — secrets / agent-exception design"`.
