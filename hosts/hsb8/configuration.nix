@@ -84,6 +84,8 @@ in
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
+    ./pixdcon-tailnet.nix # OPS-1126 — who may open the picture page over Tailscale
+    ./hausnetz.nix # OPS-506 — network map of the parents' house, own pin and state
     ../../modules/uzumaki # Consolidated module: fish, zellij, stasysmo
     # nixfleet-agent is now loaded via flake input (inputs.nixfleet.nixosModules.nixfleet-agent)
 
@@ -139,6 +141,9 @@ in
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [ "restic-cron-hetzner" ];
     # OPS-430 (eMudhra): Home Assistant's own certifi bundle still trusts "emSign ECC Root CA - G3"
     # (upstream image, certifi < 2026.10.19). Mount the system bundle, which no longer trusts the
     # OPS-424 eMudhra roots, read-only over it. The source is the bundle's immutable store path: a bundle change
@@ -635,15 +640,15 @@ in
   # Console/KVM login for mba if SSH/Tailscale fails. This hash mirrors the LIVE
   # /etc/shadow value (set via `passwd`), so config == reality and a reinstall
   # reproduces it. Plaintext in 1Password vault "Familie Barta", entry
-  # "hsb8 - system login". SSH key auth unaffected; PasswordAuthentication stays
-  # off. (Replaced an undocumented imperative password that was set 2025-11-22.)
+  # "hsb8 - system login". `mba` still requires a key for SSH.
+  # (Replaced an undocumented imperative password that was set 2025-11-22.)
   users.users.mba.initialHashedPassword = lib.mkForce null;
   users.users.mba.hashedPasswordFile = config.age.secrets.hsb8-recovery-password.path;
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the third host of the rollout, after csb1.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.3";
     lanNetworks = [ "192.168.1.0/24" ]; # the parents' house
   };
@@ -804,6 +809,10 @@ in
   environment.etc."hsb8-home-strom.conf".source = ./docker/hsb8-home-strom.conf;
   systemd.tmpfiles.rules = [
     "d /var/lib/strom 0755 mba users - -"
+    # OPS-1126: data of the pixdcon container, which runs as root. Restic reads all of /var/lib. "C" copies the
+    # empty start configuration only while config.json is missing; it never overwrites what the page saved.
+    "d /var/lib/pixdcon 0700 root root - -"
+    "C /var/lib/pixdcon/config.json 0600 root root - ${builtins.toFile "pixdcon-config.json" ''{"devices": [], "scenes": {}}''}"
   ];
 
   services.hostdash.status = {

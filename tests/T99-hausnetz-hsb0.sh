@@ -135,8 +135,9 @@ defaults = json.loads(subprocess.check_output(['nix-instantiate', '--eval', '--s
     };
   in { hsb0 = defaults "hsb0"; hsb8 = defaults "hsb8"; }
 '''], text=True))
-assert defaults == {'hsb0': {'privateInputHosts': ['hsb0'], 'canEvaluatePrivateInputs': True},
-                    'hsb8': {'privateInputHosts': ['hsb0'], 'canEvaluatePrivateInputs': False}}
+# OPS-506: hsb8 has a private hausnetz input too, but no key for it.
+assert defaults == {'hsb0': {'privateInputHosts': ['hsb0', 'hsb8'], 'canEvaluatePrivateInputs': True},
+                    'hsb8': {'privateInputHosts': ['hsb0', 'hsb8'], 'canEvaluatePrivateInputs': False}}
 
 # Exercise the actual merged-config checker offline, including negative cases
 # for a global/ranged opening or an SSDP reply port on another interface.
@@ -290,7 +291,7 @@ for location in (app, archive):
         assert directive in location, directive
 # OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
-pin = 'd905c18a6807d7c38f0039ff738f1692e009acb0'  # HNET pin 135 (v261220133935.0.0); repo in inspr-at
+pin = '0d7e3ed5abdb153cee30abdc5b00620b078f752f'  # HNET pin 136 (v261222095901.0.0); repo in inspr-at
 assert f'git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}' in Path('flake.nix').read_text()
 lock = json.loads(Path('flake.lock').read_text())
 assert lock['nodes'][lock['root']]['inputs']['hausnetz'] == 'hausnetz'
@@ -299,9 +300,9 @@ assert node['inputs'] == {'nixpkgs': ['nixpkgs']}
 for source in ('locked', 'original'):
     assert node[source]['type'] == 'git' and node[source]['rev'] == pin
     assert node[source]['url'] == 'ssh://git@github.com/inspr-at/hausnetz'
-assert node['locked']['narHash'] == 'sha256-AuLqXN6h2c8ec7wNMGl87wOYi/pbNaQM3xODtiFELkM='
-assert node['locked']['lastModified'] == 1797775231
-assert node['locked']['revCount'] == 3176  # git rev-list --count of the pin (pin 134: 3161 + 15)
+assert node['locked']['narHash'] == 'sha256-1LYN6bzSIGMBLuBF1txKM8YexjC9pDXAQR1GNLwomUw='
+assert node['locked']['lastModified'] == 1797934800
+assert node['locked']['revCount'] == 3228  # git rev-list --count of the pin (pin 135: 3176 + 52)
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
@@ -330,34 +331,47 @@ for name in workflows:
     assert text.count('GIT_CONFIG_') == allowed_git_config, name
     assert 'HAUSNETZ_DEPLOY_KEY' not in text.split('jobs:', 1)[0], name
     uses = list(re.finditer(r'uses: \./\.github/actions/hausnetz-input\n\s+with:\n\s+deploy-key: \$\{\{ secrets\.HAUSNETZ_DEPLOY_KEY \}\}', text))
-    assert len(uses) == (2 if name == 'check' else 0 if name in ('update-flake-lock', 'pharos-release-rollout') else 1), name
+    assert len(uses) == (3 if name == 'check' else 0 if name in ('update-flake-lock', 'pharos-release-rollout') else 1), name
     assert text.count('secrets.HAUSNETZ_DEPLOY_KEY') == len(uses), name
     if name == 'check':
         jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', text.split('jobs:', 1)[1], re.M | re.S))
         assert 'secrets.NIXCFG_AUTOMATION_APP_' not in text
         assert 'secrets.INSPR_RELEASE_READER_APP_' not in text
-        assert "if: matrix.host == 'hsb0'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
-        private_shard, = [name for name, job in jobs.items()
+        assert "if: matrix.host == 'hsb0' || matrix.host == 'hsb8'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
+        private_shards = [name for name, job in jobs.items()
                           if name.startswith('pharos-contracts-') and 'uses: ./.github/actions/hausnetz-input' in job]
-        assert "if: steps.pin.outputs.pin_only != 'true'\n        uses: ./.github/actions/hausnetz-input" in jobs[private_shard]
-        assert all('hausnetz-input' not in job for name, job in jobs.items() if name not in ('check', private_shard))
+        assert len(private_shards) == 2, private_shards
+        for shard in private_shards:
+            assert "if: steps.pin.outputs.pin_only != 'true'\n        uses: ./.github/actions/hausnetz-input" in jobs[shard]
+        assert all('hausnetz-input' not in job for name, job in jobs.items() if name not in ('check', *private_shards))
     if name == 'pharos-host-settings':
-        assert "if: inputs.host == 'hsb0'\n        uses: ./.github/actions/hausnetz-input" in text
+        # OPS-506: every target regenerates the hsb8 manifest first, so the key step has no condition.
+        steps = re.split(r'^      - ', text, flags=re.M)[1:]
+        key_index, = [i for i, step in enumerate(steps) if 'uses: ./.github/actions/hausnetz-input' in step]
+        assert not re.search(r'^        if:', steps[key_index], re.M), name
+        first_eval = min(i for i, step in enumerate(steps) if 'nix eval' in step)
+        assert key_index < first_eval and 'nixosConfigurations.hsb8' in steps[first_eval], name
 
-# Only T38 gets the SSH override; later hsb0 evals reuse its stored locked source.
-# The private key is cleaned up in the next step even when T38 fails.
-steps = re.split(r'^      - ', jobs[private_shard], flags=re.M)[1:]
-key_index, = [i for i, step in enumerate(steps) if 'uses: ./.github/actions/hausnetz-input' in step]
-assert 'run: tests/T38-pharos-deployment-evidence.sh' in steps[key_index + 1]
-assert 'id: hausnetz-input' in steps[key_index]
-assert 'persist-ssh-command: "false"' in steps[key_index]
-assert 'GIT_SSH_COMMAND: ${{ steps.hausnetz-input.outputs.git-ssh-command }}' in steps[key_index + 1]
-assert all('GIT_SSH_COMMAND' not in step for step in steps[key_index + 2:])
-cleanup = steps[key_index + 2]
-assert 'name: Clean up private hsb0 input access (OPS-355)' in cleanup
-assert "if: always() && steps.pin.outputs.pin_only != 'true'\n" in cleanup
-cleanup_script = '\n'.join(line[10:] for line in cleanup.split('        run: |\n', 1)[1].splitlines())
-assert any('run: bash tests/T14-pharos-system-update.sh' in step for step in steps)
+# Only T38 (every host) and, in its own shard, T37 (hsb8) get the SSH override; later evals reuse the
+# stored locked sources. The private key is cleaned up in the next step even when the consumer fails.
+consumers, cleanup_scripts = {}, set()
+for shard in private_shards:
+    steps = re.split(r'^      - ', jobs[shard], flags=re.M)[1:]
+    key_index, = [i for i, step in enumerate(steps) if 'uses: ./.github/actions/hausnetz-input' in step]
+    consumer, = re.findall(r'^        run: .*?tests/(T\d+)-', steps[key_index + 1], re.M)
+    consumers[consumer] = steps
+    assert 'id: hausnetz-input' in steps[key_index]
+    assert 'persist-ssh-command: "false"' in steps[key_index]
+    assert 'GIT_SSH_COMMAND: ${{ steps.hausnetz-input.outputs.git-ssh-command }}' in steps[key_index + 1]
+    assert all('GIT_SSH_COMMAND' not in step for step in steps[key_index + 2:])
+    cleanup = steps[key_index + 2]
+    assert re.match(r'name: Clean up private hsb[08] input access \(OPS-(355|506)\)\n', cleanup), cleanup
+    assert "if: always() && steps.pin.outputs.pin_only != 'true'\n" in cleanup
+    # The YAML ends the script at the first blank line or comment of the next step.
+    cleanup_scripts.add('\n'.join(line[10:] for line in re.split(r'\n(?=\n|      #)', cleanup.split('        run: |\n', 1)[1])[0].splitlines()))
+assert sorted(consumers) == ['T37', 'T38'], sorted(consumers)
+cleanup_script, = cleanup_scripts
+assert any('run: bash tests/T14-pharos-system-update.sh' in step for step in consumers['T38'])
 
 # Execute the real composite action script with a non-secret fixture. No SSH
 # connection is made; prove file modes, host pinning and absence from logs/env.
@@ -452,7 +466,7 @@ printf '%s\\n' "$*" >> "$WARMER_REALISED"
     assert '/nix/store/fixture-substitute' in (root / 'realised').read_text()
 
 # Run the selection expression from each real update path against a lock fixture.
-fixture = {"root": "root", "nodes": {"root": {"inputs": {"nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "home-manager": "hm", "alias": ["nixpkgs"]}}}}
+fixture = {"root": "root", "nodes": {"root": {"inputs": {"nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "hausnetz-hsb8": "hausnetz-hsb8", "home-manager": "hm", "alias": ["nixpkgs"]}}}}
 for path in ('.github/workflows/update-flake-lock.yml', 'scripts/prepare-pharos-system-update.sh'):
     text = Path(path).read_text()
     expression = re.search(r"jq -r '([^']+)' flake.lock", text)[1]

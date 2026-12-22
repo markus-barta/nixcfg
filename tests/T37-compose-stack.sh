@@ -270,8 +270,8 @@ python3 -B "${repo}/hosts/csb1/scripts/test-aeon-backup.py"
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
   cd "$repo"
-  # The public compose CI job lacks the private hausnetz input. CI evaluates
-  # hsb0 in its dedicated flake job. Locally check the merged assertions too.
+  # CI evaluates hsb0 in its dedicated flake job, not here. Locally check the
+  # merged assertions too.
   if [[ ${GITHUB_ACTIONS:-} != true ]]; then
     nix eval --impure --raw --file tests/compose-stack-eval.nix hsb0.checkAssertions
   fi
@@ -530,7 +530,7 @@ PY
 )
 
 # OPS-1057: force merged assertions and pin the rendered backup mounts, schedule
-# and Pharos-only reporting. Neither family host needs the hsb0 export timer.
+# and Pharos-only reporting. T143 covers the hausnetz export timer on hsb8.
 (
   cd "$repo"
   # shellcheck disable=SC2016 # Nix interpolation.
@@ -578,6 +578,39 @@ PY
     assert builtins.elem "hsb8-home" stack.postRecreate;
     true
   ' >/dev/null
+)
+
+# OPS-1126: hsb8's picture page has no login. Merged host: it is published on the
+# host's LAN and tailnet address only, a guard in front of the container drops every
+# tailnet device that is not listed, 8080 stays closed in the NixOS firewall, only a
+# PR changes the image, and /data is a directory of its own that Restic reads.
+(
+  cd "$repo"
+  nix eval --impure --json --file tests/compose-stack-eval.nix hsb8 --apply '
+    host: {
+      service = host.renderedSpec.services.pixdcon;
+      lan = map (ip: ip.address) host.interfaces.enp2s0f0.ipv4.addresses;
+      restic = host.renderedSpec.services.restic-cron-hetzner.volumes;
+      firewall = {
+        inherit (host.firewall) allowedTCPPorts allowedTCPPortRanges interfaces;
+      };
+      inherit (host) tmpfiles;
+      nonlocalBind = host.sysctl."net.ipv4.ip_nonlocal_bind" or 0;
+      compose = { inherit (host.services.compose-hsb8) requires after; };
+      guard = {
+        inherit (host.services.pixdcon-tailnet-guard)
+          before wantedBy reloadIfChanged preStop postStop serviceConfig;
+      };
+      # What the rule copies to config.json; the unit test compares the content.
+      start = builtins.concatMap (
+        rule:
+        let
+          source = builtins.match "C /var/lib/pixdcon/config.json .* (/nix/store/[^ ]+)" rule;
+        in
+        if source == null then [ ] else [ (builtins.readFile (builtins.head source)) ]
+      ) host.tmpfiles;
+    }
+  ' | python3 -B "${repo}/tests/hsb8-pixdcon.py"
 )
 
 # NIX-385: hsb8 intentionally has no host notification transport. Keep the
@@ -648,9 +681,8 @@ fi
 # OPS-308: both Aeon service bindings must resolve to the mounted file transport.
 bash "${repo}/tests/T97-aeon-upstream-transport.sh"
 
-# hsb0 needs the private hausnetz input, which this CI job can't fetch.
-# Run `python3 tests/compose_stack_gate.py hsb0` where that key is available
-# (follow-up PIXD-107).
+# CI leaves hsb0 out of this job. Run `python3 tests/compose_stack_gate.py hsb0`
+# where its private hausnetz input is available (follow-up PIXD-107).
 python3 "${gate}" csb0 csb1 hsb1 hsb8 hsb9
 
 echo "T37 compose-stack contract OK"

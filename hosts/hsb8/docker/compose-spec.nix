@@ -42,7 +42,7 @@
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261221205824.0.0@sha256:5de41b3e9989c5ccabea7afa966f75f15c079bf616b91660e031dabcd4be8229";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261222071525.0.0@sha256:7e6ef67f28969285efd40380b2382492677b5b61676f1d566423fd6092e82143";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;
@@ -108,8 +108,14 @@
       image = "nginx:alpine";
       container_name = "hsb8-home";
       restart = "unless-stopped";
+      extra_hosts = [ "host.docker.internal:host-gateway" ];
       ports = [
         "80:80"
+        # OPS-506: hausnetz, on the LAN and the tailnet address only; never a wildcard.
+        # ../hausnetz.nix sets net.ipv4.ip_nonlocal_bind = 1: a tailnet address that is
+        # still missing at boot must not take this container (the LAN page) down.
+        "192.168.1.100:8378:8378"
+        "100.64.0.3:8378:8378"
       ];
       environment = [
         "TZ=Europe/Vienna"
@@ -121,6 +127,8 @@
         "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
         "/var/lib/strom:/srv/strom:ro"
         "/etc/hsb8-home-strom.conf:/etc/nginx/hostdash-extra/strom.conf:ro"
+        # OPS-506: a server block of its own belongs at http scope, outside HostDash's location include.
+        "/etc/hsb8-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=true"
@@ -166,6 +174,53 @@
       ];
       labels = [
         "com.centurylinklabs.watchtower.scope=weekly"
+      ];
+    };
+    # OPS-1126: picture page for an e-paper frame in this LAN. No pixel displays and no MQTT
+    # (no password, so it stays off), hence no env file. RUNBOOK § pixdcon.
+    pixdcon = {
+      # The pin, same build as hsb1. The weekly update can only fetch this digest again; a new image needs a PR.
+      image = "ghcr.io/markus-barta/pixdcon2:sha-4ebc630@sha256:c4b06b6f7a745548f5022bf34821f874175b65740402958ff9d3923112ada515";
+      container_name = "pixdcon";
+      restart = "unless-stopped";
+      read_only = true;
+      cap_drop = [
+        "ALL"
+      ];
+      security_opt = [
+        "no-new-privileges:true"
+      ];
+      # Idle 37 MB. It refuses its large picture renders below 600 MiB free, and one render peaks at 334 MiB.
+      # hsb8 has 7.7 GiB, 4.9 GiB of it available (2026-12-22).
+      mem_limit = "1g";
+      tmpfs = [
+        "/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"
+      ];
+      # The page has no login: the LAN address for the house, the tailnet address for the devices listed in
+      # ../pixdcon-tailnet.nix, never a wildcard. Docker forwards exactly these addresses past the NixOS
+      # firewall, which keeps 8080 closed on every other one; on tailscale0 the guard drops everybody else.
+      ports = [
+        "192.168.1.100:8080:8080"
+        "100.64.0.3:8080:8080"
+      ];
+      environment = [
+        "TZ=Europe/Vienna"
+        "WEB_PORT=8080"
+        "PIXDCON_CONFIG_PATH=/data/config.json"
+        "PIXDCON2_INSTANCE=pixdcon-hsb8"
+      ];
+      volumes = [
+        # The directory, not config.json: the program replaces that file. ../configuration.nix creates both.
+        "/var/lib/pixdcon:/data"
+        # Empty; it exists only while pixdcon-tailnet-guard.service is active. Docker must not create it, so
+        # the container cannot start before the guard, not even when dockerd restarts it by itself at boot.
+        {
+          type = "bind";
+          source = "/run/pixdcon-tailnet-guard";
+          target = "/run/tailnet-guard";
+          read_only = true;
+          bind.create_host_path = false;
+        }
       ];
     };
     # OPS-53/1057: Hetzner, own account, Pharos status only (OPS-137).

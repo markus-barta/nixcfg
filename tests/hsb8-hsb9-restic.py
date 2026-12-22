@@ -21,6 +21,10 @@ def verify(host, mounts, work):
     keep = {"etc/hostname", "home/gb/document", "root/.ssh/config", "home/gb/.ssh/key.pub",
             "var/lib/private/AdGuardHome/data/leases.json", "var/lib/strom/reading",
             f"{mounts}/mosquitto/data/mosquitto.db", f"{mounts}/mosquitto/config/mosquitto_passwd"}
+    if host == "hsb8":  # OPS-1126: the picture page's own files, as pixdcon names them
+        keep.update(f"var/lib/pixdcon/{name}" for name in (
+            "config.json", "frames/clients.json", "frames/faces.json", "frames/album/source.json",
+            "frames/album/index.json", "frames/album/photos/photo.jpg", "frames/render/frame/photo.png"))
     omit = {"var/lib/nixcfg-secrets-access/deploy", "var/lib/tailscale/tailscaled.state",
             "var/lib/systemd/credential.secret", "var/lib/samba/private/secrets.tdb",
             "var/lib/private/AdGuardHome/AdGuardHome.yaml", "var/lib/AdGuardHome/AdGuardHome.yaml",
