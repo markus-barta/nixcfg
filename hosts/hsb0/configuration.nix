@@ -484,6 +484,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # (verified live 2026-08-01) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # when scripts/container-root-check.sh says ok for its image without this.
+    hostRootCertificates.services = [ "ncps" ];
     # OPS-789: held by hausnetz-cd and every manual switch, build and rollback included.
     autoUpdate.deployLocks = [ "/run/hsb0-deploy.lock" ];
     autoUpdate.excludeFromPull = [
