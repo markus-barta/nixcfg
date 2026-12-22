@@ -26,7 +26,9 @@ ADAPTER_SCHEMA = "hausnetz-cd.acceptance-adapter.v1"
 
 
 class Unavailable(Exception):
-    pass
+    def __init__(self, reason, **detail):
+        super().__init__(reason)
+        self.detail = detail
 
 
 class CheckerTimeout(Exception):
@@ -204,6 +206,10 @@ class Adapter:
                 return output.strip()
             cache = Path(self.config["cache_dir"]) / "hausnetz"
             # Local fetch only: no missing-object fallback to a remote origin.
+            # Exit 1 is a readable cache without this object; the rest is an error.
+            rc, _ = self.command([self.config["git"], "-C", str(cache), "cat-file", "-e", rev])
+            if rc == 1:
+                raise Unavailable("checker_commit_missing", checker_rev=rev[:9])
             git("-C", cache, "cat-file", "-e", rev + "^{commit}")
             git("init", "--quiet", "--bare", repo)
             git("-C", repo, "fetch", "--quiet", "--no-tags", cache, rev + ":refs/heads/trusted")
@@ -319,7 +325,8 @@ def main():
             rc, value = 75, error("cancelled")
         except (OSError, Unavailable) as exc:
             adapter.cancel()
-            rc, value = 75, error(str(exc) if isinstance(exc, Unavailable) else "command_unavailable")
+            rc, value = 75, ({**error(str(exc)), **exc.detail} if isinstance(exc, Unavailable)
+                             else error("command_unavailable"))
         finally:
             if not (preflight and rc == 0) and not release:
                 if cancelled:

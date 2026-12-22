@@ -355,6 +355,20 @@ class AdapterTests(unittest.TestCase):
         self.save()
         return adapter
 
+    def test_missing_checker_commit_is_named(self):
+        self.args[0] = "b" * 40
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(value, {"schema": "hausnetz-cd.acceptance-adapter.v1", "ok": False, "infra": "unavailable",
+                                 "reason": "checker_commit_missing", "checker_rev": "b" * 9})
+        self.assertFalse(self.events("checker"))
+        # An unusable cache proves nothing about the commit.
+        self.config["cache_dir"] = str(self.root / "no-cache")
+        result, value = self.run_adapter()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual((value["reason"], value["infra"]), ("bundle_failed", "unavailable"))
+        self.assertNotIn("checker_rev", value)
+
     def test_fake_colima_preserves_words_and_rejects_command_string(self):
         self.save()
         prefix = [str(self.bin / "colima"), "--profile", "ci", "ssh", "--"]
@@ -1213,6 +1227,7 @@ def mutants():
         ("exited leader group cleanup", "acceptance-guest.py", 'if child is not None:\n            try:\n                try:\n                    kill_group(child.pid, signal.SIGKILL)', 'if child is not None:\n            try:\n                try:\n                    if child.poll() is None:\n                        kill_group(child.pid, signal.SIGKILL)', "test_exited_checker_leader_still_kills_descendants", 1),
         ("post-start timeout cleanup preserves FAIL", "acceptance-adapter.py", 'except (OSError, subprocess.SubprocessError):', 'except ():', "test_post_start_timeout_survives_transport_cleanup_error", 1),
         ("VM ownership", "acceptance-adapter.py", 'if markers:', 'if True:', "test_running_vm_not_owned", 1),
+        ("OPS806 missing checker commit unnamed", "acceptance-adapter.py", 'if rc == 1:', 'if False:', "test_missing_checker_commit_is_named", 1),
         ("candidate exclusion", "acceptance-adapter.py", 'rev + ":refs/heads/trusted"', '"HEAD:refs/heads/trusted"', "test_stopped_vm_bundle_and_single_json", 1),
         ("transport 75 mapping", "acceptance-adapter.py", 'if rc == 75:', 'if False:', "test_head_mismatch", 2),
         ("post-start timeout becomes infra", "acceptance-adapter.py", 'rc, value = 1, error("checker_timeout", infra=False)', 'rc, value = 75, error("checker_timeout")', "test_transport_expiry_after_start_is_fail", 1),

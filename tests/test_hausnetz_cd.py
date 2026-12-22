@@ -594,6 +594,36 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.f.advance("extra.nix", "{}\n")
         self.manual("live")
 
+    def test_g1_pause_fetches_checker_and_target(self):
+        import orchestrate
+        self.f.advance("extra.nix", "{}\n")
+        self.f.orchestrator["mode"] = "live"
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
+        self.f.save()
+        clone = Path(self.f.orchestrator["cache_dir"]) / "hausnetz"
+        original = orchestrate.cache_repo
+        for available in (False, True):
+            def fetch(*args, **kwargs):
+                if kwargs.get("worktree"):
+                    # The pause is recorded and sent before this slower step.
+                    self.assert_g1_retryable("G1_extra_change")
+                    self.assertEqual(len(self.f.events("alarm")), 1)
+                    if not available:
+                        raise Manual("command_unavailable_or_timeout")
+                return original(*args, **kwargs)
+            with self.subTest(available=available), mock.patch.dict(os.environ, self.f.env), \
+                    mock.patch("orchestrate.cache_repo", side_effect=fetch), \
+                    redirect_stdout(io.StringIO()) as output:
+                tick(self.f.orchestrator)
+                self.assertEqual("reason=command_unavailable_or_timeout" in output.getvalue(), not available)
+                self.assertEqual(clone.exists(), available)
+                self.assert_g1_retryable("G1_extra_change")
+                self.assert_g1_notifications("G1_extra_change", 1)
+                self.assertFalse(self.f.events("prepare"))
+                self.expire_g1_cache()
+        for rev in (self.f.old_hnet, self.f.new_hnet):
+            self.f.git(clone, "cat-file", "-e", rev + "^{commit}")
+
     def g1_behind(self, *, pin_extra=False, merge=True, routine=False):
         self.f.git(self.f.repo, "switch", "--quiet", "-c", "catchup", self.f.old)
         self.f.write(self.f.repo / "unrelated.nix", "{}\n")
@@ -1856,14 +1886,20 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.f.new = self.f.commit(self.f.repo)
         self.manual()
         self.assertEqual(self.f.terminal()["gates"]["G4"], "manual")
+        self.assertEqual(self.f.terminal()["reason"], "G4_nix_changed")
         self.assertFalse(self.f.events("prepare"))
 
     def test_g4_flake_and_lock_changes_are_manual(self):
         for path in ("flake.nix", "flake.lock"):
             self.f.write(self.f.hnet / path, "changed\n")
             new = self.f.commit(self.f.hnet)
-            with self.subTest(path=path), self.assertRaises(Manual):
+            with self.subTest(path=path), self.assertRaises(Manual) as caught:
                 gate_g4(self.f.hnet, self.f.old_hnet, new)
+            self.assertEqual(str(caught.exception), "G4_nix_changed")
+        # A git error is no nix change, and never a pass.
+        with self.assertRaises(Manual) as caught:
+            gate_g4(self.f.hnet, self.f.old_hnet, "f" * 40)
+        self.assertEqual(str(caught.exception), "command_failed")
 
     def test_lock_parse_errors_retry_silently(self):
         for text in ("{broken", "{}", '{"nodes":[],"root":"root"}'):
@@ -3161,6 +3197,36 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.f.tick()
         self.assertEqual(self.f.terminal()["status"], "succeeded")
         self.assertEqual(self.f.state()["attended_remaining"], 2)
+
+    def test_stop_past_deadline_while_awaiting_ack_is_no_unknown(self):
+        self.attended_setup()
+        self.f.tick("live")
+        state = self.f.state()
+        first = state["pending"]
+        self.assertEqual(first["phase"], "awaiting_ack")
+        # The workstation slept past the whole poll budget; then the stop came.
+        first["deadline"] = time.time() - 1
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        self.operator_stop()
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "operator_disabled")
+        self.assertNotIn("disabled", self.f.state())
+        self.assertIn("operator_stop", self.f.state())
+        self.assertFalse(self.f.state()["attempted"])
+        self.assertFalse(self.f.state()["failed"])
+        self.assertFalse([e for e in self.f.events("alarm") if "awaiting attended ack" not in e["text"]])
+        # The stop holds until it is cleared; then a new run needs a new ack.
+        self.f.tick()
+        self.assertIsNone(self.f.state()["pending"])
+        self.f.tick(args=("--clear-disable", "--reason", "inspected stop"))
+        self.f.write(Path(self.f.orchestrator["state_file"]).parent / ("ack-live-" + first["run_id"]), first["run_id"])
+        self.f.tick()
+        self.f.tick()
+        second = self.f.state()["pending"]
+        self.assertEqual(second["phase"], "awaiting_ack")
+        self.assertNotEqual(second["run_id"], first["run_id"])
+        self.assertFalse(self.f.events("start"))
+        self.assertFalse(self.f.events("switch"))
 
     def test_attended_failure_does_not_decrement(self):
         self.attended_setup()
@@ -6291,6 +6357,10 @@ def mutants(only=None, start_after=None):
         ("G2 digest format", "common.py", [('    digest(value["manifest_sha256"])', '    pass'), ('    digest(value["running_manifest_sha256"])', '    pass')], "test_prepare_schema_and_coordinates_fail_closed"),
         ("G2 full-history clone", "common.py", [('git(path, "fetch", "--quiet", "--unshallow", "origin")', 'pass')], "test_full_history_clone_is_maintained"),
         ("G4 nix directory", "common.py", [('def gate_g4(repo, old, new):\n', 'def gate_g4(repo, old, new):\n    return\n')], "test_g4_nix_directory_change_is_manual"),
+        ("OPS806 G4 reason word", "common.py", [('require(code != 1, "G4_nix_changed")', 'pass')], "test_g4_nix_directory_change_is_manual"),
+        ("OPS806 G4 git error passes", "common.py", [('require(code == 0, "command_failed")', 'pass')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("OPS806 G1 pause fetch", "orchestrate.py", [('if result.get("g1_retryable"):\n                # An acceptance', 'if False:\n                # An acceptance')], "test_g1_pause_fetches_checker_and_target"),
+        ("OPS806 stop after the deadline", "orchestrate.py", [('if pending.get("phase") == "awaiting_ack" and merge_disable(config, state):', 'if False:')], "test_stop_past_deadline_while_awaiting_ack_is_no_unknown"),
         ("G4 flake and lock", "common.py", [('"--", "nix/", "flake.nix", "flake.lock")', '"--", "nix/")')], "test_g4_flake_and_lock_changes_are_manual"),
         ("G3 unit allowlist", "common.py", [('all(unit in allowed[action] for unit in units)', 'True')], "test_g3_extra_unit_on_stderr"),
         ("G3 closure allowlist", "common.py", [('name in {"hausnetz", "etc", "etc-json", "etc-pharos-deployment-evidence.json",\n                         "pharos-deployment-evidence"}', 'True')], "test_g3_extra_closure"),

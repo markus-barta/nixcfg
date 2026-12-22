@@ -755,14 +755,23 @@ def reconcile(config, state):
         finish(config, state, {**pending, "status": "unknown", "phase": "complete",
                                "completed_at": now(), "reason": reason})
 
+    def operator_stopped():
+        pending["operator_disabled"] = True
+        finish(config, state, {**pending, "status": "operator_disabled", "phase": "complete",
+                               "completed_at": now(), "reason": "operator_disabled"})
+
+    # A run that still awaits its ack has no executor. Only a stop brings it
+    # here, and then an expired deadline leaves nothing unknown.
+    if pending.get("phase") == "awaiting_ack" and merge_disable(config, state):
+        operator_stopped()
+        return
     while time.time() < pending["deadline"]:
         try:
             operator_disabled = merge_disable(config, state)
             if operator_disabled:
                 pending["operator_disabled"] = True
-                if pending["mode"] == "dry-run" or pending.get("phase") == "awaiting_ack":
-                    finish(config, state, {**pending, "status": "operator_disabled", "phase": "complete",
-                                           "completed_at": now(), "reason": "operator_disabled"})
+                if pending["mode"] == "dry-run":
+                    operator_stopped()
                     return
                 # The executor already accepts fail as an immediate rollback
                 # request. Persisted stop intent always overrides acceptance.
@@ -1614,6 +1623,14 @@ def tick_owned(config, child_record):
                 evaluated_tick()
             result["trial"] = bool(config.get("manual_dry_run"))
             finish(config, state, result)
+            if result.get("g1_retryable"):
+                # An acceptance by hand during the pause takes its checker from
+                # this cache. The pause is already recorded and stays as it is.
+                try:
+                    cache_repo(directory / "hausnetz", config["hausnetz_url"], running, expected, worktree=True)
+                except (Manual, OSError) as exc:
+                    print("hausnetz-cd: G1 pause; hausnetz commits not fetched at=" + now() + " reason="
+                          + (str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)
             return
         state.pop("vm_test_wait", None)
         if config["mode"] == "live":
