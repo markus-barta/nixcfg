@@ -181,7 +181,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # HNET-236 (pin 23): the HostDash declaration for this host is read-only enrichment (GET only, no
     # proxies, no redirects, 4 s timeout, 1 MiB/64 KiB caps, outside the instance lock); the key is
     # the HostDash declaration name, the base keeps /config.js and /status/ at the root after OPS-413.
-    hostdashSources."hsb0" = "http://192.168.1.99/";
+    # OPS-374: hsb1's board too. Neither board has a manifest.json; hausnetz then reads config.js. Both
+    # hosts are read at the same time: a missing or slow hsb1 shows as "unknown" and holds up only the
+    # list of declared services, by at most 4 s every 30 s.
+    hostdashSources = {
+      "hsb0" = "http://192.168.1.99/";
+      "hsb1" = "http://192.168.1.101/";
+    };
     # HNET-732 (pin 99, OPS-820; go for both targets on the Desk, capability review done): Lights in Smarthome.
     # hausnetz dials only Farbspiel on hsb1 at this literal address (GET /api/status, POST /api/settings, /api/start,
     # /api/stop; no redirects, no proxy) while a page with the section is open or on a press; Farbspiel accepts
