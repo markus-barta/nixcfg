@@ -342,8 +342,12 @@ the image of the `aeon` service is one plain string in `compose-spec.nix`, and t
 `hosts/csb1/configuration.nix` and `lib/hostdash-pharos.nix` cannot change it: they
 set no `image`, and `aeon` only as `spec.services.aeon // { ... };`. A second
 assignment, an `inherit`, one more `//` or a merge built differently fails and names
-the file; comments and whitespace do not matter. It cannot see an override in a
-further file that these import, or in another module.
+the file; comments and whitespace do not matter. The `spec` it starts from must be
+`hostdashPharos.spec` with `compose-spec.nix` as its `baseSpec`, or that file itself.
+Any other source, such as a function that rewrites all images, fails: check the image
+by hand and update the gate. It cannot see an override in a further file that these
+import, in another module, or a rewrite inside `lib/hostdash-pharos.nix` that names
+neither `image` nor `aeon`.
 
 Attestation verification remains deferred to AEON-407; it is not claimed by this gate. The repository's required
 checks must include `aeon-pin-gate` when the workflow change lands.

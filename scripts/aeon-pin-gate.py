@@ -30,6 +30,11 @@ PIN_PATH = "hosts/csb1/docker/compose-spec.nix"
 HOSTDASH_PATH = "lib/hostdash-pharos.nix"
 HOST_PATH = "hosts/csb1/configuration.nix"
 HOST_MERGE = b"in spec // { services = spec . services // {".split()
+# What stands in front of it: the pin file, through HOSTDASH_PATH or, before NIX-612, straight.
+SPEC_FILE = b"= import . / docker / compose-spec . nix"
+SPEC_DIRECT = (b"spec = let spec %s ;" % SPEC_FILE).split()
+SPEC_HOSTDASH = b"spec = let spec = hostdashPharos . spec ;".split()
+HOSTDASH_CALL = b"hostdashPharos = import . . / . . / lib / hostdash-pharos . nix".split()
 AEON_SERVICE = b"    aeon = {\n"
 # Two published images per release: `<version>` and, with the CLI, `<version>-cli`.
 PIN = (
@@ -157,6 +162,30 @@ def setting(path, code, name, shape=None, optional=False):
                     "inherited or computed), so this gate cannot tell which image Aeon gets")
 
 
+def places(code, wanted):
+    """Where these tokens stand in a row."""
+    tokens = [token for _, token in code]
+    return [index for index in range(len(tokens)) if tokens[index:index + len(wanted)] == wanted]
+
+
+def known_source(host, merge):
+    """Whether the spec merged there is the one from PIN_PATH, in a form this gate knows."""
+    if merge - len(SPEC_DIRECT) in places(host, SPEC_DIRECT):
+        return True
+    calls = places(host, HOSTDASH_CALL + [b"{"])
+    # Bound once and otherwise only read.
+    bound = [host[index + 1][1] for index in named(host, b"hostdashPharos") if host[index + 1][1] != b"."]
+    if merge - len(SPEC_HOSTDASH) not in places(host, SPEC_HOSTDASH) or len(calls) != 1 or bound != [b"="]:
+        return False
+    start = calls[0] + len(HOSTDASH_CALL)
+    given = block(host, start)
+    try:
+        setting(HOST_PATH, given, b"baseSpec", SPEC_FILE)
+    except GateError:
+        return False
+    return host[start + len(given) + 2:][:1] == [(host[start][0], b";")]
+
+
 def aeon_pin(git, commit):
     """The pin in the only image string the Aeon service can get at this commit."""
     paths = (PIN_PATH, HOST_PATH, HOSTDASH_PATH)
@@ -179,12 +208,14 @@ def aeon_pin(git, commit):
             raise GateError(f"{path} sets `{word}`; this gate only follows images in {PIN_PATH}")
     host = code[HOST_PATH]
     tokens = [token for _, token in host]
-    merges = [index for index in range(len(host)) if tokens[index:index + len(HOST_MERGE)] == HOST_MERGE]
+    merges = places(host, HOST_MERGE)
     # One place sets composeStack; `config.nixcfg.composeStack` only reads it.
     stacks = [index for index, token in enumerate(tokens)
               if token == b"composeStack" and tokens[index - 4:index - 2] != [b"config", b"."]]
     if len(merges) != 1 or len(stacks) != 1:
         raise GateError(f"{HOST_PATH} does not build the compose spec in the one way this gate knows")
+    if not known_source(host, merges[0]):
+        raise GateError(f"{HOST_PATH}: the source of spec changed: check the image by hand and update this gate")
     start = merges[0] + HOST_MERGE.index(b"{")
     merged = block(host, start)
     if tokens[start + len(merged) + 2:][:1] != [b";"]:

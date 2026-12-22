@@ -46,6 +46,11 @@ def compose(version=OLD, digest=OLD_DIGEST, service="aeon", image="aeon"):
 HOST = """{ config, ... }:
 let
   # image = "only a comment";
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "csb1";
+    baseSpec = import ./docker/compose-spec.nix;
+    selected = [ "csb1" ];
+  };
   pill = "${config.x."image name"} aeon"; /* aeon.image = "x"; */
 in
 {
@@ -144,7 +149,7 @@ class DiffFixtures(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             self.changed_pin()
 
-    def assert_refused(self, path, texts):
+    def assert_refused(self, path, texts, reason="nix"):
         """Refused with a reason, with a new pin and with the pin left alone."""
         before = path.read_text() if path.exists() else None
         for name, text in texts.items():
@@ -157,7 +162,7 @@ class DiffFixtures(unittest.TestCase):
                     out = io.StringIO()
                     with patch.object(gate.sys, "argv", argv), contextlib.redirect_stdout(out), \
                             patch.object(gate, "verify_registry"), patch.object(gate, "verify_tag"), \
-                            self.assertRaisesRegex(gate.GateError, "nix"):
+                            self.assertRaisesRegex(gate.GateError, reason):
                         gate.main()
                     self.assertEqual(out.getvalue(), "")
         if before is None:
@@ -239,6 +244,44 @@ class DiffFixtures(unittest.TestCase):
         self.base = self.commit()
         self.host.write_text(HOST)
         self.assertEqual(self.changed_pin(), {"tag": OLD, "version": OLD, "digest": OLD_DIGEST})
+
+    def test_another_source_of_the_spec_fails(self):
+        source, call = "spec = hostdashPharos.spec;", "hostdashPharos = import ../../lib/hostdash-pharos.nix {"
+        base, end = "baseSpec = import ./docker/compose-spec.nix;", 'selected = [ "csb1" ];\n  };'
+        for text in (source, call, base, end):
+            self.assertEqual(HOST.count(text), 1)
+        # Rewrites every string of the spec, so also the image, without naming it.
+        mirror = ('lib.mapAttrsRecursive (_: v: if builtins.isString v then builtins.replaceStrings '
+                  '[ "ghcr.io/inspr-at/" ] [ "mirror.example/" ] v else v) ')
+        self.assert_refused(self.host, {
+            "rewritten": HOST.replace(source, f"spec = {mirror}hostdashPharos.spec;"),
+            "rewritten pin file": HOST.replace(source, f"spec = {mirror}(import ./docker/compose-spec.nix);"),
+            "rewritten one step later": HOST.replace(source, source + f" spec' = {mirror}spec;"),
+            "rewritten as a whole": HOST.replace("spec =\n      let", f"spec = {mirror}(let"),
+            "rewritten before hostdash": HOST.replace(base, f"baseSpec = {mirror}(import ./docker/compose-spec.nix);"),
+            "other pin file": HOST.replace(base, "baseSpec = import ./docker/other.nix;"),
+            "pin file from outside": HOST.replace(base, "inherit baseSpec;"),
+            "other hostdash": HOST.replace(call, "hostdashPharos = import ./hostdash.nix {"),
+            "hostdash merged": HOST.replace(end, end.replace("};", "} // extra;")),
+            "hostdash from outside": HOST.replace(call, "inherit (extra) hostdashPharos; old = {"),
+            "hostdash bound again": HOST.replace(
+                "composeStack = {", "composeStack = let inherit (extra) hostdashPharos; in {"),
+        }, "the source of spec changed: check the image by hand and update this gate")
+
+    def test_known_sources_of_the_spec(self):
+        for name, old, new in (
+            ("the pin file itself", "spec = hostdashPharos.spec;", "spec = import ./docker/compose-spec.nix;"),
+            ("comments and lines", "spec = hostdashPharos.spec;", "spec = # why\n hostdashPharos\n.spec ;"),
+            ("no canary sender", 'selected = [ "csb1" ];', "selected = [ ];"),
+            ("another reader", "  networking", "  x = hostdashPharos.exporter;\n  networking"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(HOST.count(old), 1)
+                self.host.write_text(HOST.replace(old, new))
+                self.path.write_text(compose())
+                self.assertIsNone(self.changed_pin())
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST))
+                self.assertEqual(self.changed_pin(), CLI_PIN)
 
     def test_comments_and_whitespace_change_nothing(self):
         for name, old, new in (
