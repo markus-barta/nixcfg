@@ -97,7 +97,6 @@ in
     # gerhardOnly preset (Gerhard's RSA-3072 personal key).
     inputs.inspr-modules.nixosModules.ssh-authorized
     ../../modules/shared/ssh-authorized-nixos.nix
-    ../../modules/pharos-guarded-deploy
   ];
 
   fleet.kernelPin.enable = true; # OPS-617: pin the fixed kernel.
@@ -184,15 +183,6 @@ in
       message = "location must be either 'jhw22' (Markus home) or 'ww87' (Parents home). Current: ${location}";
     }
   ];
-
-  inspr.pharosGuardedDeploy = {
-    # PHAROS-345: Pharos 2 has no /agent/actions/claim, so the agent would only
-    # log 404s. Keep the references for an attended rollback to Pharos 1.
-    enable = false;
-    applySecretRef = "sec_1dea981613b3ba82213e";
-    rollbackSecretRef = "sec_cbd0bd3a2fa2d7fd4382";
-    updateSecretRef = "sec_5486faf22bc4e9086253";
-  };
 
   # Network configuration with location-specific settings
   networking = {

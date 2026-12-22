@@ -746,14 +746,8 @@ Expect the hausnetz deploy-key greeting (`Hi markus-barta/hausnetz!`); GitHub
 returns status 1 even on successful authentication because it offers no shell.
 Check resolved identities because root's personal SSH config is read first.
 
-hsb8 has no hausnetz access. Guarded system updates declare hsb0 in
-`inspr.pharosGuardedDeploy.privateInputHosts` and log
-`hsb0 skipped: private input, covered by CI` during the on-host fleet check.
-Every other host is still evaluated. Skips remain in stdout and the detail log;
-the published plan keeps Pharos's accepted keys. `all_host_eval_passed` means
-every host evaluated on that machine passed. A credentialed
-evaluator sets `canEvaluatePrivateInputs`; the deployment target itself is never skipped.
-CI's full fleet evaluation remains mandatory and includes hsb0.
+hsb8 has no hausnetz access either: seed the source before a build there
+(hsb8 RUNBOOK, "hausnetz"). CI's full fleet evaluation remains mandatory and includes hsb0.
 
 `ncps-warmer` runs as `mba`, which has **no hausnetz access**. Warming hsb0 can
 work only while the pinned private source is already available to that user;

@@ -97,12 +97,6 @@
       url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=bcafd4cc0c8db7bce230b1f9d9bf83383993338f";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
-    # disabled) still names this engine package; the input goes with that module.
-    janus = {
-      url = "github:inspr-at/janus/rust-engine-v0.1.17";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
     # tag; upstream flake with a pinned vendorHash. Its own nixpkgs is kept
     # (not followed) so that hash is built with the Go it was pinned against.

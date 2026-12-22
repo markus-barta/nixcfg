@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
 
-for source in flake.nix hosts/hsb0/configuration.nix hosts/hsb0/docker/compose-spec.nix modules/pharos-guarded-deploy/default.nix tests/hausnetz-hsb0-eval.nix; do
+for source in flake.nix hosts/hsb0/configuration.nix hosts/hsb0/docker/compose-spec.nix tests/hausnetz-hsb0-eval.nix; do
   nix-instantiate --parse "$source" >/dev/null
 done
 
@@ -123,21 +123,6 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
-
-defaults = json.loads(subprocess.check_output(['nix-instantiate', '--eval', '--strict', '--json', '--expr', '''
-  let
-    module = host: import ./modules/pharos-guarded-deploy/default.nix {
-      config.networking.hostName = host; lib.mkOption = x: x; inputs = {}; pkgs = {};
-    };
-    defaults = host: let opts = (module host).options.inspr.pharosGuardedDeploy; in {
-      privateInputHosts = opts.privateInputHosts.default;
-      canEvaluatePrivateInputs = opts.canEvaluatePrivateInputs.default;
-    };
-  in { hsb0 = defaults "hsb0"; hsb8 = defaults "hsb8"; }
-'''], text=True))
-# OPS-506: hsb8 has a private hausnetz input too, but no key for it.
-assert defaults == {'hsb0': {'privateInputHosts': ['hsb0', 'hsb8'], 'canEvaluatePrivateInputs': True},
-                    'hsb8': {'privateInputHosts': ['hsb0', 'hsb8'], 'canEvaluatePrivateInputs': False}}
 
 # Exercise the actual merged-config checker offline, including negative cases
 # for a global/ranged opening or an SSDP reply port on another interface.

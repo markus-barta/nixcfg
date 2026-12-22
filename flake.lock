@@ -639,27 +639,6 @@
         "type": "github"
       }
     },
-    "janus": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1785167643,
-        "narHash": "sha256-5QsrEpkZXtSkWGF5ydak6NxGIphowNzdnjsXsPG+2wg=",
-        "owner": "inspr-at",
-        "repo": "janus",
-        "rev": "77698a29c4a569c1390b965ce1cd191ea3ece979",
-        "type": "github"
-      },
-      "original": {
-        "owner": "inspr-at",
-        "ref": "rust-engine-v0.1.17",
-        "repo": "janus",
-        "type": "github"
-      }
-    },
     "joedesk": {
       "flake": false,
       "locked": {
@@ -1247,7 +1226,6 @@
         "home-manager": "home-manager_2",
         "hostdash": "hostdash",
         "inspr-modules": "inspr-modules",
-        "janus": "janus",
         "joedesk": "joedesk",
         "ncps": "ncps",
         "nixcfg": "nixcfg",

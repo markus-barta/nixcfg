@@ -32,9 +32,9 @@ let
 in
 {
   # NIX-348 makes the NixOS flake surface fail closed before this module can be
-  # evaluated without an exact source revision. This legacy single-value file
-  # remains for the guarded deploy executor; the richer evidence document lives
-  # at /etc/pharos-deployment/evidence.json in the same active generation.
+  # evaluated without an exact source revision. The legacy single-value file
+  # below remains for switch kits and checks by hand; the richer evidence document
+  # lives at /etc/pharos-deployment/evidence.json in the same active generation.
   environment.etc."pharos/host-preferences.json".source = ./pharos-host-preferences.json;
   # NIX-399: /etc/pharos/host-preferences.json is a generation symlink. A
   # container bind-mount of that file pins the old store inode across later
