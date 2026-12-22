@@ -81,71 +81,145 @@ grep -Fq \
   'mv -f /run/pharos-preferences/.host-preferences.json.tmp /run/pharos-preferences/host-preferences.json' \
   "$repo_root/modules/common.nix"
 
-# The registry is edited by hand in a pull request, and every beacon rejects the
-# whole file on an unknown field or an out-of-range value (pharos-core
-# HostPreferencesRegistry). Refuse such a file here, before a host gets it.
-valid_registry() {
-  jq -e '
-    ((keys | sort) == ["hosts", "schema", "version"]) and
-    .schema == "inspr.pharos.host-preferences.v1" and
-    .version == 1 and
-    (.hosts | type == "object" and length > 0) and
-    all(.hosts[];
-      ((keys | sort) == ["accent", "alerts", "kind"]) and
-      (.accent | type == "string" and test("^#[0-9a-f]{6}$")) and
-      (.kind == "server" or .kind == "workstation") and
-      (.alerts | type == "object") and
-      ((.alerts | keys) - ["heartbeat_grace_secs", "nixpkgs_warn_after_days"] ==
-        ["suppress_backup", "suppress_down", "suppress_nix_freshness"]) and
-      ([.alerts.suppress_backup, .alerts.suppress_down, .alerts.suppress_nix_freshness] | all(type == "boolean")) and
-      ((.alerts | has("nixpkgs_warn_after_days") | not) or
-        (.alerts.nixpkgs_warn_after_days | type == "number" and . == floor and . >= 1 and . <= 3650)) and
-      ((.alerts | has("heartbeat_grace_secs") | not) or
-        (.alerts.heartbeat_grace_secs | type == "number" and . == floor and . >= 0 and . <= 3600)))
-  ' >/dev/null 2>&1
-}
-valid_registry <"$registry" || {
-  echo 'modules/pharos-host-preferences.json is not a registry the beacons accept' >&2
-  exit 1
-}
-for change in \
-  '.hosts.hsb8.alerts.nixpkgs_warn_after_days = 1' \
-  '.hosts.hsb8.alerts.nixpkgs_warn_after_days = 3650' \
-  '.hosts.hsb8.alerts.heartbeat_grace_secs = 0' \
-  '.hosts.hsb8.alerts += {heartbeat_grace_secs: 3600, nixpkgs_warn_after_days: 14}' \
-  '.hosts.hsb8.kind = "workstation"'; do
-  changed=$(jq "$change" "$registry")
-  valid_registry <<<"$changed" || {
-    echo "valid registry change refused: $change" >&2
-    exit 1
-  }
-done
-for change in \
-  '.schema = "inspr.pharos.host-preferences.v2"' \
-  '.version = 2' \
-  '.unexpected = true' \
-  '.hosts = {}' \
-  '.hosts.hsb8.unexpected = true' \
-  'del(.hosts.hsb8.kind)' \
-  '.hosts.hsb8.kind = "laptop"' \
-  '.hosts.hsb8.accent = "e7a05f"' \
-  '.hosts.hsb8.accent = "#e7a05"' \
-  '.hosts.hsb8.alerts = null' \
-  '.hosts.hsb8.alerts.command = "rebuild"' \
-  '.hosts.hsb8.alerts.suppress_down = "true"' \
-  'del(.hosts.hsb8.alerts.suppress_backup)' \
-  '.hosts.hsb8.alerts.nixpkgs_warn_after_days = 0' \
-  '.hosts.hsb8.alerts.nixpkgs_warn_after_days = 3651' \
-  '.hosts.hsb8.alerts.nixpkgs_warn_after_days = "14"' \
-  '.hosts.hsb8.alerts.heartbeat_grace_secs = -3' \
-  '.hosts.hsb8.alerts.heartbeat_grace_secs = 1.5' \
-  '.hosts.hsb8.alerts.heartbeat_grace_secs = 3601' \
-  '.hosts.hsb8.alerts.heartbeat_grace_secs = "15"'; do
-  changed=$(jq "$change" "$registry")
-  if valid_registry <<<"$changed"; then
-    echo "invalid registry change accepted: $change" >&2
-    exit 1
-  fi
-done
+# The registry is edited by hand in a pull request, and a beacon drops the whole
+# file when one value in it is wrong. Accept and refuse what the pinned beacon does
+# (pharos v261221205824.0.0: HostPreferencesRegistry in pharos-core, read with
+# serde_json). jq cannot check this: it merges duplicate keys and turns 15.0 into 15.
+# Stricter on purpose: a duplicate host name, where the beacon keeps the last one.
+python3 -B - "$registry" <<'PY'
+import json
+import re
+import sys
+
+
+def pairs(items):
+    names = [name for name, _ in items]
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate key")
+    return dict(items)
+
+
+def integer(text):
+    if text == "-0":  # serde_json reads it as a float
+        raise ValueError("-0 is not an integer")
+    return int(text)
+
+
+def constant(text):
+    raise ValueError(f"{text} is not JSON")
+
+
+def fields(value, name, allowed):
+    if type(value) is not dict:
+        raise ValueError(f"{name} is not an object")
+    unknown = value.keys() - allowed
+    if unknown:
+        raise ValueError(f"unknown field in {name}: {sorted(unknown)}")
+
+
+def validate(raw):
+    registry = json.loads(raw, object_pairs_hook=pairs, parse_int=integer, parse_constant=constant)
+    fields(registry, "registry", {"schema", "version", "hosts"})
+    if registry.get("schema") != "inspr.pharos.host-preferences.v1":
+        raise ValueError("schema")
+    if type(registry.get("version")) is not int or registry["version"] != 1:
+        raise ValueError("version")
+    hosts = registry.get("hosts")
+    if type(hosts) is not dict or not hosts:
+        raise ValueError("hosts")
+    for host, entry in hosts.items():
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", host):
+            raise ValueError(f"host name {host!r}")
+        fields(entry, host, {"accent", "kind", "alerts"})
+        accent = entry.get("accent")
+        if type(accent) is not str or not re.fullmatch(r"#[0-9A-Fa-f]{6}", accent):
+            raise ValueError(f"{host} accent")
+        if entry.get("kind", "server") not in ("server", "workstation"):
+            raise ValueError(f"{host} kind")
+        alerts = entry.get("alerts", {})
+        flags = {"suppress_down", "suppress_backup", "suppress_nix_freshness"}
+        limits = {"nixpkgs_warn_after_days": (1, 3650), "heartbeat_grace_secs": (0, 3600)}
+        fields(alerts, f"{host} alerts", flags | limits.keys())
+        for name, value in alerts.items():
+            if name in flags:
+                if type(value) is not bool:
+                    raise ValueError(f"{host} {name}")
+            elif value is not None:  # null means the fleet default
+                low, high = limits[name]
+                if type(value) is not int or not low <= value <= high:
+                    raise ValueError(f"{host} {name}")
+
+
+def document(entry, name="hsb8", schema='"inspr.pharos.host-preferences.v1"', version="1", more=""):
+    return f'{{"schema": {schema}, "version": {version}, "hosts": {{"{name}": {entry}}}{more}}}'
+
+
+def alerts(body):
+    return document(f'{{"accent": "#98b8d8", "kind": "server", "alerts": {{{body}}}}}')
+
+
+ENTRY = '{"accent": "#98b8d8"}'
+ACCEPTED = [
+    alerts('"suppress_backup": false, "suppress_down": true, "suppress_nix_freshness": false'),
+    alerts('"heartbeat_grace_secs": 15, "nixpkgs_warn_after_days": 14'),
+    alerts('"heartbeat_grace_secs": 0, "nixpkgs_warn_after_days": 1'),
+    alerts('"heartbeat_grace_secs": 3600, "nixpkgs_warn_after_days": 3650'),
+    alerts('"heartbeat_grace_secs": null, "nixpkgs_warn_after_days": null'),
+    alerts(""),
+    document(ENTRY),
+    document(ENTRY, name="a" * 63),
+    document('{"accent": "#98B8D8", "kind": "workstation"}'),
+]
+REFUSED = [
+    # Duplicate keys, at every level.
+    alerts('"suppress_down": false, "suppress_down": false'),
+    document('{"accent": "#98b8d8", "accent": "#98b8d8"}'),
+    document(ENTRY, more=', "version": 1'),
+    document(ENTRY + ', "hsb8": ' + ENTRY),
+    # Numbers: whole, in range, not a string and not a boolean.
+    *(alerts(f'"heartbeat_grace_secs": {v}') for v in ("15.0", "1e1", "-0", "-1", "3601", '"15"', "true", "NaN")),
+    *(alerts(f'"nixpkgs_warn_after_days": {v}') for v in ("14.0", "0", "3651", '"14"', "true")),
+    *(document(ENTRY, version=v) for v in ("1.0", "2", '"1"', "true", "null")),
+    # Booleans.
+    *(alerts(f'"{flag}": {v}') for flag in ("suppress_down", "suppress_backup", "suppress_nix_freshness")
+      for v in ("null", "0", '"true"')),
+    # Accent: exactly "#" and six ASCII hex digits.
+    *(document(f'{{"accent": {v}}}') for v in ("null", '"98b8d8"', '"#98b8d"', '"#98b8d8f"', '"#98b8d8\\n"',
+                                               '"#98b8dg"', '"#98b8d\\u0668"', "988808")),
+    document('{"kind": "server"}'),
+    # Unknown, missing or null fields.
+    alerts('"command": "rebuild"'),
+    document('{"accent": "#98b8d8", "unexpected": true}'),
+    document(ENTRY, more=', "unexpected": true'),
+    *(document(f'{{"accent": "#98b8d8", "kind": {v}}}') for v in ("null", '"laptop"', '"Server"')),
+    document('{"accent": "#98b8d8", "alerts": null}'),
+    document("null"),
+    *(document(ENTRY, schema=v) for v in ('"inspr.pharos.host-preferences.v2"', "null")),
+    '{"schema": "inspr.pharos.host-preferences.v1", "version": 1}',
+    '{"schema": "inspr.pharos.host-preferences.v1", "version": 1, "hosts": {}}',
+    '{"schema": "inspr.pharos.host-preferences.v1", "hosts": {"hsb8": {"accent": "#98b8d8"}}}',
+    '{"version": 1, "hosts": {"hsb8": {"accent": "#98b8d8"}}}',
+    # Host names.
+    *(document(ENTRY, name=v) for v in ("", "Hsb8", "-hsb8", "hsb8-", "hsb8\\n", "a" * 64)),
+]
+for raw in ACCEPTED:
+    try:
+        validate(raw)
+    except ValueError as error:
+        sys.exit(f"valid registry refused ({error}): {raw}")
+for raw in REFUSED:
+    try:
+        validate(raw)
+    except json.JSONDecodeError as error:
+        sys.exit(f"broken test case ({error}): {raw}")
+    except ValueError:
+        continue
+    sys.exit(f"invalid registry accepted: {raw}")
+try:
+    with open(sys.argv[1], encoding="utf-8") as file:
+        validate(file.read())
+except ValueError as error:
+    sys.exit(f"modules/pharos-host-preferences.json: the beacons would refuse this registry: {error}")
+PY
 
 echo "pharos_host_preferences=passed"
