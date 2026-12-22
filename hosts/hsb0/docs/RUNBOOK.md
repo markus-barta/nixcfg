@@ -959,7 +959,8 @@ The gates compare with the **running** `source_revision` from
   failed-target tombstone. Actual gate failures keep the no-automatic-retry rule.
 - G4 requires byte-identical hausnetz `nix/`, `flake.nix` and `flake.lock`
   between those revisions. A module change always needs a human; its reason is
-  `G4_nix_changed`, while `command_failed` is a git error. G4 runs before
+  `G4_nix_changed`, while `command_failed` is a git error. The release ticket says
+  `G4:manual (nix files changed)` or `G4:manual (git command failed)`. G4 runs before
   cd-prepare. The controller passes the validated version/manifest digest to
   the executor alongside the gated running nixcfg revision. A changed baseline
   makes the run manual. G2 and G4 are labelled `controller_evidence` in executor

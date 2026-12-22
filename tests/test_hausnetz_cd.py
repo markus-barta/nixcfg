@@ -1871,14 +1871,32 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(self.f.terminal()["gates"]["G4"], "manual")
         self.assertEqual(self.f.terminal()["reason"], "G4_nix_changed")
         self.assertFalse(self.f.events("prepare"))
+        self.assertIn("G4:manual (nix files changed),", self.f.events("ticket")[0]["text"])
+
+    def test_g4_git_error_reads_differently_in_the_ticket(self):
+        # The exception text stays out, whatever it says.
+        for failure in (Manual("command_failed"), Manual("command_unavailable_or_timeout"), OSError("fixture path text")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory(prefix="t125-g4-") as temporary:
+                fixture = Fixture(Path(temporary))
+                with mock.patch.dict(os.environ, fixture.env), mock.patch("orchestrate.gate_g4", side_effect=failure):
+                    tick(fixture.orchestrator)
+                self.assertEqual(fixture.terminal()["gates"]["G4"], "manual")
+                text = fixture.events("ticket")[0]["text"]
+                self.assertIn("G4:manual (git command failed),", text)
+                self.assertNotIn("fixture path text", text)
+                self.assertFalse(fixture.events("prepare"))
 
     def test_g4_flake_and_lock_changes_are_manual(self):
+        before = self.f.old_hnet
         for path in ("flake.nix", "flake.lock"):
             self.f.write(self.f.hnet / path, "changed\n")
             new = self.f.commit(self.f.hnet)
-            with self.subTest(path=path), self.assertRaises(Manual) as caught:
-                gate_g4(self.f.hnet, self.f.old_hnet, new)
-            self.assertEqual(str(caught.exception), "G4_nix_changed")
+            # Each commit against the one before it: only this path differs.
+            with self.subTest(path=path):
+                with self.assertRaises(Manual) as caught:
+                    gate_g4(self.f.hnet, before, new)
+                self.assertEqual(str(caught.exception), "G4_nix_changed")
+            before = new
         # A git error is no nix change, and never a pass.
         with self.assertRaises(Manual) as caught:
             gate_g4(self.f.hnet, self.f.old_hnet, "f" * 40)
@@ -6421,7 +6439,9 @@ def mutants(only=None, start_after=None):
         ("OPS806 G4 git error passes", "common.py", [('require(code == 0, "command_failed")', 'pass')], "test_g4_flake_and_lock_changes_are_manual"),
         ("OPS806 G1 pause fetch", "orchestrate.py", [('if result.get("g1_retryable"):\n                # An acceptance', 'if False:\n                # An acceptance')], "test_g1_pause_fetches_checker_and_target"),
         ("OPS806 stop after the deadline", "orchestrate.py", [('if pending.get("phase") == "awaiting_ack" and merge_disable(config, state):', 'if False:')], "test_stop_past_deadline_while_awaiting_ack_is_no_unknown"),
-        ("G4 flake and lock", "common.py", [('"--", "nix/", "flake.nix", "flake.lock"], return_status=True)', '"--", "nix/"], return_status=True)')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("G4 flake.nix", "common.py", [('"--", "nix/", "flake.nix", "flake.lock"], return_status=True)', '"--", "nix/", "flake.lock"], return_status=True)')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("G4 flake.lock", "common.py", [('"--", "nix/", "flake.nix", "flake.lock"], return_status=True)', '"--", "nix/", "flake.nix"], return_status=True)')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("OPS806 G4 git error reads as a nix change", "orchestrate.py", [('if result.get("reason") == "G4_nix_changed"', 'if True')], "test_g4_git_error_reads_differently_in_the_ticket"),
         ("G3 unit allowlist", "common.py", [('all(unit in allowed[action] for unit in units)', 'True')], "test_g3_extra_unit_on_stderr"),
         ("G3 closure allowlist", "common.py", [('name in {"hausnetz", "etc", "etc-json", "etc-pharos-deployment-evidence.json",\n                         "pharos-deployment-evidence"}', 'True')], "test_g3_extra_closure"),
         ("shared deploy lock", "execute.py", [('fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)', 'pass')], "test_lock_busy_is_skip_and_can_retry"),

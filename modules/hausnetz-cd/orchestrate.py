@@ -150,7 +150,11 @@ def g1_pause_message(result):
 def log_line(result):
     if result.get("g1_retryable"):
         return g1_pause_message(result)
-    gates = result.get("gates", {})
+    gates = dict(result.get("gates", {}))
+    if gates.get("G4") == "manual":
+        # Fixed words, never exception text or command output.
+        gates["G4"] += (" (nix files changed)" if result.get("reason") == "G4_nix_changed"
+                        else " (git command failed)")
     prefix = "TEST (no action): " if result.get("rehearsal") else ""
     hausnetz = result.get("old_hausnetz_rev") if result.get("rehearsal") else result["hausnetz_rev"]
     return (prefix + "hausnetz-cd nixcfg=" + result["nixcfg_rev"] + " hausnetz=" + (hausnetz or "unknown")
