@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Self-contained desk client for the hsb0 paper desk executor: copy this one file.
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 const SCHEMA = "barta.paper-desk-intent.v2";
 const DEFAULT_URL = "http://100.64.0.6:8470";
 const FLAGS = new Set(["desk", "intent-id", "symbol", "side", "quantity", "limit", "stop", "currency", "order-ref", "order-id", "reason", "entry-type", "trigger", "breakeven"]);
@@ -256,5 +256,9 @@ export async function runClient(argv, { fetch: fetchImpl = globalThis.fetch, wri
     return error.exitCode || 1;
   }
 }
-const entry = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (entry) process.exitCode = await runClient(process.argv.slice(2));
+// Compare real paths: a start through a symlink must run, not exit 0 in silence.
+function startedDirectly() {
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; } // Imported: argv[1] is missing or not a file.
+}
+if (startedDirectly()) process.exitCode = await runClient(process.argv.slice(2));

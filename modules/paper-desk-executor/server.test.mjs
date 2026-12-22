@@ -6,7 +6,7 @@ import fs, { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseIntent as clientParseIntent, runClient, validateKey as clientValidateKey } from "./client/paper-intent.mjs";
 
@@ -554,8 +554,7 @@ test("client rejects unknown flags, reserved identifiers, and path input before 
 });
 
 test("a copied client runs without the paper account and beside a foreign policy.mjs", (t) => {
-  // The CLI entry check compares real paths; macOS temp directories are symlinked.
-  const root = fs.realpathSync(mkdtempSync(path.join(tmpdir(), "paper-desk-client-")));
+  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
   t.after(() => removeTemp(root));
   fs.mkdirSync(path.join(root, "bin"));
   writeFileSync(path.join(root, "policy.mjs"), "export {};\n");
@@ -581,6 +580,27 @@ test("a copied client runs without the paper account and beside a foreign policy
   const executor = node("--input-type=module", "-e", `await import(${JSON.stringify(new URL("./policy.mjs", import.meta.url).href)});`);
   assert.equal(executor.status, 1);
   assert.match(executor.stderr, /IB_DESK_ACCOUNT must configure a paper account/, "the executor's own check stays");
+});
+
+test("client runs when started through a symlink and stays silent when imported", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "paper-desk-client-"));
+  t.after(() => removeTemp(root));
+  const client = fileURLToPath(new URL("./client/paper-intent.mjs", import.meta.url));
+  const link = path.join(root, "paper-intent"), linkedDir = path.join(root, "bin"), importer = path.join(root, "importer.mjs");
+  fs.symlinkSync(client, link);
+  fs.symlinkSync(path.dirname(client), linkedDir);
+  writeFileSync(importer, `import ${JSON.stringify(pathToFileURL(link).href)};\n`);
+  const node = (...argv) => spawnSync(process.execPath, argv, { cwd: root, encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 20000 });
+  for (const argv of [[client], [link], [path.join(linkedDir, "paper-intent.mjs")], ["--preserve-symlinks-main", path.join(linkedDir, "paper-intent.mjs")]]) {
+    const run = node(...argv, "--help");
+    assert.equal(run.status, 2, `${argv.join(" ")}: ${run.stderr}`);
+    assert.match(JSON.parse(run.stdout).reason, /^usage: paper-intent /);
+  }
+  const load = `import ${JSON.stringify(pathToFileURL(client).href)};`;
+  for (const argv of [[importer, "--help"], ["--input-type=module", "-e", load], ["--input-type=module", "-e", load, "no-such-file", "--help"]]) {
+    const run = node(...argv);
+    assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""], argv.join(" "));
+  }
 });
 
 test("client validation is identical to the executor's policy", () => {
