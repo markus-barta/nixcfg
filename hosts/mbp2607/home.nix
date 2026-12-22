@@ -203,6 +203,14 @@ in
     enable = true;
     hostName = "mbp2607";
     repositories.hausnetz.repository = "inspr-at/hausnetz";
+    # OPS-1025: takes browser-heavy hausnetz jobs too, together with mbp2606
+    # (2026-12-22, replaces the rule of 2026-12-10). One job at a time.
+    repositories.hausnetz.labels = [
+      "mbp2607"
+      "hausnetz"
+      "kvm"
+      "hausnetz-browser"
+    ];
     # OPS-911: per-call installation tokens from the inspr-at App
     # inspr-mbp2607-ci-dispatcher (hausnetz only: actions rw, administration r,
     # issues rw). Key: agents/host/mbp2607/CI_DISPATCHER_APP_KEY.age.

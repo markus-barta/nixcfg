@@ -47,8 +47,8 @@
     repositories.hausnetz.repository = "inspr-at/hausnetz";
     # OPS-1025 (HNET-828): hausnetz-browser routes browser-heavy hausnetz jobs
     # here (Markus 2026-12-10). Added live via the runner-labels API on
-    # 2026-12-10; this keeps it on re-enrollment. mbp2607 deliberately does
-    # not carry it (its on-demand VM would boot on battery).
+    # 2026-12-10; this keeps it on re-enrollment. Since 2026-12-22 mbp2607
+    # carries it too.
     repositories.hausnetz.labels = [
       "mbp2606"
       "hausnetz"
