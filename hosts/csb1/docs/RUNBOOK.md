@@ -676,116 +676,183 @@ The kit pulls the checkout and refuses unless it is exactly the pin merge. It du
 - **Exit codes:** `0` live and checked · `1` stopped before the switch, the old release runs again · `2` switch or start failed · `3` out of memory or monitoring gap, app stopped · `4` live, but a check failed or the role files are incomplete · `5` succeeded, status not written.
 - **Release 166 took** 3:50 min for the dump and 54 s without the app.
 
-### Go back: which way?
+### Go back
 
-First check that the app is really bad: `/api/ready`, `/api/version`, and the app in a browser. A kit can report `2` over a healthy release when an unrelated unit failed.
+Three rules. No command here deletes a database or a dump. Facts come from the kit's log, from the generation that ran before the switch and from the database, never from the role files: the kit writes those last. One person, one shell: log in, `zellij`, then `bash` (the login shell is fish); after a dropped connection `zellij attach`. Nobody else deploys to csb1 meanwhile.
 
-- **The bad release brought no new migrations:** previous image only (A). No data is lost.
-- **It brought new migrations:** restore the dump **and** start the previous image (B). Everything written since the dump is lost, so only the owner decides this. **Never start the previous image alone:** in the lab it started on the newer database, looked healthy and wrote with old code into the new schema.
+**Stop if**
 
-The kit's log shows which: `schema <before> -> <after> (new: ...)`. Tell everyone that nobody else deploys to csb1. Then, for both ways (log in, start `zellij`, then `bash`; the login shell is fish):
+- the app is not really bad: look at `/api/ready`, `/api/version` and the app in a browser. A kit can report `2` over a healthy release when an unrelated unit failed;
+- `/tmp/rel<seq>-run.rc` is empty (the kit still runs) or says `1` (the old release already runs again);
+- a line prints `STOP` or an error, or something else than its comment says;
+- the shell from step 2 is gone, and the lock with it: start again at step 1.
 
-```bash
-K=/var/lib/docker-image-gc/keep.d; C=/etc/compose/csb1/docker-compose.yml
-OLD=$(sudo head -1 $K/aeon-previous.refs); NEW=$(sudo head -1 $K/aeon-live.refs)
-NEWV=${NEW#*aeon:}; NEWV=${NEWV%%[-@]*}          # version without -cli
-N=$(readlink -f /run/current-system); G=         # N: the bad generation, your way forward again
-for g in $(ls -d /nix/var/nix/profiles/system-*-link | sort -t- -k2 -n -r); do
-  grep -qF "$OLD" "$g$C" 2>/dev/null && { G=$(readlink -f "$g"); break; }; done
-printf '%s=%q\n' K "$K" C "$C" OLD "$OLD" NEW "$NEW" NEWV "$NEWV" N "$N" G "$G" | tee /var/tmp/aeon-rollback.state
-docker images -a --digests --format '{{.Digest}} {{.Repository}}' | grep "${OLD##*@}"   # one line: the image is here
-nix store diff-closures "$G" "$N" | head -40     # what else would go back
-sudo systemctl stop compose-csb1-update.timer aeon-watch.timer
-systemctl is-active compose-csb1-update.service  # inactive; if active, wait, do not stop it
-```
-
-Stop if `G` is empty or the image line is missing. After a reconnect run `source /var/tmp/aeon-rollback.state`; do not run the block again.
-
-### A. Previous image (no new migrations)
+**1. Facts** (changes nothing)
 
 ```bash
-D=$(command -v docker)
-sudo flock -w 300 /run/lock/compose-csb1.lock "$D" compose -p csb1 -f "$G$C" \
-  --project-directory /home/mba/Code/nixcfg/hosts/csb1/docker \
-  up -d --no-deps --no-build --pull never --timeout 60 aeon
-curl -sS -m 5 -o /dev/null -w '%{http_code}\n' https://aeon.barta.cm/api/ready    # 200
-curl -sS -m 5 https://aeon.barta.cm/api/version | head -c 60; echo                # the old version
-```
-
-Open a project in the browser, then make it permanent (below). If the old release does not start, the same command with `"$N$C"` goes forward again.
-
-### B. Restore the dump, then the previous image (new migrations)
-
-`R` is the bad release's number and `f` the dump from its kit log (`dump ok: ...`). That dump is taken while the app still runs, so the last minutes before the switch are lost too. Run one line at a time and stop at the first one that does not show what its comment says.
-
-```bash
-R=166; f=/home/mba/aeon-pre-<version>-<time>.dump
+S=166                                            # number of the bad release
+L=/tmp/rel$S-run.log; C=/etc/compose/csb1/docker-compose.yml; K=/var/lib/docker-image-gc/keep.d
+from_log() { sed -n "s/.*$1.*/${2:-\\1}/p" $L | tail -1; }
+aeon() { jq -r .services.aeon.image "$1$C"; }
+images() { jq -r '.services|to_entries[]|"\(.key) \(.value.image // "built here")"' "$1$C" | sort; }
 Q() { docker exec aeon-db psql -X -U postgres -v ON_ERROR_STOP=1 -d "$@"; }
-docker stop -t 60 aeon; docker ps -q --filter name=^aeon$                          # empty: stopped
-exec 9</run/lock/compose-csb1.lock && flock -w 300 9 && echo locked                # no reconcile may start the app now
-Q postgres -Atc "select usename,application_name from pg_stat_activity where datname='aeon'"   # empty
-Q postgres -c "ALTER DATABASE aeon RENAME TO r${R}_aeon" -c 'CREATE DATABASE aeon OWNER aeon'
-Q aeon -c 'CREATE EXTENSION IF NOT EXISTS vector'
-docker exec -i -e PGOPTIONS='-c max_parallel_maintenance_workers=0' aeon-db \
-  pg_restore -U postgres -d aeon --exit-on-error --single-transaction <"$f"; echo "rc=$?"      # 0
-Q aeon -c ANALYZE
-Q aeon -Atc "select count(*)||' '||max(version) from schema_migrations"            # as in the kit log: "migration baseline"
-Q aeon -Atc 'select count(*) from pg_index where not indisvalid'                   # 0
-flock -u 9; exec 9<&-
+oid() { Q postgres -Atc "select oid from pg_database where datname='$1'"; }
+move() { # oid, name, new name: renames only the database that has this oid
+  [ -n "$1" ] && [ "$(oid "$2")" = "$1" ] && [ -z "$(oid "$3")" ] || { echo "STOP: $2 is not $1, or $3 exists"; return 1; }
+  Q postgres -c "ALTER DATABASE $2 RENAME TO $3" && echo "$1 is now $3" | tee -a /var/tmp/aeon-back.txt; }
+fresh() { Q postgres -c 'CREATE DATABASE aeon OWNER aeon' && X=$(oid aeon) && echo "new: $X"; }
+restore() { # only into the database that fresh() made
+  [ -n "$X" ] && [ "$X" != "$O" ] && [ "$(oid aeon)" = "$X" ] || { echo "STOP: aeon is not the new database"; return 1; }
+  docker exec -i -e PGOPTIONS='-c max_parallel_maintenance_workers=0' aeon-db \
+    pg_restore -U postgres -d aeon --exit-on-error "$@" <"$f" && echo restored || echo "STOP: the restore failed"; }
+schema() { local s; s=$(Q aeon -Atc "select count(*)||' '||max(version) from schema_migrations")
+  [ -n "$s" ] && [ -n "$BASE" ] || { echo "STOP: no schema version"; return 2; }
+  [ "$s" = "$BASE" ] || { echo "DIFFERENT: $s, before the switch $BASE"; return 1; }; echo "same as before the switch: $s"; }
+start() { sudo docker compose -p csb1 -f "$1$C" --project-directory /home/mba/Code/nixcfg/hosts/csb1/docker \
+  up -d --no-deps --no-build --pull never --timeout 60 aeon; }
+
+cat /tmp/rel$S-run.rc; grep -E 'guards ok|dump ok|migration baseline|CRITICAL|WARN|EXIT' $L
+G=$(readlink -f /nix/var/nix/profiles/system-*-link | sort -u | grep -F "/$(from_log 'rollback gen \([^ ]*\)')")
+N=$(readlink -f /nix/var/nix/profiles/system)    # G: ran before the switch, N: now
+OLD=$(aeon "$G"); NEW=$(aeon "$N"); V=$(from_log 'image \([0-9.]*\); db')
+f=$(from_log 'dump ok: \([^ ]*\)'); BASE=$(from_log 'migration baseline.* max \([^,]*\), \([0-9]*\) applied' '\2 \1')
+printf '%s\n' "$G" "$OLD" "$N" "$NEW" "$f" "$BASE"
+[ -d "$G" ] && [ "$OLD" != "$NEW" ] && [ -n "$V" ] && [[ $NEW == *":$V"* ]] && [ -s "$f" ] && [ -n "$BASE" ] && echo "facts ok" || echo STOP
+docker images -a --digests --format '{{.Digest}}' | grep "${OLD##*@}"                    # one line: the old image is here
+sudo head -1 $K/aeon-previous.refs $K/aeon-live.refs                                     # OLD, NEW
 ```
 
-Then start the previous image with the commands from A, sign in, open the project list and write one item. The app sets its three database timeouts again by itself when it starts.
+- **Role files:** after exit `2`, `3` or `4` they are one release behind, `aeon-live.refs` still names OLD. The log wins. Stop only if OLD is in neither file.
+- **`STOP` and both images are the old one:** the switch broke off before the new generation. Do steps 2, 3 and 5 and the last block of step 6; there is nothing to make permanent.
 
-- **ANALYZE is not optional.** A dump carries no planner statistics. Without them the project list of a 1.6 GB database answered 503 in 3 of 3 runs, with them never.
-- **`PGOPTIONS`:** a parallel vector index build can need more than the container's 64 MB of shared memory.
-- **Never `--no-owner --role`:** it fails on the database extensions, which only a superuser may create.
-- **`out of shared memory`:** the restore needs about 8,800 locks and this server holds about 9,400. Repeat without `--single-transaction` (not measured).
-- **The restore failed:** `Q postgres -c 'DROP DATABASE aeon' -c 'CREATE DATABASE aeon OWNER aeon'`, then repeat from the extension. The dump and `r<seq>_aeon` stay untouched.
-- **Give up and go forward:** `Q postgres -c 'DROP DATABASE aeon' -c "ALTER DATABASE r${R}_aeon RENAME TO aeon"`, release the lock, start with `"$N$C"`.
-- Keep `r<seq>_aeon` until the owner says otherwise.
-
-### Make it permanent (A and B)
-
-Until this is done, a reboot or a reconcile starts the bad release again; after B that would migrate the restored data.
+**2. Hold and lock**
 
 ```bash
-sudo nix-env --profile /nix/var/nix/profiles/system --set "$G"
-sudo systemd-run --unit=aeon-rollback-switch --collect "$G/bin/switch-to-configuration" switch
-sudo journalctl -fu aeon-rollback-switch          # Ctrl-C does not stop it
-readlink -f /run/current-system; echo "$G"        # equal
-sudo systemctl stop compose-csb1-update.timer     # the switch can start it again
-# role files of the image clean-up: live = the old release, previous = the one before
+for u in compose-csb1 compose-csb1-update; do sudo mkdir -p /run/systemd/system/$u.service.d
+  printf '[Service]\nExecCondition=/run/current-system/sw/bin/grep -qF %s %s\n' "${OLD##*@}" $C |
+    sudo tee /run/systemd/system/$u.service.d/aeon-hold.conf; done; sudo systemctl daemon-reload
+systemctl show compose-csb1 compose-csb1-update -p ExecCondition | grep -c "${OLD##*@}"  # 2
+sudo systemctl stop compose-csb1-update.timer aeon-watch.timer aeon-postgres-backup-snapshot.timer
+exec 9</run/lock/compose-csb1.lock; flock -w 600 9 && echo locked
+systemctl is-active compose-csb1 compose-csb1-update aeon-postgres-backup-snapshot       # active or failed, inactive, inactive
+```
+
+- With the hold, a reconcile that starts now skips itself until the active compose file names the old image.
+- First or second line `activating`: that one was already waiting for the lock and does not know the hold. After you it would start the bad release, so end it: `sudo systemctl stop compose-csb1 compose-csb1-update`.
+- Third line `activating`: the nightly dump is running. Wait until it is `inactive`.
+- ⚠️ The hold lives in `/run`. **A reboot before step 6 is done removes it and starts the bad release, which would migrate restored data again.**
+
+**3. Stop the app, ask the database**
+
+```bash
+docker stop -t 60 aeon; docker ps -q --filter name=^aeon$                                # only the name: stopped
+schema                                                                                   # same: step 5. DIFFERENT: step 4
+```
+
+**4. Only if DIFFERENT: restore the dump**
+
+Everything written since the dump is lost, also the last minutes before the switch. **Only the owner decides this.** Never start the old image on the newer schema: in the lab it looked healthy and wrote with old code into the new schema.
+
+```bash
+Q postgres -Atc "select pid,usename,application_name from pg_stat_activity where datname='aeon'"   # empty
+df -h /var/lib/docker | tail -1                                                          # 20 GB free or more
+BAD=r${S}_aeon; O=$(oid aeon); X=
+move "$O" aeon "$BAD" && fresh && restore --single-transaction                           # restored
+Q aeon -c ANALYZE                                                                        # not optional: a dump has no statistics
+Q aeon -Atc 'select count(*) from pg_index where not indisvalid'                         # 0
+schema                                                                                   # same
+```
+
+- **`r166_aeon` already exists:** an earlier try. Leave it, set `BAD=r166b_aeon` and repeat the `move` line.
+- **The restore failed:** `move "$X" aeon failed_$(date +%H%M%S) && fresh && restore --single-transaction`, then go on with `ANALYZE`.
+- **`out of shared memory`:** the restore needs about 8,800 locks, this server holds about 9,400. Do the same without `--single-transaction` (not measured).
+- **The shell got lost in this step:** repeat steps 1 and 2. `/var/tmp/aeon-back.txt` says `<O> is now <BAD>`: set both and `X=$(oid aeon)`, then as after a failed restore. If `X` is empty, without the `move`.
+- **Forward again instead:** without a restore only `start "$N"`; after one `move "$X" aeon failed_$(date +%H%M%S) && move "$O" "$BAD" aeon && start "$N"`. Then `exec 9<&-` and the last block of step 6.
+
+**5. Start the old image**, the lock still held
+
+```bash
+schema && start "$G"
+docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"             # equal
+curl -sS -m 5 -o /dev/null -w '%{http_code}\n' https://aeon.barta.cm/api/ready           # 200
+curl -sS -m 5 https://aeon.barta.cm/api/version | head -c 60; echo                       # the old version
+exec 9<&-                                                                                # only now: release the lock
+```
+
+Sign in, open the project list, write one item.
+
+**6. Make it permanent**
+
+```bash
+diff <(images "$G") <(images "$N"); nix store diff-closures "$G" "$N"
+```
+
+- **The first list shows only `aeon` and the second nothing you want to keep:** `T=$G`. Then also revert the pin in nixcfg by PR, or the next deploy brings the bad release back.
+- **Anything else:** do not switch to `$G`, it takes the whole host back. One day after release 166 it would have removed the emergency login; from 166 back to 162 it starts Zitadel 4.20 on a database that 4.22 has upgraded. Revert only the pin in nixcfg by PR and build that:
+
+  ```bash
+  cd ~/Code/nixcfg && git pull --ff-only --no-recurse-submodules && sudo nixos-rebuild build --flake .#csb1
+  T=$(readlink -f result); diff <(images "$T") <(images "$N"); aeon "$T"; echo "$OLD"    # only aeon; the last two equal
+  ```
+
+Then switch:
+
+```bash
+sudo nix-env --profile /nix/var/nix/profiles/system --set "$T"
+sudo systemd-run --unit=aeon-back --collect "$T/bin/switch-to-configuration" switch
+sudo journalctl -fu aeon-back                                                            # Ctrl-C does not stop it
+readlink -f /run/current-system; echo "$T"                                               # equal
+docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"             # equal
+```
+
+Role files, only if `aeon-live.refs` names NEW: live becomes the old release, previous the one before it.
+
+```bash
 sudo flock -w 300 /run/lock/compose-csb1.lock bash -ec "
-  grep -qF '$OLD' $K/aeon-previous.refs           # stops here when it already ran
-  test -s $K/aeon-previous.pre-$NEWV              # stops here when the older role file is missing
+  grep -qF '$NEW' $K/aeon-live.refs; grep -qF '$OLD' $K/aeon-previous.refs; test -s $K/aeon-previous.pre-$V
   cp $K/aeon-previous.refs $K/.aeon-live.tmp; mv $K/.aeon-live.tmp $K/aeon-live.refs
-  cp $K/aeon-previous.pre-$NEWV $K/.aeon-previous.tmp; mv $K/.aeon-previous.tmp $K/aeon-previous.refs"
+  cp $K/aeon-previous.pre-$V $K/.aeon-previous.tmp; mv $K/.aeon-previous.tmp $K/aeon-previous.refs"
 sudo head -1 $K/aeon-live.refs $K/aeon-previous.refs
 ```
 
-Then revert the pin in nixcfg by PR, fast-forward the checkout on csb1, and only then `sudo systemctl start compose-csb1-update.timer aeon-watch.timer`.
+Last, end the hold and start the timers. A run that was missed starts at once, the nightly dump too.
+
+```bash
+sudo rm /run/systemd/system/compose-csb1{,-update}.service.d/aeon-hold.conf; sudo systemctl daemon-reload
+sudo systemctl start compose-csb1-update.timer aeon-watch.timer aeon-postgres-backup-snapshot.timer
+```
+
+`r<seq>_aeon` and `failed_*` stay until the owner says otherwise.
 
 ### Restore drill
 
-| Date       | What                                                                                         | Result                                                                                                                                                                                          |
-| ---------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-20 | Real dump of this database (`pg_dump -Fc`, 857 MB) into a lab Postgres 18.6 with pgvector    | Exit code 0, no error line, 500 migrations, then release 166 migrated it in 10 s. Restore 969 s with four parallel jobs. The eight drills before it (releases 159-165, December) took 130-377 s |
-| 2026-12-22 | The whole way back B, release 166 to 162, made-up databases of 370 MB and 1.6 GB (AEON-2903) | Same migrations, row counts in all 480 tables, owners, policies and indexes. Restore 25-34 s and 101-375 s, ANALYZE 3 s and 6-11 s, old release ready after 1-4 s. A second upgrade worked      |
+| Date       | What                                                                                                      | Result                                                                                                                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-20 | Real dump of this database (`pg_dump -Fc`, 857 MB) into a lab Postgres 18.6 with pgvector                 | Exit code 0, no error line, 500 migrations, then release 166 migrated it in 10 s. Restore 969 s with four parallel jobs. The eight drills before it (releases 159-165, December) took 130-377 s |
+| 2026-12-22 | The whole way back with a restore, release 166 to 162, made-up databases of 370 MB and 1.6 GB (AEON-2903) | Same migrations, row counts in all 480 tables, owners, policies and indexes. Restore 25-34 s and 101-375 s, ANALYZE 3 s and 6-11 s, old release ready after 1-4 s. A second upgrade worked      |
 
-Repeat the first drill before every release with migrations. It runs on a lab machine, never on a fleet host, as `ops-qa/rehearsal/r<seq>-migrate.sh`. Its core, with `B` the directory of the Postgres 18 programs:
+Repeat the first drill before every release with migrations, on a lab machine, never on a fleet host. The migrations must run as in production: as `aeon`, which is no superuser and owns the tables. So keep the owners from the dump; with `--no-owner` everything belongs to the superuser and the migration proves nothing. `B` is the directory of the Postgres 18 programs with pgvector, `P` a free port:
 
 ```bash
-umask 077
+umask 077; p=(-h 127.0.0.1 -p $P -U postgres)
 ssh -p 2222 mba@cs1.barta.cm 'docker exec --user postgres aeon-db pg_dump -U postgres -d aeon -Fc' >aeon.dump
-"$B/pg_restore" -h 127.0.0.1 -p <port> -U <superuser> -d <empty database> --no-owner --no-privileges -j 4 aeon.dump; echo "rc=$?"   # 0
+"$B/initdb" -D lab -U postgres -A trust -E UTF8 >/dev/null
+"$B/pg_ctl" -D lab -l lab.log -w -o "-p $P -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c max_locks_per_transaction=128" start
+"$B/psql" "${p[@]}" -c 'CREATE ROLE aeon LOGIN' -c 'CREATE ROLE cc_maintenance' -c 'CREATE DATABASE aeon OWNER aeon'
+"$B/pg_restore" "${p[@]}" -d aeon --exit-on-error -j 4 aeon.dump; echo "rc=$?"          # 0
+"$B/psql" "${p[@]}" -d aeon -Atc "select tableowner,count(*) from pg_tables where schemaname='public' group by 1"   # only aeon
 ```
 
-The dump is real data: delete it and the lab database afterwards.
+Then run the migrations of the release with `postgres://aeon@127.0.0.1:<P>/aeon`. The dump is real data: delete it and the lab afterwards. The drill does not prove the single transaction of step 4 nor the limits of the csb1 container (64 MB shared memory, number of locks).
+
+The rehearsals so far (`ops-qa/rehearsal/r<seq>-migrate.sh`) used `--no-owner` and then handed everything to a role without superuser rights. That is valid too, only longer.
 
 ### Not proven
 
-- Way B with this database's real size, and the changing commands of A, B and "Make it permanent" on csb1. Checked there on 2026-12-22, read only: the first block without its timer lines, the program options, the lock file and the role files.
-- How long the app would be down for B. Expect clearly more than 10 minutes: the drills above used four parallel jobs, which `--single-transaction` does not allow.
+- Nothing in "Go back" that changes something has run on csb1. Checked there on 2026-12-22, read only: step 1 with the log of release 166, the comparison in step 6, the unit names, the owners and roles in the database.
+- All of it ran in this order on a small made-up Postgres 18 database with stand-ins for Docker, systemd and Nix, also with a failed restore and a name already taken. The hold itself (a drop-in under `/run` for a unit in `/etc`) follows the systemd manual; step 2 shows whether systemd read it.
+- Step 4 with this database's real size. Expect clearly more than 10 minutes without the app: the drills above used four parallel jobs, which `--single-transaction` does not allow.
+- The restore in the drill with the owners kept: tried on the small database, not yet on a real dump.
 
 ---
 
