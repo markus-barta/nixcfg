@@ -301,6 +301,11 @@ in
     # and dropping them would force-recreate every container for zero
     # behavioural change. Remove opportunistically per-service.
     autoUpdate.enable = true;
+    # OPS-430: the sign-in services must not trust roots that were withdrawn after their images were built.
+    hostRootCertificates.services = [
+      "hostdash-auth"
+      "inspr-auth"
+    ];
     # OPS-297: MinIO withdrew its community images from Docker Hub and quay.io,
     # so `pull minio` is denied and aborted the whole weekly update (failing
     # since at least 2026-09-26, nothing updated). minio keeps running on the
