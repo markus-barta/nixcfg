@@ -114,6 +114,12 @@ class ComposeStackGateTest(unittest.TestCase):
         service = {"image": "a", "environment": {"NODE_OPTIONS": "--trace-warnings"}}
         self.assertTrue(self.judge({"a": service}, {"a": {**service, "volumes": [mount]}}, {"services": ["a"], "nodeServices": []}))
 
+    def test_a_name_listed_twice_counts_once(self):
+        mount = f"{FOLDER}:/etc/ssl/certs:ro"
+        for mounts, valid in (([mount], True), ([mount, mount], False)):
+            with self.subTest(mounts=len(mounts)):
+                self.assertEqual(self.judge({"a": {}}, {"a": {"volumes": list(mounts)}}, {"services": ["a", "a"], "nodeServices": []}), valid)
+
     def test_an_empty_field_of_the_author_stays(self):
         mount = f"{FOLDER}:/etc/ssl/certs:ro"
         node = {"NODE_OPTIONS": "--use-openssl-ca", "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"}

@@ -124,20 +124,22 @@ def take_host_roots(services: dict, listed: dict, authored: dict) -> list[str]:
 
     Whatever it put anywhere else stays in the spec and fails the comparison.
     """
-    failures = [f"{name!r} is in nodeServices but not in services" for name in listed["nodeServices"] if name not in listed["services"]]
+    # The module adds once per service, also when a name is listed twice.
+    listed_services, node_services = (list(dict.fromkeys(listed[key])) for key in ("services", "nodeServices"))
+    failures = [f"{name!r} is in nodeServices but not in services" for name in node_services if name not in listed_services]
 
     def drop_if_added(name: str, field: str) -> None:
         if not services[name][field] and field not in authored.get(name, {}):
             del services[name][field]
 
-    for name in listed["services"]:
+    for name in listed_services:
         volumes = services.get(name, {}).get("volumes") or [""]
         if volumes[-1] != f"{listed['folder']}:/etc/ssl/certs:ro":
             failures.append(f"{name!r} did NOT get the host's root certificates")
             continue
         volumes.pop()
         drop_if_added(name, "volumes")
-    for name in listed["nodeServices"]:
+    for name in node_services:
         environment = services.get(name, {}).get("environment") or []
         added = [f"{key}={value}" for key, value in NODE_ROOTS.items()]
         if isinstance(environment, dict) and NODE_ROOTS.items() <= environment.items():
@@ -149,8 +151,8 @@ def take_host_roots(services: dict, listed: dict, authored: dict) -> list[str]:
             failures.append(f"{name!r} did NOT get the variables that make Node.js use them")
             continue
         drop_if_added(name, "environment")
-    for name in listed["services"]:
-        own = variables(services.get(name, {})) & ({"SSL_CERT_FILE", "SSL_CERT_DIR"} | ({"NODE_OPTIONS"} if name in listed["nodeServices"] else set()))
+    for name in listed_services:
+        own = variables(services.get(name, {})) & ({"SSL_CERT_FILE", "SSL_CERT_DIR"} | ({"NODE_OPTIONS"} if name in node_services else set()))
         if own:
             failures.append(f"{name!r} sets {', '.join(sorted(own))} itself, next to the host's root certificates")
     return failures

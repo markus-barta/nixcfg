@@ -100,6 +100,21 @@ let
     else
       lib.attrNames environment;
 
+  # A volume of the service itself at or below the folder would hide part of it.
+  hidesRoots =
+    volume:
+    let
+      parts = lib.splitString ":" volume;
+      target =
+        if !lib.isString volume then
+          volume.target or ""
+        else if lib.length parts > 1 then
+          lib.elemAt parts 1
+        else
+          volume;
+    in
+    target == rootsPath || lib.hasPrefix "${rootsPath}/" target;
+
   withHostRoots =
     name: service:
     service
@@ -545,6 +560,12 @@ in
           ) (environmentNames (cfg.spec.services.${svc} or { })) == [ ]
         ) cfg.hostRootCertificates.services;
         message = "composeStack: a service in hostRootCertificates sets SSL_CERT_FILE or SSL_CERT_DIR (or, in nodeServices, NODE_OPTIONS) itself; join the two by hand.";
+      }
+      {
+        assertion = lib.all (
+          svc: !(lib.any hidesRoots (cfg.spec.services.${svc}.volumes or [ ]))
+        ) cfg.hostRootCertificates.services;
+        message = "composeStack: a service in hostRootCertificates mounts something of its own at or below ${rootsPath}.";
       }
     ];
 
