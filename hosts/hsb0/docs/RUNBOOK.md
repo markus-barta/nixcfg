@@ -2730,8 +2730,7 @@ For the historical r22 promotion, rollback activated the
 asserted pre-switch generation with its retained r21 image through the
 [OPS-557 rollback procedure](../docker/joe-board-pusher/README.md#ops-557-rollback-to-the-pre-change-image)
 (archive/move-aside; moving only the pointer cannot recover). Earlier
-promotions rolled back to r19a; that is historical. Do not use the separate
-r16d/v1 variant B rollback below.
+promotions rolled back to r19a; that is historical.
 
 In v2 mode, only the `current.json` committed pair is eligible. The existing
 stager reader validates it and returns the exact snapshot bytes for POST.
@@ -2981,8 +2980,7 @@ truncate either journal or reset sequence state to clear a delivery failure.
 Rollback, producer only: `git revert -m 1 <#1059 merge>` through a reviewed PR
 and the separately approved hsb0 switch. A JoeDesk v2 rollback (release set
 `active` away from `v2`) turns the producer off in the same switch, because
-`enable` follows `joeRelease.active == "v2"`; a variant B rollback also restores
-hsb0's configuration.nix to the pre-cutover bytes (T100). Retain
+`enable` follows `joeRelease.active == "v2"`. Retain
 `/var/lib/joe-results-producer/results.jsonl` and
 `/var/lib/paper-desk-executor/results-input.jsonl`; executor capture remains
 explicitly enabled. Keep the prior generation and compatible pins for recovery.

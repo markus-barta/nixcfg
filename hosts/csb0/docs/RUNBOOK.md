@@ -885,7 +885,7 @@ above remains a separate OPS gate; T100 does not claim it passed.
 
 The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
-itself permission to switch. The rollback board is db621bf (legacy `calendar`,
+itself permission to switch. The v1 board was db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
 active v2 source is main fbcb306689dba84a1070d37e4cab159474e0510d
 (JoeDesk release-coordinate PR #345, published by its merge to main, release 81 / continuous merge: Fix r78 review findings: USD average size, Results coverage window, and History streak (#343).; contracts unchanged from release 80); supersedes
@@ -951,7 +951,6 @@ has digest `sha256:a8d268d0026668b021aca03d7061a43910bd3e31337537d957ef9b4a0c4ec
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
 rollback target is `csb0-joe-board:source-a72f2d5b55db16683910d242cf4543e4d4e29389` (sequence 80, image digest
 `sha256:bf4397f68985bceab5eb776d464221d643a50bff7d6869d4d821794e7707111d`). Release 80 went live on csb0 at 2026-12-21 08:20 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
-db621bf stays the v1 rollback.
 The published release-81 contracts manifest revision 12 has set SHA256
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`;
 published `release/contracts.json` SHA256 is
@@ -1114,7 +1113,7 @@ JOED-20 must still supply compatible downstream pins and real evidence.
    `node SOURCE/scripts/prepare-data.mjs backup --offline /var/lib/joe-board NEW_BACKUP v1`,
    then `node SOURCE/scripts/prepare-data.mjs verify --offline NEW_BACKUP`.
    Record the manifest SHA256, exact old image IDs and retained generations in
-   the private rollback record described below; never commit that record.
+   a private record; never commit that record.
    Stage a **new sibling** directory using
    `node SOURCE/scripts/prepare-data.mjs migrate-v2 --offline NEW_BACKUP /var/lib/joe-board.staged-v2 APPROVED_INGRESS_SNAPSHOT ACTUAL_UTC_RECEIPT`.
    The approved snapshot has no receivedAt; the receipt is its actual staging
@@ -1155,95 +1154,7 @@ JOED-20 must still supply compatible downstream pins and real evidence.
    Complete the signed-in actor replacement/restoration check above and
    Tick/owner signed-in UI verification before claiming the cutover complete.
 
-**After a v2 activation (OPS-408 r17), run the v2 archive pre-step on hsb0 first:** with the pusher and
-stager stopped, move every `v2/pair-*`, `v2/current.json` and `v2/receipts.jsonl` into a dated 0700
-sibling archive and copy `v1-cycles` there (keep `sequence-state.json`, the `.allocator.lock` inode and
-the posting state). r16d rejects r17's `not_posted_v2_active` receipts. The OPS cut-over package does
-this inside the hsb0 `hold` step that every guarded rollback requires; see the hsb0 RUNBOOK (r17).
-
-### One-command v1 rollback
-
-**Rolling back after a v2 activation:** the rollback commit must be on main FIRST. rollback-joedesk
-fetches origin/main and refuses a rollback commit that is not its ancestor. Keep the rollback PR
-("ROLLBACK ONLY") open with green CI during the cut-over, merge it (`gh pr merge --match-head-commit`)
-to abort, then run `just rollback-joedesk`. This also keeps main matching reality.
-
-Before cutover, retain a root/operator-owned mode-0600 JSON record at
-`/var/lib/joedesk-rollback/record.json` (private directory mode 0700). Required
-keys: `previous_set_sha256` (the exported `setDigest` of release.sets.previous),
-`backup_manifest_sha256` (SHA256 of the exact verified v1 backup manifest),
-`board_image_id`, `pusher_image_id` (full sha256 IDs; executor shares that runtime),
-`csb0_generation`, `hsb0_generation` (retained positive generation numbers),
-`v1_backup`, `prepare_source`, `cookie_jar`, `hsb0_checkout` (absolute private
-paths), and `rollback_nixcfg_rev` (the full reviewed rollback commit).
-Also require `pre_cutover_hsb0_nixcfg_rev`, `pre_cutover_pusher_source_tree`,
-`pre_cutover_executor_source_tree` (full Git object IDs captured before phase1),
-and `pre_cutover_pusher_image`, `pre_cutover_stage_image`,
-`pre_cutover_executor_image`, `pre_cutover_stage_enabled` (a boolean).
-Phase1 captures all three tags from live `docker ps --format` metadata on
-hsb0 and compares them to Linux-only `nix eval` of the exact current revision.
-The evaluated system output must equal `/run/current-system`; revision and
-generation drift during capture fail closed. A disabled stage requires an
-explicit null stage image and absence from the running container list.
-`pusher_image_id` is the retained image ID for that recorded runtime, not an
-assumption that the historical previous tag was running. Record these facts
-from the pre-phase1 checkout and running image; never infer them at rollback.
-`prepare_source` must be the retained immutable `/nix/store/` v2 source,
-including its own preparation CLI. The cookie jar is a private signed-in
-SSO session for legacy version/data checks; the command never prints it.
-The rollback commit cannot be known before review: prepare and review it when
-needed, then update this private record before running the command. A missing
-record, generation, local image or exact commit is a hard stop.
-
-The rollback commit selects `active = previous`, restores the recorded
-board flake URL/lock and the recorded pre-phase1 hsb0 **runtime source bytes**,
-while retaining unrelated nixcfg changes. csb0's declarative previous selector
-uses `pull_policy = never` so the normal switch reuses the retained exact
-image; it does not rebuild legacy's floating base into a different image.
-Pusher and executor already use never. Never restore the entire old nixcfg
-revision or silently discard intervening host changes. Review the affected
-source paths and check the private record's trees against its recorded hsb0
-revision. Variant B retains r16d while csb0 selects previous. Variant A (flat-net)
-is allowed only when the record explicitly names those trees and image.
-Both hosts must return to their actual pre-phase1 state; never rewind or
-restore the running executor ledger from a backup or live copy.
-
-On csb0, run `just rollback-joedesk` (or `--record` another `.json` file directly in `/var/lib/joedesk-rollback/`). The
-command refuses every other host and noninteractive use, asks y/N before
-each action, and prints exact cross-host commands instead of using SSH.
-Before any stop, it fetches main and verifies that the exact recorded commit
-is a fast-forward from HEAD and an ancestor of fetched main, selects previous,
-and contains the required lock and runtime sources. The printed hsb0 commands
-do the same preflight before stopping writers. After operator confirmation of
-stopped remote writers, it pauses local reconciliation/update jobs, stops the
-board, and uses `git merge --ff-only <recorded-rev>` rather than pulling a
-possibly newer main. It rechecks HEAD, selected set, lock and runtime bytes.
-Pusher source must match the full recorded tree, including additions; executor
-runtime file lists and bytes must match the recorded pre-cutover revision and
-HEAD (Nix wiring may differ). Before stopping and again before switching,
-Linux-only `nix eval` at the exact rollback commit checks the effective Compose
-pusher, stage and executor images, executor option and stage presence against
-every recorded field. Comments and selector text cannot satisfy this check.
-Missing fields, evaluation errors and Darwin execution refuse. No build or
-lock-file update is performed. Pusher/stager stop; the executor keeps running throughout. It calls the
-**same** swap script in rollback mode, which runs
-`node SOURCE/scripts/prepare-data.mjs restore --offline BACKUP NEW_RESTORE v1`
-into a new sibling, applies ownership/modes and performs the stopped-service
-rename/recovery procedure. It then runs normal `just switch` and legacy smoke
-before the hsb0 writers restart. No automatic rollback of a failed operator
-step restarts writers; keep them stopped and investigate.
-
-The legacy smoke binds the running container's exact image ID through the
-local Docker **list** API (no inspect/env dump), verifies private `/healthz`
-and `/readyz`, shipped package name/version/type, restored file hashes and
-authenticated public `joe-version.js`, v1 data/history and Fleet Config.
-db621bf does not copy `release.json` into `/app`; package identity plus the
-exact retained image ID bind this check to v1. T101 runs the same file-check
-logic against db621bf's actual Dockerfile COPY closure. It rejects anonymous
-public data access. It never requests v2 `/joe/healthz`
-or counts its 404 as success. The command prints the hsb0 fast-forward,
-source/pin gate, image/generation checks and `just switch`; the operator
-executes and verifies those separately, then confirms before timers resume.
+Version 2 has its own way back per release; there is no way back to version 1 (OPS-410, OPS-411).
 
 ### Production host gate (README item 4)
 

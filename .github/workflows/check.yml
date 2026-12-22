@@ -247,7 +247,7 @@ jobs:
           test "$JOEDESK_ONLY" = true
           test "$VM_RESULT" = skipped
 
-  # One owner for these contracts on both paths. T100 needs full Git history
+  # One owner for these contracts on both paths. The pin classifier needs full Git history
   # and T76 evaluates csb0 with the same locked inputs as the other shards.
   joedesk-contracts:
     name: JoeDesk board and Results contracts
