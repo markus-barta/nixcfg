@@ -196,10 +196,12 @@
       tmpfs = [
         "/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777"
       ];
-      # The page has no login: only the LAN address, never the tailnet address or a wildcard. Docker forwards
-      # exactly this address past the NixOS firewall, which keeps 8080 closed on every other one.
+      # The page has no login: the LAN address for the house, the tailnet address for the devices listed in
+      # ../pixdcon-tailnet.nix, never a wildcard. Docker forwards exactly these addresses past the NixOS
+      # firewall, which keeps 8080 closed on every other one; on tailscale0 the guard drops everybody else.
       ports = [
         "192.168.1.100:8080:8080"
+        "100.64.0.3:8080:8080"
       ];
       environment = [
         "TZ=Europe/Vienna"
@@ -210,6 +212,15 @@
       volumes = [
         # The directory, not config.json: the program replaces that file. ../configuration.nix creates both.
         "/var/lib/pixdcon:/data"
+        # Empty; it exists only while pixdcon-tailnet-guard.service is active. Docker must not create it, so
+        # the container cannot start before the guard, not even when dockerd restarts it by itself at boot.
+        {
+          type = "bind";
+          source = "/run/pixdcon-tailnet-guard";
+          target = "/run/tailnet-guard";
+          read_only = true;
+          bind.create_host_path = false;
+        }
       ];
     };
     # OPS-53/1057: Hetzner, own account, Pharos status only (OPS-137).

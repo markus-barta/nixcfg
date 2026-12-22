@@ -581,8 +581,9 @@ PY
 )
 
 # OPS-1126: hsb8's picture page has no login. Merged host: it is published on the
-# host's own LAN address only, 8080 stays closed in the NixOS firewall, only a PR
-# changes the image, and /data is a directory of its own that Restic reads.
+# host's LAN and tailnet address only, a guard in front of the container drops every
+# tailnet device that is not listed, 8080 stays closed in the NixOS firewall, only a
+# PR changes the image, and /data is a directory of its own that Restic reads.
 (
   cd "$repo"
   nix eval --impure --json --file tests/compose-stack-eval.nix hsb8 --apply '
@@ -594,6 +595,12 @@ PY
         inherit (host.firewall) allowedTCPPorts allowedTCPPortRanges interfaces;
       };
       inherit (host) tmpfiles;
+      nonlocalBind = host.sysctl."net.ipv4.ip_nonlocal_bind" or 0;
+      compose = { inherit (host.services.compose-hsb8) requires after; };
+      guard = {
+        inherit (host.services.pixdcon-tailnet-guard)
+          before wantedBy reloadIfChanged preStop postStop serviceConfig;
+      };
       # What the rule copies to config.json; the unit test compares the content.
       start = builtins.concatMap (
         rule:
