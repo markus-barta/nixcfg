@@ -96,14 +96,12 @@ let
                 ports = [ "100.64.0.6:4002:4002" ];
               };
               # OPS-556 / JOED-196 shared image (after OPS-556 r23): hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230.
-              # Effective hsb0 runtime: under `previous` (the v1 rollback) hsb0 is the variant B
-              # pre-cutover tree, i.e. the recorded `current` (r16d) set; T100 enforces both.
+              # Effective hsb0 runtime: the active release set; T100 enforces it.
               joe-board-pusher.image =
                 let
                   release = builtins.fromJSON (builtins.readFile ../hosts/csb0/joedesk-release.json);
-                  selected = if release.active == "previous" then "current" else release.active;
                 in
-                release.sets.${selected}.pusher.image;
+                release.sets.${release.active}.pusher.image;
             };
           };
           virtualisation.docker.package = "/fixture/docker";
