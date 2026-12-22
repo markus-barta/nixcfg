@@ -1599,8 +1599,10 @@ file-based cancellation requires an integer PGID greater than 1 with a
 matching Linux `/proc` leader, session and start time, otherwise sending no signal
 and emitting a closed reason.
 
-The last checker JSON object with the requested schema is the sole
-stdout result; checker chatter and preceding objects go to stderr. Exit 0 plus
+The last checker JSON object with a `schema` decides and is the sole stdout
+result; checker chatter and preceding objects go to stderr. If its schema is not the
+requested one, or a later JSON object cannot be read, the acceptance is a FAIL
+(`checker_json_missing`), whatever came before it. Exit 0 plus
 `ok=true` is PASS, in v2 only with `outcome=pass`; a checker FAIL retains its JSON
 and returns 1. Other checker exits normalize to FAIL 1, with one exception: v2 exit
 69 with `ok=false` and `outcome=not-reached` means that nothing accepted a connection

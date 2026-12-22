@@ -222,18 +222,23 @@ def main():
                     print("acceptance: timeout cleanup failed", file=sys.stderr)
                 print(json.dumps({"schema": ADAPTER_SCHEMA, "ok": False, "reason": "checker_timeout"}))
                 return 1
+            # The last result decides. One in another schema, or an object that
+            # cannot be read, must not leave an earlier PASS in force.
             value = None
             for line in stdout.splitlines():
                 try:
                     candidate = parse_json(line)
                 except ValueError:
-                    candidate = None
-                if isinstance(candidate, dict) and candidate.get("schema") == schema:
+                    candidate = {"schema": None} if line.lstrip().startswith("{") else None
+                if isinstance(candidate, dict) and "schema" in candidate:
                     if value is not None:
                         print(json.dumps(value), file=sys.stderr)
                     value = candidate
                 else:
                     print(line, file=sys.stderr)
+            if value is not None and value["schema"] != schema:
+                print(json.dumps(value), file=sys.stderr)
+                value = None
             print(json.dumps(value if value is not None else
                              {"schema": ADAPTER_SCHEMA, "ok": False, "reason": "checker_json_missing"}))
             return checker_status(schema, child.returncode, value)

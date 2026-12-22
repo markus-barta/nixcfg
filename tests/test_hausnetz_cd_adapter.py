@@ -124,8 +124,9 @@ elif name == 'nix':
     print('checker chatter')
     print('checker stderr', file=sys.stderr)
     if 'result' in scenario:
-        if scenario['result'] is not None:
-            print(json.dumps(scenario['result']))
+        for item in scenario['result'] if isinstance(scenario['result'], list) else [scenario['result']]:
+            if item is not None:
+                print(item if isinstance(item, str) else json.dumps(item))
         raise SystemExit(scenario['checker_exit'])
     if scenario.get('no_json'):
         raise SystemExit(0)
@@ -430,6 +431,24 @@ class AdapterTests(unittest.TestCase):
                 rc, printed = self.checker(code, value, *flags)
                 self.assertEqual((rc, printed["reason"]), (1, "checker_json_missing"))
                 self.assertNotIn("infra", printed)
+
+    def test_last_result_decides(self):
+        v1, v2, v3 = ({"schema": "hausnetz.acceptance.v" + n, "ok": True, "outcome": "pass"} for n in "123")
+        unreadable = '{"schema":"hausnetz.acceptance.v2","ok":true,"ok":false}'
+        def check(passed, flags, rows):
+            for name, last, expected in rows:
+                with self.subTest(schema=passed["schema"], name=name):
+                    rc, value = self.checker(0, last, *flags)
+                    self.assertEqual(rc, expected)
+                    self.assertEqual(value.get("reason"), "checker_json_missing" if expected else None)
+        check(v1, (), (("other schema last", [v1, v2], 1),))
+        self.trust_schemas(v1["schema"], v2["schema"])
+        check(v2, ("--schema", v2["schema"]), (
+            ("unknown schema last", [v2, v3], 1),
+            ("unreadable object last", [v2, unreadable], 1),
+            # Chatter and an earlier unknown result do not overrule the last one.
+            ("own schema last", [v3, v2, "done", {"ok": False}], 0),
+        ))
 
     def test_v2_only_when_the_trusted_revision_lists_it(self):
         v1, v2 = "hausnetz.acceptance.v1", "hausnetz.acceptance.v2"
@@ -1322,7 +1341,9 @@ def mutants():
         ("OPS811 69 without its outcome", "acceptance-guest.py", ' and outcome == "not-reached":', ':', "test_v2_status_table", 1),
         ("OPS811 not-reached without 69", "acceptance-guest.py", 'if code == EXIT_NOT_REACHED and', 'if', "test_v2_status_table", 1),
         ("OPS811 pass without its outcome", "acceptance-guest.py", ' and outcome == "pass" else 1', ' else 1', "test_v2_status_table", 1),
-        ("OPS811 other schema accepted", "acceptance-guest.py", 'candidate.get("schema") == schema:', '"schema" in candidate:', "test_v2_result_crosses_the_transport", 1),
+        ("OPS811 other schema accepted", "acceptance-guest.py", 'if value is not None and value["schema"] != schema:', 'if False:', "test_v2_result_crosses_the_transport", 1),
+        ("OPS811 earlier PASS outlives another schema", "acceptance-guest.py", 'isinstance(candidate, dict) and "schema" in candidate:', 'isinstance(candidate, dict) and candidate.get("schema") == schema:', "test_last_result_decides", 1),
+        ("OPS811 earlier PASS outlives an unreadable object", "acceptance-guest.py", 'candidate = {"schema": None} if line.lstrip().startswith("{") else None', 'candidate = None', "test_last_result_decides", 1),
         ("OPS811 v2 asked of every revision", "acceptance-guest.py", 'if listed.is_file() and SCHEMA_V2.encode() in listed.read_bytes().split(b"\\n")', 'if True', "test_v2_only_when_the_trusted_revision_lists_it", 1),
         ("OPS811 schema matched by substring", "acceptance-guest.py", 'listed.read_bytes().split(b"\\n")', 'listed.read_bytes()', "test_v2_only_when_the_trusted_revision_lists_it", 1),
         ("OPS811 not-reached stays FAIL", "acceptance-adapter.py", 'if rc == 69:', 'if False:', "test_v2_result_crosses_the_transport", 1),
