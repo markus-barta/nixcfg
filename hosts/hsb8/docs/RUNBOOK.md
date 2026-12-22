@@ -426,7 +426,7 @@ grep "location =" ~/nixcfg/hosts/hsb8/configuration.nix
 ### Emergency login `sos` (OPS-1090)
 
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
-Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+Manager and no `/home`. Enabled with the hsb8 rollout step (OPS-1090).
 The password is in 1Password, item **`sos hsb8`**, and on this host only. SSH accepts it from the
 tailnet and this house's LAN, never from the internet.
 
