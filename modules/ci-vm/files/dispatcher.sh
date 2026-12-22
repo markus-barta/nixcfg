@@ -471,7 +471,7 @@ api_request() (
   github_curl "$2" --request "$1" "${@:3}"
 )
 
-api_get() { api_request GET "$1"; }
+api_get() { api_request GET "$1" "${@:2}"; }
 api_post() { api_request POST "$1" --header 'Content-Type: application/json' --data-raw "$2" "${@:3}"; }
 
 # Preserve both the HTTP status and transport outcome, including curl --fail.
@@ -717,7 +717,7 @@ busy_runs() {
 # GitHub limits filtered workflow-run searches to 1000 results: refuse a full
 # tenth page rather than incorrectly certify an empty queue.
 demand_for_repo() {
-  local repo=$1 offered runner status page response count total ids run_id jobs_page jobs job_count job_total match pinned run_queued queued=false
+  local repo=$1 offered runner status page response count total ids run_id jobs_page jobs job_count job_total match pinned run_queued own queued=false
   # Every command is checked explicitly: this function is called in an `if`,
   # where Bash deliberately suspends errexit, even for nested commands.
   offered=$(jq -c '["self-hosted", "linux", "arm64"] + .labels | map(ascii_downcase) | unique' <<<"$repo") || return 2
@@ -731,7 +731,11 @@ demand_for_repo() {
       count=$(jq '.workflow_runs | length' <<<"$response") || return 2
       total=$(jq .total_count <<<"$response") || return 2
       ids=$(jq -r '.workflow_runs[].id' <<<"$response") || return 2
+      listed+=$ids$'\n'
       for run_id in $ids; do
+        # Queued work from a fork neither boots ci nor gets cancelled here.
+        own=$(jq --argjson id "$run_id" 'first(.workflow_runs[] | select(.id == $id)) | if (.repository.id | type) == "number" then
+          .head_repository.id == .repository.id else error("run without repository") end' <<<"$response") || return 2
         jobs_page=1
         run_queued=false pinned=true
         while :; do
@@ -742,7 +746,7 @@ demand_for_repo() {
             elif any(.jobs[]; .status == "queued" and (.labels | length > 0) and all(.labels[]; ascii_downcase as $label | $offered | index($label) != null)) then "queued"
             else "idle" end' <<<"$jobs") || return 2
           if [ "$match" = active ]; then return 0; fi
-          if [ "$match" = queued ]; then
+          if [ "$match" = queued ] && [ "$own" = true ]; then
             queued=true run_queued=true
           fi
           if ! jq -e --arg host '@hostName@' 'all(.jobs[] | select(.status == "queued");
@@ -770,6 +774,73 @@ demand_for_repo() {
     done
   done
   if [ "$queued" = true ]; then return 3; fi
+  return 1
+}
+
+# GitHub's status filter can miss a queued run (OPS-769). While ci is stopped and
+# the filtered lists show no demand, one extra look every five minutes may start
+# it, and nothing else: it keeps no VM running, sets no idle or pickup timer and
+# cancels nothing. A start by this look pauses it for an hour, because no pickup
+# limit covers a run that never gets a runner.
+recent_look_due() {
+  local last='' started='' wait=300
+  if [ -f "$state/recent-look" ]; then read -r last started <"$state/recent-look" || true; fi
+  # Missing, damaged or future: look now; the look itself writes a valid time.
+  if ! [[ "$last" =~ ^[0-9]{1,11}$ && "$started" =~ ^(started)?$ ]]; then return 0; fi
+  if [ -n "$started" ]; then wait=3600; fi
+  last=$((10#$last))
+  [ "$last" -gt "$now" ] || [ "$((now - last))" -ge "$wait" ]
+}
+mark_recent_look() {
+  printf '%s\n' "$now${1:+ $1}" >"$state/recent-look.next" &&
+    mv -f "$state/recent-look.next" "$state/recent-look"
+}
+# At most four GETs for the whole host: the newest 30 runs of one repository and
+# one job page for each of three runs that the filtered lists did not return. The
+# clock rotates repositories and runs. 0: a job waits for a runner like ours.
+# 1: none seen. 2: failed, incomplete or odd answer.
+recent_look() {
+  local slot=$((now / 300)) entry offered repo response ids run_id jobs match
+  mark_recent_look || return 2
+  entry=$(jq -c --argjson slot "$slot" '.[$slot % length] + {turn:($slot / length | floor)}' "$CI_VM_REPOSITORIES") || return 2
+  offered=$(jq -c '["self-hosted", "linux", "arm64"] + .labels | map(ascii_downcase) | unique' <<<"$entry") || return 2
+  repo=$(jq -er .repository <<<"$entry") || return 2
+  response=$(api_get "https://api.github.com/repos/$repo/actions/runs?per_page=30&page=1" --compressed) || return 2
+  ids=$(jq -r --arg listed "$listed" --argjson now "$now" --argjson turn "$(jq .turn <<<"$entry")" '
+    if (.workflow_runs | type == "array") and (.total_count | type == "number") and
+      (.workflow_runs | length) == ([.total_count, 30] | min) and
+      all(.workflow_runs[]; (.id | type == "number" and . > 0 and . <= 9007199254740991 and . == floor) and
+        (.status | type == "string") and (.run_started_at // .created_at | type == "string") and
+        (.repository.id | type == "number") and has("head_repository"))
+    then . else error("incomplete run list") end |
+    ($listed | split("\n")) as $listed |
+    # A run stuck at GitHub for over six hours no longer counts.
+    [.workflow_runs[] | select((.status == "queued" or .status == "in_progress") and
+      .head_repository.id == .repository.id and
+      (.run_started_at // .created_at | fromdateiso8601) > $now - 21600 and
+      (.id | tostring | IN($listed[]) | not)) | .id] |
+    if length > 0 then ($turn * 3 % length) as $first | (.[$first:] + .[:$first])[:3][] else empty end' <<<"$response") || return 2
+  for run_id in $ids; do
+    jobs=$(api_get "https://api.github.com/repos/$repo/actions/runs/$run_id/jobs?filter=latest&per_page=100&page=1" --compressed) || return 2
+    # Only a job without a runner: a dead VM can leave its own job in progress.
+    match=$(jq -r --argjson offered "$offered" '
+      if (.jobs | type == "array") and (.total_count | type == "number") and
+        (.jobs | length) == ([.total_count, 100] | min) and
+        all(.jobs[]; (.status | type == "string") and (.labels | type == "array") and all(.labels[]; type == "string"))
+      then . else error("incomplete job list") end |
+      if any(.jobs[]; .status == "queued" and (.runner_name // "") == "" and (.runner_id // 0) == 0 and
+        (.labels | length > 0) and all(.labels[]; ascii_downcase as $label | $offered | index($label) != null)) then "waiting"
+      elif .total_count > 100 then "unknown"
+      else "none" end' <<<"$jobs") || return 2
+    case "$match" in
+    waiting)
+      log "run=$run_id waits for a runner but is missing from GitHub's filtered run lists"
+      return 0
+      ;;
+    none) ;;
+    *) return 2 ;;
+    esac
+  done
   return 1
 }
 
@@ -927,6 +998,8 @@ fi
 
 queued=false
 unknown=false
+recent=false
+listed=
 repositories=$(jq -c '.[]' "$CI_VM_REPOSITORIES")
 [ -n "$repositories" ] || {
   log 'no repositories configured'
@@ -949,6 +1022,14 @@ while IFS= read -r repo; do
   fi
 done <<<"$repositories"
 now=$(date +%s)
+if [ "$active" = false ] && [ "$queued" = false ] && [ "$unknown" = false ] &&
+  recent_look_due && vm_status && [ "$running" = false ]; then
+  scan_started=$SECONDS
+  if recent_look; then recent=true; else
+    rc=$?
+    [ "$rc" -eq 1 ] || unknown=true
+  fi
+fi
 complete_scan=false
 if [ "$unknown" = false ] && [ "$active" = false ]; then complete_scan=true; fi
 reconcile_heavy_waits "$complete_scan"
@@ -994,6 +1075,18 @@ if [ "$active" = true ] || [ "$queued" = true ]; then
       fi
     fi
   fi
+elif [ "$recent" = true ] && [ "$running" = false ]; then
+  if backoff_pending; then exit 0; fi
+  if heavy_acquire; then :; else
+    rc=$?
+    if [ "$rc" -eq 75 ]; then
+      log 'heavy lock busy; the next extra look tries again'
+      exit 0
+    fi
+    exit "$rc"
+  fi
+  if ! ensure_vm; then failed_vm 'startup, provisioning, QoS or runner readiness failed'; fi
+  mark_recent_look started
 elif [ "$running" = true ]; then
   if ! verify_vm_qos; then failed_vm 'standard policy could not be verified'; fi
   if [ "$unknown" = true ]; then

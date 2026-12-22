@@ -134,7 +134,7 @@ else:
 STUB
 cat >"$work/bin/curl" <<'STUB'
 #!/usr/bin/env python3
-import base64, json, os, sys
+import base64, datetime, json, os, sys
 from urllib.parse import parse_qs, urlparse
 args = sys.argv[1:]
 assert args[0] == "-q", "curl must ignore implicit user config"
@@ -234,13 +234,23 @@ if not is_jobs:
     if scenario == "short-runs": print('{"workflow_runs": [], "total_count": 1}'); sys.exit()
     if scenario == "negative-count": print('{"workflow_runs": [], "total_count": -1}'); sys.exit()
     if scenario == "huge-count": print('{"workflow_runs": [], "total_count": 1e100}'); sys.exit()
-    status = query["status"][0]
-    active = status == ("in_progress" if scenario in {"progress", "foreign-progress"} else "queued")
+    state = "in_progress" if scenario in {"progress", "foreign-progress", "recent-progress"} else "queued"
+    if "status" in query:
+        active = query["status"][0] == state and not scenario.startswith("recent-")
+    else:
+        assert query == {"per_page": ["30"], "page": ["1"]} and "--compressed" in args, "unbounded extra look"
+        if scenario == "recent-failure": sys.exit(22)
+        if scenario == "recent-short": print('{"workflow_runs": [], "total_count": 30}'); sys.exit()
+        active = True
     active = active and scenario != "empty"
-    if scenario == "multiple" and repo == "hausnetz": active = False
+    if scenario in {"multiple", "recent-extra"} and repo == "hausnetz": active = False
     if active and scenario == "run-pages":
         runs = [{"id": i} for i in range(1, 101)] if page == 1 else [{"id": 101}]
         total = 101
+        if "status" not in query: runs = [{"id": i} for i in range(101, 71, -1)]
+    elif active and scenario == "recent-many":
+        runs = [{"id": i} for i in range(10, 0, -1)]
+        total = 10
     else:
         runs = [{"id": int(os.environ.get("CI_TEST_RUN_ID", "11")),
                  "html_url": "https://github.com/inspr-at/hausnetz/actions/runs/" + os.environ.get("CI_TEST_RUN_ID", "11"),
@@ -248,19 +258,29 @@ if not is_jobs:
                  "path": os.environ.get("CI_TEST_WORKFLOW", ".github/workflows/nix.yml"),
                  "pull_requests": [] if os.environ.get("CI_TEST_NIGHTLY") == "1" else [{"number": 42}]}] if active else []
         total = len(runs)
+    started = int(os.environ["CI_TEST_NOW"]) - int(os.environ.get("CI_TEST_RUN_AGE", "60"))
+    for run in runs:
+        run["status"] = "completed" if scenario == "recent-completed" else state
+        run["run_started_at"] = datetime.datetime.fromtimestamp(started, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run["repository"] = {"id": 7}
+        run["head_repository"] = {"other": {"id": 8}, "deleted": None}.get(os.environ.get("CI_TEST_FORK"), {"id": 7})
+        if scenario == "recent-malformed": del run["status"]
     print(json.dumps({"workflow_runs": runs, "total_count": total}))
 else:
     if scenario == "malformed-jobs": print('{"jobs": [{"status":"queued", "labels":null}], "total_count":1}'); sys.exit()
-    if scenario == "short-jobs": print('{"jobs": [], "total_count": 1}'); sys.exit()
+    if scenario in {"short-jobs", "recent-short-jobs"}: print('{"jobs": [], "total_count": 1}'); sys.exit()
     if scenario == "wrong-arch": labels[2] = "X64"
-    if scenario == "wrong-host": labels[3] = "agm2"
+    if scenario in {"wrong-host", "recent-big-jobs"} or scenario == "recent-many" and not parsed.path.endswith("/1/jobs"): labels[3] = "agm2"
     if scenario == "no-labels": labels = []
     if scenario == "shared": labels.remove("mbp2607")
-    status = "in_progress" if scenario in {"progress", "foreign-progress"} else "completed" if scenario == "completed" else "queued"
-    jobs = [{"status": status, "labels": labels, "runner_name": "another-runner" if scenario == "foreign-progress" else "mbp2607-" + repo}]
+    status = "in_progress" if scenario in {"progress", "foreign-progress", "recent-progress"} else "completed" if scenario in {"completed", "recent-skipped"} else "queued"
+    runner = "another-runner" if scenario == "foreign-progress" else "mbp2607-" + repo
+    if status == "queued" and scenario != "recent-assigned" or scenario == "recent-skipped": runner = None
+    jobs = [{"status": status, "labels": labels, "runner_name": runner}]
     if scenario == "mixed-pinned-shared": jobs.append({"status":"queued", "labels":["self-hosted", "linux", "arm64", repo, "kvm"]})
     total = len(jobs)
     if scenario == "run-pages" and not parsed.path.endswith("/101/jobs"): jobs, total = [], 0
+    if scenario == "recent-big-jobs": jobs, total = jobs * 100, 101
     if scenario == "job-pages":
         jobs = [{"status": "completed", "labels": labels}] * 100 if page == 1 else jobs
         total = 101
@@ -457,7 +477,7 @@ PY_HEAVY_FIXTURE
   unset CI_VM_MODE CI_VM_AEON_BUILDER
   unset CI_VM_APP_ID CI_VM_APP_INSTALLATION_ID CI_VM_APP_KEY_FILE CI_TEST_MINT_FAIL
   unset CI_TEST_WORKER_OUTPUT CI_TEST_DRAIN_OUTPUT CI_TEST_ENROLLED_OUTPUT
-  unset CI_TEST_FRESH_SCAN
+  unset CI_TEST_FRESH_SCAN CI_TEST_RUN_AGE CI_TEST_FORK
   render_host_helper "$dispatcher"
 }
 run_tick() {
@@ -1155,6 +1175,197 @@ started = datetime.datetime.fromtimestamp(int(sys.argv[4]), datetime.timezone.ut
 (path / "owner.json").write_text(json.dumps(dict(schema="mbp2607-heavy-lock.v1", owner=sys.argv[2], pid=int(sys.argv[3]), started_at=started, job_url="https://example.test/papp/1", host="mbp2607")))
 PY
 }
+# OPS-769: the status-filtered lists miss a waiting run. One extra look every
+# five minutes may start a stopped ci, and does nothing else.
+recent_looks() { calls 'runs?per_page=30&page=1$'; }
+look_start_contract() {
+  new_case
+  enable_test_app
+  export CI_TEST_SCENARIO=recent-queued
+  run_tick "$1" || return 1
+  started || return 1
+  grep -q "run=11 waits for a runner but is missing from GitHub's filtered run lists" "$case_dir/out" || return 1
+  [[ "$(calls 'runs?status=')" == 2 && "$(recent_looks)" == 1 && "$(calls '/11/jobs?')" == 1 ]] || return 1
+  [[ "$(calls MINT)" == "$(calls GET)" && "$(<"$CI_VM_STATE_DIR/recent-look")" == '1000 started' ]] || return 1
+  # Nobody takes the job: normal idle stop, no pickup timer, an hour's pause.
+  export CI_TEST_NOW=2199
+  run_tick "$1" || return 1
+  [[ "$(calls 'colima stop')" == 0 && ! -s "$CI_VM_STATE_DIR/queue-since" ]] || return 1
+  export CI_TEST_NOW=2200
+  run_tick "$1" || return 1
+  [[ "$(calls 'colima stop')" == 1 ]] || return 1
+  export CI_TEST_NOW=4599
+  run_tick "$1" || return 1
+  [[ "$(calls 'colima start')" == 1 && "$(recent_looks)" == 1 ]] || return 1
+  export CI_TEST_NOW=4600
+  run_tick "$1" || return 1
+  [[ "$(calls 'colima start')" == 2 && "$(recent_looks)" == 2 ]]
+}
+look_interval_contract() {
+  local value looks=2
+  new_case
+  export CI_TEST_SCENARIO=recent-completed
+  run_tick "$1" || return 1
+  [[ "$(recent_looks)" == 1 && "$(<"$CI_VM_STATE_DIR/recent-look")" == 1000 ]] || return 1
+  export CI_TEST_NOW=1299
+  run_tick "$1" || return 1
+  [[ "$(recent_looks)" == 1 ]] || return 1
+  export CI_TEST_NOW=1300
+  run_tick "$1" || return 1
+  [[ "$(recent_looks)" == 2 ]] || return 1
+  # Damaged and future values: one look now, then five minutes again.
+  for value in '' x '1300 x' 99999; do
+    printf '%s\n' "$value" >"$CI_VM_STATE_DIR/recent-look"
+    export CI_TEST_NOW=1400
+    run_tick "$1" || return 1
+    looks=$((looks + 1))
+    [[ "$(recent_looks)" == "$looks" && "$(<"$CI_VM_STATE_DIR/recent-look")" == 1400 ]] || return 1
+    export CI_TEST_NOW=1699
+    run_tick "$1" || return 1
+    [[ "$(recent_looks)" == "$looks" ]] || return 1
+  done
+}
+look_running_contract() {
+  new_case
+  echo running >"$case_dir/vm"
+  echo 1000 >"$CI_VM_STATE_DIR/last-demand"
+  export CI_TEST_SCENARIO=recent-queued CI_TEST_NOW=2199
+  run_tick "$1" || return 1
+  unchanged && [[ "$(recent_looks)" == 0 && "$(<"$CI_VM_STATE_DIR/last-demand")" == 1000 ]] || return 1
+  export CI_TEST_NOW=2200
+  run_tick "$1" || return 1
+  [[ "$(recent_looks)" == 0 && "$(calls 'colima stop')" == 1 ]]
+}
+look_ignored_contract() {
+  local scenario jobs
+  for scenario in progress assigned skipped completed old fork deleted-fork wrong-host; do
+    new_case
+    export CI_TEST_SCENARIO=recent-$scenario CI_TEST_NOW=50000
+    jobs=1
+    case "$scenario" in
+    completed) jobs=0 ;;
+    old) export CI_TEST_SCENARIO=recent-queued CI_TEST_RUN_AGE=21600 jobs=0 ;;
+    fork) export CI_TEST_SCENARIO=recent-queued CI_TEST_FORK=other jobs=0 ;;
+    deleted-fork) export CI_TEST_SCENARIO=recent-queued CI_TEST_FORK=deleted jobs=0 ;;
+    # The filtered list returned this run: its jobs are not read twice.
+    wrong-host) export CI_TEST_SCENARIO=wrong-host ;;
+    esac
+    run_tick "$1" || return 1
+    unchanged && [[ "$(recent_looks)" == 1 && "$(calls '/jobs?')" == "$jobs" ]] || return 1
+    ! grep -q 'demand unknown' "$case_dir/out" || return 1
+  done
+}
+look_unknown_contract() {
+  local scenario
+  for scenario in failure malformed short short-jobs big-jobs; do
+    new_case
+    export CI_TEST_SCENARIO=recent-$scenario
+    echo 900 >"$CI_VM_STATE_DIR/heavy-wait-inspr-at-hausnetz-11-1.wait"
+    run_tick "$1" || return 1
+    unchanged && [[ "$(recent_looks)" == 1 && ! -e "$CI_VM_STATE_DIR/backoff" ]] || return 1
+    grep -q 'demand unknown; ci remains stopped' "$case_dir/out" || return 1
+    [[ "$(<"$CI_VM_STATE_DIR/heavy-wait-inspr-at-hausnetz-11-1.wait")" == 900 ]] || return 1
+  done
+}
+look_rotation_contract() {
+  local time
+  # Ten waiting runs, only the oldest is ours: three per look, and its turn comes.
+  new_case
+  export CI_TEST_SCENARIO=recent-many
+  for time in 1200 1500; do
+    export CI_TEST_NOW=$time
+    run_tick "$1" || return 1
+  done
+  unchanged && [[ "$(recent_looks)" == 2 && "$(calls '/jobs?')" == 6 ]] || return 1
+  export CI_TEST_NOW=1800
+  run_tick "$1" || return 1
+  started && [[ "$(calls '/jobs?')" == 8 ]] || return 1
+  # Two repositories share the look: one list request, then the other's turn.
+  new_case
+  jq '. + [{id:"extra", repository:"inspr-at/extra", runnerName:"mbp2607-extra", labels:["mbp2607","extra","kvm"]}]' "$work/repos.json" >"$case_dir/repos.json"
+  export CI_TEST_SCENARIO=recent-extra CI_TEST_NOW=1200
+  run_tick "$1" || return 1
+  unchanged && [[ "$(calls GET)" == 5 && "$(recent_looks)" == 1 ]] || return 1
+  export CI_TEST_NOW=1500
+  run_tick "$1" || return 1
+  started && [[ "$(recent_looks)" == 2 ]]
+}
+look_busy_contract() {
+  local time
+  new_case
+  heavy_owner papp-night "$$"
+  export CI_TEST_SCENARIO=recent-queued
+  for time in 1000 1300 1600 1900; do
+    export CI_TEST_NOW=$time
+    run_tick "$1" || return 1
+    grep -q 'heavy lock busy; the next extra look tries again' "$case_dir/out" || return 1
+  done
+  unchanged && [[ "$(calls POST)" == 0 ]] || return 1
+  heavy_owner hausnetz-ci-vm 99999999
+  export CI_TEST_NOW=2200
+  run_tick "$1" || return 1
+  started
+}
+# The filtered path: queued fork work neither boots nor is cancelled, while a
+# job already running here still keeps its VM.
+fork_contract() {
+  local time
+  new_case
+  heavy_owner papp-night "$$"
+  export CI_TEST_SCENARIO=queued CI_TEST_FORK=other
+  for time in 1000 1300 1600; do
+    export CI_TEST_NOW=$time
+    run_tick "$1" || return 1
+  done
+  unchanged && [[ "$(calls POST)" == 0 ]] || return 1
+  heavy_owner hausnetz-ci-vm 99999999
+  run_tick "$1" || return 1
+  unchanged || return 1
+  new_case
+  echo running >"$case_dir/vm"
+  echo 1 >"$CI_VM_STATE_DIR/last-demand"
+  export CI_TEST_SCENARIO=progress CI_TEST_FORK=other CI_TEST_NOW=5000
+  run_tick "$1" || return 1
+  unchanged && [[ "$(<"$CI_VM_STATE_DIR/last-demand")" == 5000 ]]
+}
+for contract in look_start look_interval look_running look_ignored look_unknown look_rotation look_busy fork; do
+  "${contract}_contract" "$dispatcher" || fail "$contract contract failed"
+done
+python3 - "$dispatcher" "$work" >"$work/look-mutants" <<'PY_LOOK'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+for name, contract, old, new in [
+    ('no-look', 'look_start', 'recent_look_due && vm_status', 'false && vm_status'),
+    ('no-pause', 'look_start', 'wait=3600', 'wait=300'),
+    ('every-tick', 'look_interval', "started='' wait=300", "started='' wait=0"),
+    ('no-future', 'look_interval', '[ "$last" -gt "$now" ] || [ "$((now - last))"', '[ "$((now - last))"'),
+    ('damaged', 'look_interval', '"$started" =~ ^(started)?$', '"$started" =~ ^'),
+    ('not-stored', 'look_interval', 'mark_recent_look || return 2', ':'),
+    ('running', 'look_running', 'vm_status && [ "$running" = false ]; then\n  scan_started', 'vm_status; then\n  scan_started'),
+    ('any-job', 'look_ignored', '.status == "queued" and (.runner_name', '(.runner_name'),
+    ('any-runner', 'look_ignored', '(.runner_name // "") == "" and (.runner_id // 0) == 0 and', ''),
+    ('any-run', 'look_ignored', '(.status == "queued" or .status == "in_progress") and', ''),
+    ('any-age', 'look_ignored', '> $now - 21600', '> 0'),
+    ('any-origin', 'look_ignored', '.head_repository.id == .repository.id and', ''),
+    ('listed-again', 'look_ignored', 'IN($listed[]) | not', 'IN($listed[]) | true'),
+    ('short-list', 'look_unknown', '(.workflow_runs | length) == ([.total_count, 30] | min)', 'true'),
+    ('short-jobs', 'look_unknown', '(.jobs | length) == ([.total_count, 100] | min)', 'true'),
+    ('second-page', 'look_unknown', 'elif .total_count > 100 then "unknown"', ''),
+    ('unknown-is-none', 'look_unknown', '[ "$rc" -eq 1 ] || unknown=true', ':'),
+    ('all-runs', 'look_rotation', '[:3][] else', '[] else'),
+    ('first-runs', 'look_rotation', '$turn * 3 % length', '0'),
+    ('first-repo', 'look_rotation', '.[$slot % length] +', '.[0] +'),
+    ('normal-origin', 'fork', '[ "$match" = queued ] && [ "$own" = true ]', '[ "$match" = queued ]')]:
+    assert source.count(old) == 1, (name, source.count(old))
+    Path(sys.argv[2], name + '-mutant.sh').write_text(source.replace(old, new))
+    print(name, contract)
+PY_LOOK
+while read -r mutation contract; do
+  if "${contract}_contract" "$work/$mutation-mutant.sh" </dev/null 2>/dev/null; then fail "extra look $mutation mutant survived"; fi
+done <"$work/look-mutants"
+echo "ok extra look: one per five minutes with at most four GETs, starts only a stopped ci, pauses an hour after a start, unknown changes nothing; $(wc -l <"$work/look-mutants" | tr -d ' ') mutants rejected"
+
 acquire_contract() {
   new_case
   export CI_TEST_SCENARIO=queued
