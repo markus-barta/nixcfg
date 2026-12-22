@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { readFileSync, statSync } from "node:fs";
 
-import { ACCOUNT, KEEP, LIMITS, PAPER_PORT, DESKS, activityAttribution, newYorkDay, belongsToDesk, normalizeOrderRef, assertSideEffect, mergeExecutions, ownedPositions, ownershipSinceFlat } from "./policy.mjs";
+import { ACCOUNT, KEEP, LIMITS, PAPER_PORT, DESKS, activityAttribution, executionTimeMs, newYorkDay, belongsToDesk, normalizeOrderRef, assertSideEffect, mergeExecutions, ownedPositions, confirmedFlats, ownershipSinceFlat } from "./policy.mjs";
 import { confinedPath } from "./security.mjs";
 
 // The runner deliberately reuses only the pinned pusher image's Node runtime and
@@ -940,6 +940,7 @@ export function publicSnapshot(state, { executions = state.executions, ownership
   const positions = ownershipComplete ? deskPositions(executions, ownership, executorClientId, state, config) : [];
   const attribution = (row) => activityAttribution(row, config);
   const known = new Map(executions.map((row) => [row.execution.execId, row]));
+  const timeCache = new Map();
   return {
     gateway: state.gateway,
     gatewayStatus: state.gateway && state.account === ACCOUNT ? state.errors.some((row) => [1100, 2110].includes(row.code)) ? "upstream_unavailable" : state.errors.some((row) => !row.informational) ? "degraded" : "api_ready" : "unavailable",
@@ -949,8 +950,9 @@ export function publicSnapshot(state, { executions = state.executions, ownership
     ownershipComplete,
     marks: Object.entries(state.marks || {}).map(([conId, mark]) => ({ conId: Number(conId), ...mark, dataAgeSeconds: markDataAgeSeconds(mark) })),
     openOrders: state.openOrders.map((row) => ({ ...row, ...attribution(row), keep: KEEP.includes(row.symbol), legs: state.openOrders.filter((leg) => leg.parentId === (row.parentId || row.orderId)).map((leg) => ({ ...leg, ...attribution(leg) })) })),
-    executions: mergeExecutions(state.executions).filter((row) => executionDay(row.execution.time) === newYorkDay()).map((row) => ({ ...row, ...attribution(known.get(row.execution.execId) || row), orderRef: row.execution.orderRef || null })),
-    pnlPerDesk: pnlPerDesk(executions, state.commissions || [], state.marks || {}, ownership, executorClientId, ownershipComplete, config),
+    // Today's fills. One without a readable time may be from today, so it is listed and says so.
+    executions: mergeExecutions(state.executions).map((row) => ({ row, day: newYorkExecutionDay(row.execution.time, timeCache) })).filter(({ day }) => day === null || day === newYorkDay()).map(({ row, day }) => ({ ...row, ...attribution(known.get(row.execution.execId) || row), orderRef: row.execution.orderRef || null, ...(day === null ? { timeUnreadable: true } : {}) })),
+    pnlPerDesk: pnlPerDesk(executions, state.commissions || [], state.marks || {}, ownership, executorClientId, ownershipComplete, config, state),
     errors: state.errors,
   };
 }
@@ -960,6 +962,14 @@ function executionDay(time) {
   if (/^\d{4}-\d{2}-\d{2}T/.test(source) && Number.isFinite(Date.parse(source))) return newYorkDay(Date.parse(source));
   const match = source.match(/^(\d{4})(\d{2})(\d{2})[ -]/);
   return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
+}
+
+// The New York day on which a fill happened, whatever the format of its time;
+// null if the time cannot be read. The day in the text proves nothing: IB's
+// hyphen format shows the UTC day.
+function newYorkExecutionDay(time, timeCache) {
+  const at = executionTimeMs(time, timeCache);
+  return Number.isFinite(at) ? newYorkDay(at) : null;
 }
 
 function markDataAgeSeconds(mark, now = Date.now()) {
@@ -1036,12 +1046,18 @@ export async function freshMarks(session, { conId, lastOrCloseOnly = false } = {
   }
 }
 
-export function pnlPerDesk(executions, commissions, marks, ownership, clientId, ownershipComplete = true, attribution = {}) {
+export function pnlPerDesk(executions, commissions, marks, ownership, clientId, ownershipComplete = true, attribution = {}, snapshot) {
   if (!ownershipComplete) return Object.fromEntries(DESKS.map((desk) => [desk, { realized: null, unrealized: null, status: "unavailable", reason: "complete ownership history unavailable" }]));
   const fees = new Map(commissions.map((row) => [row.execId, row]));
   const today = newYorkDay();
+  // The flat rule of deskPositions: every broker-confirmed flat ends the FIFO
+  // book. A lot still open then was closed outside its desk: it is not held any
+  // more, and its result is in no desk's figures. If only the fills show a flat
+  // while such a lot was open, nobody can tell which book is right.
+  const flats = confirmedFlats(executions, snapshot, ACCOUNT, clientId, attribution);
+  const timeCache = new Map();
   return Object.fromEntries(DESKS.map((desk) => {
-    const lots = new Map();
+    const books = new Map();
     const currencies = new Set();
     let realized = 0;
     let dayFees = 0;
@@ -1049,37 +1065,53 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
     let feesComplete = true;
     let marksComplete = true;
     let pricesComplete = true;
-    const rows = mergeExecutions(executions).filter((row) => row.execution.acctNumber === ACCOUNT && !KEEP.includes(row.contract.symbol) && belongsToDesk(row, desk, ownership[desk] || [], clientId, attribution)).sort((a, b) => String(a.execution.time).localeCompare(String(b.execution.time)) || String(a.execution.execId).localeCompare(String(b.execution.execId)));
-    for (const { contract, execution } of rows) {
+    let lotsComplete = true;
+    let flatsConfirmed = true;
+    let timesComplete = true;
+    // Broker and pusher write the same instant in different formats, so sort by
+    // instant. IB times have second precision; within one second the execution
+    // ID decides, whatever order the sources delivered.
+    const rows = mergeExecutions(executions).filter((row) => row.execution.acctNumber === ACCOUNT && !KEEP.includes(row.contract.symbol) && belongsToDesk(row, desk, ownership[desk] || [], clientId, attribution)).map((row) => ({ ...row, at: executionTimeMs(row.execution.time, timeCache) })).sort((a, b) => a.at - b.at || String(a.execution.execId).localeCompare(String(b.execution.execId)));
+    for (const row of rows) {
+      const { contract, execution, at } = row;
       currencies.add(contract.currency);
+      if (!Number.isFinite(at)) { timesComplete = false; continue; }
+      const day = newYorkDay(at);
       const price = Number(execution.price);
       if (!Number.isFinite(price) || price <= 0) { pricesComplete = false; continue; }
-      const book = lots.get(contract.conId) || [];
+      const flat = flats?.after(row);
+      const key = `${contract.conId}:${flat}`;
+      const entry = books.get(key) || books.set(key, { conId: contract.conId, flat, book: [] }).get(key);
+      const { book, unconfirmed } = entry;
+      entry.unconfirmed = flats?.after(row, false);
+      if (book.length && unconfirmed !== entry.unconfirmed) flatsConfirmed = false;
       const sign = ["BOT", "BUY"].includes(execution.side) ? 1 : -1;
       let quantity = Number(execution.shares) * sign;
       while (quantity && book.length && Math.sign(book[0].quantity) !== sign) {
         const lot = book[0];
         const matched = Math.min(Math.abs(quantity), Math.abs(lot.quantity));
-        if (executionDay(execution.time) === today) realized += (price - lot.price) * matched * Math.sign(lot.quantity);
+        if (day === today) realized += (price - lot.price) * matched * Math.sign(lot.quantity);
         lot.quantity += matched * sign;
         quantity -= matched * sign;
         if (Math.abs(lot.quantity) < 1e-9) book.shift();
       }
       if (quantity) book.push({ quantity, price });
-      lots.set(contract.conId, book);
-      if (executionDay(execution.time) === today) {
+      if (day === today) {
         const fee = fees.get(execution.execId);
         if (!fee || fee.currency !== contract.currency || !Number.isFinite(Number(fee.commission))) feesComplete = false;
         else dayFees += Number(fee.commission);
       }
     }
-    for (const [conId, book] of lots) {
+    for (const { conId, flat, book, unconfirmed } of books.values()) {
       if (!book.length) continue;
+      if (unconfirmed !== undefined) flatsConfirmed = false;
+      if (flat !== undefined) { if (newYorkDay(flat * 1000) === today) lotsComplete = false; continue; }
       const mark = marks[conId];
       if (!mark || !Number.isFinite(mark.price) || mark.price <= 0) { marksComplete = false; continue; }
       for (const lot of book) unrealized += (mark.price - lot.price) * lot.quantity;
     }
     const singleCurrency = currencies.size <= 1;
-    return [desk, { day: today, currency: singleCurrency ? [...currencies][0] || "USD" : null, realized: singleCurrency && pricesComplete && feesComplete ? realized - dayFees : null, grossRealized: singleCurrency && pricesComplete ? realized : null, unrealized: singleCurrency && pricesComplete && marksComplete ? unrealized : null, status: singleCurrency && pricesComplete && feesComplete && marksComplete ? "complete" : "unavailable", reason: !singleCurrency ? "mixed native currencies" : !pricesComplete ? "execution prices unavailable" : !feesComplete ? "commissions unavailable" : !marksComplete ? "fresh broker marks unavailable" : null }];
+    if (!timesComplete || !flatsConfirmed) return [desk, { day: today, currency: singleCurrency ? [...currencies][0] : null, realized: null, grossRealized: null, unrealized: null, status: "unavailable", reason: !timesComplete ? "execution times unavailable" : "the broker's position does not confirm a flat between the fills" }];
+    return [desk, { day: today, currency: singleCurrency ? [...currencies][0] || "USD" : null, realized: singleCurrency && pricesComplete && feesComplete ? realized - dayFees : null, grossRealized: singleCurrency && pricesComplete ? realized : null, unrealized: singleCurrency && pricesComplete && marksComplete ? unrealized : null, status: singleCurrency && pricesComplete && feesComplete && marksComplete && lotsComplete ? "complete" : "unavailable", reason: !singleCurrency ? "mixed native currencies" : !pricesComplete ? "execution prices unavailable" : !feesComplete ? "commissions unavailable" : !marksComplete ? "fresh broker marks unavailable" : !lotsComplete ? "a lot was closed outside its desk today; its result is in no desk" : null }];
   }));
 }

@@ -1,13 +1,13 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { openLedger } from "./state.mjs";
 import { openJournal } from "../joe-results-producer/journal.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -89,7 +89,7 @@ const boot = String.raw`
 
 for (const mode of ["fsync", "append", "migration-persist"]) {
   test(`startup ${mode} ENOSPC fails open across restart and still accepts recon`, t => {
-    const root = mkdtempSync(path.join(tmpdir(), "joed43-startup-"));
+    const root = tempDir("joed43-startup-");
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const ledger = openLedger(root);
     ledger.load();

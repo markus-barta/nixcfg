@@ -75,7 +75,7 @@ case "$*" in
         "${TEST_DAEMON_STATUS:-running}" "$sock" "$ver"
     else
       printf '{"status":"%s","managedCodexPath":"%s","managedCodexVersion":"%s","socketPath":"%s","appServerVersion":"%s"}\\n' \\
-        "${TEST_DAEMON_STATUS:-running}" "$pkg" "$ver" "$sock" "$ver"
+        "${TEST_DAEMON_STATUS:-running}" "$pkg" "$ver" "$sock" "${TEST_RUNNING_VERSION:-$ver}"
     fi ;;
   'app-server daemon update --from-cli --yes')
     umask > "$TEST_CALLS.umask"
@@ -496,6 +496,18 @@ exit 99
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("older than CLI 0.154.0", result.stdout)
 
+    def test_old_running_daemon_with_current_package_and_cache_is_drift(self):
+        # A replaced package does not restart the daemon: the old binary keeps serving.
+        self.env.update(TEST_DAEMON_VERSION="0.154.0", TEST_RUNNING_VERSION="0.153.4")
+        self.cache.write_text(self.cache.read_text().replace("0.153.4", "0.154.0"))
+        before = self.cache.read_bytes()
+        result = self.run_command("bash", str(DOCTOR), "--check")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("daemon package 0.154.0 matches CLI", result.stdout)
+        self.assertIn("app-server daemon running on 0.153.4, older than CLI 0.154.0", result.stdout)
+        self.assertIn("models cache written by client 0.154.0", result.stdout)
+        self.assert_read_only(before)
+
     def test_legacy_standalone_package_is_drift_and_repair_moves_it(self):
         self.env.update(TEST_LAYOUT="legacy", TEST_DAEMON_VERSION="0.154.0", TEST_LIVE="0")
         self.cache.write_text(self.cache.read_text().replace("0.153.4", "0.154.0"))
@@ -681,6 +693,7 @@ exit 99
         result = self.run_command("bash", str(DOCTOR), "--check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("No drift.", result.stdout)
+        self.assertIn("daemon package 0.154.0 matches CLI", result.stdout)
 
     def test_recipe_scopes_script_approvals_and_accepts_deferral(self):
         result = self.run_command("just", "update-ai-clis")

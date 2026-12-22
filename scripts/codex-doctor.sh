@@ -463,7 +463,7 @@ report() {
       if older_than_cli "$pkg_ver"; then
         DAEMON_DRIFT=1
         bad "daemon package ${pkg_ver:-unreadable} older than CLI $CLI_VER ($pkg_path)"
-      elif [ "$pkg_ver" = "$CLI_VER" ]; then
+      elif [ "$(version_cmp "$pkg_ver" "$CLI_VER")" = 0 ]; then
         ok "daemon package $pkg_ver matches CLI"
       else
         ok "daemon package $pkg_ver newer than CLI (upstream update loop)"

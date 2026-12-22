@@ -173,6 +173,14 @@
         user = "markus";
       };
 
+      # mbp2606 has no fixed LAN address, so the host key is looked up under one
+      # stable name (OPS-445). Off-LAN: ssh -o HostName=<tailnet IP> mbp2606.
+      "mbp2606" = {
+        hostname = "mbp2606.lan";
+        user = "mba";
+        hostKeyAlias = "mbp2606.local";
+      };
+
       # hsb2 (Pi Zero W, .95) retired 2026-06-14 — aliases removed 2026-08-07
       # with its Headscale node (OPS-59). History: flake.nix + hsb1/ir-bridge.nix.
 

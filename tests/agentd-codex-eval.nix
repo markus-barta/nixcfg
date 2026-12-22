@@ -13,7 +13,6 @@ let
         cursor-agent = final.callPackage (root + "/pkgs/cursor-agent") { };
         grok-native-agentd = final.callPackage (root + "/pkgs/grok-native-agentd") { };
         aeon-paimos = final.hello;
-        paimos-cli = final.hello;
       })
     ];
   };

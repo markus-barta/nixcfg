@@ -281,7 +281,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -365,7 +364,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -530,6 +528,16 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/T135-pq-age-identity.sh
 
+      # OPS-905: evaluates offline against the locked nixpkgs and inspr-modules sources.
+      - name: Verify the Macs' hybrid age identity next to the SSH key (OPS-905)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: |
+          set -euo pipefail
+          for name in nixpkgs inspr-modules; do
+            nix flake prefetch --json "$(jq -er --arg n "$name" '.nodes[.nodes[.root].inputs[$n]].locked | "github:\(.owner)/\(.repo)/\(.rev)"' flake.lock)" >/dev/null
+          done
+          nix-shell -p bash python3 openssh findutils --run "bash tests/T145-mac-pq-identity.sh"
+
       - name: Verify night-levels retired-host loop (OPS-595)
         if: steps.pin.outputs.pin_only != 'true'
         run: bash tests/night-levels-loop-test.sh
@@ -572,7 +580,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -830,7 +837,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -1010,7 +1016,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -1068,6 +1073,13 @@ jobs:
       - name: Verify compose-stack contract and YAML equivalence (OPS-116/117)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p yq-go --run tests/T37-compose-stack.sh
+
+      # T144 checks the hosts themselves in the check job, which can evaluate all of them.
+      - name: Verify the published-port rule and the Compose files in the repository (OPS-246)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: |
+          python3 -B -m unittest discover -s tests -p test_compose_published_ports.py -v
+          nix-shell -p yq-go --run "python3 -B tests/compose_published_ports.py files"
 
       - name: Verify stale compose updater generation guard (NIX-496)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1427,7 +1439,6 @@ jobs:
         uses: ./.github/actions/paimos-private-inputs
         with:
           paimos-key: ${{ secrets.PAIMOS_DEPLOY_KEY }}
-          paimos-legacy-key: ${{ secrets.PAIMOS_LEGACY_DEPLOY_KEY }}
           require-keys: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       # OPS-846: every host evaluation reads the agenix files from this private input.
@@ -1453,6 +1464,9 @@ jobs:
 
       - name: Verify that no secret is readable by every account (OPS-1106)
         run: bash tests/T141-secret-file-modes.sh ${{ matrix.host }}
+
+      - name: Verify that no container port is published by accident (OPS-246)
+        run: bash tests/T144-compose-published-ports.sh ${{ matrix.host }}
 
       - name: Verify csb1 HAUSV runner retirement and preservation (OPS-678)
         if: matrix.host == 'csb1'

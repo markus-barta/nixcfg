@@ -21,12 +21,14 @@ from common import Manual, coordinate, digest, revision, strict_json
 
 CONFIG_FILE = "@CONFIG@"
 GUEST_FILE = "@GUEST@"
-SCHEMA = "hausnetz.acceptance.v1"
+SCHEMAS = ("hausnetz.acceptance.v1", "hausnetz.acceptance.v2")
 ADAPTER_SCHEMA = "hausnetz-cd.acceptance-adapter.v1"
 
 
 class Unavailable(Exception):
-    pass
+    def __init__(self, reason, **detail):
+        super().__init__(reason)
+        self.detail = detail
 
 
 class CheckerTimeout(Exception):
@@ -204,6 +206,10 @@ class Adapter:
                 return output.strip()
             cache = Path(self.config["cache_dir"]) / "hausnetz"
             # Local fetch only: no missing-object fallback to a remote origin.
+            # Exit 1 is a readable cache without this object; the rest is an error.
+            rc, _ = self.command([self.config["git"], "-C", str(cache), "cat-file", "-e", rev])
+            if rc == 1:
+                raise Unavailable("checker_commit_missing", checker_rev=rev[:9])
             git("-C", cache, "cat-file", "-e", rev + "^{commit}")
             git("init", "--quiet", "--bare", repo)
             git("-C", repo, "fetch", "--quiet", "--no-tags", cache, rev + ":refs/heads/trusted")
@@ -238,7 +244,7 @@ class Adapter:
                 if type(code) is not int or not 0 <= code <= 255 or not isinstance(result, dict):
                     raise Unavailable("guest_transport_invalid")
                 guest_code, candidate = code, result
-            if isinstance(candidate, dict) and candidate.get("schema") == SCHEMA:
+            if isinstance(candidate, dict) and candidate.get("schema") in SCHEMAS:
                 if value is not None:
                     print(json.dumps(value), file=sys.stderr)
                 value = candidate
@@ -259,6 +265,10 @@ class Adapter:
         self.remote_active = False
         if value is None:
             return 1, error("checker_json_missing", infra=False) if infra is None else infra
+        if rc == 69:
+            # The guest passes 69 on only with a v2 not-reached result: the
+            # instance was never reached, which is no verdict on the build.
+            return 75, {**error("instance_not_reached"), "result": value}
         # A claimed PASS with a failed process must never become PASS.
         return rc, value
 
@@ -319,7 +329,8 @@ def main():
             rc, value = 75, error("cancelled")
         except (OSError, Unavailable) as exc:
             adapter.cancel()
-            rc, value = 75, error(str(exc) if isinstance(exc, Unavailable) else "command_unavailable")
+            rc, value = 75, ({**error(str(exc)), **exc.detail} if isinstance(exc, Unavailable)
+                             else error("command_unavailable"))
         finally:
             if not (preflight and rc == 0) and not release:
                 if cancelled:

@@ -68,6 +68,10 @@ Nix and a local `<nixpkgs/lib>`). It also checks the HTTP round's single delayed
 recheck, timing limits, malformed responses and literal arguments using probe,
 clock and sleep stubs, with must-fail controls for the retry and 10-second guard.
 It does not build or evaluate a host configuration.
+It runs the generated status script with stubs (OPS-562, OPS-772) and
+evaluates a synthetic exporter host (NIX-613); `tests/hostdash-export-vm.sh`
+boots that host on a VM (Linux with KVM only, own CI workflow) and starts the
+exporter before and after tmpfiles.
 `tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest and its
 csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,
@@ -444,7 +448,7 @@ Examples:
 - `T02-no-plain-secrets.sh` — Ensure no unencrypted secrets in repo
 - `T03-hostname-consistency.sh` — Check old hostnames aren't referenced
 - `T48-paimos-delivery-stage.sh` — NIX-584: classic Paimos container/delivery retired; Aeon redirects remain
-- `T56-paimos-agentd-home-manager.sh` — NIX-584: classic paimos-cli/agentd retired; aeon-agentd remains
+- `T56-paimos-agentd-home-manager.sh` — NIX-584/NIX-585: classic Paimos CLI, input and agentd are gone; `paimos` is the Aeon client
 - `test_aeon_agentd.py` — Opt-in Aeon HM service, pinned upstream argv, no classic agentd, private-file metadata and isolated state
 - `T71-pharos-flow-host.sh` — csb1 Pharos Flow host config contract (NIX-442)
 - `T74-public-routing-consumer.sh` — published routing-edge pin + active csb1 consumer, Traefik 3.7.20 under allowUnpinnedTraefik (NIX-447, OPS-1077)

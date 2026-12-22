@@ -833,10 +833,12 @@ flake-update:
 cleanup:
     bash scripts/hsb0-deploy-lock.sh just _cleanup
 
+# Not `docker system prune`: it also deletes containers that were stopped on purpose (OPS-1127).
 _cleanup:
     duf
     sudo journalctl --vacuum-time=3d
-    docker system prune -f
+    docker image prune -f
+    docker builder prune -f
     sudo rm -rf ~/.local/share/Trash/*
     sudo nix-collect-garbage -d
     nix-collect-garbage -d

@@ -115,6 +115,37 @@ expect_cloud_alias csb1-markus cs1.barta.cm markus
 expect_cloud_alias csb1-markus-ip 152.53.64.166 markus
 expect_cloud_alias agm1 178.104.176.34 mba
 
+# mbp2606 (OPS-445): no fixed LAN address, so the host key name is pinned. Ask the
+# ssh client itself what the rendered config means; `ssh -G` opens no connection.
+expect_effective() {
+  local target="$1"
+  local expected="$2"
+  local actual
+
+  actual="$(ssh -G -F "$RENDERED" "$target" | awk '$1 ~ /^(user|hostname|port|hostkeyalias)$/ { print $1 "=" $2 }' | sort | paste -sd' ' -)"
+  if [[ "$actual" == "$expected" ]]; then
+    pass "ssh -G ${target}: ${expected}"
+  else
+    fail "ssh -G ${target}: expected ${expected}, got ${actual}"
+  fi
+}
+
+RENDERED="$(mktemp)"
+trap 'unlink "$RENDERED"' EXIT
+nix eval "${NIX_FLAGS[@]}" --raw ".#homeConfigurations.\"${HOME_CONFIG}\".config.home.file.\".ssh/config\".text" >"$RENDERED"
+expect_effective mbp2606 "hostkeyalias=mbp2606.local hostname=mbp2606.lan port=22 user=mba"
+expect_effective ci@mbp2606 "hostkeyalias=mbp2606.local hostname=mbp2606.lan port=22 user=ci"
+
+# The alias may rename the host key, never weaken its check: same options as the other entries.
+host_key_check() {
+  ssh -G -F "$RENDERED" "$1" | grep -E '^(stricthostkeychecking|userknownhostsfile|globalknownhostsfile|knownhostscommand) '
+}
+if [[ "$(host_key_check mbp2606)" == "$(host_key_check hsb1)" ]]; then
+  pass "mbp2606 keeps the host key check and known hosts file of hsb1"
+else
+  fail "mbp2606 changes the host key check: $(host_key_check mbp2606 | paste -sd' ' -)"
+fi
+
 # ── Regression guard (OPS-146) ────────────────────────────────────────────────
 # MagicDNS is OFF by permanent decision, so *.ts.barta.cm resolves to nothing.
 # Aliases pointing there fail confusingly and hid for a long time because the

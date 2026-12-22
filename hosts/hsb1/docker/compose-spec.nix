@@ -76,9 +76,7 @@ in
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
-    # PIXD-117: v1 is retired; v2 serves the existing :8080 bookmark.
-    # Before switching, run bin/pixdcon-handover.sh retire ON hsb1 to stop v1
-    # and end the MQTT transition (statusBaseTopic = baseTopic, then restart).
+    # PIXD-117: v1 is retired (code removed in PIXD-135); v2 serves the existing :8080 bookmark.
     # Keep v1's data directories: scenes/generated-scenes remain read-only,
     # except home3's scenes/pixoo/.state. Digest-pinned, updated only by PR.
     pixdcon2-edge = {

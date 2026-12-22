@@ -152,6 +152,27 @@ let
     ]
   );
 
+  # OPS-485. The physical servers answer with the warnings of their smartd
+  # (modules/shared/smartd.nix). Virtual servers have no disks to watch.
+  diskHosts = map (host: host // { port = 9109; }) [
+    {
+      name = "hsb0";
+      address = "100.64.0.6";
+    }
+    {
+      name = "hsb1";
+      address = "100.64.0.7";
+    }
+    {
+      name = "hsb8";
+      address = "100.64.0.3";
+    }
+    {
+      name = "hsb9";
+      address = "100.64.0.12";
+    }
+  ];
+
   # paho-mqtt only for the OPS-115 probe. Everything else here is stdlib on
   # purpose; a protocol implementation is the one place where hand-rolling the
   # bytes would be worse than the dependency.
@@ -165,6 +186,7 @@ let
       PEERS_JSON = builtins.toJSON peers;
       SMARTHOME_LINKS_JSON = builtins.toJSON smarthomeLinks;
       EMERGENCY_LOGINS_JSON = builtins.toJSON emergencyLogins;
+      DISK_HOSTS_JSON = builtins.toJSON diskHosts;
     };
   };
 in
@@ -204,7 +226,8 @@ in
       ProtectHome = true;
       ProtectSystem = "strict";
       NoNewPrivileges = true;
-      TimeoutStartSec = "180";
+      # Above the sum of all probe timeouts, so that a run in which nothing answers still reports.
+      TimeoutStartSec = "300";
     };
   };
 
