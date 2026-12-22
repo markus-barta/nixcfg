@@ -15,6 +15,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -93,7 +94,7 @@ class Host:
         self.mail_ok = True
         self.codes: list[int] = []
         self.summary: dict = {}
-        sup.save_supervisor_state(self.config.state_path, sup.SupervisorState())
+        sup.save_supervisor_state(self.config.state_path, sup.SupervisorState(confirmed_off=True))
         write = sup.engine.atomic_write_state
 
         def write_state(path, value):
@@ -227,9 +228,9 @@ class Host:
         self.run_until((self.now // 300 + 1) * 300)
         return self.summary
 
-    def clear(self) -> dict:
+    def clear(self, flag: str = "") -> dict:
         """What the runbook says: the incident comes from the status file."""
-        return self.tick(clear=self.published()["incident"])
+        return self.tick(clear=self.published()["incident"] + flag)
 
     def run_until(self, end: float, each=None, coarse: bool = False) -> None:
         """The timer grid. A run that takes longer than a slot skips it, as in systemd.
@@ -621,6 +622,22 @@ class BudgetTests(HostTest):
             with self.subTest(change=change):
                 self.assertTrue(sup.SupervisorState.from_dict({**good, **change}).corrupt)
 
+    def test_halt_of_the_version_before_is_carried_over(self) -> None:
+        # Codex round 3, 4: its reason says who may clear it, and must not be overwritten.
+        reason = "paper login rejected without reset re-login signature; operator action required"
+        for old, expected in (
+            ({"halt_reason": reason, "operator_clear_required": True}, f"halted before: {reason}"),
+            ({"halt_reason": None, "operator_clear_required": True}, "halted before: no reason recorded"),
+            ({"halt_reason": None, "operator_clear_required": False}, sup.CORRUPT_REASON),
+        ):
+            with self.subTest(expected=expected):
+                host = Host(self, vienna("2026-12-21 21:31"))
+                Path(host.config.state_path).write_text(json.dumps({"phase": "halted", "restarts_this_outage": 1, **old}))
+                host.run_until(vienna("2026-12-22 12:00"), coarse=True)
+                self.assertEqual((host.starts, host.summary["phase"], len(host.mails)), ([], "halted", 1))
+                self.assertIn(expected, host.mails[0])
+                self.assertEqual(host.state().halt_reason, expected)
+
     def test_state_whose_days_contradict_its_last_start(self) -> None:
         # Codex round 2, 5: auto_day is two days old, but the last start was today.
         for change in ({"last_start_at": vienna("2026-12-22 06:10")}, {"manual_day": "2026-12-22"}):
@@ -631,7 +648,7 @@ class BudgetTests(HostTest):
                 self.assertEqual((host.starts, host.summary["phase"], len(host.mails)), ([], "halted", 1))
                 self.assertIn(sup.CORRUPT_REASON, host.mails[0])
                 self.assertEqual(host.codes[-1], RED)
-                host.clear()
+                host.clear(sup.LOG_CHECKED)
                 host.run_until(vienna("2026-12-23 09:00"), coarse=True)
                 self.assertEqual([local(at) for at in host.starts], ["Wed 2026-12-23 08:00"])
 
@@ -660,7 +677,7 @@ class BudgetTests(HostTest):
         Path(host.config.state_path).write_text('{"phase": "api_ready", "restarts_this_outage": 0}')
         host.tick()
         self.assertEqual((host.summary["phase"], host.codes), ("halted", [RED]))
-        host.clear()
+        host.clear(sup.LOG_CHECKED)
         self.assertEqual((host.summary["phase"], host.codes[-1]), ("planned_off", 0))
         host.run_until(vienna("2026-12-22 09:00"))
         self.assertEqual(host.starts, [], "it may have started that day already")
@@ -807,7 +824,7 @@ class HaltTests(HostTest):
         self.assertEqual((host.summary["phase"], len(host.mails), host.codes), ("halted", 1, [0, 0]))
         self.assertIn(sup.UNCLEAR_REASON, host.mails[0])
         host.start_effect = None
-        host.clear()
+        host.clear(sup.LOG_CHECKED)
         self.assertEqual(len(host.starts), 1, "no automatic second start")
         host.login_run(manual=True)
         self.assertEqual((host.summary["phase"], len(host.starts)), ("api_ready", 2))
@@ -879,6 +896,22 @@ class HaltTests(HostTest):
         self.assertIn("operator-clear", host.summary["notes"])
         host.run_until(vienna("2026-12-23 12:00"), coarse=True)
         self.assertNoLoginAfter(host)
+
+    def test_container_that_vanished_while_it_ran_blocks_the_next_morning(self) -> None:
+        # The last minutes of its log were never read.
+        host = self.opened()
+        host.now = vienna("2026-12-22 14:03")
+        host.running, host.exists, host.lines = False, False, []
+        host.run_until(vienna("2026-12-23 12:00"), coarse=True)
+        self.assertEqual((host.summary["phase"], len(host.starts), len(host.mails)), ("halted", 1, 1))
+        self.assertIn(sup.GONE_REASON, host.mails[0])
+
+    def test_container_removed_after_the_evening_stop_is_no_halt(self) -> None:
+        host = self.opened()
+        host.run_until(vienna("2026-12-22 23:30"), coarse=True)
+        host.exists, host.lines = False, []
+        host.run_until(vienna("2026-12-23 08:30"), coarse=True)
+        self.assertEqual((host.summary["phase"], len(host.starts), host.mails), ("api_ready", 2, []))
 
     def test_unfinished_login_is_a_halt_of_its_own_kind(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
@@ -983,12 +1016,16 @@ class ClearTests(HostTest):
 
     def test_rejection_after_a_clear_pages_again(self) -> None:
         host = self.halted()
-        host.run_until(vienna("2026-12-23 09:01"), coarse=True)
-        host.clear()  # Cleared the next morning: that day's automatic start follows.
-        host.run_until(vienna("2026-12-23 09:10"))
-        self.assertEqual((len(host.starts), len(host.mails)), (2, 2))
+        host.run_until(vienna("2026-12-23 07:51"), coarse=True)
+        host.clear()  # In the morning before the opening: also then nothing starts by itself.
+        self.assertEqual(host.published()["next_opening"], "2026-12-24T08:00:00+01:00")
+        host.run_until(vienna("2026-12-23 12:00"), coarse=True)
+        self.assertEqual(len(host.starts), 1)
+        mails = len(host.mails)
+        host.login_run(manual=True)
+        self.assertEqual((len(host.starts), len(host.mails)), (2, mails + 1))
         self.assertEqual(host.summary["phase"], "halted")
-        self.assertIn("the login was rejected", host.mails[1])
+        self.assertIn("the login was rejected", host.mails[-1])
 
     def test_refusal_of_a_foreign_start_spends_the_day_too(self) -> None:
         host = Host(self, vienna("2026-12-22 07:10"))
@@ -1039,8 +1076,70 @@ class ClearTests(HostTest):
         host.tick()
         host.logs_ok = False
         host.clear()
-        self.refused(host, "readable log")
+        self.refused(host, "cannot be read")
         self.assertEqual(host.summary["phase"], "halted")
+
+    def test_clear_without_the_log_needs_the_flag_and_starts_nothing(self) -> None:
+        # Codex round 3, 3: the container is gone, so nothing shows whether the login was rejected.
+        def gone(host):
+            host.exists, host.lines = False, []
+
+        def unreadable(host):
+            host.logs_ok = False
+
+        for breaks in (gone, unreadable):
+            with self.subTest(breaks=breaks.__name__):
+                host = self.halted()
+                host.run_until(vienna("2026-12-23 07:51"), coarse=True)
+                breaks(host)
+                incident, mails = host.published()["incident"], len(host.mails)
+                for flag in ("", " checked"):
+                    host.clear(flag)
+                    self.assertEqual((host.published()["incident"], host.codes[-1]), (incident, RED))
+                host.clear(sup.LOG_CHECKED)
+                self.assertEqual((host.published()["incident"], host.codes[-1]), (None, 0))
+                self.assertIn(sup.CLEARED_BLIND, host.summary["notes"])
+                self.assertTrue(host.state().cleared_without_log)
+                self.assertEqual(len(host.mails), mails + 1)
+                self.assertIn("cleared by hand without the log", host.mails[-1])
+                host.logs_ok = True
+                host.run_until(vienna("2026-12-23 22:30"), coarse=True)
+                self.assertEqual(len(host.starts), 1)
+                self.assertNotEqual(host.summary["phase"], "halted", "the old rejection is dealt with")
+                host.login = GOOD_LOGIN
+                host.run_until(vienna("2026-12-24 08:30"), coarse=True)
+                self.assertEqual([local(at) for at in host.starts][1:], ["Thu 2026-12-24 08:00"])
+
+    def test_flag_changes_nothing_when_the_log_is_there(self) -> None:
+        host = self.halted()
+        mails = len(host.mails)
+        host.clear(sup.LOG_CHECKED)
+        self.assertIn("operator-clear", host.summary["notes"])
+        self.assertEqual((host.state().cleared_without_log, len(host.mails)), (False, mails))
+
+    def test_clear_needs_a_synchronised_clock(self) -> None:
+        # The time of the clear decides which halt lines count afterwards.
+        host = self.halted()
+        host.clock_ok = False
+        host.clear()
+        self.refused(host, "clock")
+
+    def test_rejection_from_before_the_clear_does_not_count_again(self) -> None:
+        # Codex round 3, 6: rejected 5 seconds before a run, cleared 30 seconds after it.
+        host = self.opened()
+        host.now = vienna("2026-12-22 08:34:55")
+        host.log(REJECTED)
+        host.run_until(vienna("2026-12-22 08:35"))
+        self.assertEqual(host.summary["phase"], "halted")
+        host.now = vienna("2026-12-22 08:35:30")
+        host.clear()
+        self.assertIn("operator-clear", host.summary["notes"])
+        mails = len(host.mails)
+        host.run_until(vienna("2026-12-22 08:40"))
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("outage", mails))
+        host.login = REJECTED_LOGIN
+        host.login_run(manual=True)
+        self.assertEqual(host.summary["phase"], "halted", "a later rejection counts")
 
     def test_clear_does_not_move_the_cursor_over_unread_lines(self) -> None:
         host = self.halted()
@@ -1082,7 +1181,6 @@ class StopTests(HostTest):
                     host.api_after = None
                     host.now = vienna("2026-12-22 22:31") if host.now < vienna("2026-12-22 22:31") else host.now
                     host.tick()
-                    host.now += 0
                 before = len(host.mails)
                 host.docker_ok = False
                 host.run_until(vienna("2026-12-22 22:59"))
@@ -1101,6 +1199,34 @@ class StopTests(HostTest):
         host.run_until(vienna("2026-12-22 22:55"))
         self.assertEqual(len(host.mails), 2)
         self.assertIn("STILL RUNNING", host.mails[1])
+
+    def test_failed_evening_stop_is_not_absorbed_by_an_announced_halt(self) -> None:
+        # Codex round 3, 7: with a corrupt state the session goes on until the evening.
+        host = self.opened()
+        Path(host.config.state_path).write_text("{")
+        host.run_until(vienna("2026-12-22 22:50"), coarse=True)
+        self.assertEqual((host.running, host.summary["phase"], len(host.mails)), (True, "halted", 1))
+        host.stop_works = False
+        host.run_until(vienna("2026-12-22 23:10"))
+        self.assertEqual((host.summary["phase"], host.codes[-1], len(host.mails)), ("halted", RED, 2))
+        self.assertIn("STILL RUNNING", host.mails[1])
+
+    def test_failed_evening_stop_is_not_absorbed_by_a_failed_stop_at_daytime(self) -> None:
+        host = self.opened()
+        host.stop_works = False
+        host.log(REJECTED)
+        host.run_until(vienna("2026-12-22 22:50"), coarse=True)
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
+        host.run_until(vienna("2026-12-23 07:55"), coarse=True)
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 2))
+        # The same after a start by hand at the weekend, when the schedule itself is closed all day.
+        host = Host(self, vienna("2026-12-19 10:00"))
+        host.login, host.stop_works = REJECTED_LOGIN, False
+        host.login_run(manual=True)
+        host.run_until(vienna("2026-12-19 22:50"), coarse=True)
+        self.assertEqual(len(host.mails), 1)
+        host.run_until(vienna("2026-12-19 23:30"), coarse=True)
+        self.assertEqual(len(host.mails), 2)
 
     def test_evening_stop_with_a_full_disk(self) -> None:
         host = self.evening()
@@ -1123,13 +1249,32 @@ class StopTests(HostTest):
         self.assertIn("recovered", host.mails[1])
 
     def test_silent_docker_later_at_night_pages_only_when_it_lasts(self) -> None:
-        host = self.evening()
-        host.run_until(vienna("2026-12-23 02:00"), coarse=True)
-        host.docker_ok = False
-        host.tick()
-        self.assertEqual((host.summary["phase"], host.mails), ("outage", []))
-        host.run_until(vienna("2026-12-23 02:20"))
-        self.assertEqual(len(host.mails), 1)
+        for since in ("2026-12-22 22:58", "2026-12-23 02:00"):
+            with self.subTest(since=since):
+                host = self.evening()
+                host.run_until(vienna(since), coarse=True)
+                self.assertFalse(host.running)
+                host.docker_ok = False
+                host.tick()
+                self.assertEqual((host.summary["phase"], host.mails), ("outage", []))
+                host.run_until(vienna(since) + 1200)
+                self.assertEqual(len(host.mails), 1)
+
+    def test_silent_docker_since_a_late_start_pages_at_the_stop(self) -> None:
+        host = Host(self, vienna("2026-12-22 22:31"))
+
+        def start() -> int:
+            host.boot_container()
+            host.docker_ok = False
+            return 0
+
+        host.start_effect = start
+        host.tick(manual=True)
+        host.run_until(vienna("2026-12-22 22:52"))
+        mails = len(host.mails)
+        host.run_until(vienna("2026-12-22 22:59"))
+        self.assertEqual(len(host.mails), mails + 1)
+        self.assertIn("could not be confirmed", host.mails[-1])
 
     def test_gateway_started_by_anything_else_at_night_is_stopped(self) -> None:
         host = self.evening()
@@ -1154,35 +1299,60 @@ class StopTests(HostTest):
             self.assertEqual(calls[0], (["stop", "-t", "90", "ib-gateway"], 120))
 
 
-class RollbackCheckTests(unittest.TestCase):
-    """The check in the runbook is run as it stands there."""
+FAKE_COMMAND = """#!{python}
+import pathlib, sys
+here, name, args = pathlib.Path({here!r}), pathlib.Path(sys.argv[0]).name, sys.argv[1:]
+if name in ("sudo", "flock"):  # flock -w 900 LOCK COMMAND
+    import os
+    command = args if name == "sudo" else args[3:]
+    os.execvp(command[0], command)
+with open(here / "calls", "a") as calls:
+    calls.write(" ".join([name, *args]) + chr(10))
+if args[0] == "is-active":
+    states = (here / "states").read_text().splitlines()
+    print(states[0])
+    (here / "states").write_text(chr(10).join(states[1:]))
+if args[0] == "stop" and name == "docker":
+    sys.exit({code})
+if args[0] == "ps":
+    print("ib-gateway Exited (143) 1 second ago")
+"""
 
-    def check(self, log: str, code: int = 0) -> subprocess.CompletedProcess:
+
+class FirstStepTests(unittest.TestCase):
+    """The first step of a switch, a rollback and parking is run as it stands in the runbook."""
+
+    def first_step(self, states: list[str], code: int = 0) -> tuple[list[str], str]:
         runbook = (fixture.REPO / "hosts/hsb0/docs/IB-GATEWAY.md").read_text()
-        section = runbook[runbook.index("### Rollback"):]
-        script = section[section.index("bash -c '"):]
+        section = runbook[runbook.index("### First step"):]
+        script = section[section.index("sudo flock"):]
         with tempfile.TemporaryDirectory() as directory:
-            docker = Path(directory) / "docker"
-            (Path(directory) / "log").write_text(log)
-            docker.write_text(f'#!/bin/sh\n[ "$*" = "logs ib-gateway" ] || exit 9\ncat "{directory}/log" >&2\nexit {code}\n')
-            docker.chmod(0o700)
-            return subprocess.run(
+            here = Path(directory)
+            (here / "states").write_text("\n".join(states))
+            for name in ("sudo", "flock", "systemctl", "docker", "sleep"):
+                (here / name).write_text(FAKE_COMMAND.format(python=sys.executable, here=directory, code=code))
+                (here / name).chmod(0o700)
+            result = subprocess.run(
                 ["bash", "-c", script[:script.index("```")]], capture_output=True, text=True, check=False,
                 env={"PATH": f"{directory}:{os.environ['PATH']}"},
             )
+            self.assertEqual(result.returncode, code, result.stderr)
+            return (here / "calls").read_text().splitlines(), result.stdout
 
-    def test_only_a_clean_log_with_a_completed_login_passes(self) -> None:
-        clean = "\n".join([".>\t\ton2fatimeout: exit", *(text for _, text in GOOD_LOGIN)]) + "\n"
-        self.assertEqual((self.check(clean).returncode, self.check(clean).stdout), (0, "the log is clean\n"))
-        for log, code in (("", 0), (clean, 1), ("IBC: Login attempt: 1\n", 0)):
-            self.assertEqual(self.check(log, code).returncode, 1)
-        for lines in HaltTests.EVIDENCE.values():
-            for _, line in lines:
-                if halts(line):
-                    self.assertEqual(self.check(clean + line + "\n").returncode, 1, line)
-        for line in ("TWOFA", "2FA dialog", "two-factor", "Invalid credentials", "You are locked out"):
-            self.assertTrue(halts(line))
-            self.assertEqual(self.check(clean + line + "\n").returncode, 1, line)
+    def test_waits_for_active_runs_and_stops_the_gateway_last(self) -> None:
+        # Codex round 3, 1: on Saturday at 05:00 the weekly update can be active.
+        calls, output = self.first_step(["activating", "activating", "inactive", "deactivating", "inactive"])
+        update, supervisor = "systemctl is-active compose-hsb0-update compose-hsb0", "systemctl is-active ib-gateway-session"
+        self.assertEqual(calls, [
+            "systemctl stop compose-hsb0-update.timer", update, "sleep 5", update, "sleep 5", update,
+            "systemctl stop ib-gateway-session.timer", supervisor, "sleep 5", supervisor,
+            "docker stop -t 90 ib-gateway",
+            "docker ps -a --filter name=^ib-gateway$ --format {{.Names}} {{.Status}}",
+        ])
+        self.assertIn("ib-gateway Exited", output)
+
+    def test_failed_stop_does_not_look_like_success(self) -> None:
+        self.assertNotIn("Exited", self.first_step(["inactive", "inactive"], code=1)[1])
 
 
 class PrerequisiteTests(HostTest):

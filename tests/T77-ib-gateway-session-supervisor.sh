@@ -49,11 +49,10 @@ grep -Fq 'fsync_directory' "${helper}"
 grep -Fq '/proc/1/stat' "${helper}"
 grep -Fq 'ib-gateway-session/operator-clear' "${docs}"
 grep -Fq 'ib-gateway-session/manual-start' "${docs}"
-# Before a rollback the gateway's own log counts, not the supervisor's last entry.
-rollback="$(sed -n '/^### Rollback/,/^### /p' "${docs}")"
-grep -Fq 'docker logs ib-gateway' <<<"${rollback}"
-grep -Fq 'TWOFA' <<<"${rollback}"
-grep -Fq 'systemctl stop ib-gateway-session.timer ib-gateway-session.service' <<<"${rollback}"
+# One first step stops all that can start the gateway; test_ib_gateway_planned_off.py runs it.
+for section in Switching Park Rollback; do
+  grep -Fq '**first step**' <<<"$(sed -n "/^### ${section}/,/^### /p" "${docs}")"
+done
 grep -Fq '100.64.0.6:4002' "${compose}"
 grep -Fq 'TRADING_MODE=paper' "${compose}"
 grep -Fq '0fa2' "${compose}"

@@ -414,7 +414,7 @@ class DockerProbes(unittest.TestCase):
         with self.fake(""):
             observation = sup.observe_runtime(self.cfg, state(), now=NOW)
         self.assertEqual((observation.container_running, observation.probe_unknown), (False, False))
-        self.assertEqual(observation.logs_until, NOW)
+        self.assertIsNone(observation.logs_until, "no log is not a log without a refusal")
 
     def test_unreadable_log_keeps_the_place_to_read_from(self) -> None:
         kept = sup.decide(obs(probe_unknown=True, logs_until=None), state(logs_from=NOW - 900), self.cfg).persist

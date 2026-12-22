@@ -1749,7 +1749,7 @@ the page is regenerated from that commit's `fleet.json`.
 
 ## IB Gateway (paper)
 
-**Status (OPS-1127)**: planned off from 22:55 Vienna to 02:00 New York and at weekends; only `ib-gateway-session` starts it, once per day. 🔴 Every older generation logs in by itself: read "Rollback" first. Credentials via agenix. After a daytime reboot of hsb0 or a switch that restarts Docker it stays off until it is started by hand. Schedule, manual start, clear and rollback: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
+**Status (OPS-1127)**: planned off from 22:55 Vienna to 02:00 New York and at weekends; only `ib-gateway-session` starts it, once per day. 🔴 A generation from before OPS-1127 logs in by itself, also from the boot menu: read "Rollback" in the file below first. Credentials via agenix. After a daytime reboot of hsb0 or a switch that restarts Docker it stays off until it is started by hand. Schedule, manual start, clear and rollback: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
 
 **Container**: `ib-gateway` | **API**: `100.64.0.6:4002` (Tailscale only) | **Data**: `/var/lib/ib-gateway/tws_settings` (uid/gid 1000)
 

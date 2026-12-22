@@ -65,6 +65,8 @@ START_TIMEOUT_SEC = 300
 STOP_TIMEOUT_SEC = 90
 ALERT_THRESHOLD_SEC = 600
 MANUAL_REQUEST_MAX_AGE_SEC = 600
+# Ends a clear whose writer checked the login without the log of this container.
+LOG_CHECKED = " log-checked"
 # IBC logs one refusal in several lines; a later line is another incident.
 SAME_INCIDENT_SEC = 60
 
@@ -87,7 +89,9 @@ HALT_PATTERNS = (
 HALT_LINE_REASONS = frozenset(reason for _regex, reason in HALT_PATTERNS)
 CORRUPT_REASON = "supervisor state missing or unreadable"
 UNCLEAR_REASON = "the last login attempt ended without a result"
+GONE_REASON = "the container is gone and took the end of its log with it"
 UNFINISHED_REASON = "the login did not complete within the startup time"
+CLEARED_BLIND = "operator-clear-without-log"
 
 NEW_YORK = "America/New_York"
 VIENNA = "Europe/Vienna"
@@ -236,6 +240,7 @@ class Observation:
     pusher: PusherView | None = None
     clock_ok: bool = False
     clear_id: str | None = None
+    clear_checked: bool = False
     manual_request: bool = False
     probe_unknown: bool = False
     probe_reason: str | None = None
@@ -255,6 +260,11 @@ class SupervisorState:
     last_start_at: float | None = None
     run_until: float | None = None
     logs_from: float | None = None
+    # Halt lines up to the last clear do not count again.
+    cleared_at: float | None = None
+    cleared_without_log: bool = False
+    # What was last known for certain, for the times when Docker does not answer.
+    confirmed_off: bool = False
     unhealthy_since: float | None = None
     corrupt: bool = False
 
@@ -263,10 +273,13 @@ class SupervisorState:
 
     @classmethod
     def from_dict(cls, raw: object) -> "SupervisorState":
-        """Anything unexpected is corrupt, and a corrupt state never starts the gateway."""
+        """Anything unexpected is corrupt, and a corrupt state never starts the gateway.
+
+        It hands on the halt it names, like the file of the version before OPS-1127.
+        """
 
         def valid(name: str, value: object) -> bool:
-            if name in ("attempt_open", "corrupt"):
+            if name in ("attempt_open", "cleared_without_log", "confirmed_off", "corrupt"):
                 return type(value) is bool
             if name == "phase":
                 return isinstance(value, str)
@@ -293,7 +306,9 @@ class SupervisorState:
             or (raw["halt_reason"] is None) != (raw["halt_at"] is None)
             or (raw["attempt_open"] and raw["last_start_at"] is None)
         ):
-            return cls(corrupt=True)
+            old = raw if isinstance(raw, dict) else {}
+            halted = old.get("halt_reason") or (old.get("operator_clear_required") and "no reason recorded")
+            return cls(corrupt=True, halt_reason=f"halted before: {halted}" if halted else None)
         return cls(**{name: raw[name] for name in names})
 
 
@@ -305,6 +320,8 @@ class Schedule:
     open: bool
     morning: bool
     next_open: float
+    # The one after it, for when today's is used up before it comes.
+    later_open: float
     next_stop: float
 
 
@@ -325,11 +342,13 @@ def schedule_at(now: float, weekend_off: bool) -> Schedule | None:
     today = datetime.fromtimestamp(now, new_york).date()
     days = [today + timedelta(days=offset) for offset in range(-1, 8)]
     opened = works(today) and at(today, 2, 0, new_york) <= now
+    openings = sorted(t for t in (at(d, 2, 0, new_york) for d in days if works(d)) if t > now)
     return Schedule(
         day=today.isoformat(),
         open=opened and now < at(today, 22, 55, vienna),
         morning=opened and now < at(today, 12, 0, new_york),
-        next_open=min(t for t in (at(d, 2, 0, new_york) for d in days if works(d)) if t > now),
+        next_open=openings[0],
+        later_open=openings[1],
         next_stop=min(t for t in (at(d, 22, 55, vienna) for d in days) if t > now),
     )
 
@@ -342,8 +361,9 @@ class Decision:
     persist: SupervisorState
     schedule: Schedule | None = None
     start_kind: str = ""
-    # What to page: "outage" (after the threshold), "stop" or "halt" (at once).
+    # What to page: "outage" (after the threshold), "halt", "stop" or "evening stop" (at once).
     incident: str = ""
+    off_time: bool = False
     # An error of the supervisor or a prerequisite: red once it is due.
     fault: bool = False
     # A refused request or a failed stop: red in this run.
@@ -620,10 +640,9 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
         persist.auto_day = max(persist.auto_day or "", day_of(at))
 
     def latch(reason: str, at: float) -> None:
-        """A halt closes the attempt and spends the day: no automatic login follows it."""
+        """A halt closes the attempt. Nothing starts until a clear, and that spends the day."""
         persist.halt_reason, persist.halt_at = reason, at
         persist.attempt_open = False
-        spend(obs.now)
 
     def verdict(phase: str, reason: str, action: str = ACTION_NONE, fault: bool = False) -> Decision:
         persist.phase = phase
@@ -639,7 +658,7 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
         return Decision(
             phase, action, "; ".join([reason, *refused]), persist, schedule,
             incident={PHASE_OUTAGE: "outage", PHASE_HALTED: "halt"}.get(phase, ""),
-            fault=fault, failed=bool(refused), notes=notes,
+            off_time=closed, fault=fault, failed=bool(refused), notes=notes,
         )
 
     day = day_of(obs.now)
@@ -652,37 +671,48 @@ def decide(obs: Observation, state: SupervisorState, cfg: Config) -> Decision:
     if obs.login_completed_at is not None:
         spend(obs.login_completed_at)
 
+    if running is not None:
+        persist.confirmed_off = not running
+
     # Evidence outranks startup time, apparent health and later success lines.
     for at, reason in obs.halts:
+        if at <= (persist.cleared_at or 0.0):
+            continue
         # Halts without a log line give way to the real reason; a later line is a new incident.
         if persist.halt_reason not in HALT_LINE_REASONS or at > persist.halt_at + SAME_INCIDENT_SEC:
             latch(reason, at)
-    if persist.corrupt and persist.halt_reason is None:
-        latch(CORRUPT_REASON, obs.now)
+    if persist.corrupt and persist.halt_at is None:
+        latch(persist.halt_reason or CORRUPT_REASON, obs.now)
     if obs.logs_until is not None:
         # One minute of overlap covers log lines still on their way when they were read.
         persist.logs_from = max(persist.logs_from or 0.0, obs.logs_until - 60)
     if obs.login_completed_at is not None or session_healthy(obs, cfg):
         persist.attempt_open = False
-    if persist.attempt_open and running is False and not obs.probe_unknown:
-        latch(UNCLEAR_REASON, persist.last_start_at)
+    if running is False and not obs.probe_unknown:
+        if persist.attempt_open:
+            latch(UNCLEAR_REASON, persist.last_start_at)
+        elif obs.logs_until is None and not state.confirmed_off and persist.halt_reason is None:
+            latch(GONE_REASON, obs.now)
 
     if obs.clear_id is not None:
         if persist.halt_reason is None:
             refused.append("clear refused: there is no halt")
         elif obs.clear_id != incident_id(persist):
             refused.append(f"clear refused: it does not name the open halt {incident_id(persist)}")
-        elif running is not False or obs.logs_until is None:
-            refused.append("clear refused: the gateway is not confirmed stopped with a readable log")
-        elif persist.corrupt and not obs.clock_ok:
+        elif running is not False:
+            refused.append("clear refused: the gateway is not confirmed stopped")
+        elif obs.logs_until is None and not obs.clear_checked:
+            refused.append("clear refused: the container or its log cannot be read, so a rejected login would not show")
+        elif not obs.clock_ok:
             refused.append("clear refused: the clock is not synchronised")
         else:
-            if persist.corrupt:
-                # What started today is unknown; only a person may start it again.
-                spend(obs.now)
+            # Only a person may start it again today.
+            spend(obs.now)
+            persist.cleared_at = obs.logs_until or obs.now
+            persist.cleared_without_log = obs.logs_until is None
             persist.halt_reason = persist.halt_at = persist.unhealthy_since = None
             persist.corrupt = False
-            notes.append("operator-clear")
+            notes.append(CLEARED_BLIND if persist.cleared_without_log else "operator-clear")
 
     closed = (
         schedule is not None
@@ -887,7 +917,7 @@ def start_gateway(
         reserved = replace(
             decision.persist, auto_day=max(decision.persist.auto_day or "", day),
             manual_day=day if decision.start_kind == "manual" else decision.persist.manual_day,
-            attempt_open=True, run_until=decision.schedule.next_stop, last_start_at=now, logs_from=now,
+            attempt_open=True, confirmed_off=False, run_until=decision.schedule.next_stop, last_start_at=now, logs_from=now,
         )
         try:
             save_supervisor_state(cfg.state_path, reserved)
@@ -1044,9 +1074,12 @@ def vienna_iso(stamp: float) -> str:
 
 def next_opening(decision: Decision) -> str | None:
     """None while nothing will open: halted, or no zone data to compute it."""
-    if decision.phase == PHASE_HALTED or decision.schedule is None:
+    schedule = decision.schedule
+    if decision.phase == PHASE_HALTED or schedule is None:
         return None
-    return vienna_iso(decision.schedule.next_open)
+    day = datetime.fromtimestamp(schedule.next_open, ZoneInfo(NEW_YORK)).date().isoformat()
+    used = day <= (decision.persist.auto_day or "")
+    return vienna_iso(schedule.later_open if used else schedule.next_open)
 
 
 def write_status(path: str, decision: Decision, now: float) -> bool:
@@ -1089,14 +1122,18 @@ def run_cycle(
                 "; the stop of ib-gateway could not be confirmed" if stopped is None
                 else "; ib-gateway is STILL RUNNING after the stop"
             )
-            # At night a silent Docker is no news about a gateway that was already confirmed off.
-            news = stopped is False or state.phase != PHASE_PLANNED_OFF
+            # A silent Docker is no news about a gateway that was already confirmed off.
+            news = stopped is False or not decision.persist.confirmed_off
             decision.failed = decision.failed or news
             if decision.phase == PHASE_PLANNED_OFF:
                 decision.phase = decision.persist.phase = PHASE_OUTAGE
-                decision.incident = "stop" if news else "outage"
-        elif decision.phase == PHASE_PLANNED_OFF:
-            decision.persist.unhealthy_since = None
+                decision.incident = "outage"
+            if news:  # its own page, also when a halt or another failed stop was already told
+                decision.incident = "evening stop" if decision.off_time else "stop"
+        else:
+            decision.persist.confirmed_off = True
+            if decision.phase == PHASE_PLANNED_OFF:
+                decision.persist.unhealthy_since = None
     return obs, decision, report(obs, cfg, decision, sender, notification_senders)
 
 
@@ -1117,12 +1154,17 @@ def report(
         decision.reason += f"; the state file cannot be written ({type(error).__name__})"
         saved = False
     age = obs.now - persist.unhealthy_since if persist.unhealthy_since is not None else 0.0
+    if CLEARED_BLIND in decision.notes:
+        incident = "clear"
+        decision.reason += "; a halt was cleared by hand without the log of the gateway"
     due = bool(incident) and (incident != "outage" or age >= ALERT_THRESHOLD_SEC or not saved)
     # The page carries the name of its incident: another incident is always news.
-    if incident == "halt" and persist.halt_reason != CORRUPT_REASON:
+    if incident == "halt" and (saved or persist.halt_reason in HALT_LINE_REASONS):
         incident += " " + incident_id(persist)
-    else:  # an unsaved time would be another one in every run
-        incident += f" {persist.unhealthy_since if saved else 'unsaved'}"
+    elif not saved:  # an unsaved time would be another one in every run
+        incident += " unsaved"
+    else:
+        incident += f" {persist.cleared_at if incident == 'clear' else persist.unhealthy_since}"
     try:
         delivery, decision.alert = notify(obs, cfg, decision, incident if due else "", sender, notification_senders)
     except OSError as error:
@@ -1148,7 +1190,7 @@ def notify(
     """Announce the incident `due`, or clear; return (engine exit, alert status)."""
     ready = decision.phase == PHASE_API_READY
     # None announces and clears nothing, but still delivers a page that is waiting.
-    quiet = decision.phase in (PHASE_PLANNED_OFF, PHASE_STARTING) or (obs.probe_unknown and not due)
+    quiet = not due and (decision.phase in (PHASE_PLANNED_OFF, PHASE_STARTING) or obs.probe_unknown)
     health = True if ready else None if quiet else False
     disabled_reason = disabled_alert_reason(cfg)
     if disabled_reason is not None:
@@ -1164,7 +1206,7 @@ def notify(
         from notification_state import retire_notifications, run_notifications
 
         if decision.phase == PHASE_HALTED:
-            follow_up = f"Incident {incident_id(decision.persist)}. It stays off until it is cleared; IB-GATEWAY.md says who may do that."
+            follow_up = f"Incident {incident_id(decision.persist)}. It is not started again until it is cleared; IB-GATEWAY.md says who may do that."
         else:
             follow_up = f"It is not restarted during the day. Next planned opening: {next_opening(decision) or 'unknown'}."
         notice = f"Paper Gateway is unavailable: {decision.reason}. {follow_up} Paper trading only."
@@ -1288,7 +1330,7 @@ def observe_runtime(cfg: Config, state: SupervisorState, now: float | None = Non
     if container.running is None:
         return seen
     if container.absent:
-        return replace(seen, logs_until=clock())
+        return seen  # and no log: that is not the same as a log without a refusal
     unknown: list[str] = []
     started_at = None
     if container.running:
@@ -1355,11 +1397,15 @@ def take_request(path: str, max_age_sec: float | None = None) -> str | None:
 def main() -> int:
     cfg = config_from_env()
     clear = take_request(cfg.operator_clear_path)
+    checked = clear is not None and clear.endswith(LOG_CHECKED)
+    clear_id = clear.removesuffix(LOG_CHECKED) if checked else clear
     manual = take_request(cfg.manual_start_path, MANUAL_REQUEST_MAX_AGE_SEC) is not None
     state = load_supervisor_state(cfg.state_path)
     sender, _blocker = construct_declared_sender(cfg)
     obs, decision, code = run_cycle(
-        lambda: replace(observe_runtime(cfg, state), clear_id=clear, manual_request=manual), cfg, state, sender,
+        lambda: replace(
+            observe_runtime(cfg, state), clear_id=clear_id, clear_checked=checked, manual_request=manual,
+        ), cfg, state, sender,
     )
     persist = decision.persist
     summary = {

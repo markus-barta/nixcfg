@@ -373,7 +373,7 @@ class SessionExitTests(unittest.TestCase):
             self.assertEqual((code, summary["phase"]), (0, sup.PHASE_HALTED))
             email.assert_called_once()
             self.assertIn("the login was rejected", email.call_args.args[0])
-            self.assertIn("stays off until it is cleared", email.call_args.args[0])
+            self.assertIn("not started again until it is cleared", email.call_args.args[0])
             # Through the night, the next opening and a weekend: green, halted, silent, no start.
             for hours in (1 / 12, 5, 14, 40, 90):
                 later = fixture.obs(now=fixture.NOW + hours * 3600, container_running=False)
