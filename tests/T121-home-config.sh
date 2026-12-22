@@ -89,6 +89,7 @@ def verify(result, paused=False):
     assert result["service"]["restartIfChanged"] is False
     assert "systemd-tmpfiles-setup.service" in result["service"]["after"]
     assert unit["ExecStart"].endswith("/bin/hsb1-home-config")
+    assert "-env/bin/python3 /etc/hsb1-home-config/snapshot.py" in result["command"], "the YAML filter needs PyYAML (OPS-679)"
     assert set(result["service"]["mounts"]) == {destination, nr, ha}
     assert not any("docker" in name or "compose" in name for name in result["service"]["wants"])
     paths = set(result["pathConfig"]["PathChanged"])

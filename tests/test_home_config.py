@@ -447,6 +447,25 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(self.git("rev-list", "--parents", "HEAD").split()), 1)
         self.assertTrue((self.repo / ".git/snapshot-success").is_file())
 
+    def test_gc_does_nothing_before_the_first_successful_snapshot(self):
+        self.assertIn("maintenance skipped", self.run_snapshot(gc_only=True))
+        self.assertEqual(list(self.repo.iterdir()), [])
+        implementation.prepare_repo(implementation.Settings(repo=self.repo, runtime=self.runtime, git=GIT), False)
+        before = sorted(self.repo.rglob("*"))
+        self.assertIn("maintenance skipped", self.run_snapshot(gc_only=True))
+        self.assertEqual(sorted(self.repo.rglob("*")), before)
+        self.run_snapshot()
+        self.assertTrue(self.head())
+        self.assertIn("maintenance complete", self.run_snapshot(gc_only=True))
+
+    def test_empty_history_after_an_old_gc_can_publish_its_first_root(self):
+        implementation.prepare_repo(implementation.Settings(repo=self.repo, runtime=self.runtime, git=GIT), False)
+        self.git("gc", "--prune=2.weeks.ago")
+        objects = self.repo / ".git/objects"
+        self.assertEqual([path for path in objects.rglob("*") if path.is_file()], [objects / "info/packs"])
+        self.run_snapshot()
+        self.assertEqual(self.tree(), self.expected)
+
     def test_unborn_head_with_objects_but_no_success_stamp_is_refused(self):
         configuration = implementation.Settings(repo=self.repo, runtime=self.runtime, git=GIT)
         implementation.prepare_repo(configuration, False)
@@ -726,6 +745,14 @@ class SnapshotTests(unittest.TestCase):
             "wifi: {password: !secret fixture_password, client_secret: !env_var FIXTURE_SECRET}\n")
         self.run_snapshot()
 
+    def test_yaml_judgement_refuses_the_snapshot_and_names_no_value(self):
+        for payload, rule in (("a: 1\npassword_hash: @", "yaml-key"), ("a: 1\npassword_hash: '@", "yaml-unreadable")):
+            with self.subTest(rule=rule):
+                put(self.ha, "packages/sample.yaml", payload.replace("@", self.planted_value))
+                self.assertIn(f"rule=home-config-{rule} file=homeassistant/packages/sample.yaml line=2\n", self.run_snapshot(ok=False))
+                self.assertFalse(self.head())
+                self.assertFalse(self.git("cat-file", "--batch-all-objects", "--batch-check"))
+
     def test_known_settings_template_comments_and_ha_include_shapes_pass(self):
         bcrypt = "$" + "2b$08$" + "A" * 53
         put(self.nr, "settings.js", 'module.exports = {\ncredentialSecret: "' + self.setting_value + '",\n'
@@ -913,6 +940,38 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue((self.repo / ".git/packed-refs.lock").is_file())
 
 
+class YamlTests(unittest.TestCase):
+    """OPS-679: the filter judges keys and references as Home Assistant reads them."""
+
+    def findings(self, text):
+        return [(rule.removeprefix("home-config-"), line) for rule, line in implementation.yaml_findings(text.encode())]
+
+    def test_literals_under_every_spelling_of_a_credential_key(self):
+        for text, line in (("password_hash: x", 1), ("wifi_password_2: x", 1), ('password_hash: "x"', 1), ("passwords: [x]", 1),
+                           ("wifi_pass_2: x", 1), ("wifiPass2: x", 1), ("wifiPasswordHash: x", 1), ('"password": x', 1), ("'password': x", 1),
+                           ('{"password": x}', 1), ("mqtt.password: x", 1), ("mqtt.password.old: x", 1), ("mqtt password: x", 1),
+                           ("api.key: x", 1), ('"pass\\x77ord": x', 1), ("a: 1\n---\npassword_hash: x", 3), ("? password\n: x", 2),
+                           ("password:\n  x", 2), ("password_hash:\n  - - x", 2), ("a: &alias x\npassword_hash: *alias", 1),
+                           ("password: !env_var MQTT_PASSWORD x", 1), ('password_hash: !env_var "MQTT_PASSWORD x"', 1)):
+            with self.subTest(text=text):
+                self.assertEqual(self.findings(text), [("yaml-key", line)])
+
+    def test_references_switches_and_lookalikes(self):
+        for text in ("password_hash: !secret fixture_hash", "mqtt.password: !env_var MQTT_PASSWORD", "'token_id': !input fixture_token",
+                     "secrets_extra: !include extra.yaml", "password_required: true", "password_hint:", "token_name: ''",
+                     "password_old: [REDACTED]", 'token_old: "[REDACTED]"', "passive: 1", "isPassive: 1", "passenger_count: 2",
+                     "token_card:\n  name: Fixture", "loop: &loop\n  again: *loop", "# only a comment", ""):
+            with self.subTest(text=text):
+                self.assertEqual(self.findings(text), [])
+
+    def test_what_cannot_be_judged_is_a_finding(self):
+        for text, line in (("a: 1\npassword_hash: 'x", 2), ("a: 1\n\tb: x", 2), ("a: 1\na: b: x", 2), ("a: 1\nb: *x", 2), ("{{ x }}: 1", 1),
+                           ("[" * 100_000, 1), ("a: \0x", 0)):
+            with self.subTest(text=text[:20]):
+                self.assertEqual(self.findings(text), [("yaml-unreadable", line)])
+        self.assertEqual(list(implementation.yaml_findings(b"a: \xff")), [("home-config-yaml-unreadable", 0)])
+
+
 class SettingsTests(unittest.TestCase):
     def test_literal_quoting_escapes_and_comments(self):
         for literal in ('"fixture-credential-long"', "'fixture-credential-long'", r'"fixture\x2dcredential\u002dlong"'):
@@ -1082,6 +1141,11 @@ def mutation_checks():
         "enable-git-hooks": ('"-c", "core.hooksPath=/dev/null", ', ''),
         "drop-unit-guard": ('if not verify_only and not in_service_unit(gc_only):', 'if False:'),
         "drop-reference-fsync": ('core.fsync=loose-object,reference', 'core.fsync=loose-object'),
+        "gc-before-first-snapshot": ('if not (args.repo / ".git/snapshot-success").exists():', 'if False:'),
+        "count-info-packs-as-history": (' and path != objects / "info/packs"', ''),
+        "drop-yaml-judge": ('for rule, line in yaml_findings(path.read_bytes()):', 'for rule, line in []:'),
+        "accept-unreadable-yaml": ('yield "home-config-yaml-unreadable", mark.line + 1 if mark else 0', 'pass'),
+        "accept-env-var-default": ('return len(node.value.split()) < 2', 'return True'),
         "allow-unborn-existing-history": ('if success.exists() or success.is_symlink() or populated:', 'if False:'),
         "allow-unsafe-git-config": ('if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()\n'
                                     '                or stat.S_IMODE(info.st_mode) != 0o640):', 'if False:'),
@@ -1097,6 +1161,9 @@ def mutation_checks():
               "SnapshotTests.test_every_git_operation_fsyncs_objects_and_references_despite_local_config",
               "SnapshotTests.test_group_writable_config_is_refused_before_git_for_every_mode",
               "SnapshotTests.test_unborn_head_with_objects_but_no_success_stamp_is_refused",
+              "SnapshotTests.test_gc_does_nothing_before_the_first_successful_snapshot",
+              "SnapshotTests.test_empty_history_after_an_old_gc_can_publish_its_first_root",
+              "SnapshotTests.test_yaml_judgement_refuses_the_snapshot_and_names_no_value", "YamlTests",
               "SnapshotTests.test_restrict_suid_sgid_covers_first_repeat_changed_gc_and_verify",
               "SettingsTests.test_hash_gate_detects_other_copy_and_escaped_source_spelling",
               "SettingsTests.test_hash_gate_also_decodes_differently_escaped_duplicate"]

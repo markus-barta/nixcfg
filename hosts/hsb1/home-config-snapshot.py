@@ -19,6 +19,8 @@ import sys
 import tempfile
 import time
 
+import yaml
+
 
 PLACEHOLDER = "[REDACTED]"
 AUTHOR = "hsb1-home-config"
@@ -31,6 +33,9 @@ YAML_DIRS = {"themes", "blueprints", "packages"}
 STEM = r"[A-Za-z0-9_-]+"
 BCRYPT = re.compile(r"\$2[abxy]?\$\d{2}\$[./A-Za-z0-9]{53}")
 AUTH_KEYS = {"adminAuth", "httpNodeAuth", "httpStaticAuth"}
+# "pass" only as a word (wifi_pass_2, wifiPass2) or at the end: passive and passenger are no credentials.
+CREDENTIAL_KEY = re.compile(r"passw(?:or)?d|passphrase|secret|token|api[^a-z0-9]?key"
+                            r"|(?<![a-z])pass(?![a-z])|(?-i:Pass(?![a-z]))|pass$", re.I)
 
 
 @dataclass(frozen=True)
@@ -432,7 +437,9 @@ def prepare_repo(args, verify):
         success = git_dir / "snapshot-success"
         objects = git_dir / "objects"
         with directory(objects):
-            populated = any(not path.is_dir() or path.is_symlink() for path in objects.rglob("*"))
+            # git gc writes info/packs even when there is nothing to pack (OPS-679).
+            populated = any(path.is_symlink() or not path.is_dir() and path != objects / "info/packs"
+                            for path in objects.rglob("*"))
         if success.exists() or success.is_symlink() or populated:
             # Check before writing the first blob. Publication rechecks HEAD
             # after creating objects, so it must retain its normal None result.
@@ -480,6 +487,46 @@ def write_tree(target, contents):
                     temporary.unlink(missing_ok=True)
 
 
+def yaml_findings(content):
+    """Yield (rule, line) for every literal under a credential key, never the key or the value.
+
+    The scanner rules read text and miss password_hash, "password": x, mqtt.password and the
+    default in !env_var NAME default. This reads the keys with the parser of Home Assistant.
+    What that parser cannot read cannot be judged, which is a finding too (OPS-679).
+    """
+    try:
+        documents = list(yaml.compose_all(content.decode("utf-8"), getattr(yaml, "CSafeLoader", yaml.SafeLoader)))
+    except (yaml.YAMLError, UnicodeError, RecursionError) as error:
+        mark = getattr(error, "problem_mark", None)
+        yield "home-config-yaml-unreadable", mark.line + 1 if mark else 0
+        return
+    pending, seen = [(node, False) for node in documents], set()
+    while pending:
+        node, credential = pending.pop()
+        if (node, credential) in seen:  # Aliases can repeat a node, even inside itself.
+            continue
+        seen.add((node, credential))
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if isinstance(key, yaml.ScalarNode):
+                    pending.append((value, CREDENTIAL_KEY.search(key.value) is not None))
+                else:
+                    yield "home-config-yaml-unreadable", key.start_mark.line + 1
+        elif isinstance(node, yaml.SequenceNode):
+            pending.extend((item, credential) for item in node.value)
+        elif credential and not harmless(node):
+            yield "home-config-yaml-key", node.start_mark.line + 1
+
+
+def harmless(node):
+    """No value, a switch, our placeholder (without quotes it reads as a list) or a pure reference."""
+    if node.tag == "!env_var":
+        return len(node.value.split()) < 2  # A second word is the default value itself.
+    return (not node.value or node.value in {PLACEHOLDER, PLACEHOLDER.strip("[]")}
+            or node.tag in {"tag:yaml.org,2002:null", "tag:yaml.org,2002:bool", "!secret", "!input"}
+            or node.tag.startswith("!include"))
+
+
 def scan_tree(args, tree):
     # Captured output and 100% redacted JSON never enter the journal. Only safe fields below do.
     with tempfile.TemporaryDirectory(prefix="scan-", dir=args.runtime) as report_dir:
@@ -511,6 +558,11 @@ def scan_tree(args, tree):
             safe_file = name if allowed_path(name) else "unknown"
             line = finding.get("StartLine", 0)
             log(f"secret gate: rule={safe_rule} file={safe_file} line={line if type(line) is int else 0}")
+        for path in sorted(tree.rglob("*")):
+            if path.suffix in {".yaml", ".yml"}:
+                for rule, line in yaml_findings(path.read_bytes()):
+                    findings.append(rule)
+                    log(f"secret gate: rule={rule} file={path.relative_to(tree)} line={line}")
         if findings or result.returncode != 0:
             raise Refused("secret gate rejected tree; no commit")
 
@@ -678,6 +730,9 @@ def run(args, verify_only=False, gc_only=False, debounce_seconds=20):
             # not retain unscanned candidate copies until the next reboot.
             clean_stale(args, True)
             if gc_only:
+                if not (args.repo / ".git/snapshot-success").exists():
+                    log("no successful snapshot yet; maintenance skipped")
+                    return 0
                 prepare_repo(args, True)
                 clean_stale(args, False)
                 git(args, "gc", "--prune=2.weeks.ago", timeout=27 * 60)

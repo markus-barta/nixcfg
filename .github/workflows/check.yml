@@ -654,7 +654,7 @@ jobs:
         # by Git; it requires neither a systemd manager nor a privileged namespace.
         run: >-
           nix-shell -E 'with import <nixpkgs> {}; mkShell {
-          packages = [ bash python3 git gitleaks ];
+          packages = [ bash (python3.withPackages (ps: [ ps.pyyaml ])) git gitleaks ];
           HOME_CONFIG_TEST_SECCOMP_LIBRARY = "${libseccomp.lib}/lib/libseccomp.so.2";
           }' --run "bash tests/T121-home-config.sh"
 
