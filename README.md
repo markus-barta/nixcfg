@@ -224,8 +224,10 @@ CLIs under another npm prefix passes it as an absolute path, for example
 `just update-ai-clis ~/.local`; the default stays `~/.npm-global`.
 
 Before publication, the updater prints a rollback receipt path. From this
-checkout, `python3 scripts/update-ai-clis.py --rollback RECEIPT` atomically
-restores the previous launch links, refusing if another update changed them.
+checkout, `python3 scripts/update-ai-clis.py --prefix ~/.npm-global --rollback RECEIPT`
+atomically restores the previous launch links, refusing if another update changed them.
+`--prefix` must be the prefix of that update, for example `~/.local`; the receipt lies
+below it. `--check` takes the same option.
 Rollback works per receipt and requires a previous installation for every affected CLI.
 A receipt covering several CLIs is refused once any of them has moved on, so another
 CLI's kept previous version must then be restored by hand by pointing its link at the kept generation.

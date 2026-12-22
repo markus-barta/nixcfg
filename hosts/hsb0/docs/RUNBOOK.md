@@ -2789,7 +2789,10 @@ recovered only when the next published snapshot shows desk J's
 once SOD proof exists) with all-desk aggregates no longer withheld; transport
 recovery alone is not desk-money recovery. r21 also rejects a live j3/j4 intent without a saved proof.
 
-The r17 rollback image is `household-v2-switch-set-r16d-202610201800`.
+**History, do not use:** since the v2 activation there is no way back to r16d and
+the v1 board (OPS-410); r16d posts v1, which the v2 board refuses.
+
+The r17 rollback image was `household-v2-switch-set-r16d-202610201800`.
 **Before activation, r17 → r16d needs no move-aside. After activation, it does:**
 r16d's receipt validator rejects `not_posted_v2_active`, including in the
 append-only stager log. The new sibling posting-state file and its `.tmp` are

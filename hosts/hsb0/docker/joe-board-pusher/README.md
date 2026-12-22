@@ -12,7 +12,7 @@ Missing or malformed paper-account configuration fails closed. Identity values
 live in the private PPM runbook `host-hsb0`; no public default or fingerprint
 is shipped.
 
-The switch-set image is `hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230` (OPS-556 desk equity closes; pusher, stager, executor and mailbox runtime), selected by the active `v2` release set. The reviewed `equityCloseFirstDay` is fixed at `2026-11-18` (#1251). The immediate shared-image rollback is `household-v2-switch-set-r23-202611131200`, with the asserted pre-switch generation. Preserve private recorder state and immutable outcomes across rollback. The historical [OPS-557 rollback procedure](#ops-557-rollback-to-the-pre-change-image) concerns the r22-to-r21 transition. The separate v1/variant B rollback remains `hsb0-joe-board-pusher:household-v2-switch-set-r16d-202610201800` (the `current` set, which restores the pre-cutover hsb0 tree).
+The switch-set image is `hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230` (OPS-556 desk equity closes; pusher, stager, executor and mailbox runtime), selected by the active `v2` release set. The reviewed `equityCloseFirstDay` is fixed at `2026-11-18` (#1251). The immediate shared-image rollback is `household-v2-switch-set-r23-202611131200`, with the asserted pre-switch generation. Preserve private recorder state and immutable outcomes across rollback. The historical [OPS-557 rollback procedure](#ops-557-rollback-to-the-pre-change-image) concerns the r22-to-r21 transition. There is no way back to version 1 (OPS-410): do not select the `current` set (r16d) or the `previous` set. Both send v1, which the v2 board refuses.
 The pusher, isolated stager, executor and mailbox runtime use that same immutable image;
 the executor source remains on its existing mount. `pull_policy = "never"`
 prevents an automatic rebuild or pull. Build this new tag during the separately
@@ -215,9 +215,9 @@ it proves server acceptance/retention, not socket transport.
 
 R17 → r16d needs no move-aside before v2 activation. After activation, r16d
 rejects the new receipt status; archive all retained pairs, current pointer and
-stager receipt log outside `v2`, preserving sequence state and lock. See the
-host RUNBOOK for the coordinated rollback, including board schema and executor
-guards. The new posting-state file is ignored by r16d.
+stager receipt log outside `v2`, preserving sequence state and lock. This is
+history: since the v2 activation there is no way back to r16d (OPS-410). The new
+posting-state file is ignored by r16d.
 
 ## household.v2 switch-set staging (OPS-392)
 

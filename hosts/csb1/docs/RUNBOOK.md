@@ -732,7 +732,7 @@ sudo head -1 $K/aeon-previous.refs $K/aeon-live.refs                            
 tail -1 /var/tmp/aeon-back.txt                                                           # no such file, or: restored
 ```
 
-- **The last line says `is now r<seq>_aeon` or `is now failed_…`:** the shell got lost in step 4. Do step 2 and the `docker stop` of step 3, then go on as the list in step 4 says.
+- **The last line says `is now r<seq>_aeon` or `is now failed_…`:** the shell got lost in step 4. Do step 2 and the `docker stop` of step 3, so that nothing starts the bad release or dumps half a database. Then stop here and ask; the facts to collect are at the end of step 4.
 - **Role files:** after exit `2`, `3` or `4` they are one release behind, `aeon-live.refs` still names OLD. The log wins. Stop only if OLD is in neither file.
 - **`facts ok`:** go on with step 2, also when the old release runs again already (the shell got lost after step 5): until the switch in step 6 a reboot starts the bad release.
 - **`OLD IS ACTIVE` or `HALF BACK`:** the bad release never got its generation, or a part of the way back is done. Look how far the app is (changes nothing):
@@ -787,8 +787,16 @@ schema                                                                          
 - **`r166_aeon` already exists:** an earlier try. Leave it, set `BAD=r166b_aeon` and repeat the `move` line.
 - **The restore failed:** `move "$X" aeon failed_$(date +%H%M%S) && fresh && restore --single-transaction`, then the last two lines.
 - **`out of shared memory`:** the restore needs about 8,800 locks, this server holds about 9,400. Do the same without `--single-transaction` (not measured).
-- **The shell got lost in this step:** after steps 1 and 2 and the `docker stop`: `/var/tmp/aeon-back.txt` says `<O> is now <BAD>`: set both and `X=$(oid aeon)`, then as after a failed restore. If `X` is empty, without the `move`.
-- **Forward again instead:** only if step 1 said `facts ok`. Otherwise `$N` is already the old release: stop here and ask. Without a restore only `start "$N"`; after one `move "$X" aeon failed_$(date +%H%M%S) && move "$O" "$BAD" aeon && start "$N"`. Then `exec 9<&-` and only the last block of step 7.
+- **Forward again instead:** only in the shell that ran this step, and only if step 1 said `facts ok` (otherwise `$N` is already the old release). In every other case stop here and ask. Without a restore only `start "$N"`; after one `move "$X" aeon failed_$(date +%H%M%S) && move "$O" "$BAD" aeon && start "$N"`. Then `exec 9<&-` and only the last block of step 7.
+- **The shell got lost in this step: stop here and ask.** The new shell does not know which database is whole. Rename, restore and start nothing, do not reboot. Collect the output of step 1 and this (changes nothing):
+
+  ```bash
+  cat /var/tmp/aeon-back.txt; ls -l "$f"; schema
+  Q postgres -c 'select oid,datname,pg_size_pretty(pg_database_size(oid)) from pg_database order by 2'
+  Q postgres -c 'select datname,usename,application_name,state from pg_stat_activity where datname is not null'
+  docker ps -a --no-trunc --filter name=^aeon$ --format '{{.Image}} {{.Status}}'
+  systemctl show compose-csb1 compose-csb1-update -p ExecCondition
+  ```
 
 **5. Start the old image**, the lock still held
 
@@ -891,7 +899,7 @@ The rehearsals so far (`ops-qa/rehearsal/r<seq>-migrate.sh`) used `--no-owner` a
 ### Not proven
 
 - Nothing in "Go back" that changes something has run on csb1. Checked there on 2026-12-22, read only: step 1 with the log of release 166 (before `RUN`, `ETC`, the two results about them and the last line were added), the comparison in step 6, the unit names, the owners and roles in the database.
-- All of it ran in this order on a small made-up Postgres 18 database with stand-ins for Docker, systemd and Nix, also with a failed restore, a name already taken, and a shell lost before the switch in step 6. Of the rules for a shell lost in step 4 or after step 5 only the database part ran. The hold itself (a drop-in under `/run` for a unit in `/etc`) follows the systemd manual; step 2 shows whether systemd read it.
+- All of it ran in this order on a small made-up Postgres 18 database with stand-ins for Docker, systemd and Nix, also with a failed restore, a name already taken, and a shell lost before the switch in step 6. Of the rule for a shell lost after step 5 only the database part ran. The hold itself (a drop-in under `/run` for a unit in `/etc`) follows the systemd manual; step 2 shows whether systemd read it.
 - Step 4 with this database's real size. Expect clearly more than 10 minutes without the app: the drills above used four parallel jobs, which `--single-transaction` does not allow.
 - The restore in the drill with the owners kept: tried on the small database, not yet on a real dump.
 
