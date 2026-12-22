@@ -638,15 +638,15 @@ in
   # Console/KVM login for mba if SSH/Tailscale fails. This hash mirrors the LIVE
   # /etc/shadow value (set via `passwd`), so config == reality and a reinstall
   # reproduces it. Plaintext in 1Password vault "Familie Barta", entry
-  # "hsb8 - system login". SSH key auth unaffected; PasswordAuthentication stays
-  # off. (Replaced an undocumented imperative password that was set 2025-11-22.)
+  # "hsb8 - system login". `mba` still requires a key for SSH.
+  # (Replaced an undocumented imperative password that was set 2025-11-22.)
   users.users.mba.initialHashedPassword = lib.mkForce null;
   users.users.mba.hashedPasswordFile = config.age.secrets.hsb8-recovery-password.path;
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the third host of the rollout, after csb1.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.3";
     lanNetworks = [ "192.168.1.0/24" ]; # the parents' house
   };
