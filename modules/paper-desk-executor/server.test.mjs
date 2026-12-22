@@ -591,13 +591,15 @@ test("client runs when started through a symlink and stays silent when imported"
   fs.symlinkSync(path.dirname(client), linkedDir);
   writeFileSync(importer, `import ${JSON.stringify(pathToFileURL(link).href)};\n`);
   const node = (...argv) => spawnSync(process.execPath, argv, { cwd: root, encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 20000 });
+  assert.equal(fs.statSync(client).mode & 0o111, 0o111, "a link in a bin directory must be executable");
   for (const argv of [[client], [link], [path.join(linkedDir, "paper-intent.mjs")], ["--preserve-symlinks-main", path.join(linkedDir, "paper-intent.mjs")]]) {
     const run = node(...argv, "--help");
     assert.equal(run.status, 2, `${argv.join(" ")}: ${run.stderr}`);
     assert.match(JSON.parse(run.stdout).reason, /^usage: paper-intent /);
   }
   const load = `import ${JSON.stringify(pathToFileURL(client).href)};`;
-  for (const argv of [[importer, "--help"], ["--input-type=module", "-e", load], ["--input-type=module", "-e", load, "no-such-file", "--help"]]) {
+  const wrapper = "await import(process.argv[1]);"; // argv[1] names the client, but nobody started it
+  for (const argv of [[importer, "--help"], ["--input-type=module", "-e", load], ["--input-type=module", "-e", load, "no-such-file", "--help"], ["--input-type=module", "-e", wrapper, client, "--help"], ["--input-type=module", "-e", wrapper, link, "--help"]]) {
     const run = node(...argv);
     assert.deepEqual([run.status, run.stdout, run.stderr], [0, "", ""], argv.join(" "));
   }
@@ -611,6 +613,7 @@ test("client validation is identical to the executor's policy", () => {
   const mirrored = [...client.keys()].filter((name) => policy.has(name) && !["fail", "LIMITS"].includes(name));
   assert.deepEqual(mirrored.toSorted(), ["DESKS", "KEEP", "RESERVED_KEYS", "SCHEMA", "exactKeys", "instant", "newYorkDay", "normalizeOrderRef", "object", "parseIntent", "positive", "text", "validateKey"]);
   for (const name of mirrored) assert.equal(client.get(name), policy.get(name), `${name} differs: copy it from policy.mjs`);
+  assert.deepEqual([...new Set([...client.get("parseIntent").matchAll(/LIMITS\.(\w+)/g)].map((match) => match[1]))], ["minStopFraction"], "copy every limit that parseIntent uses");
   assert.equal(client.get("LIMITS"), `const LIMITS = Object.freeze({ minStopFraction: ${LIMITS.minStopFraction} });`);
 
   const outcome = (call) => { try { return { value: call() }; } catch (error) { return { error: error.message }; } };

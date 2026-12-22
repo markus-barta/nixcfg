@@ -256,9 +256,10 @@ export async function runClient(argv, { fetch: fetchImpl = globalThis.fetch, wri
     return error.exitCode || 1;
   }
 }
-// Compare real paths: a start through a symlink must run, not exit 0 in silence.
+// Without import.meta.main (Node before 24.2) compare real paths: a start through a
+// symlink must run, not exit 0 in silence.
 function startedDirectly() {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; } // Imported: argv[1] is missing or not a file.
 }
-if (startedDirectly()) process.exitCode = await runClient(process.argv.slice(2));
+if (import.meta.main ?? startedDirectly()) process.exitCode = await runClient(process.argv.slice(2));
