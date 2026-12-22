@@ -1859,7 +1859,7 @@ try:
     own = Path("/etc/garage-bot-watch/token-file").read_text(encoding="utf-8").strip()
     # Encoding and lengths as in garage-bot-watch-checks.py: what the watcher refuses is refused here.
     text = Path(own).read_text(encoding="ascii") if own else alert_token()
-    token = text.strip()
+    token = text.strip() if own else text  # only a file has a line end
     if len(text) > 130 or len(token) > 128 or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise ValueError
 

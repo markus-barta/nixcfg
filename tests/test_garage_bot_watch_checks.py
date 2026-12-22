@@ -531,6 +531,8 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
         for contents, error in (
             ("", None), (f"WATCHTOWER_NOTIFICATION_URL=https://{TOKEN}@telegram\n", None),
             (f"WATCHTOWER_NOTIFICATION_URL='telegram://[{TOKEN}@telegram'\n", None),
+            (f"WATCHTOWER_NOTIFICATION_URL='telegram://{TOKEN}%0a@telegram'\n", None),
+            (f"WATCHTOWER_NOTIFICATION_URL='telegram://%20{TOKEN}@telegram'\n", None),
             ("", OSError(TARGET)),
         ):
             with self.subTest(contents=contents, error=error):
