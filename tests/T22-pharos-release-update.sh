@@ -20,6 +20,8 @@ compose_files=(
   hosts/hsb8/docker/compose-spec.nix
   hosts/hsb9/docker/compose-spec.nix
 )
+# T80 holds the csb1 pharosd pin as literal text and moves with the specs.
+flow_test=tests/T80-shared-flow-activation.sh
 
 cleanup() {
   find "$fixture" -type f -delete
@@ -32,7 +34,23 @@ for relative in "${compose_files[@]}"; do
   mkdir -p "$fixture/$(dirname "$relative")"
   cp "$repo_root/$relative" "$fixture/$relative"
 done
+mkdir -p "$fixture/tests"
+cp "$repo_root/$flow_test" "$fixture/$flow_test"
 (cd "$fixture" && bash "$repo_root/tests/copy-restic-bind-fixture.sh")
+
+fixture_state() {
+  find "$fixture" -type f -print | LC_ALL=C sort | xargs sha256sum
+}
+
+# T80 must equal the committed copy except for the one pin, and stay executable.
+assert_flow_pin() {
+  local reference=$1
+  local active
+  active=$(jq -r .reference "$repo_root/pharos-release.json")
+  grep -Fxq "grep -Fq 'image = \"$reference\"' \"\$compose\"" "$fixture/$flow_test"
+  [[ "$(<"$fixture/$flow_test")" == "$(sed "s|$active|$reference|" "$repo_root/$flow_test")" ]]
+  [[ -x "$fixture/$flow_test" ]]
+}
 
 new_digest="sha256:$(printf 'b%.0s' {1..64})"
 active_scheme=$(jq -r .version_scheme "$fixture/pharos-release.json")
@@ -161,12 +179,46 @@ jq -n \
     }
   }' >"$release_set"
 
+# A T80 pin that is missing, repeated, reworded or stale stops the update before
+# any file changes.
+for bad_pin in file_missing missing duplicate disabled stale; do
+  mv "$fixture/$flow_test" "$fixture/flow-test.good"
+  case "$bad_pin" in
+  file_missing) reason=test_missing ;;
+  missing)
+    reason=unexpected_image_count
+    sed '/pharos\/pharosd:/d' "$fixture/flow-test.good" >"$fixture/$flow_test"
+    ;;
+  duplicate)
+    reason=unexpected_image_count
+    sed '/pharos\/pharosd:/p' "$fixture/flow-test.good" >"$fixture/$flow_test"
+    ;;
+  disabled)
+    reason=unexpected_image_line
+    sed '/pharos\/pharosd:/s/^/# /' "$fixture/flow-test.good" >"$fixture/$flow_test"
+    ;;
+  stale)
+    reason=existing_pin_manifest_mismatch
+    sed "/pharos\\/pharosd:/s/@sha256:[0-9a-f]*/@$new_digest/" "$fixture/flow-test.good" >"$fixture/$flow_test"
+    ;;
+  esac
+  before=$(fixture_state)
+  if output=$("$repo_root/scripts/update-pharos-release.sh" --root "$fixture" "$release_set" 2>&1); then
+    printf 'pharos_release_update_test=failed reason=bad_flow_pin_accepted case=%s\n' "$bad_pin" >&2
+    exit 1
+  fi
+  [[ "$output" == "pharos_release_update=failed reason=$reason path=$flow_test" ]]
+  [[ "$(fixture_state)" == "$before" ]]
+  mv "$fixture/flow-test.good" "$fixture/$flow_test"
+done
+
 "$repo_root/scripts/update-pharos-release.sh" --root "$fixture" "$release_set" >/dev/null
 [[ "$(jq -r '.reference' "$fixture/pharos-release.json")" == "$expected" ]]
 [[ "$(jq -r '.version_scheme' "$fixture/pharos-release.json")" == "$candidate_scheme" ]]
 [[ "$(jq -r '.release_sequence' "$fixture/pharos-release.json")" == "$new_sequence" ]]
 [[ "$(grep -rlF "image = \"$expected\";" "$fixture/hosts" | wc -l | tr -d ' ')" == 6 ]]
 [[ "$(grep -rF "image = \"$expected\";" "$fixture/hosts" | wc -l | tr -d ' ')" == 7 ]]
+assert_flow_pin "$expected"
 before=$(find "$fixture" -type f -print | LC_ALL=C sort | xargs sha256sum)
 "$repo_root/scripts/update-pharos-release.sh" --root "$fixture" "$release_set" >/dev/null
 after=$(find "$fixture" -type f -print | LC_ALL=C sort | xargs sha256sum)
@@ -192,6 +244,7 @@ fi
 [[ "$(jq -r .migration_anchor.first_calendar_version "$fixture/pharos-release.json")" == "$first_version" ]]
 rollback_reference=$(jq -r .reference "$fixture/pharos-release.json")
 [[ "$(grep -rF "image = \"$rollback_reference\";" "$fixture/hosts" | wc -l | tr -d ' ')" == 7 ]]
+assert_flow_pin "$rollback_reference"
 
 short_release="$fixture/short-release.json"
 jq '
