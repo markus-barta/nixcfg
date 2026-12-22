@@ -2,7 +2,6 @@
 
 import copy
 import json
-from pathlib import Path
 import re
 import sys
 
@@ -14,7 +13,9 @@ def problems(host):
         if not condition:
             found.append(message)
 
-    require(re.fullmatch(r"ghcr\.io/markus-barta/pixdcon2:[^@]+@sha256:(?!0{64}$)[0-9a-f]{64}", service["image"]),
+    tag, _, digest = service["image"].partition("@sha256:")
+    require(tag.startswith("ghcr.io/markus-barta/pixdcon2:") and "@" not in tag
+            and len(digest) == 64 and set(digest) <= set("0123456789abcdef") and set(digest) != {"0"},
             "the image must be pinned by a real digest, or the weekly update replaces it")
 
     require(host["lan"] and service.get("ports") == [f"{ip}:8080:8080" for ip in host["lan"]],
@@ -40,7 +41,7 @@ def problems(host):
     rules = [rule.split() for rule in host["tmpfiles"] if "/var/lib/pixdcon/" in rule]
     require([rule[:6] for rule in rules] == [["C", "/var/lib/pixdcon/config.json", "0600", "root", "root", "-"]],
             "config.json is copied only while it is missing (C, not C+ or f+)")
-    require([json.loads(Path(rule[6]).read_text()) for rule in rules] == [{"devices": [], "scenes": {}}],
+    require([json.loads(text) for text in host["start"]] == [{"devices": [], "scenes": {}}],
             "empty start configuration")
     # tests/hsb8-hsb9-restic.py proves that the backup script keeps the files below it.
     require("/var/lib:/backup/var/lib:ro" in host["restic"], "Restic must read /var/lib")
@@ -57,13 +58,18 @@ def mutants(host):
 
     service = lambda **new: lambda h: h["service"].update(new)
     yield "tag without digest", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest"))
+    yield "digest of zeros", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest@sha256:" + "0" * 64))
+    yield "short digest", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest@sha256:0123abcd"))
+    yield "another image", mutant(service(image="ghcr.io/someone/pixdcon2:latest@sha256:" + "1" * 64))
+    yield "devices in the start configuration", mutant(lambda h: h.update(start=['{"devices": [1], "scenes": {}}']))
     for port in ("8080:8080", "0.0.0.0:8080:8080", "100.64.0.3:8080:8080", "192.168.1.101:8080:8080"):
         yield f"published as {port}", mutant(service(ports=[port]))
     yield "also on the tailnet", mutant(lambda h: h["service"]["ports"].append("100.64.0.3:8080:8080"))
     yield "host network", mutant(service(network_mode="host"))
     yield "open firewall", mutant(lambda h: h["firewall"]["allowedTCPPorts"].append(8080))
     yield "open firewall range", mutant(lambda h: h["firewall"]["allowedTCPPortRanges"].append({"from": 8000, "to": 8100}))
-    yield "open on the tailnet", mutant(lambda h: h["firewall"]["interfaces"]["tailscale0"]["allowedTCPPorts"].append(8080))
+    yield "open on the tailnet", mutant(lambda h: h["firewall"]["interfaces"].update(
+        tailscale0={"allowedTCPPorts": [8080], "allowedTCPPortRanges": []}))
     yield "writable root", mutant(service(read_only=False))
     yield "env file", mutant(service(env_file=["/run/agenix/x"]))
     yield "single-file mount", mutant(service(volumes=["/var/lib/pixdcon/config.json:/data/config.json"]))

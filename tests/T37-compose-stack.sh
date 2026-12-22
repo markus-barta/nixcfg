@@ -557,6 +557,14 @@ PY
         inherit (host.firewall) allowedTCPPorts allowedTCPPortRanges interfaces;
       };
       inherit (host) tmpfiles;
+      # What the rule copies to config.json; the unit test compares the content.
+      start = builtins.concatMap (
+        rule:
+        let
+          source = builtins.match "C /var/lib/pixdcon/config.json .* (/nix/store/[^ ]+)" rule;
+        in
+        if source == null then [ ] else [ (builtins.readFile (builtins.head source)) ]
+      ) host.tmpfiles;
     }
   ' | python3 -B "${repo}/tests/hsb8-pixdcon.py"
 )
