@@ -123,7 +123,6 @@ expected_jobs = {
     ('check.yml', 'joedesk-contracts'),
     *(('check.yml', f'pharos-contracts-{n}') for n in range(1, 5)),
     ('pharos-system-update.yml', 'propose'),
-    ('pharos-host-settings.yml', 'update-and-merge'),
     ('pharos-release-rollout.yml', 'propose'),
     ('update-flake-lock.yml', 'update-and-merge'),
 }
@@ -185,8 +184,8 @@ assert jobs['check']['steps'][1]['uses'] == yaml('.github/actions/pharos-nix/act
 # consumers too, especially the two identities in the Pharos rollout job.
 writer = '${{ steps.nixcfg-token.outputs.token }}'
 reader = '${{ steps.release-token.outputs.token }}'
-for workflow_name in ('update-flake-lock', 'pharos-host-settings',
-                      'pharos-system-update', 'pharos-release-rollout'):
+for workflow_name in ('update-flake-lock', 'pharos-system-update',
+                      'pharos-release-rollout'):
     workflow = yaml(f'.github/workflows/{workflow_name}.yml')
     job, = workflow['jobs'].values()
     steps = job['steps']

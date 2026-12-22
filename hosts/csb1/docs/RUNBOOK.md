@@ -543,7 +543,11 @@ fleet-drift.service fleet-backup-watch.timer fleet-backup-watch.service`. The
   `sudo cat /var/lib/docker/volumes/csb1_pharos_data/_data/pharos.json | jq -r '.[] | "\(.hostname // .name // .id)\t\(((.token_hash // "") | length) > 0)"'`
   Then copy `pharos.json` to `/root/pharos-backups/`. Pharos writes it atomically,
   so a plain copy is consistent.
-- **Rollback:** once a beacon has measured a CalVer3 container, Pharos 1 refuses
+- **Rollback, no longer usable as written (checked 2026-12-22, OPS-523):**
+  reverting the cutover commit conflicts in 14 files, beacons with the HostDash
+  feed send host-report v8, which Pharos 1 does not know, and Janus and the
+  manifest copy it used are gone. Use an earlier Pharos 2 release or a fix. The
+  original steps: once a beacon has measured a CalVer3 container, Pharos 1 refuses
   to start on that store, and a Pharos 2 restart on a restored store spoils it
   again. Nothing else may touch the stack until the switch, so tell other sessions
   first:
