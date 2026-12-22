@@ -463,7 +463,7 @@ def main():
     # `just update-ai-clis prefix=~/.local` passes the literal text; never install below the checkout.
     if not args.prefix.is_absolute():
         parser.error(f"--prefix must be an absolute path: {args.prefix}")
-    prefix = args.prefix
+    prefix = args.prefix.absolute()
     old_umask = os.umask(0o022)
     try:
         if args.check:
