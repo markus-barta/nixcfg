@@ -11,7 +11,8 @@ from unittest.mock import patch
 import compose_stack_gate as gate
 
 
-NO_ROOTS = {"services": [], "nodeServices": []}
+FOLDER = f"/nix/store/{'a' * 32}-container-ca-certificates"
+NO_ROOTS = {"services": [], "nodeServices": [], "folder": FOLDER}
 
 
 class ComposeStackGateTest(unittest.TestCase):
@@ -64,9 +65,9 @@ class ComposeStackGateTest(unittest.TestCase):
                 self.assertEqual(gate.check("fixture"), name == "valid")
 
     def test_host_roots_go_to_the_listed_services_only(self):
-        mount = f"/nix/store/{'a' * 32}-container-ca-certificates:/etc/ssl/certs:ro"
+        mount = f"{FOLDER}:/etc/ssl/certs:ro"
         node = ["NODE_OPTIONS=--use-openssl-ca", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"]
-        listed = {"services": ["go", "node"], "nodeServices": ["node"]}
+        listed = {"services": ["go", "node"], "nodeServices": ["node"], "folder": FOLDER}
         expected = {
             "services": {
                 "go": {"image": "go:1"},
@@ -79,11 +80,12 @@ class ComposeStackGateTest(unittest.TestCase):
         rendered["services"]["node"]["volumes"].append(mount)
         rendered["services"]["node"]["environment"] += node
         mutants = {}
-        for name in ("not mounted", "writable", "other folder", "not listed", "no Node variables", "own mount gone"):
+        for name in ("not mounted", "writable", "other folder", "stale folder", "not listed", "no Node variables", "own mount gone"):
             mutants[name] = json.loads(json.dumps(rendered))["services"]
         del mutants["not mounted"]["go"]["volumes"]
         mutants["writable"]["go"]["volumes"] = [mount.removesuffix(":ro")]
         mutants["other folder"]["go"]["volumes"] = ["/tmp:/etc/ssl/certs:ro"]
+        mutants["stale folder"]["go"]["volumes"] = [mount.replace("a" * 32, "b" * 32)]
         mutants["not listed"]["other"]["volumes"].append(mount)
         mutants["no Node variables"]["node"]["environment"] = ["TZ=UTC"]
         mutants["own mount gone"]["node"]["volumes"] = [mount]

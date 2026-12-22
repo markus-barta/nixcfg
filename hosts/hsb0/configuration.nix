@@ -485,7 +485,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     removeOrphans = true;
     autoUpdate.enable = true;
     # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
-    # when scripts/container-root-check.sh says ok for its image without this.
+    # when scripts/container-root-check.py says ok for its image without this.
     hostRootCertificates.services = [ "ncps" ];
     # OPS-789: held by hausnetz-cd and every manual switch, build and rollback included.
     autoUpdate.deployLocks = [ "/run/hsb0-deploy.lock" ];

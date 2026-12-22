@@ -24,7 +24,15 @@ builtins.mapAttrs (
     failures = builtins.filter (a: !a.assertion) assertions;
   in
   {
-    inherit (host.config.nixcfg.composeStack) spec renderedSpec hostRootCertificates;
+    inherit (host.config.nixcfg.composeStack) spec renderedSpec;
+    # With the folder those services must get, made from this host's own bundle and not read from the spec.
+    hostRootCertificates = host.config.nixcfg.composeStack.hostRootCertificates // {
+      folder = toString (
+        host.pkgs.callPackage ../modules/shared/compose-stack/ca-certificates.nix {
+          bundle = host.config.environment.etc."ssl/certs/ca-certificates.crt".source;
+        }
+      );
+    };
     checkResticBinds = import ./restic-bind-label.nix {
       inherit name host lib;
       inherit (flake) inputs;

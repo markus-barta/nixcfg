@@ -302,7 +302,7 @@ in
     # behavioural change. Remove opportunistically per-service.
     autoUpdate.enable = true;
     # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
-    # when scripts/container-root-check.sh says ok for its image without this.
+    # when scripts/container-root-check.py says ok for its image without this.
     hostRootCertificates.services = [
       "excalidraw"
       "hostdash-auth"

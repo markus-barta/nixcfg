@@ -21,6 +21,21 @@ roots="$(grep -c 'BEGIN CERTIFICATE' "${folder}/ca-certificates.crt")"
 [ "$(find "$folder" -name 'root-*.pem' | wc -l)" -eq "$roots" ] || fail "not every root is a file of its own"
 cmp "${folder}/ca-certificates.crt" "${folder}/ca-bundle.crt" || fail "the two bundle names differ"
 [ "$(find "$folder" -type l -name '*.[0-9]*' | wc -l)" -eq "$roots" ] || fail "not every root can be looked up by its hash"
+# Two roots with one subject, as when a root is renewed: each keeps a hash link of its own.
+twins="$(nix-build --no-out-link -E "
+  with import <nixpkgs> { };
+  callPackage ${repo}/modules/shared/compose-stack/ca-certificates.nix {
+    bundle = runCommand \"two-roots\" { nativeBuildInputs = [ openssl ]; } ''
+      for n in 1 2; do
+        openssl req -x509 -newkey rsa:2048 -nodes -subj '/CN=T146 same name' -days 2 -keyout key -out \$n.pem
+      done
+      cat 1.pem 2.pem > \$out
+    '';
+  }")"
+hash="$(openssl x509 -in "${twins}/root-001.pem" -noout -hash)"
+if [ ! -e "${twins}/${hash}.0" ] || [ ! -e "${twins}/${hash}.1" ] || cmp -s "${twins}/${hash}.0" "${twins}/${hash}.1"; then
+  fail "two roots with one subject do not both have a hash link"
+fi
 # A container sees only this folder, so no link may lead out of it.
 while read -r link; do
   target="$(readlink "$link")"
@@ -28,37 +43,11 @@ while read -r link; do
   [ -s "${folder}/${target}" ] || fail "broken link: $link"
 done < <(find "$folder" -type l)
 
-# The check: the certificate in it is the one it names, and it finds exactly that one.
-CONTAINER_ROOT_CHECK_TEST=1
-# shellcheck source=scripts/container-root-check.sh
-source "${repo}/scripts/container-root-check.sh"
-set -euo pipefail
-pem() { printf '%s\n%s\n%s\n' '-----BEGIN CERTIFICATE-----' "$(fold -w "$1" <<<"$withdrawn")" '-----END CERTIFICATE-----'; }
-print="$(pem 64 | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')"
-grep -qx "# ${print}" "${repo}/scripts/container-root-check.sh" || fail "the check looks for another certificate"
-if holds <"${folder}/ca-certificates.crt"; then fail "nixpkgs trusts the withdrawn certificate again"; fi
-{
-  cat "${folder}/ca-certificates.crt"
-  pem 64
-} | holds || fail "not found in a bundle without names"
-{
-  cat "${folder}/ca-certificates.crt"
-  pem 76 | sed 's/$/\r/'
-} | holds || fail "not found with other line ends"
-if holds </dev/null; then fail "found in nothing"; fi
-# A Java key store holds the certificate itself between other bytes.
-{
-  printf 'key store \000'
-  pem 64 | openssl x509 -outform der
-  printf 'more'
-} | java_holds || fail "not found in a key store"
-if openssl x509 -in "${folder}/root-001.pem" -outform der | java_holds; then fail "found in another certificate"; fi
-
-# Containers that cannot be read are never "ok".
-docker() { return 1; }
-running="broken"
-state=0
-said="$(check broken)" || state=$?
-[ "$state" = 2 ] && [[ "$said" == "broken UNKNOWN"* ]] || fail "an unreadable container counts as checked: $said"
+# The check, and that today's public bundle passes it.
+python3 -B "${repo}/tests/test_container_root_check.py" || fail "the check"
+python3 -B - "${repo}/scripts/container-root-check.py" "${folder}/ca-certificates.crt" <<'PYTHON' || fail "nixpkgs trusts the withdrawn certificate again"
+import runpy, sys
+sys.exit(runpy.run_path(sys.argv[1])["holds"](open(sys.argv[2], "rb").read()))
+PYTHON
 
 echo "T146 ok: ${roots} root certificates"

@@ -140,7 +140,7 @@ in
     removeOrphans = true;
     autoUpdate.enable = true;
     # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
-    # when scripts/container-root-check.sh says ok for its image without this.
+    # when scripts/container-root-check.py says ok for its image without this.
     hostRootCertificates.services = [ "restic-cron-hetzner" ];
     # OPS-430 (eMudhra): Home Assistant's own certifi bundle still trusts "emSign ECC Root CA - G3"
     # (upstream image, certifi < 2026.10.19). Mount the system bundle, which no longer trusts the

@@ -26,8 +26,8 @@ What it asserts, and why each one exists:
     resolver at 127.0.0.11; overriding it breaks container-name resolution.
   * every host-network service DID gain it, or the migration silently undoes
     the OPS-113 fix.
-  * exactly the services in hostRootCertificates got the host's certificate
-    folder, last and read-only, and only those in nodeServices the two Node.js
+  * exactly the services in hostRootCertificates got the certificate folder of
+    this host's own bundle, last and read-only, and only those in nodeServices the two Node.js
     variables (OPS-430).
 
 Usage:
@@ -45,7 +45,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 MODULE_OWNED = ("dns", "dns_search")
-HOST_ROOTS = re.compile(r"/nix/store/[a-z0-9]{32}-container-ca-certificates:/etc/ssl/certs:ro")
 NODE_ROOTS = {"NODE_OPTIONS": "--use-openssl-ca", "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"}
 
 # Belt and braces: even a directory name from the repo must look like a host
@@ -123,7 +122,7 @@ def take_host_roots(services: dict, listed: dict) -> list[str]:
     failures = []
     for name in listed["services"]:
         volumes = services.get(name, {}).get("volumes") or [""]
-        if not HOST_ROOTS.fullmatch(str(volumes[-1])):
+        if volumes[-1] != f"{listed['folder']}:/etc/ssl/certs:ro":
             failures.append(f"{name!r} did NOT get the host's root certificates")
             continue
         volumes.pop()

@@ -449,10 +449,11 @@ in
           /etc/ssl/certs. For images that are not rebuilt soon after a root is
           distrusted.
 
-          The mount is a store path, so a new set on the host recreates exactly
-          these containers at the next switch. It does not reach a list that a
-          program brings itself: certifi in Python, and Node.js, for which see
-          nodeServices.
+          The mount is a store path, so a new set on the host recreates these
+          containers at the next switch, and postRecreate with them, as every
+          change of the spec does. To undo it for one service, take its name out.
+          It does not reach a list that a program brings itself: certifi and
+          grpc in Python, and Node.js, for which see nodeServices.
         '';
       };
       nodeServices = lib.mkOption {
