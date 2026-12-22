@@ -1064,6 +1064,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p yq-go --run tests/T37-compose-stack.sh
 
+      - name: Verify the host root certificates for containers and the check for a withdrawn one (OPS-430)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: tests/T146-container-roots.sh
+
       # T144 checks the hosts themselves in the check job, which can evaluate all of them.
       - name: Verify the published-port rule and the Compose files in the repository (OPS-246)
         if: steps.pin.outputs.pin_only != 'true'

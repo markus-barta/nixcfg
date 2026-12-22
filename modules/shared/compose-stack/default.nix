@@ -73,8 +73,47 @@ let
         dns_search = config.networking.search;
       };
 
+  # OPS-430: an image keeps the root certificates of its build day, also those
+  # that were distrusted since. These services get the host's instead.
+  rootsPath = "/etc/ssl/certs";
+  hostRoots = pkgs.callPackage ./ca-certificates.nix {
+    bundle = config.environment.etc."ssl/certs/ca-certificates.crt".source;
+  };
+  # Node.js carries its own list and reads the folder only when told to.
+  nodeRoots = {
+    NODE_OPTIONS = "--use-openssl-ca";
+    SSL_CERT_FILE = "${rootsPath}/ca-certificates.crt";
+  };
+  addEnvironment =
+    environment:
+    if lib.isList environment then
+      environment ++ lib.mapAttrsToList (name: value: "${name}=${value}") nodeRoots
+    else
+      environment // nodeRoots;
+  environmentNames =
+    service:
+    let
+      environment = service.environment or [ ];
+    in
+    if lib.isList environment then
+      map (entry: lib.head (lib.splitString "=" entry)) environment
+    else
+      lib.attrNames environment;
+
+  withHostRoots =
+    name: service:
+    service
+    // lib.optionalAttrs (lib.elem name cfg.hostRootCertificates.services) {
+      volumes = (service.volumes or [ ]) ++ [ "${hostRoots}:${rootsPath}:ro" ];
+    }
+    // lib.optionalAttrs (lib.elem name cfg.hostRootCertificates.nodeServices) {
+      environment = addEnvironment (service.environment or [ ]);
+    };
+
   renderedSpec = cfg.spec // {
-    services = lib.mapAttrs (_: withHostDns) (cfg.spec.services or { });
+    services = lib.mapAttrs (name: service: withHostRoots name (withHostDns service)) (
+      cfg.spec.services or { }
+    );
   };
 
   # Compose reads JSON — YAML is a superset — so the spec never round-trips
@@ -399,6 +438,34 @@ in
       };
     };
 
+    hostRootCertificates = {
+      services = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "hostdash-auth" ];
+        description = ''
+          Services that trust the host's root certificates instead of those in
+          their image (OPS-430): the host's set is mounted read-only over
+          /etc/ssl/certs. For images that are not rebuilt soon after a root is
+          distrusted.
+
+          The mount is a store path, so a new set on the host recreates exactly
+          these containers at the next switch. It does not reach a list that a
+          program brings itself: certifi in Python, and Node.js, for which see
+          nodeServices.
+        '';
+      };
+      nodeServices = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Those of `services` that run Node.js. It has a list of its own and
+          uses the mounted set only with --use-openssl-ca, which is added to
+          their environment.
+        '';
+      };
+    };
+
     reconcile = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -422,7 +489,7 @@ in
       readOnly = true;
       default = renderedSpec;
       description = ''
-        The final spec after DNS injection. The equivalence gate evaluates this
+        The final spec after DNS and root certificate injection. The equivalence gate evaluates this
         directly with `nix eval --json`, so verification needs no build and can
         run from macOS.
       '';
@@ -456,6 +523,22 @@ in
           lib.attrNames cfg.serviceRestartTriggers
         );
         message = "composeStack: serviceRestartTriggers names a service that the spec does not have.";
+      }
+      {
+        assertion =
+          lib.all (svc: lib.hasAttr svc (cfg.spec.services or { })) cfg.hostRootCertificates.services
+          && lib.all (
+            svc: lib.elem svc cfg.hostRootCertificates.services
+          ) cfg.hostRootCertificates.nodeServices;
+        message = "composeStack: hostRootCertificates names a service that the spec does not have, or a nodeServices entry that is not in services.";
+      }
+      {
+        assertion = lib.all (
+          svc:
+          lib.intersectLists (lib.attrNames nodeRoots) (environmentNames (cfg.spec.services.${svc} or { }))
+          == [ ]
+        ) cfg.hostRootCertificates.nodeServices;
+        message = "composeStack: a service in hostRootCertificates.nodeServices sets NODE_OPTIONS or SSL_CERT_FILE itself; join the two by hand.";
       }
     ];
 
