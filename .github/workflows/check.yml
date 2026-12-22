@@ -536,7 +536,7 @@ jobs:
         run: |
           set -euo pipefail
           for name in nixpkgs inspr-modules; do
-            nix flake prefetch --json "$(jq -er --arg n "$name" '.nodes[$n].locked | "github:\(.owner)/\(.repo)/\(.rev)"' flake.lock)" >/dev/null
+            nix flake prefetch --json "$(jq -er --arg n "$name" '.nodes[.nodes[.root].inputs[$n]].locked | "github:\(.owner)/\(.repo)/\(.rev)"' flake.lock)" >/dev/null
           done
           nix-shell -p bash python3 openssh findutils --run "bash tests/T145-mac-pq-identity.sh"
 

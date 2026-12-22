@@ -1,4 +1,5 @@
 """OPS-905: the evaluated Mac activations, run with real age keys in a scratch home."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 def locked(name):
     """The exact source of a flake input, already in the store (CI prefetches it)."""
-    node = json.loads((REPO / "flake.lock").read_text())["nodes"][name]["locked"]
+    lock = json.loads((REPO / "flake.lock").read_text())
+    node = lock["nodes"][lock["nodes"][lock["root"]]["inputs"][name]]["locked"]  # our own input, not one of the same name further down
     path = subprocess.check_output(["nix-store", "--print-fixed-path", "--recursive", "sha256", node["narHash"], "source"], text=True).strip()
     assert Path(path).is_dir(), f"locked {name} not cached; prefetch outside this offline test"
     return path
@@ -34,7 +36,7 @@ class MacIdentity(unittest.TestCase):
             path.mkdir(parents=True)
         for name in ("age", "age-keygen"):
             (tools / name).symlink_to(shutil.which(name))
-        for name in ("mkdir", "chmod", "mktemp", "mv", "rm", "grep", "find", "wc", "tr"):
+        for name in ("mkdir", "chmod", "ln", "mktemp", "mv", "rm", "rmdir", "grep", "find", "wc", "tr"):
             (tools / name).symlink_to(shutil.which(name))
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.home / ".ssh/id_ed25519")], check=True)
         self.ssh = (self.home / ".ssh/id_ed25519.pub").read_text().strip()
@@ -88,13 +90,23 @@ class MacIdentity(unittest.TestCase):
         self.assertEqual(sorted(step["before"]), ["materializeAeonConsumerKeys", "materializeAgentSecrets"])
         self.assertEqual(sorted(e["requireFiles"]), ["OWN", "SHARED"])
         self.assertEqual(e["consumerIdentities"], [str(self.identity)])
-        if e["supported"]:
-            self.assertEqual((e["failed"], e["agentIdentities"]), ([], [str(self.identity)]))
-        else:
-            self.assertEqual(len(e["failed"]), 1)
-            self.assertIn("agents/host/mac/OWN.age", e["failed"][0])
-        self.rules(classic=["agents/shared/SHARED", "agents/host/mac/OWN", "aeon/worker"])
-        self.assertEqual(self.evaluate()["failed"], [])
+        self.assertEqual((e["supported"], e["failed"], e["agentIdentities"]), (True, [], [str(self.identity)]))
+
+    def test_older_inspr_modules_fails_at_evaluation(self):
+        """Without nativeIdentityFiles a hybrid agent file could not be opened at the switch."""
+        old = self.root / "older"
+        shutil.copytree(Path(PUBLIC) / "modules", old / "modules")
+        module = old / "modules/home-manager/agent-secrets.nix"
+        text = module.read_text()
+        self.assertIn("nativeIdentityFiles", text)
+        module.chmod(0o600)
+        module.write_text(text.replace("nativeIdentityFiles", "notThereYet"))
+        self.assertEqual(self.evaluate(publicSource=str(old))["failed"], [])
+        self.rules(classic=["agents/shared/SHARED", "aeon/worker"], hybrid=["agents/host/mac/OWN", "agents/host/other/NOT_HERE"])
+        e = self.evaluate(publicSource=str(old))
+        self.assertEqual((e["supported"], len(e["failed"])), (False, 1))
+        self.assertIn("agents/host/mac/OWN.age", e["failed"][0])
+        self.assertNotIn("NOT_HERE", e["failed"][0])
 
     def test_identity_is_made_once(self):
         e = self.evaluate()
@@ -116,15 +128,46 @@ class MacIdentity(unittest.TestCase):
         self.assertIn("nothing is made", p.stdout)
         self.assertFalse(self.identity.parent.exists())
 
-    def test_broken_identity_is_set_aside(self):
+    def files(self):
+        return sorted(p.name for p in self.identity.parent.iterdir())
+
+    def test_broken_identity_is_left_as_it_is(self):
+        """Its files are lost either way; what to do is the operator's decision (docs/SECRETS.md)."""
         e = self.evaluate()
         self.make_identity(e)
+        public = self.recipient.read_bytes()
         for bad in (b"", b"not an identity\n"):
             self.identity.chmod(0o600)
             self.identity.write_bytes(bad)
-            self.assertIn("set aside an unusable identity", self.make_identity(e).stderr)
-            self.assertTrue(self.recipient.read_text().startswith("age1pq1"))
-        self.assertEqual(len(list(self.identity.parent.glob("pq-identity.txt.invalid-*"))), 2)
+            self.assertIn("it was left as it is", self.make_identity(e).stderr)
+            self.assertEqual((self.identity.read_bytes(), self.recipient.read_bytes()), (bad, public))
+            self.assertEqual(self.files(), ["pq-identity.txt", "pq-recipient.txt"])
+
+    def test_lost_read_permission_is_repaired(self):
+        e = self.evaluate()
+        self.make_identity(e)
+        first = self.identity.read_bytes()
+        for mode in (0o000, 0o644):
+            self.identity.chmod(mode)
+            self.assertNotIn("WARNING", self.make_identity(e).stderr)
+            self.assertEqual((self.mode(self.identity), self.identity.read_bytes()), (0o400, first))
+
+    def test_two_first_activations_at_once(self):
+        """Whoever publishes first wins; the other one uses that key and leaves nothing behind."""
+        e = self.evaluate()
+        keygen, real = self.root / "tools/bin/age-keygen", shutil.which("age-keygen")
+        keygen.unlink()
+        # Each -pq waits until the other activation has got that far too, so both find no identity.
+        keygen.write_text(f'#!/bin/sh\nif [ "$1" = -pq ]; then echo x >> {self.root}/both; n=0\n'
+                          f'while [ "$(wc -l < {self.root}/both)" -lt 2 ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n+1)); done; fi\nexec {real} "$@"\n')
+        keygen.chmod(0o755)
+        with ThreadPoolExecutor(2) as pool:
+            runs = list(pool.map(lambda _: self.make_identity(e), range(2)))
+        self.assertEqual((self.root / "both").read_text(), "x\n" * 2)
+        self.assertEqual(sum("made a hybrid identity" in p.stdout for p in runs), 1)
+        self.assertEqual(sum("WARNING" in p.stderr for p in runs), 0)
+        self.assertEqual(self.files(), ["pq-identity.txt", "pq-recipient.txt"])
+        self.assertEqual(self.recipient.read_text(), subprocess.check_output([real, "-y", str(self.identity)], text=True))
 
     def keygen_failing(self, condition):
         """age-keygen that fails when the shell condition holds; $N counts the calls with -y."""
@@ -135,18 +178,18 @@ class MacIdentity(unittest.TestCase):
         keygen.chmod(0o755)
 
     def test_failing_tool_never_moves_a_valid_identity(self):
-        """Pre-review 2.1: age-keygen fails, once or always; the key is fine."""
+        """age-keygen fails, on one call or on all; the key is fine."""
         e = self.evaluate()
         self.make_identity(e)
         first = self.identity.read_bytes()
-        for condition in ('[ "$N" -eq 1 ]', '[ "$1" = -y ]', "true"):
+        for condition in ('[ "$N" -eq 1 ]', '[ "$N" -eq 2 ]', '[ "$N" -eq 3 ]', '[ "$1" = -y ]', "true"):
             with self.subTest(condition):
                 (self.root / "calls").write_text("")
                 (self.root / "calls").unlink()
                 self.keygen_failing(condition)
                 self.make_identity(e)
                 self.assertEqual(self.identity.read_bytes(), first)
-                self.assertEqual(list(self.identity.parent.glob("*.invalid-*")), [])
+                self.assertEqual(self.files(), ["pq-identity.txt", "pq-recipient.txt"])
 
     def test_no_new_key_without_the_time_machine_exclusion(self):
         """Pre-review 2.2: a new key would go into the next backup."""
@@ -184,8 +227,7 @@ class MacIdentity(unittest.TestCase):
             keygen.chmod(0o755)
             p = self.run_steps(e, "homePqAgeIdentity")
             self.assertIn("hybrid identity step failed", p.stderr)
-            self.assertFalse(self.identity.exists())
-            self.assertFalse(self.recipient.exists())
+            self.assertEqual(self.files(), [])
 
     def test_consumers_skip_a_malformed_identity(self):
         e = self.evaluate()
@@ -202,13 +244,12 @@ class MacIdentity(unittest.TestCase):
         steps = ("homePqAgeIdentity", "materializeAeonConsumerKeys", "materializeAgentSecrets")
         self.assertIn("REACHED-THE-END", self.run_steps(e, *steps).stdout)
         self.seal("aeon/worker", self.recipient.read_text().strip(), "hybrid")
-        if e["supported"]:
-            self.seal("agents/host/mac/OWN", self.recipient.read_text().strip(), "hybrid")
+        self.seal("agents/host/mac/OWN", self.recipient.read_text().strip(), "hybrid")
         p = self.run_steps(e, *steps)
         self.assertIn("REACHED-THE-END", p.stdout, p.stderr)
         self.assertEqual((self.home / ".inspr/secrets/aeon/worker.key").read_text(), "worker=hybrid\n")
         self.assertEqual((self.home / ".inspr/secrets/agents/SHARED.env").read_text(), "SHARED=classic\n")
-        self.assertEqual((self.home / ".inspr/secrets/agents/OWN.env").read_text(), "OWN=hybrid\n" if e["supported"] else "OWN=classic\n")
+        self.assertEqual((self.home / ".inspr/secrets/agents/OWN.env").read_text(), "OWN=hybrid\n")
 
     def test_unreadable_consumer_key_keeps_the_old_one(self):
         e = self.evaluate()

@@ -7,16 +7,18 @@
 #   ~/.inspr/age/pq-identity.txt    0400, private, never leaves the Mac
 #   ~/.inspr/age/pq-recipient.txt   0444, the public age1pq1… line for secrets-pq.nix
 #
-# Safety, as on the servers:
-# - a valid identity is never overwritten or moved, also not when age-keygen itself fails;
-#   a broken one is renamed aside, never deleted;
+# Safety:
+# - an existing identity is never replaced, moved or deleted by this step, whatever age-keygen says
+#   about it: from here a broken key and a failing tool look the same, and a new key would not open
+#   the files of the old one anyway. The step only warns; docs/SECRETS.md says what to do;
 # - a failure here only warns: files sealed to the SSH key keep working;
 # - the consumers (inspr.secrets.agents, uzumaki.aeon) check the file with age-keygen before
 #   they use it, because age refuses every secret when one identity file is malformed.
 #
 # The folder is left out of Time Machine: a backup must not carry the key that opens the
-# secrets (OPS-1100). Without that exclusion no key is made. A Mac restored from a backup makes a new identity; its files are then
-# re-encrypted from the recovery host csb1 (scripts/mac-pq-rewrap.py in the ops repository).
+# secrets (OPS-1100). Without that exclusion no key is made. A Mac restored from a backup makes a
+# new identity; its files are then re-encrypted from the recovery host csb1
+# (scripts/mac-pq-rewrap.py in the ops repository).
 {
   config,
   lib,
@@ -78,31 +80,30 @@ in
                 /usr/bin/tmutil addexclusion "$dir" || excluded=no
                 [ "$excluded" = yes ] || echo "pq-age: WARNING — could not leave $dir out of Time Machine" >&2
               ''}
-              if [ -e "$identity" ] && ! valid "$identity"; then
-                # Maybe age-keygen failed (no memory, damaged store path), not the key: prove
-                # the tool on a throwaway key and look a second time before moving anything.
-                "$keygen" -pq 2>/dev/null | "$keygen" -y 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^age1pq1' || exit 1
-              fi
-              if [ -e "$identity" ] && ! valid "$identity"; then
-                aside="$(${bin}/mktemp "$identity.invalid-XXXXXX")" || exit 1
-                ${bin}/mv -f "$identity" "$aside" || exit 1
-                echo "pq-age: WARNING — set aside an unusable identity as $aside; files sealed only to it must be re-encrypted (OPS-905)" >&2
-              fi
-              if [ ! -e "$identity" ]; then
+              if [ -e "$identity" ]; then
+                ${bin}/chmod 0400 "$identity" || exit 1
+              else
                 # A new key must not get into a backup (OPS-1100): no exclusion, no key.
                 [ "$excluded" = yes ] || exit 1
-                # Stage, check, then publish with one rename.
-                next="$dir/.pq-identity.next"
-                ${bin}/rm -f "$next" || exit 1
-                "$keygen" -pq -o "$next" 2>/dev/null || exit 1
-                valid "$next" || exit 1
-                ${bin}/chmod 0400 "$next" && ${bin}/mv -n "$next" "$identity" || exit 1
-                echo "pq-age: made a hybrid identity at $identity"
+                # Stage under a name of its own, check, then publish with a hard link: it is
+                # there completely or not at all, and never replaces a key that another
+                # activation published in the meantime.
+                next="$(${bin}/mktemp -d "$dir/.next-XXXXXX")" || exit 1
+                trap '${bin}/rm -f "$next/key"; ${bin}/rmdir "$next"' EXIT
+                "$keygen" -pq -o "$next/key" 2>/dev/null || exit 1
+                valid "$next/key" || exit 1
+                ${bin}/chmod 0400 "$next/key" || exit 1
+                if ${bin}/ln "$next/key" "$identity" 2>/dev/null; then
+                  echo "pq-age: made a hybrid identity at $identity"
+                fi
               fi
-              ${bin}/chmod 0400 "$identity" || exit 1
-              ${bin}/rm -f "$dir/.pq-recipient.next" || exit 1
-              "$keygen" -y "$identity" > "$dir/.pq-recipient.next" || exit 1
-              ${bin}/chmod 0444 "$dir/.pq-recipient.next" && ${bin}/mv -f "$dir/.pq-recipient.next" "$dir/pq-recipient.txt" || exit 1
+              if ! valid "$identity"; then
+                echo "pq-age: WARNING — $identity cannot be used, or age-keygen failed; it was left as it is (OPS-905, docs/SECRETS.md)" >&2
+                exit 1
+              fi
+              public="$(${bin}/mktemp "$dir/.recipient-XXXXXX")" || exit 1
+              "$keygen" -y "$identity" > "$public" && ${bin}/chmod 0444 "$public" && ${bin}/mv -f "$public" "$dir/pq-recipient.txt" ||
+                { ${bin}/rm -f "$public"; exit 1; }
             ) || echo "pq-age: WARNING — hybrid identity step failed; files sealed to the SSH key keep working" >&2
           fi
         '';
