@@ -227,21 +227,26 @@ test('recent integrity warnings survive 43 older routine outcomes at startup, ne
   f.producer.close();
 });
 
+// Content, mode and identity of one file through one descriptor.
+function saved(filename) {
+  const fd = fs.openSync(filename, 'r');
+  try { return { text: fs.readFileSync(fd, 'utf8'), ino: fs.fstatSync(fd).ino, mode: fs.fstatSync(fd).mode & 0o777 }; }
+  finally { fs.closeSync(fd); }
+}
+
 test('producer diagnostics persist locally, unchanged lists skip writes and recovery clears them', () => {
   const f = fixture(), filename = path.join(f.dir, 'diagnostics.json'), calls = [];
   const io = { ...fs, writeFileSync: (...args) => { calls.push(args); fs.writeFileSync(...args); } };
   const save = createEquityCloseDiagnosticsWriter(filename, { io });
   f.producer.snapshot(now); save(f.producer.equityCloseDiagnostics);
-  const fd = fs.openSync(filename, 'r');
-  try {
-    assert.deepEqual(JSON.parse(fs.readFileSync(fd, 'utf8')), {
-      diagnostics: [{ reason: 'stream_missing' }, ...f.producer.equityCloseDiagnostics.diagnostics.filter(row => row.reason !== 'stream_missing')],
-      reasonCounts: { no_record: 3, stream_missing: 1 },
-    });
-    assert.equal(fs.fstatSync(fd).mode & 0o777, 0o600);
-  } finally { fs.closeSync(fd); }
+  const first = saved(filename);
+  assert.deepEqual(JSON.parse(first.text), {
+    diagnostics: [{ reason: 'stream_missing' }, ...f.producer.equityCloseDiagnostics.diagnostics.filter(row => row.reason !== 'stream_missing')],
+    reasonCounts: { no_record: 3, stream_missing: 1 },
+  });
+  assert.equal(first.mode, 0o600);
   save(f.producer.equityCloseDiagnostics); assert.equal(calls.length, 1);
-  save(summarizeCloseDiagnostics([])); assert.deepEqual(JSON.parse(readFileSync(filename)), { diagnostics: [], reasonCounts: {} });
+  save(summarizeCloseDiagnostics([])); assert.deepEqual(JSON.parse(saved(filename).text), { diagnostics: [], reasonCounts: {} });
   assert.equal(calls.length, 2); assert.deepEqual(readdirSync(f.dir).filter(name => name.endsWith('.tmp')), []);
   f.producer.close();
 });
@@ -249,10 +254,10 @@ test('producer diagnostics persist locally, unchanged lists skip writes and reco
 test('a deleted diagnostics file is written again without any change of content', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'ops597-diagnostics-')), filename = path.join(dir, 'diagnostics.json');
   const save = createEquityCloseDiagnosticsWriter(filename), summary = summarizeCloseDiagnostics([{ reason: 'stream_missing' }]);
-  save(summary); const { ino } = fs.statSync(filename), bytes = readFileSync(filename, 'utf8');
-  save(summary); assert.equal(fs.statSync(filename).ino, ino, 'unchanged content is not rewritten');
+  save(summary); const first = saved(filename);
+  save(summary); assert.equal(saved(filename).ino, first.ino, 'unchanged content is not rewritten');
   fs.unlinkSync(filename); save(summary);
-  assert.equal(readFileSync(filename, 'utf8'), bytes); assert.deepEqual(readdirSync(dir), ['diagnostics.json']);
+  assert.equal(saved(filename).text, first.text); assert.deepEqual(readdirSync(dir), ['diagnostics.json']);
 });
 
 test('failed local diagnostics writes retain the last list, clean temp files and retry without throwing', t => {
