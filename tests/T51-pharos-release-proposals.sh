@@ -257,6 +257,16 @@ for unexpected_path in unrelated.txt tests/unrelated.sh; do
   printf 'fixture\n' >"$unexpected_root/$unexpected_path"
 done
 
+# Inside T80 only the pin may change.
+printf '# edited\n' >>"$unexpected_root/tests/T80-shared-flow-activation.sh"
+if GITHUB_OUTPUT="$fixture/unexpected-output" \
+  "$repo_root/scripts/prepare-pharos-release-candidates.sh" "$release_set" "$unexpected_root" \
+  >"$fixture/unexpected-stdout" 2>"$fixture/unexpected-stderr"; then
+  printf 'pharos_release_proposals_test=failed reason=t80_edit_prepared\n' >&2
+  exit 1
+fi
+grep -Fxq 'pharos_release_metadata=failed reason=t80_not_base_plus_pin' "$fixture/unexpected-stderr"
+
 # With no matching proposal, selection asks the workflow to prepare one.
 select_none_root=$(init_repo select-none)
 select_none_output="$fixture/select-none-output"
@@ -286,24 +296,27 @@ grep -Fxq 'nix_changed=true' "$select_exact_output"
 grep -Fxq "nix_sha=${prepare_sha}" "$select_exact_output"
 grep -Fxq 'nix_url=https://example.invalid/example/nixcfg/pull/1' "$select_exact_output"
 
-# A proposal that also carries another test file is refused, not reused.
+# A proposal with another edit inside T80, or in another test file, is refused.
 git -C "$prepare_root" switch -c out-of-scope >/dev/null 2>&1
-printf 'changed\n' >>"$prepare_root/tests/unrelated.sh"
-git -C "$prepare_root" -c commit.gpgSign=false commit -am out-of-scope >/dev/null
-git -C "$prepare_root" push origin "HEAD:$branch" >/dev/null
-out_of_scope_sha=$(git -C "$prepare_root" rev-parse HEAD)
-git -C "$select_exact_root" checkout main >/dev/null 2>&1
-if FAKE_GH_LOG="$fixture/out-of-scope-gh-log" PATH="$fake_bin:$PATH" \
-  FAKE_PR_JSON="${proposal_json//$prepare_sha/$out_of_scope_sha}" \
-  NIXCFG_REPOSITORY=example/nixcfg \
-  "$repo_root/scripts/select-pharos-release-candidates.sh" \
-  "$release_set" "$select_exact_root" "$fixture/out-of-scope-output" \
-  >/dev/null 2>"$fixture/out-of-scope-stderr"; then
-  printf 'pharos_release_proposals_test=failed reason=out_of_scope_proposal_reused\n' >&2
-  exit 1
-fi
-grep -Fxq 'pharos_release_existing=failed reason=proposal_path_out_of_scope repo=nix path=tests/unrelated.sh' \
-  "$fixture/out-of-scope-stderr"
+for edited_path in tests/T80-shared-flow-activation.sh tests/unrelated.sh; do
+  printf '# edited\n' >>"$prepare_root/$edited_path"
+  git -C "$prepare_root" -c commit.gpgSign=false commit -am out-of-scope >/dev/null
+  git -C "$prepare_root" push origin "HEAD:$branch" >/dev/null
+  out_of_scope_sha=$(git -C "$prepare_root" rev-parse HEAD)
+  git -C "$select_exact_root" checkout main >/dev/null 2>&1
+  if FAKE_GH_LOG="$fixture/out-of-scope-gh-log" PATH="$fake_bin:$PATH" \
+    FAKE_PR_JSON="${proposal_json//$prepare_sha/$out_of_scope_sha}" \
+    NIXCFG_REPOSITORY=example/nixcfg \
+    "$repo_root/scripts/select-pharos-release-candidates.sh" \
+    "$release_set" "$select_exact_root" "$fixture/out-of-scope-output" \
+    >/dev/null 2>"$fixture/out-of-scope-stderr"; then
+    printf 'pharos_release_proposals_test=failed reason=out_of_scope_proposal_reused path=%s\n' "$edited_path" >&2
+    exit 1
+  fi
+  reason='pharos_release_existing=failed reason=proposal_path_out_of_scope repo=nix path=tests/unrelated.sh'
+  [[ "$edited_path" == tests/unrelated.sh ]] || reason='pharos_release_metadata=failed reason=t80_not_base_plus_pin'
+  grep -Fxq "$reason" "$fixture/out-of-scope-stderr"
+done
 
 # Publication pushes and opens only the validated personal-fleet proposal.
 publish_root=$(init_repo publish)
