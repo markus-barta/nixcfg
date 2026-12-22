@@ -501,6 +501,8 @@ export function mergeExecutions(...collections) {
 // Only a matching same-session account position proves a flat boundary. Without
 // that evidence there is no result. after(row) is the second of the first
 // confirmed flat at or after a fill, undefined when the account was not flat since.
+// after(row, false) is the same for a flat that the fills show but the broker's
+// position contradicts.
 export function confirmedFlats(executions, snapshot, account = ACCOUNT, executorClientId = null, attribution = {}) {
   if (snapshot?.account !== account || !Array.isArray(snapshot.positions) || snapshot.ownershipComplete === false) return null;
   const rows = mergeExecutions(executions);
@@ -532,10 +534,13 @@ export function confirmedFlats(executions, snapshot, account = ACCOUNT, executor
       // retire a legacy opening once the same-session broker confirms flatness.
       if (group.fills[i + 1]?.second !== group.fills[i].second && Math.abs(net) <= 1e-9 && !foreignAtSecond) seconds.push(group.fills[i].second);
     }
-    if (Math.abs(net - (actual[0]?.position || 0)) <= 1e-9) flats.set(conId, seconds);
+    flats.set(conId, { seconds, confirmed: Math.abs(net - (actual[0]?.position || 0)) <= 1e-9 });
   }
-  return { rows, after: ({ contract, execution }) => execution.acctNumber !== account || KEEP.includes(String(contract.symbol || "").toUpperCase()) ? undefined
-    : flats.get(Number(contract.conId))?.find((second) => second >= executionSecond(execution.time, timeCache)) };
+  function after({ contract, execution }, confirmed = true) {
+    const group = execution.acctNumber === account && !KEEP.includes(String(contract.symbol || "").toUpperCase()) && flats.get(Number(contract.conId));
+    return group && group.confirmed === confirmed ? group.seconds.find((second) => second >= executionSecond(execution.time, timeCache)) : undefined;
+  }
+  return { rows, after };
 }
 
 // Keep full history on malformed evidence or a mismatch so reconciliation stays closed.

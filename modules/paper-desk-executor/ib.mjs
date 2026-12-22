@@ -1042,7 +1042,8 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
   const today = newYorkDay();
   // The flat rule of deskPositions: every broker-confirmed flat ends the FIFO
   // book. A lot still open then was closed outside its desk: it is not held any
-  // more, and its result is in no desk's figures.
+  // more, and its result is in no desk's figures. If only the fills show a flat
+  // while such a lot was open, nobody can tell which book is right.
   const flats = confirmedFlats(executions, snapshot, ACCOUNT, clientId, attribution);
   return Object.fromEntries(DESKS.map((desk) => {
     const books = new Map();
@@ -1054,6 +1055,7 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
     let marksComplete = true;
     let pricesComplete = true;
     let lotsComplete = true;
+    let flatsConfirmed = true;
     const rows = mergeExecutions(executions).filter((row) => row.execution.acctNumber === ACCOUNT && !KEEP.includes(row.contract.symbol) && belongsToDesk(row, desk, ownership[desk] || [], clientId, attribution)).sort((a, b) => String(a.execution.time).localeCompare(String(b.execution.time)) || String(a.execution.execId).localeCompare(String(b.execution.execId)));
     for (const row of rows) {
       const { contract, execution } = row;
@@ -1062,7 +1064,10 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
       if (!Number.isFinite(price) || price <= 0) { pricesComplete = false; continue; }
       const flat = flats?.after(row);
       const key = `${contract.conId}:${flat}`;
-      const { book } = books.get(key) || books.set(key, { conId: contract.conId, flat, book: [] }).get(key);
+      const entry = books.get(key) || books.set(key, { conId: contract.conId, flat, book: [] }).get(key);
+      const { book, unconfirmed } = entry;
+      entry.unconfirmed = flats?.after(row, false);
+      if (book.length && unconfirmed !== entry.unconfirmed) flatsConfirmed = false;
       const sign = ["BOT", "BUY"].includes(execution.side) ? 1 : -1;
       let quantity = Number(execution.shares) * sign;
       while (quantity && book.length && Math.sign(book[0].quantity) !== sign) {
@@ -1080,14 +1085,16 @@ export function pnlPerDesk(executions, commissions, marks, ownership, clientId, 
         else dayFees += Number(fee.commission);
       }
     }
-    for (const { conId, flat, book } of books.values()) {
+    for (const { conId, flat, book, unconfirmed } of books.values()) {
       if (!book.length) continue;
+      if (unconfirmed !== undefined) flatsConfirmed = false;
       if (flat !== undefined) { if (newYorkDay(flat * 1000) === today) lotsComplete = false; continue; }
       const mark = marks[conId];
       if (!mark || !Number.isFinite(mark.price) || mark.price <= 0) { marksComplete = false; continue; }
       for (const lot of book) unrealized += (mark.price - lot.price) * lot.quantity;
     }
     const singleCurrency = currencies.size <= 1;
+    if (!flatsConfirmed) return [desk, { day: today, currency: singleCurrency ? [...currencies][0] : null, realized: null, grossRealized: null, unrealized: null, status: "unavailable", reason: "the broker's position does not confirm a flat between the fills" }];
     return [desk, { day: today, currency: singleCurrency ? [...currencies][0] || "USD" : null, realized: singleCurrency && pricesComplete && feesComplete ? realized - dayFees : null, grossRealized: singleCurrency && pricesComplete ? realized : null, unrealized: singleCurrency && pricesComplete && marksComplete ? unrealized : null, status: singleCurrency && pricesComplete && feesComplete && marksComplete && lotsComplete ? "complete" : "unavailable", reason: !singleCurrency ? "mixed native currencies" : !pricesComplete ? "execution prices unavailable" : !feesComplete ? "commissions unavailable" : !marksComplete ? "fresh broker marks unavailable" : !lotsComplete ? "a lot was closed outside its desk today; its result is in no desk" : null }];
   }));
 }

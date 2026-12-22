@@ -1307,18 +1307,18 @@ test("OPS-318 a confirmed flat retires the lots of desk PnL like those of desk p
   assert.deepEqual(held.deskPositions.map((row) => [row.desk, row.quantity]), [["joe", 3]]);
   assert.deepEqual([book(held.pnlPerDesk.j), book(held.pnlPerDesk.joe)], [[2, 0, "unavailable"], [0, 3, "unavailable"]]);
 
-  // Without the broker's confirmation the full history stays, as for positions.
+  // Without the broker's confirmation the full history stays for positions; the P&L is not known.
   const unconfirmed = await recon(reopened, 2);
   assert.deepEqual(unconfirmed.deskPositions.map((row) => [row.desk, row.quantity]), [["j", 1], ["joe", 2]]);
-  assert.deepEqual([book(unconfirmed.pnlPerDesk.j), book(unconfirmed.pnlPerDesk.joe)], [[2, 1, "complete"], [3, 2, "complete"]]);
+  assert.deepEqual([book(unconfirmed.pnlPerDesk.j), book(unconfirmed.pnlPerDesk.joe)], [[null, null, "unavailable"], [null, null, "unavailable"]]);
 });
 
 test("OPS-318 every confirmed flat starts a new FIFO book, not only the latest", () => {
   const compact = (day) => day.replaceAll("-", "");
   const today = compact(newYorkDay()), earlier = compact(newYorkDay(Date.now() - 3 * 86_400_000));
-  const pnl = (trades) => {
+  const pnl = (trades, position = 0) => {
     const rows = trades.map(([desk, side, price, day = today], index) => fill({ execId: `flat${index}.1`, orderRef: ref(desk), side, shares: 1, price, time: `${day} ${10 + index}:00:00` }));
-    const { j, joe } = pnlPerDesk(rows, rows.map((row) => ({ execId: row.execution.execId, commission: 0, currency: "USD" })), {}, { j: [], joe: [] }, 705, true, {}, { account: ACCOUNT, positions: [] });
+    const { j, joe } = pnlPerDesk(rows, rows.map((row) => ({ execId: row.execution.execId, commission: 0, currency: "USD" })), { [contract().conId]: { price: 115 } }, { j: [], joe: [] }, 705, true, {}, { account: ACCOUNT, positions: position ? [{ ...contract(), position }] : [] });
     return [j, joe].map(({ realized, unrealized, status }) => [realized, unrealized, status]);
   };
   const reopened = [["j", "BOT", 110], ["j", "SLD", 112]];
@@ -1329,6 +1329,13 @@ test("OPS-318 every confirmed flat starts a new FIFO book, not only the latest",
   assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103], ["joe", "BOT", 104], ["joe", "SLD", 109]]), [[0, 0, "unavailable"], [5, 0, "unavailable"]]);
   // Realized covers today only, so a lot closed that way on an earlier day leaves no gap in it.
   assert.deepEqual(pnl([["j", "BOT", 100, earlier], ["joe", "SLD", 103, earlier], ...reopened]), [[2, 0, "complete"], [0, 0, "complete"]]);
+  // The broker's position contradicts the flat of the fills: 2 or 12, nobody can tell. Also for a lot that is still open.
+  const unknown = [[null, null, "unavailable"], [null, null, "unavailable"]];
+  assert.deepEqual(pnl([["j", "BOT", 100, earlier], ["joe", "SLD", 103, earlier], ...reopened], 1), unknown);
+  assert.deepEqual(pnl([["j", "BOT", 100], ["joe", "SLD", 103]], 1), unknown);
+  // A position callback behind the last fill changes nothing for desks that close their own lots.
+  assert.deepEqual(pnl([["j", "BOT", 100], ["j", "SLD", 102], ["joe", "SLD", 109], ["joe", "BOT", 108], ["j", "BOT", 110]]), [[2, 5, "complete"], [1, 0, "complete"]]);
+  assert.deepEqual(pnl([["j", "BOT", 100], ["j", "SLD", 102]], 1), [[2, 0, "complete"], [0, 0, "complete"]]);
 });
 
 function executorHttp(t, h) {

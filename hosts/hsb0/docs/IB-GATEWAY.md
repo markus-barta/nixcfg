@@ -596,7 +596,8 @@ reset. FIFO starts anew at every confirmed flat, and results realized before it
 stay. A lot still open at the flat was closed outside its desk: it leaves the
 unrealized PnL, and its result is in no desk. On the New York day of that flat
 the desks with such a lot therefore read `unavailable` with that reason, next to
-their own realized result. An account flat at history
+their own realized result. If the fills show such a flat but the broker's position
+contradicts it, these desks have no PnL figures (`unavailable`) until both agree. An account flat at history
 end leaves no desk ownership when the broker agrees and the closing fill group
 is executor-tagged or admin-assigned. An unassigned foreign close retains the
 desk's lots; a legacy opening closed by an executor-tagged flatten does not.
