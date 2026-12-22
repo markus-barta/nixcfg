@@ -425,6 +425,19 @@ def ledger(config, kind, key):
     return Path(config["state_file"]).parent / "hausnetz-cd-ledger" / kind / (key + ".json")
 
 
+def infra_counts(state):
+    """Failed acceptance infrastructure after a switch, per pair, newest last."""
+    newest = state.get("post_switch_infra")
+    return [*newest.get("earlier", []), {name: newest[name] for name in ("run_key", "count")}] if newest else []
+
+
+def keep_infra_counts(state, counts):
+    # The newest pair keeps the place and form that an older controller reads.
+    state.pop("post_switch_infra", None)
+    if counts:
+        state["post_switch_infra"] = {**counts[-1], "earlier": counts[-200:-1]}
+
+
 def save_state(config, state):
     state["failed"] = state["failed"][-200:]
     for name in ("attempted", "reports"):
@@ -673,11 +686,12 @@ def finish(config, state, result):
                     ("rollback succeeded" if result.get("rollback") == "succeeded" else "no switch"))
         retryable_stop = True
         if result.get("switched"):
-            pair = {"run_key": key}
-            counter = state.get("post_switch_infra", {})
-            count = counter.get("count", 0) if all(counter.get(k) == v for k, v in pair.items()) else 0
-            counter = state["post_switch_infra"] = {**pair, "count": count + 1}
-            if counter["count"] >= 2:
+            pair = key  # running and target revision, whatever else was pinned in between
+            counts = infra_counts(state)
+            count = 1 + next((entry["count"] for entry in counts if entry["run_key"] == pair), 0)
+            keep_infra_counts(state, [*(entry for entry in counts if entry["run_key"] != pair),
+                                      {"run_key": pair, "count": count}])
+            if count >= 2:
                 retryable_stop = False
                 result.update(status="failed", reason="acceptance_infrastructure_failed_after_switch_twice")
                 queue_alarm(config, state, key + "-infra-manual-" + result["run_id"], result,
@@ -1416,8 +1430,8 @@ def tick_owned(config, child_record):
             state["failed"] = [rev for rev in state["failed"] if rev != target]
             state["attempted"] = {key: entry for key, entry in state["attempted"].items()
                                   if not matches_attempt(key)}
-            if matches_attempt(state.get("post_switch_infra", {}).get("run_key", "")):
-                state.pop("post_switch_infra", None)
+            keep_infra_counts(state, [entry for entry in infra_counts(state)
+                                      if not matches_attempt(entry["run_key"])])
             state.pop("evaluated", None)
             state.setdefault("failed_cleared", []).append({"at": now(), "rev": target, "reason": config["clear_reason"]})
             state["failed_cleared"] = state["failed_cleared"][-200:]
@@ -1655,12 +1669,8 @@ def tick_owned(config, child_record):
             finish(config, state, {**pending, "status": "operator_disabled", "phase": "complete",
                                    "completed_at": now(), "reason": "operator_disabled", "operator_disabled": True})
             return
-        if config["mode"] == "live":
-            counter = state.get("post_switch_infra", {})
-            if counter.get("run_key") != key:
-                state.pop("post_switch_infra", None)
-            if not startup_preflight(config, state):
-                return
+        if config["mode"] == "live" and not startup_preflight(config, state):
+            return
         if config["mode"] == "live" and state["attended_remaining"] > 0:
             pending.update(phase="awaiting_ack", attended_required=True, ack_requested_at=time.time(),
                            ack_deadline=time.time() + 60 * config.get("attended_ack_minutes", 30))

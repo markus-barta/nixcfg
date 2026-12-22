@@ -1617,13 +1617,14 @@ Infrastructure failures emit exit 75 and
 hausnetz clone does not hold the trusted revision yet; `bundle_failed` is any
 other git error there.
 After a switch, exit 75 still forces rollback: a candidate cannot be kept without
-PASS. The first successful infrastructure rollback for a (main, running→candidate)
+PASS. The first successful infrastructure rollback for a running→candidate
 pair is retryable with no tombstone or latch; its alarm says rollback succeeded.
 The durable per-pair counter makes the second such outcome tombstone the target
 as failed and alarm once: `acceptance infrastructure failed after switch twice;
-manual`. It does not latch; use the existing manual recovery route. A new
-candidate resets the counter. Real checker FAILs retain failure tombstones,
-while failed/unknown rollback retains the safety latch. Both sides also retire reservations for a proven pre-switch `live_disabled`
+manual`. It does not latch; use the existing manual recovery route. The count
+belongs to the running→candidate pair: neither another candidate in between nor a
+restart resets it, only `--clear-failed` does. The newest 200 pairs are kept.
+Real checker FAILs retain failure tombstones, while failed/unknown rollback retains the safety latch. Both sides also retire reservations for a proven pre-switch `live_disabled`
 refusal. Otherwise the executor retires its reservation only for proven infrastructure recovery; the controller retires its
 reservation only while that pair remains retryable. `checker_verdict` remains
 separate from forced FAIL.

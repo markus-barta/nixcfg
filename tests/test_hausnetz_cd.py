@@ -3312,18 +3312,70 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
                   "acceptance infrastructure failed after switch twice; manual" in e["text"]]
         self.assertEqual(len(alarms), 1)  # one alarm, mac-lead only
 
-    def test_post_switch_infra_new_pair_resets_counter(self):
-        from orchestrate import finish
+    def test_post_switch_infra_new_pair_has_its_own_counter(self):
+        from orchestrate import finish, infra_counts
         state = copy.deepcopy(self.f.live_state)
-        state["post_switch_infra"] = {"run_key":self.f.old_hnet + "-" + "c"*40, "count":1}
+        # The form of the controller before OPS-811: one pair, no "earlier".
+        other = {"run_key":self.f.old_hnet + "-" + "c"*40, "count":1}
+        state["post_switch_infra"] = dict(other)
         result = {**self.pending_record(), "status":"failed", "reason":"acceptance_failed_or_timeout",
                   "switched":True, "rollback":"succeeded", "acceptance_infra_unavailable":True,
                   "checker_verdict":"infra_unavailable"}
         with mock.patch("orchestrate.report"), mock.patch("orchestrate.deliver_alarms"), \
                 mock.patch("orchestrate.acceptance_release"):
             finish(self.f.orchestrator, state, result)
+        self.assertEqual(state["post_switch_infra"]["run_key"], self.f.key)
         self.assertEqual(state["post_switch_infra"]["count"], 1)
         self.assertFalse(state["failed"])
+        self.assertEqual(infra_counts(state), [other, {"run_key":self.f.key, "count":1}])
+
+    def test_post_switch_infra_counters_are_bounded_and_cleared_by_target(self):
+        from orchestrate import infra_counts, keep_infra_counts
+        state = copy.deepcopy(self.f.live_state)
+        pairs = [{"run_key":f"{n:040x}-" + "c"*40, "count":1} for n in range(250)]
+        for n in range(len(pairs)):
+            keep_infra_counts(state, [*infra_counts(state), pairs[n]])
+        self.assertEqual(infra_counts(state), pairs[-200:])
+        # An operator clears a target: its count goes for every running revision.
+        kept = pairs[-2:]
+        target = self.f.new_hnet
+        keep_infra_counts(state, [{"run_key":"d"*40 + "-" + target, "count":1}, *kept,
+                                  {"run_key":self.f.key, "count":2}])
+        save_state(self.f.orchestrator, state)
+        self.f.tick(args=("--clear-failed", target, "--reason", "inspected infrastructure"))
+        self.assertEqual(infra_counts(self.f.state()), kept)
+
+    def test_post_switch_infra_cap_survives_another_candidate(self):
+        infra = {"acceptance_exit":75, "acceptance_output":json.dumps({
+            "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
+            "infra":"unavailable", "reason":"instance_not_reached"})}
+        self.f.scenario.update(infra)
+        self.f.tick("live")
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        first = self.f.new_hnet
+        # Another candidate is pinned and refused before its executor starts.
+        self.f.write(self.f.hnet / "other.txt", "another candidate\n")
+        self.f.new_hnet = self.f.commit(self.f.hnet)
+        self.f.pin(self.f.new_hnet, 3)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.scenario["acceptance_preflight_busy"] = True
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        self.assertEqual(self.f.terminal()["hausnetz_rev"], self.f.new_hnet)
+        self.assertEqual(len(self.f.events("start")), 1)
+        # The first candidate comes back: one more try, not two.
+        self.f.new_hnet = first
+        self.f.pin(first, 4)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.scenario["acceptance_preflight_busy"] = False
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["reason"], "acceptance_infrastructure_failed_after_switch_twice")
+        self.assertIn(first, self.f.state()["failed"])
+        self.f.pin(first, 5)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.tick()
+        self.assertEqual(len(self.f.events("start")), 2)
+        self.assertEqual(len(self.f.events("switch")), 4)
 
     def test_post_switch_infra_cap_survives_moving_main(self):
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
@@ -3355,7 +3407,7 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
     def test_clear_failed_resets_post_switch_infra_cap(self):
         from orchestrate import finish
         # Exercise cap/clear/alarm receipts with completed executor results,
-        # like test_post_switch_infra_new_pair_resets_counter. Four full
+        # like test_post_switch_infra_new_pair_has_its_own_counter. Four full
         # transactions add nothing here: switch/rollback and classification
         # remain covered by test_infra_after_switch_rolls_back_retryable; the
         # real two-failure tombstone stays covered end to end by
@@ -6738,11 +6790,18 @@ def mutants(only=None, start_after=None):
     ])
     cases.extend([
         ("OPS752 moving main resets infra cap", "orchestrate.py",
-         [('pair = {"run_key": key}', 'pair = {"run_key": key, "main": result["nixcfg_rev"]}')],
+         [('pair = key  #', 'pair = key + result["nixcfg_rev"]  #')],
          "test_post_switch_infra_cap_survives_moving_main"),
+        ("OPS811 another candidate resets infra cap", "orchestrate.py",
+         [('        if config["mode"] == "live" and not startup_preflight(config, state):',
+           '        state.pop("post_switch_infra", None)\n        if config["mode"] == "live" and not startup_preflight(config, state):')],
+         "test_post_switch_infra_cap_survives_another_candidate"),
+        ("OPS811 other infra counts dropped", "orchestrate.py",
+         [('"earlier": counts[-200:-1]', '"earlier": []')], "test_post_switch_infra_new_pair_has_its_own_counter"),
+        ("OPS811 infra counts unbounded", "orchestrate.py",
+         [('counts[-200:-1]', 'counts[:-1]')], "test_post_switch_infra_counters_are_bounded_and_cleared_by_target"),
         ("OPS752 clear failed leaves infra cap", "orchestrate.py",
-         [('if matches_attempt(state.get("post_switch_infra", {}).get("run_key", "")):\n                state.pop("post_switch_infra", None)',
-           'if False:\n                state.pop("post_switch_infra", None)')],
+         [('if not matches_attempt(entry["run_key"])', 'if True')],
          "test_clear_failed_resets_post_switch_infra_cap"),
         ("OPS752 cleared cap alarm receipt reused", "orchestrate.py",
          [('key + "-infra-manual-" + result["run_id"]', 'key + "-infra-manual"')],
@@ -6757,7 +6816,7 @@ def mutants(only=None, start_after=None):
          [('if deadline is not None and deadline - time.time() < fixture_limit(config, "backup_ack_margin", 15):',
            'if False:')], "test_copy_export_deadline_guards"),
         ("OPS752 post-switch cap removed", "orchestrate.py",
-         [('if counter["count"] >= 2:', 'if False:')], "test_two_post_switch_infra_failures_tombstone"),
+         [('if count >= 2:', 'if False:')], "test_two_post_switch_infra_failures_tombstone"),
         ("OPS752 checker verdict infra guard removed", "orchestrate.py",
          [('and not result.get("disable_reason") and result.get("checker_verdict") != "fail"',
            'and not result.get("disable_reason")')], "test_checker_fail_is_not_infra_even_with_infra_marker"),
