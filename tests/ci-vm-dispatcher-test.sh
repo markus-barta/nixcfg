@@ -794,7 +794,8 @@ run_tick
 [[ "$(calls 'colima stop')" == 1 && "$(<"$case_dir/vm")" == stopped ]] || fail 'did not stop at 20-minute grace'
 echo 'ok idle: retains ci at 1199 s, stops at 1200 s'
 
-# The documented operator lease: keeps an idle VM for 60 minutes, renewed or not.
+# The documented operator lease: 60 minutes, renewed or not. A job that GitHub
+# reports for this runner in between starts that hour again.
 new_case
 echo running >"$case_dir/vm"
 echo 1000 >"$case_dir/state/last-demand"
@@ -808,7 +809,24 @@ echo 4590 >"$case_dir/state/acceptance-demand"
 export CI_TEST_NOW=4600
 run_tick
 [[ "$(calls 'colima stop')" == 1 ]] || fail 'renewed acceptance lease bypassed the 60-minute cap'
-echo 'ok operator lease: an acceptance stamp retains idle ci for 60 minutes and cannot extend that cap'
+new_case
+echo running >"$case_dir/vm"
+echo 1000 >"$case_dir/state/acceptance-demand"
+run_tick
+export CI_TEST_NOW=3000 CI_TEST_SCENARIO=progress
+run_tick
+echo 3060 >"$case_dir/state/acceptance-demand"
+export CI_TEST_SCENARIO=empty
+for time in 3060 4600 6659; do
+  export CI_TEST_NOW=$time
+  run_tick
+  unchanged || fail 'a reported job did not start the lease hour again'
+done
+echo 6600 >"$case_dir/state/acceptance-demand"
+export CI_TEST_NOW=6660
+run_tick
+[[ "$(calls 'colima stop')" == 1 ]] || fail 'renewed lease bypassed the restarted 60-minute cap'
+echo 'ok operator lease: an acceptance stamp retains idle ci for 60 minutes; only a job GitHub reports in between restarts that cap'
 
 for scenario in failure malformed malformed-jobs truncated short-runs short-jobs negative-count huge-count missing-token; do
   new_case

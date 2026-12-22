@@ -740,9 +740,11 @@ false` through the reviewed Home Manager path and stop `ci` when its jobs
 finish. Keep the VM disk/enrollment for rollback. No other profile is managed.
 
 A manual diagnostic run in the guest is not a `Runner.Worker`, so idle shutdown
-ignores it. To keep a running VM for up to 60 minutes, write the current time to
-the acceptance lease. After that `ci` stops, even if the run is still active or
-the lease was renewed:
+ignores it. To keep a running VM, write the current time to the acceptance lease.
+It ends after 60 minutes. Then `ci` stops, at the latest after the normal
+20 idle minutes, even if the manual run is still active. Renewing a lease before
+it ends does not extend this, unless GitHub reported a job of this runner in the
+meantime: the 60 minutes then start again.
 
 ```bash
 date +%s >"$HOME/.local/state/ci-vm/acceptance-demand"
