@@ -496,21 +496,24 @@ test("OPS-333 health judges the capacity after retention, like admission, and wr
   const note = "x".repeat(MAX_STATE_BYTES - 200_000);
   const failedCapture = { ok: false, since: new Date().toISOString(), code: "EIO", count: 1 };
   const failing = () => { throw Object.assign(new Error("full"), { code: "EIO" }); };
-  for (const [name, more, options, admitted] of [
-    ["a weekend's receipts", { intents: recons(1) }, {}, true],
+  for (const [name, more, options, admitted, outage = false] of [
+    ["a weekend's receipts", { intents: recons(2) }, {}, true],
     ["a large expired row", { intents: { "j-recon-0": { ...receipt(60), note } } }, {}, true],
     ["all current", { intents: recons(0) }, {}, false],
-    ["the capture works", { intents: recons(1) }, { beforePrune() {} }, true],
-    ["the capture fails, so nothing expires", { intents: recons(1), resultsCapture: failedCapture }, { beforePrune: failing }, false],
+    ["the capture works", { intents: recons(2) }, { beforePrune() {} }, true],
+    ["the capture failed and works again", { intents: recons(2), resultsCapture: failedCapture }, { beforePrune() {} }, true, true],
+    ["the capture still fails, so nothing expires", { intents: recons(2), resultsCapture: failedCapture }, { beforePrune: failing }, false, true],
   ]) {
     const body = JSON.stringify({ ...empty, ...more });
     writeFileSync(statePath, body);
     const { url } = await start(t, { execute: async (intent) => okResult(intent), stateDir: seed.stateDir, ...options });
-    const health = await (await fetch(`${url}/v1/health`)).json();
-    assert.equal(health.recon.failing, !admitted, name);
+    const health = async () => { const { status, recon } = await (await fetch(`${url}/v1/health`)).json(); return [status, recon.failing]; };
+    // Only an attempt shows whether an outage of the capture is over; health is degraded for it until then.
+    assert.deepEqual(await health(), [admitted && !outage ? "ok" : "degraded", !admitted && !outage], name);
     assert.equal(readFileSync(statePath, "utf8") === body, true, `${name}: health wrote the ledger`);
     assert.equal(warnings.mock.calls.filter(({ arguments: [line] }) => String(line).includes("ledger_retention_pruned")).length, 0, name);
     assert.equal((await post(url, valid({ intentId: "j-recon-next", action: "recon", order: undefined }))).status, admitted ? 200 : 500, name);
+    assert.deepEqual(await health(), admitted ? ["ok", false] : ["degraded", true], name);
     warnings.mock.resetCalls();
   }
 });

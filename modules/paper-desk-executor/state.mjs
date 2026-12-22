@@ -203,12 +203,13 @@ function ledgerFull(state, action, bytes = Buffer.byteLength(serializeState(stat
 }
 
 // Would admission refuse this action? It prunes first, so judge a pruned copy;
-// nothing is captured, logged or written. While the results capture fails,
-// admission keeps every row (pruneState), and so does this.
-export function admissionFull(state, action, bytes, { reconRetentionMs = reconRetention(), beforePrune } = {}) {
+// nothing is captured, logged or written. Admission keeps every row if the
+// results capture fails, but whether an earlier failure is over shows only in the
+// next attempt: until then health is degraded for it, and a refused recon counts.
+export function admissionFull(state, action, bytes, { reconRetentionMs = reconRetention() } = {}) {
   if (!ledgerFull(state, action, bytes)) return false; // Retention only removes rows.
   const view = { ...state };
-  if (!beforePrune || state.resultsCapture?.ok !== false) pruneRetainedState(view, Date.now(), reconRetentionMs);
+  pruneRetainedState(view, Date.now(), reconRetentionMs);
   return ledgerFull(view, action);
 }
 
