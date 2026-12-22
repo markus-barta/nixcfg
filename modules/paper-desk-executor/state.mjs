@@ -614,6 +614,7 @@ export function openLedger(root, { reconRetentionMs = reconRetention(), beforePr
     return value;
   }
 
+  // null means that there is no HALT file; an empty one returns "".
   function haltBody() {
     try {
       const handle = openSync(haltPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -622,7 +623,7 @@ export function openLedger(root, { reconRetentionMs = reconRetention(), beforePr
         return readFileSync(handle, "utf8");
       } finally { closeSync(handle); }
     } catch (error) {
-      if (error?.code === "ENOENT") return "";
+      if (error?.code === "ENOENT") return null;
       throw error;
     }
   }

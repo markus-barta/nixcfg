@@ -340,6 +340,17 @@ submit returns `uncertain` and is not replayed.
 sudo trash /var/lib/paper-desk-executor/HALT
 ```
 
+The file halts while it is there: an empty or unreadable file halts too, and only
+a missing file means no halt (OPS-333, agreed with Amy on 2026-10-14). Health
+then shows `halt.active: true`, with `reason: "unreadable"` for a file the
+executor cannot read. Generations before OPS-333 created an empty `HALT` at every
+boot and switch and ignored it. Before a switch from such a generation, also
+after a rollback, remove the file if it is empty; otherwise the desks are halted:
+
+```bash
+sudo find /var/lib/paper-desk-executor/HALT -empty   # prints the path if it is there and empty
+```
+
 Halt persists immediately, including during broker waits. New `place` orders
 recheck halt and intent expiry before every leg; `recon`, owned `flatten` and
 owned `cancel` still run. Expiry also applies before flatten and cancel effects.
@@ -447,6 +458,14 @@ defaults. Top-level `dailyRiskEur` is the fleet sum and `dailyRiskEurLimit` is
 the fleet ceiling.
 It also reports `ledgerBytes`, `ledgerMaxBytes` (16 MiB) and `ledgerPercent`;
 the executor logs one warning per crossing of 75% usage.
+
+`recon` in the same answer shows whether reconciliation works: `lastSuccessAt`,
+`lastSuccessAgeSeconds` and `concurrentObservedAgeSeconds` (the age of
+`brakes.concurrentObservedAt`), and `failing`. `failing` is true while the latest
+recon attempt failed, also when it was refused before it was claimed; health is
+then `degraded` until a recon succeeds. A replayed intent does not count. Desks
+trigger recon, so its age alone never degrades health. `lastSuccessAt` is `null`
+when no successful recon is left in the ledger (48-hour retention).
 
 Recon persistence (OPS-331): the first `POST /v1/intents` response contains the
 full observed snapshot. Repeating its intent ID or looking it up returns a

@@ -562,9 +562,10 @@ export function ownedPositions(executions, ownershipClientIds, account = ACCOUNT
 
 // Halt is host-local. Desks may set the file through the API. Clearing it is
 // removing /var/lib/paper-desk-executor/HALT on hsb0. There is no remote halt.
+// A file that is there halts, even an empty one; only a missing one does not (OPS-333).
 export function activeHalt(localBody) {
-  if (String(localBody || "").trim()) return { active: true, source: "local" };
-  return { active: false, source: null };
+  if (localBody === null || localBody === undefined) return { active: false, source: null };
+  return { active: true, source: "local" };
 }
 
 export function activityAttribution(row, { ownership = {}, executorClientId, ownClientIds = HOST_EXECUTOR_CLIENT_IDS, foreignAlertSince = process.env.PAPER_DESK_FOREIGN_ALERT_SINCE || FOREIGN_ALERT_SINCE } = {}) {

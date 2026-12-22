@@ -242,11 +242,12 @@ test("a reset can increase current desk ownership by removing a historical offse
   assert.deepEqual(ownedBy(rows, "j", ownershipSnapshot(2)), []);
 });
 
-test("non-empty local HALT is active and there is no remote halt", () => {
+test("an existing local HALT is active even when empty and there is no remote halt", () => {
   assert.deepEqual(activeHalt("STOP"), { active: true, source: "local" });
   assert.deepEqual(activeHalt("  halt desks  "), { active: true, source: "local" });
-  assert.deepEqual(activeHalt(""), { active: false, source: null });
-  assert.deepEqual(activeHalt("   "), { active: false, source: null });
+  assert.deepEqual(activeHalt(""), { active: true, source: "local" });
+  assert.deepEqual(activeHalt("   "), { active: true, source: "local" });
+  assert.deepEqual(activeHalt(null), { active: false, source: null });
   assert.deepEqual(activeHalt(undefined), { active: false, source: null });
 });
 

@@ -355,6 +355,81 @@ test("HALT blocks place and still allows recon and flatten", async (t) => {
   assert.equal(health.halt.source, "local");
 });
 
+test("OPS-333 a HALT file halts while it is there, even empty or unreadable; without one nothing halts", async (t) => {
+  const halts = {
+    missing: () => {},
+    empty: (file) => writeFileSync(file, ""),
+    blank: (file) => writeFileSync(file, " \n"),
+    symlink: (file) => fs.symlinkSync("/dev/null", file),
+    directory: (file) => fs.mkdirSync(file),
+  };
+  for (const [name, write] of Object.entries(halts)) await t.test(name, async (t) => {
+    const seen = [];
+    const ctx = await start(t, { execute: async (intent) => { seen.push(intent.action); return okResult(intent); } });
+    write(path.join(ctx.stateDir, "HALT"));
+    const halted = name !== "missing", unreadable = ["symlink", "directory"].includes(name);
+    const response = await fetch(`${ctx.url}/v1/health`);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).halt, halted ? { active: true, source: "local", ...(unreadable ? { reason: "unreadable" } : {}) } : { active: false, source: null });
+    const place = await post(ctx.url, valid());
+    assert.equal(place.status, halted ? 422 : 200);
+    if (halted) assert.match(place.body.reason, /HALT/);
+    for (const action of ["recon", "flatten"]) assert.equal((await post(ctx.url, valid({ intentId: `j-halt-${action}`, action, order: undefined }))).status, 200);
+    assert.deepEqual(seen, [...(halted ? [] : ["place"]), "recon", "flatten"]);
+  });
+});
+
+test("OPS-333 health shows the last successful recon and degrades while recon attempts fail", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let fails = false;
+  const execute = async (intent) => { if (fails) throw new Error("broker reconciliation has errors"); return okResult(intent); };
+  const ctx = await start(t, { execute });
+  const body = (id) => valid({ intentId: `j-recon-${id}`, action: "recon", order: undefined });
+  const recon = (id, url = ctx.url) => post(url, body(id));
+  const health = async (url = ctx.url) => (await fetch(`${url}/v1/health`)).json();
+  const quiet = await health();
+  assert.equal(quiet.status, "ok");
+  assert.deepEqual(quiet.recon, { failing: false, lastSuccessAt: null, lastSuccessAgeSeconds: null, concurrentObservedAgeSeconds: null });
+
+  const first = body("good");
+  assert.equal((await post(ctx.url, first)).status, 200);
+  const ledger = openLedger(ctx.stateDir), state = ledger.load();
+  const at = state.intents.get("j-recon-good").finishedAt;
+  state.concurrentObservedAt = new Date(Date.now() - 7_200_000).toISOString();
+  ledger.save(state);
+  const good = await health();
+  assert.equal(good.status, "ok", "an old observation alone is no fault");
+  assert.equal(good.recon.failing, false);
+  assert.equal(good.recon.lastSuccessAt, at);
+  assert.ok(good.recon.lastSuccessAgeSeconds >= 0 && good.recon.lastSuccessAgeSeconds < 60);
+  assert.ok(good.recon.concurrentObservedAgeSeconds >= 7200 && good.recon.concurrentObservedAgeSeconds < 7260);
+
+  fails = true;
+  assert.equal((await recon("bad")).status, 422);
+  assert.equal((await post(ctx.url, first)).body.idempotentReplay, true, "a replay is no new reconciliation");
+  const restarted = await start(t, { execute, stateDir: ctx.stateDir });
+  for (const url of [ctx.url, restarted.url]) {
+    const failed = await health(url);
+    assert.equal(failed.status, "degraded");
+    assert.equal(failed.recon.failing, true);
+    assert.equal(failed.recon.lastSuccessAt, at);
+  }
+
+  fails = false;
+  assert.equal((await recon("again", restarted.url)).status, 200);
+  assert.equal((await health(restarted.url)).status, "ok");
+
+  // The outage of 2026-10-14: a full ledger refused recon before it was claimed.
+  const full = ledger.load();
+  full.executions = Array(50_000).fill({});
+  writeFileSync(ledger.statePath, JSON.stringify({ ...full, intents: Object.fromEntries(full.intents), firstOrders: {} }));
+  assert.equal((await recon("refused", restarted.url)).status, 500);
+  assert.equal(ledger.load().intents.has("j-recon-refused"), false);
+  const frozen = await health(restarted.url);
+  assert.equal(frozen.status, "degraded");
+  assert.equal(frozen.recon.failing, true);
+});
+
 test("KEEP and schema failures are rejected before execution", async (t) => {
   let calls = 0;
   const ctx = await start(t, {

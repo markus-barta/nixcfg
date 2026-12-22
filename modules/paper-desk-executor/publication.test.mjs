@@ -308,7 +308,7 @@ for (const pre of ["writeFileSync", "renameSync"]) test(`HALT route: ${pre} EIO 
   assert.equal(result.body.durability, undefined);
   assert.equal(faults.counts.preErrors, 1);
   assert.equal(faults.counts.publications, 0);
-  assert.equal(ledger.haltBody(), "");
+  assert.equal(ledger.haltBody(), null);
 });
 
 test("HALT route: healthy halt reports an earlier capture durability warning", async t => {
@@ -319,7 +319,7 @@ test("HALT route: healthy halt reports an earlier capture durability warning", a
   faults.restore();
   const { durability, durabilityCode } = ledger.captureDiagnostics();
   assert.deepEqual({ durability, durabilityCode }, { durability: "uncertain", durabilityCode: "EIO" });
-  assert.equal(ledger.haltBody(), "");
+  assert.equal(ledger.haltBody(), null);
   const result = await request(app, "POST", "/v1/halt", { reason: "operator stop" });
   assert.deepEqual(result, { status: 200, body: { status: "halted", active: true, source: "local", durability, durabilityCode } });
   assert.equal(faults.counts.postErrors, 1, "the halt must not inject another fault");
