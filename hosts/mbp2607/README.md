@@ -525,9 +525,22 @@ Until enabled, only the request subshell sources the workstation token.
 Both modes pass authorization to curl on stdin and keep it out of argv and
 curl's environment. The scan has a 45-second API budget. Queued jobs
 must match every offered label (case-insensitive); in-progress jobs count only
-when `runner_name` is this runner. Matching demand starts `ci`. Idle shutdown
+when `runner_name` is this runner. A queued job counts only when its run comes
+from this repository, not from a fork. Matching demand starts `ci`. Idle shutdown
 requires 20 minutes without demand or a local `Runner.Worker`. Before stopping,
 the guest freezes listeners, checks again for a worker, and drains idle units.
+
+GitHub's `status=` filter can miss a queued run (OPS-769). While `ci` is stopped
+and the filtered lists show no demand, the dispatcher takes one extra look at
+most every five minutes: the newest 30 runs of one repository, then the jobs of
+up to three runs that the filtered lists did not return. The clock decides which
+repository and which runs have their turn. That is at most 4 requests per look
+and 48 an hour for the whole host, or 96 with the token requests of the GitHub
+App. Only a queued job that matches the labels and has no runner counts, from a
+run of this repository that started in the last six hours. The look can start
+`ci` and does nothing else. After such a start it pauses for an hour, because
+the pickup limit below does not cover it. If the heavy lock is busy, the next
+look tries again and cancels nothing. The state file is `recent-look`.
 
 API/auth/response failures and a missing token use a bounded, API-free guest
 worker check. They stop `ci` after 20 minutes without a verified worker, with
@@ -740,9 +753,11 @@ false` through the reviewed Home Manager path and stop `ci` when its jobs
 finish. Keep the VM disk/enrollment for rollback. No other profile is managed.
 
 A manual diagnostic run in the guest is not a `Runner.Worker`, so idle shutdown
-ignores it. To keep a running VM for up to 60 minutes, write the current time to
-the acceptance lease. After that `ci` stops, even if the run is still active or
-the lease was renewed:
+ignores it. To keep a running VM, write the current time to the acceptance lease.
+It ends after 60 minutes. Then `ci` stops, at the latest after the normal
+20 idle minutes, even if the manual run is still active. Renewing a lease before
+it ends does not extend this, unless GitHub reported a job of this runner in the
+meantime: the 60 minutes then start again.
 
 ```bash
 date +%s >"$HOME/.local/state/ci-vm/acceptance-demand"
