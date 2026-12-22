@@ -46,7 +46,10 @@ receives only the kernels because it previously had no `AGENTS.md`. Missing
 Codex homes are skipped. Pi and Grok share the personal-agreements payload.
 After the upstream marker activation, `~/.codex/AGENTS.md` receives only the
 canonical personal agreements after the kernel END line; all preceding bytes
-stay intact. Its first foreign suffix replacement backs up the whole file.
+stay intact. Everything after the END line is generated: text added there is
+lost without a backup on the next activation, so edit `personal-agreements.md`
+instead. Only a section that does not start with the generated marker line
+(foreign text from before the adoption) is backed up first, as the whole file.
 Missing, duplicated, reversed or malformed markers, symlink targets, non-regular
 targets and symlinked immediate parents are refused with a warning.
 `~/.claude/CLAUDE.md` remains owned by the upstream marker writer.
