@@ -245,6 +245,17 @@ Dictionary keys reject `__proto__`, `constructor`, and `prototype` (including
 order reference thesis IDs). Server exceptions return a stable `code` and
 `reason`; full diagnostics stay in the journal and local audit log.
 
+A refused order rule (`code: "invalid_intent"`) also names itself: `rule` and
+`detail`, and for the caps `value`, `limit` and, where it counts, `quantity`,
+for example `"rule": "notional_eur", "detail": "notional 1028.73 exceeds EUR
+1000", "value": 1028.73, "limit": 1000, "quantity": 18` (OPS-816). EUR values
+include the 2% FX buffer. Rules: `side`, `quantity`, `trigger_side`,
+`stop_side`, `min_stop_fraction`, `fx_rate`, `halt`, `contract_type`,
+`per_name_risk_eur`, `notional_eur`, `init_day`, `new_per_day`,
+`desk_daily_risk_eur`, `fleet_daily_risk_eur`, `piling`, `desk_concurrent`,
+`fleet_concurrent`, `thesis_unresolved`. The caps need the ledger and a fresh FX
+rate, so only the executor checks them; the CLI checks the intent's form.
+
 The CLI is one self-contained file: a desk can copy or link it anywhere; it needs no
 executor setting such as `IB_DESK_ACCOUNT`. It carries the intent rules of
 `policy.mjs` (tested for parity) and the executor checks every intent again.

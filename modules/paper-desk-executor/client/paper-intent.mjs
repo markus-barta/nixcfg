@@ -28,6 +28,7 @@ function usage() {
 }
 
 function fail(message) { const error = new Error(message); error.exitCode = 2; throw error; }
+function refuse(_rule, detail) { fail(detail); }
 
 // Mirrored verbatim from the executor's policy.mjs, so a copied file works anywhere
 // and needs no executor setting such as the paper account; server.test.mjs checks
@@ -147,20 +148,20 @@ export function parseIntent(raw, now = Date.now()) {
     const symbol = validateKey(order.symbol, "symbol");
     if (KEEP.includes(symbol)) fail(`${symbol} is KEEP and can never be traded`, "keep_protected");
     const side = text(order.side, "side").toUpperCase();
-    if (!["BUY", "SELL"].includes(side)) fail("side must be BUY or SELL");
-    if (!Number.isSafeInteger(order.quantity) || order.quantity <= 0) fail("quantity must be a positive integer");
+    if (!["BUY", "SELL"].includes(side)) refuse("side", "side must be BUY or SELL");
+    if (!Number.isSafeInteger(order.quantity) || order.quantity <= 0) refuse("quantity", "quantity must be a positive integer", typeof order.quantity === "number" ? { quantity: order.quantity } : {});
     const limitPrice = positive(order.limitPrice, "limitPrice");
     const stopPrice = positive(order.stopPrice, "stopPrice");
     const entryType = order.entryType === undefined ? "LMT" : text(order.entryType, "entryType").toUpperCase();
     if (!["LMT", "STP_LMT"].includes(entryType)) fail("entryType must be LMT or STP_LMT");
     if (entryType === "LMT" && order.triggerPrice !== undefined) fail("triggerPrice requires STP_LMT");
     const triggerPrice = entryType === "STP_LMT" ? positive(order.triggerPrice, "triggerPrice") : limitPrice;
-    if (entryType === "STP_LMT" && (side === "BUY" ? triggerPrice > limitPrice : triggerPrice < limitPrice)) fail("triggerPrice must be on the protected side of limitPrice");
+    if (entryType === "STP_LMT" && (side === "BUY" ? triggerPrice > limitPrice : triggerPrice < limitPrice)) refuse("trigger_side", "triggerPrice must be on the protected side of limitPrice", { triggerPrice, limitPrice });
     if ((side === "BUY" && stopPrice >= triggerPrice) || (side === "SELL" && stopPrice <= triggerPrice)) {
-      fail("stopPrice must protect the entry side");
+      refuse("stop_side", "stopPrice must protect the entry side", { stopPrice, entryPrice: triggerPrice });
     }
     const stopFraction = Math.abs(triggerPrice - stopPrice) / triggerPrice;
-    if (stopFraction + Number.EPSILON < LIMITS.minStopFraction) fail("protective stop must be at least 0.5% from entry");
+    if (stopFraction + Number.EPSILON < LIMITS.minStopFraction) refuse("min_stop_fraction", "protective stop must be at least 0.5% from entry", { value: Math.floor(stopFraction * 1e6) / 1e6, limit: LIMITS.minStopFraction });
     if (order.currency !== "USD") fail("only USD Stage-0 stocks are accepted");
     order = { symbol, side, quantity: order.quantity, limitPrice, stopPrice, currency: "USD", ...(entryType === "STP_LMT" ? { entryType, triggerPrice } : {}) };
   }

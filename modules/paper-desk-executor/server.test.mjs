@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import { parseIntent as clientParseIntent, runClient, validateKey as clientValidateKey } from "./client/paper-intent.mjs";
 
-import { DESKS, KEEP, LIMITS, digest, parseIntent, validateKey } from "./policy.mjs";
+import { DESKS, KEEP, LIMITS, digest, evaluatePlacement, parseIntent, validateKey } from "./policy.mjs";
 import { createServer, createResultsSampler } from "./server.mjs";
 import { createCapture } from "../joe-results-producer/capture.mjs";
 import { createFxSampler } from "./fx-sampler.mjs";
@@ -691,8 +691,8 @@ test("client validation is identical to the executor's policy", () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
   const declarations = (source) => new Map([...source.matchAll(/^(?:export )?(function (\w+)\((?:.*\}|[\s\S]*?^\})|const (\w+) = .*)$/gm)].map((match) => [match[2] || match[3], match[1]]));
   const client = declarations(read("./client/paper-intent.mjs")), policy = declarations(read("./policy.mjs"));
-  // fail() maps to exit codes in the client; LIMITS carries only the one it needs.
-  const mirrored = [...client.keys()].filter((name) => policy.has(name) && !["fail", "LIMITS"].includes(name));
+  // fail() and refuse() map to exit codes in the client; LIMITS carries only the one it needs.
+  const mirrored = [...client.keys()].filter((name) => policy.has(name) && !["fail", "refuse", "LIMITS"].includes(name));
   assert.deepEqual(mirrored.toSorted(), ["DESKS", "KEEP", "RESERVED_KEYS", "SCHEMA", "exactKeys", "instant", "newYorkDay", "normalizeOrderRef", "object", "parseIntent", "positive", "text", "validateKey"]);
   for (const name of mirrored) assert.equal(client.get(name), policy.get(name), `${name} differs: copy it from policy.mjs`);
   assert.deepEqual([...new Set([...client.get("parseIntent").matchAll(/LIMITS\.(\w+)/g)].map((match) => match[1]))], ["minStopFraction"], "copy every limit that parseIntent uses");
@@ -822,6 +822,35 @@ test("internal errors are recorded in audit and journal while clients receive st
   const health = await fetch(`${broken.url}/v1/health`);
   assert.equal(health.status, 500);
   assert.deepEqual(await health.json(), { status: "rejected", code: "executor_error", reason: "executor operation failed" });
+});
+
+test("OPS-816 the 422 answer, its replay and the 400 answer name the rule with its numbers", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const execute = async (intent) => evaluatePlacement(intent, { positions: [], openOrders: [] }, { placements: [] }, { stockType: "COMMON", usdToEur: 0.9205 });
+  const ctx = await start(t, { execute });
+  const intent = valid({ order: { ...valid().order, quantity: 18, limitPrice: 60.87, stopPrice: 60.4 } });
+  const refusal = { code: "invalid_intent", reason: "intent validation failed", rule: "notional_eur", detail: "notional 1028.73 exceeds EUR 1000", value: 1028.73, limit: 1000, quantity: 18 };
+  for (const replay of [{}, { idempotentReplay: true }]) {
+    const { status, body } = await post(ctx.url, intent);
+    assert.equal(status, 422);
+    const { observedAt: _observedAt, ...rest } = body;
+    assert.deepEqual(rest, { status: "rejected", intentId: intent.intentId, desk: "j", action: "place", ...refusal, ...replay });
+    assert.equal(JSON.stringify(body).includes(process.env.IB_DESK_ACCOUNT), false);
+  }
+  const invalid = await post(ctx.url, valid({ order: { ...valid().order, quantity: 0 } }));
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(invalid.body, { status: "rejected", code: "invalid_intent", reason: "intent validation failed", rule: "quantity", detail: "quantity must be a positive integer", quantity: 0 });
+});
+
+test("OPS-816 a rule never names itself once an order was sent or the error is internal", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const publicRule = { rule: "notional_eur", detail: "detail" };
+  for (const [sent, publicCode, code] of [[true, "invalid_intent", "uncertain"], [false, undefined, "executor_error"]]) {
+    const ctx = await start(t, { execute: async (_intent, _state, { submission }) => { submission.sent = sent; throw Object.assign(new Error("internal"), { publicCode, publicRule }); } });
+    const { body } = await post(ctx.url, valid());
+    assert.equal(body.code, code);
+    assert.equal(Object.hasOwn(body, "rule") || Object.hasOwn(body, "detail"), false);
+  }
 });
 
 test("CLI modify-stop produces the exact shape for either selector and rejects malformed options before fetch", async () => {

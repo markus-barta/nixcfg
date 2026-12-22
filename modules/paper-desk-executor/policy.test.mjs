@@ -1,5 +1,6 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -167,6 +168,45 @@ test("host-side Stage-0 brakes reject HALT, ETF, risk, notional, daily and concu
     evaluatePlacement(intent, emptySnapshot, { ...emptyState(), placements: rejectedOnly }, { stockType: "COMMON", usdToEur: 0.9 }).riskEur,
     1.84,
   );
+});
+
+test("OPS-816 every refusal names its rule and numbers, and no other data", () => {
+  const day = newYorkDay();
+  const order = (change) => valid({ order: { ...valid().order, ...change } });
+  const at = (snapshot = {}, state = {}, options = {}, change = {}) => () => evaluatePlacement(parseIntent(order(change)), { ...emptySnapshot, ...snapshot }, { ...emptyState(), ...state }, { stockType: "COMMON", usdToEur: 0.9, ...options });
+  const placed = (count, desk, riskEur) => ({ placements: Array(count).fill({ day, desk, riskEur, status: "submitted" }) });
+  const ref = parseIntent(valid()).orderRef;
+  // OPS-816: SELL STP_LMT 18 x 60.87 at 0.9205 was refused with the generic text only.
+  const incident = { side: "SELL", quantity: 18, entryType: "STP_LMT", triggerPrice: 60.87, limitPrice: 60.8, stopPrice: 61.3 };
+  const cases = [
+    ["side", {}, () => parseIntent(order({ side: "HOLD" }))],
+    ["quantity", { quantity: 1.5 }, () => parseIntent(order({ quantity: 1.5 }))],
+    ["quantity", {}, () => parseIntent(order({ quantity: { note: "not a number" } }))],
+    ["trigger_side", { triggerPrice: 101, limitPrice: 100 }, () => parseIntent(order({ entryType: "STP_LMT", triggerPrice: 101 }))],
+    ["stop_side", { stopPrice: 101, entryPrice: 100 }, () => parseIntent(order({ stopPrice: 101 }))],
+    ["stop_side", { stopPrice: 60, entryPrice: 60.87 }, () => parseIntent(order({ ...incident, stopPrice: 60 }))],
+    ["min_stop_fraction", { value: 0.004, limit: 0.005 }, () => parseIntent(order({ stopPrice: 99.6 }))],
+    ["fx_rate", {}, at({}, {}, { usdToEur: undefined })],
+    ["halt", {}, at({}, {}, { halt: true })],
+    ["contract_type", {}, at({}, {}, { stockType: "ETF" })],
+    ["per_name_risk_eur", { value: 27.55, limit: 25, quantity: 30 }, at({}, {}, {}, { quantity: 30 })],
+    ["notional_eur", { value: 1028.73, limit: 1000, quantity: 18 }, at({}, {}, { usdToEur: 0.9205 }, incident)],
+    ["init_day", {}, at({}, { initializedAt: new Date().toISOString() }, { blockOnInitDay: true })],
+    ["new_per_day", { value: 2, limit: 2 }, at({}, placed(2, "j", 1))],
+    ["desk_daily_risk_eur", { value: 50.84, limit: 50, quantity: 2 }, at({}, placed(1, "j", 49))],
+    ["fleet_daily_risk_eur", { value: 50.84, limit: 50, quantity: 2 }, at({}, placed(1, "joe", 49))],
+    ["piling", {}, at({ positions: [{ symbol: "AAPL", position: 1 }] })],
+    ["desk_concurrent", { value: 3, limit: 3 }, at({ deskPositions: ["MSFT", "NVDA", "META"].map((symbol) => ({ desk: "j", symbol, quantity: 1 })) })],
+    ["fleet_concurrent", { value: 6, limit: 6 }, at({ positions: ["A", "B", "C", "D", "E", "F"].map((symbol) => ({ symbol, position: 1 })) })],
+    ["thesis_unresolved", {}, at({}, { intents: new Map([["j-other-intent", { orderRef: ref, status: "uncertain" }]]) })],
+  ];
+  for (const [rule, numbers, refused] of cases) assert.throws(refused, (error) => {
+    assert.equal(error.publicCode, "invalid_intent");
+    assert.deepEqual(error.publicRule, { rule, detail: error.message, ...numbers });
+    return true;
+  }, rule);
+  const named = readFileSync(new URL("policy.mjs", import.meta.url), "utf8").matchAll(/refuse\("([a-z_]+)"/g);
+  assert.deepEqual([...new Set([...named].map((match) => match[1]))].sort(), [...new Set(cases.map(([rule]) => rule))].sort(), "each named rule has a case");
 });
 
 test("owned flatten derives quantities from client IDs and always excludes KEEP", () => {

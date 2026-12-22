@@ -58,7 +58,7 @@ const PUBLIC_ERRORS = new Map([
 function publicFailure(error) {
   const code = error?.code === "uncertain" ? "uncertain"
     : PUBLIC_ERRORS.has(error?.publicCode) ? error.publicCode : "executor_error";
-  return { code, reason: ["modify_stop_refused", "attribution_refused", "placement_refused"].includes(code) ? error.publicReason || PUBLIC_ERRORS.get(code) : PUBLIC_ERRORS.get(code) };
+  return { code, reason: ["modify_stop_refused", "attribution_refused", "placement_refused"].includes(code) ? error.publicReason || PUBLIC_ERRORS.get(code) : PUBLIC_ERRORS.get(code), ...(code === "invalid_intent" ? error.publicRule : {}) };
 }
 
 function send(response, status, body) {
