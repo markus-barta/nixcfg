@@ -3,9 +3,22 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo}"
-python3 -B -m unittest discover -s tests -p 'test_docker_image_gc.py' -v
-python3 -B tests/docker-image-gc-unit-orders.py --order random --seed 32706
-python3 -B tests/docker-image-gc-unit-orders.py --order reverse
+# The three orders share no state (own process, own temporary directories), so
+# they run side by side. Each line of output names its order.
+orders=(discovery random reverse)
+pids=()
+for order in "${orders[@]}"; do
+  python3 -B tests/docker-image-gc-unit-orders.py --order "${order}" --seed 32706 2>&1 | sed -u "s/^/[${order}] /" &
+  pids+=("$!")
+done
+failed=0
+for i in "${!orders[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    echo "T115 FAILED: ${orders[$i]} order. See the lines marked [${orders[$i]}]; 'Timeout' there means that one test exceeded its limit and the stack names it." >&2
+    failed=1
+  fi
+done
+[ "${failed}" = 0 ]
 for file in hosts/csb1/docker-image-gc.nix tests/docker-image-gc-names.nix tests/docker-image-gc-vm.nix; do
   nix-instantiate --parse "${file}" >/dev/null
 done

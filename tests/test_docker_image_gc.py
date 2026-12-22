@@ -3272,9 +3272,13 @@ class SafetyAlphabetTests(Base):
         # Unlike the hash and switch classes, [^/] is not an ASCII alphabet.
         # Exercise its entire Python character domain without creating a
         # million filesystem fixtures. Store-scan integration is tested below.
-        import re
         pattern = self.gc.STORE_SYSTEM.pattern
         self.assertEqual(pattern.count("[^/]"), 1, "missing store suffix class anchor")
+        self.assertTrue(pattern.startswith("^"), "missing store pattern start anchor")
+        # Every narrowing mutant in one compiled pattern: it reads the character
+        # that its suffix class lacks from the front of the subject. Compiling
+        # 1.1 million patterns took a minute per order (OPS-807).
+        narrowed = re.compile(r"^([\s\S])" + pattern[1:].replace("[^/]", r"(?:(?!\1)[^/])"))
         prefix = "0" * 32 + "-nixos-system-"
         killed = 0
         for point in range(sys.maxunicode + 1):
@@ -3284,8 +3288,9 @@ class SafetyAlphabetTests(Base):
                 continue
             name = prefix + char
             self.assertIsNotNone(self.gc.STORE_SYSTEM.fullmatch(name), f"suffix U+{point:04X}")
-            narrowed = pattern.replace("[^/]", "(?:(?!" + re.escape(char) + ")[^/])")
-            self.assertIsNone(re.compile(narrowed).fullmatch(name), f"surviving suffix U+{point:04X}")
+            self.assertIsNone(narrowed.fullmatch(char + name), f"surviving suffix U+{point:04X}")
+            # The same mutant accepts another suffix: only this character is gone.
+            self.assertIsNotNone(narrowed.fullmatch(char + prefix + ("y" if char == "x" else "x")), f"overbroad mutant U+{point:04X}")
             killed += 1
         self.assertEqual(killed, sys.maxunicode)
         print(f"ok store suffix regex mutants: {killed}", file=sys.stderr)
@@ -5121,8 +5126,19 @@ for _module,_names in ((os,{"open":()} | HARNESS.GuardedOS.OS_METADATA | HARNESS
         setattr(Isolation9BindingTests,"test_admit_"+_label,binding9_test(_module,_name,admission=True))
 
 
+def no_disk_wait(test):
+    """The evidence tests check order, authority and deadlines, never the disk.
+
+    Their one-second budgets would otherwise include the real disk of the
+    runner, and one slow flush fails an unrelated change (OPS-807). fstat still
+    refuses a closed descriptor.
+    """
+    test.enterContext(mock.patch.object(os, "fsync", os.fstat))
+
+
 class Isolation9EvidenceTests(unittest.TestCase):
     def setUp(self):
+        no_disk_wait(self)
         self.r = SocketIsolationTests.helper("docker-image-gc-realtime")
         self.identity = dict(worker="worker-1",token="fixture-token",source="s"*64,manifest="m"*64)
 
@@ -5415,6 +5431,7 @@ for _name in dir(Isolation9EvidenceTests):
 
 class Isolation9CasePathTests(unittest.TestCase):
     def setUp(self):
+        no_disk_wait(self)
         self.r=SocketIsolationTests.helper("docker-image-gc-realtime")
         self.root=Path(self.enterContext(tempfile.TemporaryDirectory(prefix="ops327-case-",dir=REPO)))
 
@@ -7812,6 +7829,12 @@ class Isolation12LifecycleTests(unittest.TestCase):
                     publishers[1].close(); publishers[1] = None
                     second.thread.join(2)
                     self.assertFalse(second.thread.is_alive())
+                    # The collector handles the last confirmation after send()
+                    # returned. Without this wait its certificate could be the
+                    # stalled write, and the record below a second append.
+                    until = time.monotonic() + 2
+                    while first.timing_confirmed < 3 and time.monotonic() < until: time.sleep(.001)
+                    self.assertEqual(first.timing_confirmed, 3)
                     stall.set()
                     record = dict(identity=first.identity, pid=os.getpid(), seq=4, kind='PHASE',
                                   label='destructive-phase', _timing=dict(started=r._MONOTONIC(), window=None))
