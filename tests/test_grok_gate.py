@@ -8,9 +8,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from contextlib import redirect_stderr
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location("grok_gate", Path(__file__).resolve().parents[1] / "scripts/grok-gate.py")
 gate = importlib.util.module_from_spec(SPEC)
@@ -287,13 +288,17 @@ class GrokGate(unittest.TestCase):
             (gate.LOCK / "owner").unlink()
             gate.LOCK.rmdir()
 
-        with patch.object(gate.time, "sleep", side_effect=release) as sleep:
+        def own_sleep(effect):  # only the gate's: subprocess sleeps as well until a process is gone
+            clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=Mock(side_effect=effect))
+            return patch.object(gate, "time", clock)
+
+        with own_sleep(release) as clock:
             self.assertEqual(self.run_gate()[0], 0)
-        sleep.assert_called_once()
+        clock.sleep.assert_called_once()
         gate.LOCK.mkdir()
         self.write(gate.LOCK / "owner", "someone")
         os.utime(gate.LOCK, (0, 0))
-        with patch.object(gate.time, "sleep", side_effect=AssertionError("stale lock not taken")):
+        with own_sleep(AssertionError("stale lock not taken")):
             self.assertEqual(self.run_gate()[0], 0)
 
 
