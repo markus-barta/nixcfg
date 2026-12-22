@@ -525,9 +525,17 @@ Until enabled, only the request subshell sources the workstation token.
 Both modes pass authorization to curl on stdin and keep it out of argv and
 curl's environment. The scan has a 45-second API budget. Queued jobs
 must match every offered label (case-insensitive); in-progress jobs count only
-when `runner_name` is this runner. Matching demand starts `ci`. Idle shutdown
-requires 20 minutes without demand or a local `Runner.Worker`. Before stopping,
-the guest freezes listeners, checks again for a worker, and drains idle units.
+when `runner_name` is this runner. GitHub's `status=` filter can miss a queued
+run (OPS-769). When the filtered lists show no demand, the dispatcher also reads
+the newest 30 runs without a filter. It inspects up to five queued or
+in-progress runs that those lists did not return and that started in the last
+six hours, and logs each run that turns out to be demand. This lookup uses one
+request per idle tick, normally at most six per tick, and never more than 360
+per clock hour (`recent-run-calls` in the state directory). At the limit, or
+when the lookup fails, demand is unknown: a stopped VM stays stopped. Matching
+demand starts `ci`. Idle shutdown requires 20 minutes without demand or a local
+`Runner.Worker`. Before stopping, the guest freezes listeners, checks again for
+a worker, and drains idle units.
 
 API/auth/response failures and a missing token use a bounded, API-free guest
 worker check. They stop `ci` after 20 minutes without a verified worker, with

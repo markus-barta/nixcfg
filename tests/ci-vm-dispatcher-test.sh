@@ -134,7 +134,7 @@ else:
 STUB
 cat >"$work/bin/curl" <<'STUB'
 #!/usr/bin/env python3
-import base64, json, os, sys
+import base64, datetime, json, os, sys
 from urllib.parse import parse_qs, urlparse
 args = sys.argv[1:]
 assert args[0] == "-q", "curl must ignore implicit user config"
@@ -234,13 +234,20 @@ if not is_jobs:
     if scenario == "short-runs": print('{"workflow_runs": [], "total_count": 1}'); sys.exit()
     if scenario == "negative-count": print('{"workflow_runs": [], "total_count": -1}'); sys.exit()
     if scenario == "huge-count": print('{"workflow_runs": [], "total_count": 1e100}'); sys.exit()
-    status = query["status"][0]
-    active = status == ("in_progress" if scenario in {"progress", "foreign-progress"} else "queued")
+    state = "in_progress" if scenario in {"progress", "foreign-progress", "recent-progress"} else "queued"
+    recent = "status" not in query
+    if recent:
+        assert query == {"per_page": ["30"], "page": ["1"]} and "--compressed" in args, "unbounded newest-run lookup"
+        if scenario == "recent-failure": sys.exit(22)
+    active = recent or query["status"][0] == state and not scenario.startswith("recent-")
     active = active and scenario != "empty"
     if scenario == "multiple" and repo == "hausnetz": active = False
     if active and scenario == "run-pages":
         runs = [{"id": i} for i in range(1, 101)] if page == 1 else [{"id": 101}]
         total = 101
+    elif active and scenario == "recent-many":
+        runs = [{"id": i} for i in range(30, 0, -1)]
+        total = 900
     else:
         runs = [{"id": int(os.environ.get("CI_TEST_RUN_ID", "11")),
                  "html_url": "https://github.com/inspr-at/hausnetz/actions/runs/" + os.environ.get("CI_TEST_RUN_ID", "11"),
@@ -248,15 +255,20 @@ if not is_jobs:
                  "path": os.environ.get("CI_TEST_WORKFLOW", ".github/workflows/nix.yml"),
                  "pull_requests": [] if os.environ.get("CI_TEST_NIGHTLY") == "1" else [{"number": 42}]}] if active else []
         total = len(runs)
+    started = int(os.environ["CI_TEST_NOW"]) - int(os.environ.get("CI_TEST_RUN_AGE", "60"))
+    for run in runs:
+        run["status"] = "completed" if scenario == "recent-completed" else state
+        run["run_started_at"] = datetime.datetime.fromtimestamp(started, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if scenario == "recent-malformed": del run["status"]
     print(json.dumps({"workflow_runs": runs, "total_count": total}))
 else:
     if scenario == "malformed-jobs": print('{"jobs": [{"status":"queued", "labels":null}], "total_count":1}'); sys.exit()
     if scenario == "short-jobs": print('{"jobs": [], "total_count": 1}'); sys.exit()
     if scenario == "wrong-arch": labels[2] = "X64"
-    if scenario == "wrong-host": labels[3] = "agm2"
+    if scenario in {"wrong-host", "recent-many"}: labels[3] = "agm2"
     if scenario == "no-labels": labels = []
     if scenario == "shared": labels.remove("mbp2607")
-    status = "in_progress" if scenario in {"progress", "foreign-progress"} else "completed" if scenario == "completed" else "queued"
+    status = "in_progress" if scenario in {"progress", "foreign-progress", "recent-progress"} else "completed" if scenario == "completed" else "queued"
     jobs = [{"status": status, "labels": labels, "runner_name": "another-runner" if scenario == "foreign-progress" else "mbp2607-" + repo}]
     if scenario == "mixed-pinned-shared": jobs.append({"status":"queued", "labels":["self-hosted", "linux", "arm64", repo, "kvm"]})
     total = len(jobs)
@@ -457,7 +469,7 @@ PY_HEAVY_FIXTURE
   unset CI_VM_MODE CI_VM_AEON_BUILDER
   unset CI_VM_APP_ID CI_VM_APP_INSTALLATION_ID CI_VM_APP_KEY_FILE CI_TEST_MINT_FAIL
   unset CI_TEST_WORKER_OUTPUT CI_TEST_DRAIN_OUTPUT CI_TEST_ENROLLED_OUTPUT
-  unset CI_TEST_FRESH_SCAN
+  unset CI_TEST_FRESH_SCAN CI_TEST_RUN_AGE
   render_host_helper "$dispatcher"
 }
 run_tick() {
@@ -782,6 +794,92 @@ for scenario in job-pages run-pages multiple mixed; do
   started || fail "$scenario demand missed"
 done
 echo 'ok coverage: paginated runs/jobs, multiple repos, known demand despite another repo API failure'
+
+# OPS-769: the status-filtered lists are empty while a recent run waits.
+recent_calls() { calls 'runs?per_page=30&page=1$'; }
+recent_lookup_contract() {
+  local script=$1 scenario
+  new_case
+  enable_test_app
+  export CI_TEST_SCENARIO=recent-queued
+  run_tick "$script" || return 1
+  started && [[ "$(calls MINT)" == "$(calls 'GET')" ]] || return 1
+  grep -q "run=11 is missing from GitHub's filtered run lists; newest-run lookup found it queued" "$case_dir/out" || return 1
+  [[ "$(calls 'runs?status=')" == 2 && "$(recent_calls)" == 1 && "$(calls '/11/jobs?')" == 1 ]] || return 1
+  # Nobody picks it up: the pickup limit and backoff apply on every tick.
+  export CI_TEST_NOW=1300
+  run_tick "$script" || return 1
+  export CI_TEST_NOW=1600
+  run_tick "$script" || return 1
+  grep -q 'UNSERVABLE' "$case_dir/out" && [[ "$(calls 'colima stop')" == 1 ]] || return 1
+  export CI_TEST_NOW=1660
+  run_tick "$script" || return 1
+  [[ "$(calls 'colima start')" == 1 ]] || return 1
+  # A job of this runner that only the lookup can see keeps ci running.
+  new_case
+  echo running >"$case_dir/vm"
+  echo 1 >"$case_dir/state/last-demand"
+  export CI_TEST_SCENARIO=recent-progress CI_TEST_NOW=5000
+  run_tick "$script" || return 1
+  unchanged && [[ "$(<"$case_dir/state/last-demand")" == 5000 ]] || return 1
+  # The heavy lock counts the wait across ticks and cancels once, as before.
+  new_case
+  heavy_owner papp-night "$$"
+  export CI_TEST_SCENARIO=recent-queued
+  run_tick "$script" || return 1
+  export CI_TEST_NOW=1300
+  run_tick "$script" || return 1
+  export CI_TEST_NOW=1600
+  run_tick "$script" || return 1
+  unchanged && [[ "$(calls 'POST .*cancel')" == 1 ]] || return 1
+  # Completed or old runs cost no job request; a failed lookup never certifies.
+  for scenario in recent-completed recent-old recent-failure recent-malformed; do
+    new_case
+    export CI_TEST_SCENARIO=$scenario
+    if [[ "$scenario" == recent-old ]]; then export CI_TEST_SCENARIO=recent-queued CI_TEST_RUN_AGE=21600 CI_TEST_NOW=50000; fi
+    run_tick "$script" || return 1
+    unchanged && [[ "$(recent_calls)" == 1 && "$(calls '/jobs?')" == 0 ]] || return 1
+    case "$scenario" in
+    recent-failure | recent-malformed) grep -q 'demand unknown' "$case_dir/out" || return 1 ;;
+    *) ! grep -q 'demand unknown' "$case_dir/out" || return 1 ;;
+    esac
+  done
+  # Known demand needs no second lookup; a listed run is not inspected twice.
+  new_case
+  export CI_TEST_SCENARIO=queued
+  run_tick "$script" || return 1
+  [[ "$(recent_calls)" == 0 ]] || return 1
+  new_case
+  export CI_TEST_SCENARIO=wrong-host
+  run_tick "$script" || return 1
+  unchanged && [[ "$(recent_calls)" == 1 && "$(calls '/11/jobs?')" == 1 ]]
+}
+recent_limit_contract() {
+  local script=$1
+  # At most one list and five job requests per tick, counted across ticks.
+  new_case
+  export CI_TEST_SCENARIO=recent-many
+  run_tick "$script" || return 1
+  unchanged && [[ "$(recent_calls)" == 1 && "$(calls '/jobs?')" == 5 && "$(<"$CI_VM_STATE_DIR/recent-run-calls")" == '0 6' ]] || return 1
+  run_tick "$script" || return 1
+  [[ "$(<"$CI_VM_STATE_DIR/recent-run-calls")" == '0 12' ]] || return 1
+  # The last allowed call lists the run; its jobs stay unread, so nothing starts.
+  new_case
+  export CI_TEST_SCENARIO=recent-queued
+  printf '0 359\n' >"$CI_VM_STATE_DIR/recent-run-calls"
+  run_tick "$script" || return 1
+  unchanged && [[ "$(recent_calls)" == 1 && "$(calls '/jobs?')" == 0 ]] || return 1
+  grep -q 'limit of 360 API calls per hour reached' "$case_dir/out" && grep -q 'demand unknown' "$case_dir/out" || return 1
+  run_tick "$script" || return 1
+  unchanged && [[ "$(recent_calls)" == 1 ]] || return 1
+  # An unreadable counter counts as used up; the next hour starts at zero.
+  printf '0 x\n' >"$CI_VM_STATE_DIR/recent-run-calls"
+  run_tick "$script" || return 1
+  unchanged && [[ "$(recent_calls)" == 1 ]] || return 1
+  export CI_TEST_NOW=3600
+  run_tick "$script" || return 1
+  started && [[ "$(<"$CI_VM_STATE_DIR/recent-run-calls")" == '1 2' ]]
+}
 
 new_case
 echo running >"$case_dir/vm"
@@ -1137,6 +1235,31 @@ started = datetime.datetime.fromtimestamp(int(sys.argv[4]), datetime.timezone.ut
 (path / "owner.json").write_text(json.dumps(dict(schema="mbp2607-heavy-lock.v1", owner=sys.argv[2], pid=int(sys.argv[3]), started_at=started, job_url="https://example.test/papp/1", host="mbp2607")))
 PY
 }
+recent_lookup_contract "$dispatcher" || fail 'newest-run lookup missed demand, or accepted completed, old or unreadable runs'
+recent_limit_contract "$dispatcher" || fail 'newest-run lookup exceeded its per-tick or hourly limit'
+python3 - "$dispatcher" "$work" <<'PY_RECENT'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+for name, old, new in [
+    ('filter-only', 'for status in in_progress queued recent; do', 'for status in in_progress queued; do'),
+    ('any-age', '> $now - 21600', '> 0'),
+    ('any-status', '(.status == "queued" or .status == "in_progress") and', ''),
+    ('listed-again', 'IN($listed[]) | not', 'IN($listed[]) | true'),
+    ('all-runs', '.id][:5][]', '.id][]'),
+    ('uncounted-jobs', '[ "$status" != recent ] || recent_call_allowed || return 2\n', ':\n'),
+    ('no-hourly-limit', '-ge 360 ]', '-ge 99999 ]')]:
+    assert source.count(old) == 1, (name, source.count(old))
+    Path(sys.argv[2], name + '-mutant.sh').write_text(source.replace(old, new))
+PY_RECENT
+for mutation in filter-only any-age any-status listed-again; do
+  if recent_lookup_contract "$work/$mutation-mutant.sh"; then fail "newest-run lookup $mutation mutant survived"; fi
+done
+for mutation in all-runs uncounted-jobs no-hourly-limit; do
+  if recent_limit_contract "$work/$mutation-mutant.sh"; then fail "newest-run lookup $mutation mutant survived"; fi
+done
+echo 'ok newest-run lookup: demand missing from the filtered lists starts or retains ci; six calls per tick, 360 per hour, fail closed; seven mutants rejected'
+
 acquire_contract() {
   new_case
   export CI_TEST_SCENARIO=queued
