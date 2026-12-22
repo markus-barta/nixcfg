@@ -16,7 +16,8 @@ function* rows(fd, { strictTail = true, offset = 0, previous: initialHash = '0'.
     pending = Buffer.concat([pending, chunk.subarray(0, count)]);
     let end;
     while ((end = pending.indexOf(10)) !== -1) {
-      const row = JSON.parse(pending.subarray(0, end).toString('utf8'));
+      let row;
+      try { row = JSON.parse(pending.subarray(0, end).toString('utf8')); } catch { throw new Error('journal_corrupt'); }
       pending = pending.subarray(end + 1);
       if (row.n !== ++n || row.previous !== previous || row.hash !== hash({ n: row.n, previous: row.previous, entry: row.entry })) throw new Error('journal_corrupt');
       previous = row.hash;
@@ -78,9 +79,10 @@ export function readJournal(filename) {
 // A poll reads only the newly appended suffix. Startup verifies the full chain
 // once; later polls recheck the last committed line as a bounded anchor.
 export function createJournalReader(filename) {
-  let offset = 0, count = 0, previous = '0'.repeat(64), identity, anchor, failed = false;
+  let offset = 0, count = 0, previous = '0'.repeat(64), identity, anchor, failure;
   return onRow => {
-    if (failed) throw new Error('capture_history_rewritten');
+    // Stay stopped until a restart, and keep naming the first cause.
+    if (failure) throw failure;
     const fd = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const info = fstatSync(fd), nextIdentity = `${info.dev}:${info.ino}`;
@@ -99,6 +101,6 @@ export function createJournalReader(filename) {
         offset = row.end; count = row.n; previous = row.hash;
       }
       return count;
-    } catch (error) { failed = true; throw error; } finally { closeSync(fd); }
+    } catch (error) { failure = error; throw error; } finally { closeSync(fd); }
   };
 }

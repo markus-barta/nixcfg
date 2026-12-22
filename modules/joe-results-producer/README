@@ -117,6 +117,12 @@ log at most once per 15 minutes and do not stop Results publication.
 The outcomes reader caps its input at
 64 MiB; exceeding it fails closed.
 
+A failed attempt logs one JSON line. Its status is ingress_rejected (with the
+HTTP status and reason), one of the fixed codes in transport.mjs, or
+producer_failed for anything unexpected, with a reason such as ENOENT for a
+file error. A failed start logs producer_start_failed with the same code as
+its reason. Error texts are never logged; they can hold data.
+
 Offline validation (local cached nixpkgs, no NixOS build):
   bash tests/T100-joe-results-producer.sh
   node --test hosts/hsb0/docker/joe-board-pusher/*.test.mjs

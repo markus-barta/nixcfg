@@ -55,6 +55,17 @@ export function createEquityCloseDiagnosticsWriter(filename = '/var/lib/joe-resu
   };
 }
 
+export async function readExecutorHealth(url, fetchImpl = fetch) {
+  // No connection, a timeout and an unusable answer are the same outage here.
+  try {
+    const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+    if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+    const text = await response.text();
+    if (Buffer.byteLength(text) > 65536) throw new Error();
+    return JSON.parse(text);
+  } catch { throw new Error('executor_unavailable'); }
+}
+
 async function main() {
   verifyContracts();
   const options = readJson(process.argv[2]);
@@ -72,13 +83,7 @@ async function main() {
   });
   const runner = createRunner({ producer, transport,
     readSource: () => '/var/lib/paper-desk-executor/results-input.jsonl',
-    readHealth: async () => {
-      const response = await fetch(health, { redirect: 'error', signal: AbortSignal.timeout(3000) });
-      if (!response.ok) { await response.body?.cancel(); throw new Error('executor_unavailable'); }
-      const text = await response.text();
-      if (Buffer.byteLength(text) > 65536) throw new Error('executor_unavailable');
-      return JSON.parse(text);
-    },
+    readHealth: () => readExecutorHealth(health),
   });
   const writeCloseDiagnostics = createEquityCloseDiagnosticsWriter();
   let stopping = false;
@@ -95,8 +100,9 @@ async function main() {
   } finally { producer.close(); }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(() => {
-  console.error(JSON.stringify({ status: 'producer_start_failed' })); process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(error => {
+  const { status, reason = status } = failureDiagnostic(error);
+  console.error(JSON.stringify({ status: 'producer_start_failed', reason })); process.exitCode = 1;
 });
 
 export function executorHealthUrl(value) {
