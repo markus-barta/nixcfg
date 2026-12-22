@@ -26,6 +26,9 @@ What it asserts, and why each one exists:
     resolver at 127.0.0.11; overriding it breaks container-name resolution.
   * every host-network service DID gain it, or the migration silently undoes
     the OPS-113 fix.
+  * exactly the services in hostRootCertificates got the host's certificate
+    folder, last and read-only, and only those in nodeServices the two Node.js
+    variables (OPS-430).
 
 Usage:
     nix shell nixpkgs#yq-go -c ./tests/compose_stack_gate.py hsb1
@@ -42,6 +45,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 MODULE_OWNED = ("dns", "dns_search")
+HOST_ROOTS = re.compile(r"/nix/store/[a-z0-9]{32}-container-ca-certificates:/etc/ssl/certs:ro")
+NODE_ROOTS = {"NODE_OPTIONS": "--use-openssl-ca", "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"}
 
 # Belt and braces: even a directory name from the repo must look like a host
 # before it is interpolated into a Nix attribute path.
@@ -104,6 +109,40 @@ def original_spec(host: str) -> dict:
 
 def rendered_spec(host: str) -> dict:
     return compose_option(host, "renderedSpec")
+
+
+def host_roots(host: str) -> dict:
+    return compose_option(host, "hostRootCertificates")
+
+
+def take_host_roots(services: dict, listed: dict) -> list[str]:
+    """Remove what the module adds for hostRootCertificates; say where it is missing.
+
+    Whatever it put anywhere else stays in the spec and fails the comparison.
+    """
+    failures = []
+    for name in listed["services"]:
+        volumes = services.get(name, {}).get("volumes") or [""]
+        if not HOST_ROOTS.fullmatch(str(volumes[-1])):
+            failures.append(f"{name!r} did NOT get the host's root certificates")
+            continue
+        volumes.pop()
+        if not volumes:
+            del services[name]["volumes"]
+    for name in listed["nodeServices"]:
+        environment = services.get(name, {}).get("environment") or []
+        added = [f"{key}={value}" for key, value in NODE_ROOTS.items()]
+        if isinstance(environment, dict) and NODE_ROOTS.items() <= environment.items():
+            for key in NODE_ROOTS:
+                del environment[key]
+        elif isinstance(environment, list) and environment[-2:] == added:
+            del environment[-2:]
+        else:
+            failures.append(f"{name!r} did NOT get the variables that make Node.js use them")
+            continue
+        if not environment:
+            del services[name]["environment"]
+    return failures
 
 
 def diff_paths(expected, actual, path: str = "") -> list[str]:
@@ -171,6 +210,9 @@ def check(host: str) -> bool:
                 injected.setdefault(key, services[name][key])
             services[name].pop(key, None)
 
+    listed = host_roots(host)
+    failures += take_host_roots(services, listed)
+
     # Project name — the one that orphans live data if wrong.
     exp_name = expected.get("name")
     act_name = actual.get("name")
@@ -191,6 +233,8 @@ def check(host: str) -> bool:
 
     if injected:
         notes.append(f"injected into {len(host_net)} host-network service(s): {injected}")
+    if listed["services"]:
+        notes.append(f"host root certificates in {', '.join(listed['services'])}")
 
     label = f"{host:6}"
     if failures:

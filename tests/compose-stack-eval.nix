@@ -24,7 +24,7 @@ builtins.mapAttrs (
     failures = builtins.filter (a: !a.assertion) assertions;
   in
   {
-    inherit (host.config.nixcfg.composeStack) spec renderedSpec;
+    inherit (host.config.nixcfg.composeStack) spec renderedSpec hostRootCertificates;
     checkResticBinds = import ./restic-bind-label.nix {
       inherit name host lib;
       inherit (flake) inputs;

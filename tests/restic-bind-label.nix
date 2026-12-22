@@ -23,9 +23,21 @@ let
           }).nixcfg.composeStack.spec;
       module = import ../modules/shared/compose-stack {
         inherit lib;
-        pkgs = { };
+        pkgs = if publicOnly then { } else host.pkgs;
         config = {
-          nixcfg.composeStack.spec = spec;
+          nixcfg.composeStack = {
+            inherit spec;
+            # OPS-430: the host's list, so that the result is the host's own.
+            hostRootCertificates =
+              if publicOnly then
+                {
+                  services = [ ];
+                  nodeServices = [ ];
+                }
+              else
+                host.config.nixcfg.composeStack.hostRootCertificates;
+          };
+          environment = lib.optionalAttrs (!publicOnly) { inherit (host.config.environment) etc; };
           networking =
             if publicOnly then
               {
