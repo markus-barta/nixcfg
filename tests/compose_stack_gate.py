@@ -114,20 +114,29 @@ def host_roots(host: str) -> dict:
     return compose_option(host, "hostRootCertificates")
 
 
-def take_host_roots(services: dict, listed: dict) -> list[str]:
+def variables(service: dict) -> set[str]:
+    environment = service.get("environment") or {}
+    return {str(entry).split("=", 1)[0] for entry in environment}
+
+
+def take_host_roots(services: dict, listed: dict, authored: dict) -> list[str]:
     """Remove what the module adds for hostRootCertificates; say where it is missing.
 
     Whatever it put anywhere else stays in the spec and fails the comparison.
     """
-    failures = []
+    failures = [f"{name!r} is in nodeServices but not in services" for name in listed["nodeServices"] if name not in listed["services"]]
+
+    def drop_if_added(name: str, field: str) -> None:
+        if not services[name][field] and field not in authored.get(name, {}):
+            del services[name][field]
+
     for name in listed["services"]:
         volumes = services.get(name, {}).get("volumes") or [""]
         if volumes[-1] != f"{listed['folder']}:/etc/ssl/certs:ro":
             failures.append(f"{name!r} did NOT get the host's root certificates")
             continue
         volumes.pop()
-        if not volumes:
-            del services[name]["volumes"]
+        drop_if_added(name, "volumes")
     for name in listed["nodeServices"]:
         environment = services.get(name, {}).get("environment") or []
         added = [f"{key}={value}" for key, value in NODE_ROOTS.items()]
@@ -139,8 +148,11 @@ def take_host_roots(services: dict, listed: dict) -> list[str]:
         else:
             failures.append(f"{name!r} did NOT get the variables that make Node.js use them")
             continue
-        if not environment:
-            del services[name]["environment"]
+        drop_if_added(name, "environment")
+    for name in listed["services"]:
+        own = variables(services.get(name, {})) & ({"SSL_CERT_FILE", "SSL_CERT_DIR"} | ({"NODE_OPTIONS"} if name in listed["nodeServices"] else set()))
+        if own:
+            failures.append(f"{name!r} sets {', '.join(sorted(own))} itself, next to the host's root certificates")
     return failures
 
 
@@ -210,7 +222,7 @@ def check(host: str) -> bool:
             services[name].pop(key, None)
 
     listed = host_roots(host)
-    failures += take_host_roots(services, listed)
+    failures += take_host_roots(services, listed, expected.get("services") or {})
 
     # Project name — the one that orphans live data if wrong.
     exp_name = expected.get("name")

@@ -95,6 +95,34 @@ class ComposeStackGateTest(unittest.TestCase):
             ), patch.object(gate, "host_roots", return_value=listed), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(gate.check("fixture"), name == "valid")
 
+    def judge(self, authored, rendered, listed):
+        with patch.object(gate, "original_spec", return_value={"services": authored}), patch.object(
+            gate, "rendered_spec", return_value={"services": rendered}
+        ), patch.object(gate, "host_roots", return_value={**listed, "folder": FOLDER}), contextlib.redirect_stdout(io.StringIO()):
+            return gate.check("fixture")
+
+    def test_a_list_that_cannot_work_fails_without_the_module(self):
+        """The module refuses these too, but the gate also runs on its own."""
+        mount = f"{FOLDER}:/etc/ssl/certs:ro"
+        node = {"NODE_OPTIONS": "--use-openssl-ca", "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"}
+        self.assertFalse(self.judge({"a": {"image": "a"}}, {"a": {"image": "a", "environment": node}}, {"services": [], "nodeServices": ["a"]}))
+        for own in ({"SSL_CERT_DIR": "/own"}, ["SSL_CERT_DIR=/own"], {"SSL_CERT_FILE": "/own.pem"}, ["SSL_CERT_FILE=/own.pem"]):
+            service = {"image": "a", "environment": own}
+            with self.subTest(own=own):
+                self.assertFalse(self.judge({"a": service}, {"a": {**service, "volumes": [mount]}}, {"services": ["a"], "nodeServices": []}))
+        # NODE_OPTIONS matters only where the module sets it.
+        service = {"image": "a", "environment": {"NODE_OPTIONS": "--trace-warnings"}}
+        self.assertTrue(self.judge({"a": service}, {"a": {**service, "volumes": [mount]}}, {"services": ["a"], "nodeServices": []}))
+
+    def test_an_empty_field_of_the_author_stays(self):
+        mount = f"{FOLDER}:/etc/ssl/certs:ro"
+        node = {"NODE_OPTIONS": "--use-openssl-ca", "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt"}
+        listed = {"services": ["a"], "nodeServices": ["a"]}
+        for empty, added in (({}, node), ([], [f"{key}={value}" for key, value in node.items()])):
+            with self.subTest(empty=empty):
+                self.assertTrue(self.judge({"a": {"volumes": [], "environment": empty}}, {"a": {"volumes": [mount], "environment": added}}, listed))
+                self.assertTrue(self.judge({"a": {}}, {"a": {"volumes": [mount], "environment": added}}, listed))
+
     def test_whatever_breaks_the_check_fails_the_gate(self):
         """A service that is null raised an AttributeError, which passed as "not migrated yet"."""
         listed = {"services": ["go"], "nodeServices": [], "folder": FOLDER}
