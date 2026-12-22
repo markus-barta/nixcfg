@@ -69,6 +69,10 @@ def _event(kind: str, now: float, text: str) -> dict[str, Any]:
     }
 
 
+def _told(event: dict[str, Any]) -> dict[str, Any]:
+    return {"event_id": event["event_id"], "text": event["text"], "incident": event.get("incident", "")}
+
+
 def _valid_pending(event: Any) -> bool:
     return (
         isinstance(event, dict)
@@ -183,9 +187,14 @@ def _run_channel(
     eligible: bool,
     problem_text: str,
     sender: engine.Sender | None,
+    incident: str,
 ) -> int:
     state = _load(state_directory, channel)
     pending = state.get("pending")
+    # New trouble is always told, whatever was told, or not yet told, before it.
+    told = pending if pending is not None else state.get("outage")
+    if health is False and eligible and isinstance(told, dict) and told.get("incident", "") != incident:
+        state, pending = _empty_state(), None
 
     # Strict per-channel ordering: this channel's recovery cannot overtake its
     # own problem. Other channels continue independently in run_notifications.
@@ -201,10 +210,7 @@ def _run_channel(
                 return engine.EXIT_UNDELIVERED
             kind = pending["kind"]
             if kind == "problem":
-                state["outage"] = {
-                    "event_id": pending["event_id"],
-                    "text": pending["text"],
-                }
+                state["outage"] = _told(pending)
             else:
                 state["outage"] = None
             state["pending"] = None
@@ -216,14 +222,12 @@ def _run_channel(
     if health is False:
         if not isinstance(outage, dict) and eligible:
             pending = _event("problem", now, problem_text)
+            pending["incident"] = incident
             state["pending"] = pending
             _save(state_directory, channel, state)  # WAL before sender
             if not _attempt_pending(state_directory, channel, state, now, health, sender):
                 return engine.EXIT_UNDELIVERED
-            state["outage"] = {
-                "event_id": pending["event_id"],
-                "text": pending["text"],
-            }
+            state["outage"] = _told(pending)
             state["pending"] = None
             _save(state_directory, channel, state)
         return engine.EXIT_PROBLEMS
@@ -249,13 +253,15 @@ def run_notifications(
     eligible: bool,
     problem_text: str,
     senders: dict[str, engine.Sender],
+    incident: str = "",
 ) -> int:
     """Deliver one observation through independent configured channels.
 
     ``health`` is tri-state: ``True`` is the only value allowed to create a
     recovery event, ``False`` is unhealthy, and ``None`` is an unknown probe
     that preserves alert state. ``eligible`` only gates a new problem event;
-    the supervisor supplies it after its sustained-failure gate.
+    the supervisor supplies it after its sustained-failure gate. An eligible
+    problem with another ``incident`` name replaces whatever came before it.
     """
 
     if health not in {True, False, None}:
@@ -268,7 +274,7 @@ def run_notifications(
         return engine.EXIT_UNDELIVERED
 
     results = [
-        _run_channel(state_directory, name, now, health, eligible, problem_text, sender)
+        _run_channel(state_directory, name, now, health, eligible, problem_text, sender, incident)
         for name, sender in sorted(senders.items())
     ]
     if engine.EXIT_UNDELIVERED in results:

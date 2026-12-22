@@ -103,7 +103,6 @@ for (const gateway of [
             login_state=sup.LOGIN_LOGGED_OUT,
             pusher=view,
             clock_ok=True,
-            guard_ok=True,
             logs_until=now,
         )
         cfg = sup.Config()

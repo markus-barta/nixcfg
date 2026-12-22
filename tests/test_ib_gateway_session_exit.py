@@ -32,13 +32,12 @@ class SessionExitTests(unittest.TestCase):
             alert_state_path=str(self.root / "alerts.json"),
             operator_clear_path=str(self.root / "operator-clear"),
             manual_start_path=str(self.root / "manual-start"),
-            guard_markers=(str(self.root / "guard-halt.json"),),
             status_path=str(self.root / "status.json"),
             compose_lock=str(self.root / "compose.lock"),
         )
         self.healthy = fixture.obs(
             api_listening=True, login_state=sup.LOGIN_LOGGED_IN,
-            pusher=fixture.pusher(gateway=True), full_auth=True,
+            pusher=fixture.pusher(gateway=True),
         )
         sup.save_supervisor_state(self.config.state_path, fixture.state())
 

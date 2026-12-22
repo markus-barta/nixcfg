@@ -5,10 +5,19 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 module="${repo}/modules/ib-gateway-session/default.nix"
 helper="${repo}/modules/ib-gateway-session/supervisor.py"
-guard="${repo}/modules/ib-gateway-session/guard.py"
+once="${repo}/modules/ib-gateway-session/ib-gateway-once.sh"
 host="${repo}/hosts/hsb0/configuration.nix"
 compose="${repo}/hosts/hsb0/docker/compose-spec.nix"
 docs="${repo}/hosts/hsb0/docs/IB-GATEWAY.md"
+
+# The real ibcstart.sh of IBC 3.24.2, by the hash the entry script demands. Its loop is
+# what must run only once.
+sha="$(sed -n 's/^known //p' "${once}" | head -n 1)"
+IBCSTART="$(nix-instantiate --eval --expr "builtins.fetchurl {
+  url = \"https://raw.githubusercontent.com/IbcAlpha/IBC/3.24.2/resources/scripts/ibcstart.sh\";
+  sha256 = \"${sha}\";
+}" | tr -d '"')"
+export IBCSTART
 
 # Includes OPS-377 enrollment ordering, live-shape exits and retirement fixtures.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
@@ -38,20 +47,13 @@ grep -Fq 'observed_at' "${helper}"
 grep -Fq 'LISTEN_STATE = "0A"' "${helper}"
 grep -Fq 'fsync_directory' "${helper}"
 grep -Fq '/proc/1/stat' "${helper}"
-# The guard stays small, starts no process, and sees the live output without the log driver.
-if [ "$(wc -l <"${guard}")" -gt 200 ] || grep -Fq 'subprocess' "${guard}" ||
-  ! grep -Fq 'attach?logs=1&stream=1&stdout=1&stderr=1' "${guard}"; then
-  printf 'the log guard must stay a small process on the Docker socket\n' >&2
-  exit 1
-fi
-grep -Eq 'cp .*/guard\.py' "${module}"
-grep -Eq 'cp .*/login_patterns\.py' "${module}"
 grep -Fq 'ib-gateway-session/operator-clear' "${docs}"
 grep -Fq 'ib-gateway-session/manual-start' "${docs}"
-# Codex 11: before a rollback the gateway's own log counts, not the supervisor's last entry.
+# Before a rollback the gateway's own log counts, not the supervisor's last entry.
 rollback="$(sed -n '/^### Rollback/,/^### /p' "${docs}")"
 grep -Fq 'docker logs ib-gateway' <<<"${rollback}"
-grep -Fq 'systemctl stop ib-gateway-session.timer ib-gateway-session.service ib-gateway-guard.service' <<<"${rollback}"
+grep -Fq 'TWOFA' <<<"${rollback}"
+grep -Fq 'systemctl stop ib-gateway-session.timer ib-gateway-session.service' <<<"${rollback}"
 grep -Fq '100.64.0.6:4002' "${compose}"
 grep -Fq 'TRADING_MODE=paper' "${compose}"
 grep -Fq '0fa2' "${compose}"
@@ -76,8 +78,8 @@ if grep -Fq '_parse_docker_up_since' "${helper}"; then
   printf 'must not derive generation from rounded docker ps Status age\n' >&2
   exit 1
 fi
-if grep -Eq 'docker inspect|/containers/[^"]*/json' "${helper}" "${guard}"; then
-  printf 'neither supervisor nor guard may docker inspect a container\n' >&2
+if grep -Fq 'docker inspect' "${helper}"; then
+  printf 'the supervisor must not docker inspect a container\n' >&2
   exit 1
 fi
 if grep -Fq 'telegram://' "${module}" "${helper}" "${host}"; then
@@ -107,8 +109,9 @@ nix-instantiate --eval --strict --json --expr "
     refused = {
       noProfile = changed { profiles = [ ]; };
       dockerRestarts = changed { restart = \"unless-stopped\"; };
-      otherSettings = changed { volumes = [ ]; };
-      unframedLog = changed { tty = true; };
+      noEntry = changed { entrypoint = null; };
+      noEntryScript = changed { volumes = lib.init gateway.volumes; };
+      otherPassword = changed { volumes = lib.drop 2 gateway.volumes; };
       recreated = accepted spec.services [ \"ib-gateway\" ];
       neededByList = needing [ \"ib-gateway\" ];
       neededByAttrs = needing { ib-gateway.condition = \"service_started\"; };

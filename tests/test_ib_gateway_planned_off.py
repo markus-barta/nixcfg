@@ -1,9 +1,9 @@
 """OPS-1127: planned nightly off time, one login per day, no login after a rejection.
 
 A simulated host drives the real main() through whole days: real schedule, state
-file, log scan, reservation, token removal and paging. Docker commands take time,
-IBC submits a refused password again after seven seconds, and the log guard acts as
-test_ib_gateway_guard.py measures it. No broker, no network, no credentials.
+file, log scan, reservation and paging. Docker commands take time. A container
+submits the password once and then stays or ends, as test_ib_gateway_once.py proves
+for the real script. No broker, no network, no credentials.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,10 +30,10 @@ sup = fixture.sup
 VIENNA = ZoneInfo("Europe/Vienna")
 NEW_YORK = ZoneInfo("America/New_York")
 FULL_LOGIN = "autorestart file not found: full authentication will be required"
-TOKEN_LOGIN = "autorestart file found at /home/ibgateway/tws_settings/x/autorestart: authentication will not be required"
 REJECTED = "IBC: detected dialog entitled: Unrecognized Username or Password; event=Opened"
 GOOD_LOGIN = ((2, FULL_LOGIN), (20, "IBC: Login attempt: 1"), (60, "IBC: Login has completed"))
-REJECTED_LOGIN = ((2, FULL_LOGIN), (30, REJECTED))
+REJECTED_LOGIN = ((2, FULL_LOGIN), (30, REJECTED))  # IBC leaves this dialog open
+ENDS = "Gateway finished"
 RED = sup.EXIT_SESSION_PROBLEM
 
 
@@ -43,6 +43,10 @@ def vienna(text: str) -> float:
 
 def local(stamp: float) -> str:
     return datetime.fromtimestamp(stamp, VIENNA).strftime("%a %Y-%m-%d %H:%M")
+
+
+def halts(text: str) -> bool:
+    return bool(sup.scan_login_log(f"2026-12-22T00:00:00Z {text}", 0.0).halts)
 
 
 class Crash(BaseException):
@@ -56,16 +60,13 @@ class Host:
         directory = tempfile.TemporaryDirectory()
         test.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.settings = self.root / "tws_settings"
-        self.settings.mkdir()
         self.password = self.root / "password"
         self.password.write_text("x")
         self.password.chmod(0o400)
-        self.marker = self.root / "guard-halt.json"
         self.config = fixture.cfg(
             self.root, alert_enable=True, alert_transport="email-agent-bus",
-            settings_dir=str(self.settings), password_file=str(self.password), gateway_uid=os.getuid(),
-            gateway_image="registry.invalid/gateway:1@sha256:0", guard_markers=(str(self.marker),), **config,
+            password_file=str(self.password), gateway_uid=os.getuid(),
+            gateway_image="registry.invalid/gateway:1@sha256:0", **config,
         )
         self.clock = now
         self.events: list = []
@@ -80,16 +81,14 @@ class Host:
         self.gateway_ok = True
         self.submissions: list[float] = []
         self.halt_lines: list[float] = []
-        # Docker, guard and host
-        self.latency = {"exec": 0.2, "ps": 0.1, "logs": 0.3, "scan": 0.5}
+        # Docker and host
+        self.latency = {"exec": 0.2, "ps": 0.1, "logs": 0.3}
         self.docker_ok = self.logs_ok = self.image_ok = self.clock_ok = True
-        self.guard_ok = self.guard_kills = True
         self.disk_full = False
         self.stop_works = True
         self.start_effect = None     # replaces the effect of the start command
         self.starts: list[float] = []
-        self.stops: list[tuple[float, str]] = []
-        self.kills: list[float] = []
+        self.stops: list[float] = []
         self.mails: list[str] = []
         self.mail_ok = True
         self.codes: list[int] = []
@@ -98,17 +97,15 @@ class Host:
         write = sup.engine.atomic_write_state
 
         def write_state(path, value):
-            if self.disk_full:
+            if self.disk_full and not str(path).startswith(str(self.root / "alerts")):  # those are in /run
                 raise OSError(28, "No space left on device")
             write(path, value)
 
         for target, name, value in (
             (sup, "config_from_env", lambda: self.config),
             (sup, "docker_command", self.docker),
-            (sup, "scan_login_log", self.scan),
             (sup, "apply_compose_start", self.start),
             (sup, "clock_synchronised", lambda: self.clock_ok),
-            (sup, "guard_answers", lambda _config: self.guard_ok and self.docker_ok),
             (sup.engine, "atomic_write_state", write_state),
             (sup.time, "time", lambda: self.now),
             (sup.time, "sleep", self.sleep),
@@ -142,7 +139,7 @@ class Host:
             when, next(self.order), lambda: action() if self.running and self.generation == generation else None,
         ))
 
-    # Gateway, IBC and guard ---------------------------------------------------
+    # Gateway and IBC -----------------------------------------------------------
     def boot_container(self) -> int:
         """A new container is a new password login."""
         self.now += 5
@@ -150,52 +147,17 @@ class Host:
         self.generation += 1
         self.started_at = self.now
         self.lines = []
-        self.submit(self.now, self.login)
+        self.submissions.append(self.now)
+        for delay, text in self.login:
+            self.at(self.now + delay, lambda text=text: self.log(text))
         return 0
 
-    def submit(self, start: float, lines) -> None:
-        self.submissions.append(start)
-        for delay, text in lines:
-            self.at(start + delay, lambda text=text: self.log(text, lines))
-
-    def log(self, text: str, lines=((2, REJECTED),)) -> None:
+    def log(self, text: str) -> None:
         self.lines.append((self.now, text))
-        if not sup.halt_reason(text):
-            return
-        first = not any(at >= self.started_at for at in self.halt_lines)
-        self.halt_lines.append(self.now)
-        self.guard_reads(self.now + 0.1)
-        if first:
-            self.resubmit(self.now + 7, lines)
-
-    def resubmit(self, when: float, lines) -> None:
-        """IBC answers a refused login with the next one, over and over."""
-
-        def again() -> None:
-            self.submissions.append(self.now)
-            self.lines.append((self.now + 1, REJECTED))
-            self.resubmit(self.now + 7, lines)
-
-        self.at(when, again)
-
-    def guard_reads(self, when: float) -> None:
-        """The guard kills for any halt line of the running container, also after it was away."""
-
-        def kill() -> None:
-            if not (self.guard_ok and self.guard_kills and self.docker_ok):
-                return
-            if any(sup.halt_reason(text) for _, text in self.lines):
-                self.running = False
-                self.kills.append(self.now)
-                if not self.disk_full:
-                    reason = next(filter(None, (sup.halt_reason(text) for _, text in self.lines)))
-                    self.marker.write_text(json.dumps({"at": self.now, "reason": reason}))
-
-        self.at(when, kill)
-
-    def guard_back(self) -> None:
-        self.guard_ok = True
-        self.guard_reads(self.now + 1)
+        if halts(text):
+            self.halt_lines.append(self.now)
+        if text == ENDS:
+            self.running = False
 
     def api_up(self) -> bool:
         return self.running and self.api_after is not None and self.now >= self.started_at + self.api_after
@@ -215,16 +177,16 @@ class Host:
     def docker(self, _config, args, timeout=15):
         ok = lambda text="": sup.DockerResult(kind="ok", stdout=text)  # noqa: E731
         if not self.docker_ok:
-            self.now += timeout
+            self.now += min(timeout, 15)
             return sup.DockerResult(kind="timeout")
         self.now += self.latency.get(args[0], 0.1)
         command = " ".join(args)
         if args[0] == "ps":
             status = "Up 1 minute (healthy)" if self.running else "Exited (0) 1 minute ago"
             return ok(f"{status}\n" if self.exists else "")
-        if args[0] in ("stop", "kill"):
-            self.stops.append((self.now, args[0]))
-            self.now += 10 if args[0] == "stop" else 0.2
+        if args[0] == "stop":
+            self.stops.append(self.now)
+            self.now += 10
             self.running = self.running and not self.stop_works
             return ok()
         if args[0] == "image":
@@ -239,18 +201,12 @@ class Host:
             btime = int(self.started_at) - 1000
             ticks = round((self.started_at - btime) * sup.clk_tck())
             return ok(fixture.fake_proc1_stat(ticks) + f"btime {btime}\n")
-        assert args[0] == "logs" and args[-1] == "joe-board-pusher", command
+        assert args[0] == "logs", command
+        if args[-1] == self.config.container_name:
+            text = "".join(f"{sup.docker_since_stamp(at)} {line}\n" for at, line in self.lines if at <= self.now)
+            return ok(text) if self.logs_ok else sup.DockerResult(kind="timeout", stdout=text)
         push = json.dumps({"generatedAt": "x", "gateway": self.api_up() and self.gateway_ok})
         return ok(sup.docker_since_stamp(self.now) + " " + push)
-
-    def scan(self, _config, since):
-        scan = sup.LogScan()
-        for at, text in self.lines:
-            if at <= self.now:
-                scan.add(datetime.fromtimestamp(at, timezone.utc).isoformat().replace("+00:00", "Z") + " " + text, since)
-        self.now += self.latency["scan"]
-        scan.complete = self.logs_ok
-        return scan
 
     # Driving ------------------------------------------------------------------
     def tick(self, *, clear: str | None = None, manual: bool = False) -> dict:
@@ -263,6 +219,12 @@ class Host:
         with redirect_stdout(output):
             self.codes.append(sup.main())
         self.summary = json.loads(output.getvalue().splitlines()[-1])
+        return self.summary
+
+    def login_run(self, manual: bool = False) -> dict:
+        """The run that starts the gateway, and the next one on the grid."""
+        self.tick(manual=manual)
+        self.run_until((self.now // 300 + 1) * 300)
         return self.summary
 
     def clear(self) -> dict:
@@ -375,12 +337,14 @@ class WeekTests(HostTest):
         def check() -> None:
             schedule = sup.schedule_at(host.now, host.config.weekend_off)
             self.assertEqual(host.running, schedule.open, local(host.now))
-            self.assertEqual(host.published()["state"], "api_ready" if schedule.open else "planned_off")
+            opening = bool(host.starts) and host.now - host.starts[-1] < 60
+            state = "planned_off" if not schedule.open else "starting" if opening else "api_ready"
+            self.assertEqual(host.published()["state"], state)
 
         host.run_until(vienna(last), check, coarse=True)
         self.assertEqual([local(at) for at in host.starts], openings)
         self.assertEqual(len(host.submissions), len(openings))
-        self.assertEqual({(local(at)[-5:], how) for at, how in host.stops}, {("22:55", "stop")})
+        self.assertEqual({local(at)[-5:] for at in host.stops}, {"22:55"})
         self.assertEqual((set(host.codes), host.mails), ({0}, []))
 
     def test_normal_week_with_weekend_off(self) -> None:
@@ -420,13 +384,15 @@ class BudgetTests(HostTest):
         self.assertEqual((host.published()["state"], set(host.codes)), ("outage", {0}))
         host.run_until(vienna("2026-12-23 09:00"), coarse=True)
         self.assertEqual([local(at) for at in host.starts][1:], ["Wed 2026-12-23 08:00"])
-        self.assertEqual(len(host.mails), 1, "the off time ended that incident")
+        self.assertEqual(len(host.mails), 2)
+        self.assertIn("recovered", host.mails[1])
 
     def test_the_next_day_s_outage_pages_again(self) -> None:
         host = self.opened()
         host.running = False
         host.run_until(vienna("2026-12-23 07:55"), coarse=True)
-        host.start_effect = lambda: 1
+        self.assertEqual(len(host.mails), 1)
+        host.image_ok = False
         host.run_until(vienna("2026-12-23 09:00"))
         self.assertEqual(len(host.mails), 2)
 
@@ -457,12 +423,21 @@ class BudgetTests(HostTest):
         host.run_until(vienna("2026-12-22 22:30"), coarse=True)
         self.assertEqual(host.starts, [])
 
+    def test_gateway_that_runs_on_from_the_day_before_uses_the_day(self) -> None:
+        host = Host(self, vienna("2026-12-20 23:11"))  # Sunday night, until Monday 22:55
+        host.login_run(manual=True)
+        host.run_until(vienna("2026-12-21 09:30"), coarse=True)
+        self.assertEqual((host.running, host.summary["phase"]), (True, "api_ready"))
+        host.running = False
+        host.run_until(vienna("2026-12-21 22:30"), coarse=True)
+        self.assertEqual(len(host.starts), 1)
+
     def test_supervisor_killed_between_reservation_and_start(self) -> None:
         host = Host(self, vienna("2026-12-22 07:58"))
 
         def crash() -> int:
             self.assertEqual(host.state().auto_day, "2026-12-22", "reserved on disk before the start command")
-            self.assertEqual(host.state().attempt_day, "2026-12-22")
+            self.assertTrue(host.state().attempt_open)
             raise Crash
 
         host.start_effect = crash
@@ -474,15 +449,54 @@ class BudgetTests(HostTest):
         self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
         self.assertIn(sup.UNCLEAR_REASON, host.mails[0])
 
-    def test_reservation_that_cannot_be_written_starts_nothing(self) -> None:
+    def test_full_disk_at_the_opening_starts_nothing_and_pages_at_once(self) -> None:
+        # Codex round 2, 6: no start and no page from 08:00 to 10:00.
         host = Host(self, vienna("2026-12-22 08:00"))
         host.disk_full = True
         host.tick()
-        self.assertEqual((host.starts, host.codes), ([], [RED]))
-        self.assertIn("could not be written", host.summary["reason"])
+        self.assertEqual((host.starts, host.codes, len(host.mails)), ([], [RED], 1))
+        self.assertIn("could not be written", host.mails[0])
+        host.run_until(vienna("2026-12-22 10:00"))
+        self.assertEqual((host.starts, set(host.codes), len(host.mails)), ([], {RED}, 1))
         host.disk_full = False
-        host.run_until(vienna("2026-12-22 08:10"))
-        self.assertEqual([local(at) for at in host.starts], ["Tue 2026-12-22 08:05"])
+        host.run_until(vienna("2026-12-22 10:10"))
+        self.assertEqual([local(at) for at in host.starts], ["Tue 2026-12-22 10:05"])
+
+    def test_login_after_new_york_midnight_uses_that_day(self) -> None:
+        # Codex round 2, 4: reserved at 05:59:58, the container starts at 06:00:03, a Docker restart ends it.
+        for killed in (False, True):
+            with self.subTest(killed=killed):
+                host = Host(self, vienna("2026-12-22 05:59:55"))
+                boot = host.boot_container
+
+                def slow(host=host, boot=boot, killed=killed) -> int:
+                    host.now = max(host.now, vienna("2026-12-22 05:59:58"))
+                    boot()
+                    if killed:  # the supervisor dies before it can note the new day
+                        raise Crash
+                    return 0
+
+                host.start_effect = slow
+                try:
+                    host.tick(manual=True)
+                except Crash:
+                    host.start_effect = None
+                self.assertEqual(host.state().manual_day, "2026-12-21")
+                self.assertGreater(host.submissions[0], vienna("2026-12-22 06:00"))
+                host.now = vienna("2026-12-22 06:35")
+                host.running = False
+                host.run_until(vienna("2026-12-22 22:30"), coarse=True)
+                self.assertEqual((len(host.starts), host.state().auto_day), (1, "2026-12-22"))
+                self.assertEqual(host.summary["phase"], "outage")
+
+    def test_login_of_yesterday_leaves_today_s_start(self) -> None:
+        host = Host(self, vienna("2026-12-22 08:00"))
+        host.tick()
+        host.now += 90
+        host.running = False  # the host dies after the login and comes back in the night
+        host.now = vienna("2026-12-23 06:30")
+        host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+        self.assertEqual([local(at) for at in host.starts][1:], ["Wed 2026-12-23 08:00"])
 
     def test_file_and_directory_are_synced_before_the_start(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
@@ -523,7 +537,7 @@ class BudgetTests(HostTest):
         with self.waiting(10, host.boot_container):
             host.tick()
         self.assertEqual((host.starts, len(host.submissions)), ([], 1))
-        self.assertEqual(host.summary["phase"], "api_ready")
+        self.assertEqual(host.summary["phase"], "starting")
 
     def test_day_change_while_waiting_for_the_lock_charges_the_new_day(self) -> None:
         # Codex 7: a request at 05:59:50, the lock 20 s later, New York midnight in between.
@@ -541,13 +555,6 @@ class BudgetTests(HostTest):
         with self.waiting(20):
             host.tick()
         self.assertEqual((host.starts, host.state().auto_day), ([], None))
-
-    def test_no_automatic_start_when_the_checks_last_past_noon(self) -> None:
-        host = Host(self, vienna("2026-12-22 17:59:50"))
-        host.latency["image"] = 12
-        host.tick()
-        self.assertEqual((host.starts, host.state().auto_day), ([], None))
-        self.assertIn("its time passed", host.summary["reason"])
 
     def test_host_down_at_the_opening_catches_up_once_that_morning(self) -> None:
         for back, starts in (
@@ -568,7 +575,7 @@ class BudgetTests(HostTest):
         host.run_until(vienna("2026-12-30 22:30"), coarse=True)
         self.assertEqual([local(at) for at in host.starts][1:], ["Wed 2026-12-30 10:00"])
 
-    def test_no_start_without_state_clock_zone_data_guard_or_image(self) -> None:
+    def test_no_start_without_state_clock_zone_data_or_image(self) -> None:
         def missing(host):
             Path(host.config.state_path).unlink()
 
@@ -581,9 +588,6 @@ class BudgetTests(HostTest):
         def clock(host):
             host.clock_ok = False
 
-        def guard(host):
-            host.guard_ok = False
-
         def image(host):
             host.image_ok = False
 
@@ -592,7 +596,7 @@ class BudgetTests(HostTest):
             patch.start()
             self.addCleanup(patch.stop)
 
-        for breaks in (missing, corrupt, old_schema, clock, guard, image, zone):
+        for breaks in (missing, corrupt, old_schema, clock, image, zone):
             with self.subTest(breaks=breaks.__name__):
                 host = Host(self, vienna("2026-12-22 07:58"))
                 breaks(host)
@@ -611,11 +615,25 @@ class BudgetTests(HostTest):
         for change in (
             {"phase": "halted"},  # Codex 9: the reason was lost
             {"phase": "halted", "halt_reason": "x"}, {"halt_reason": "x", "halt_at": 1.0},
-            {"attempt_day": "2026-12-23"}, {"auto_day": None, "attempt_day": "2026-12-22"},
-            {"auto_day": "22.12.2026"}, {"full_auth": 1}, {"logs_from": "1"}, {"version": 1}, {"extra": 1},
+            {"attempt_open": True}, {"attempt_open": 1}, {"auto_day": "22.12.2026"}, {"logs_from": "1"},
+            {"last_start_at": 1e300}, {"version": 1}, {"extra": 1},
         ):
             with self.subTest(change=change):
                 self.assertTrue(sup.SupervisorState.from_dict({**good, **change}).corrupt)
+
+    def test_state_whose_days_contradict_its_last_start(self) -> None:
+        # Codex round 2, 5: auto_day is two days old, but the last start was today.
+        for change in ({"last_start_at": vienna("2026-12-22 06:10")}, {"manual_day": "2026-12-22"}):
+            with self.subTest(change=change):
+                host = Host(self, vienna("2026-12-22 07:31"))
+                sup.save_supervisor_state(host.config.state_path, sup.SupervisorState(auto_day="2026-12-20", **change))
+                host.run_until(vienna("2026-12-22 12:00"), coarse=True)
+                self.assertEqual((host.starts, host.summary["phase"], len(host.mails)), ([], "halted", 1))
+                self.assertIn(sup.CORRUPT_REASON, host.mails[0])
+                self.assertEqual(host.codes[-1], RED)
+                host.clear()
+                host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+                self.assertEqual([local(at) for at in host.starts], ["Wed 2026-12-23 08:00"])
 
     def test_no_start_while_the_last_login_log_is_unreadable(self) -> None:
         host = self.opened()
@@ -646,7 +664,7 @@ class BudgetTests(HostTest):
         self.assertEqual((host.summary["phase"], host.codes[-1]), ("planned_off", 0))
         host.run_until(vienna("2026-12-22 09:00"))
         self.assertEqual(host.starts, [], "it may have started that day already")
-        host.tick(manual=True)
+        host.login_run(manual=True)
         self.assertEqual((len(host.starts), host.summary["phase"]), (1, "api_ready"))
 
     def test_corrupt_state_leaves_a_running_gateway_alone_until_the_off_time(self) -> None:
@@ -659,19 +677,13 @@ class BudgetTests(HostTest):
         host.run_until(vienna("2026-12-23 12:00"), coarse=True)
         self.assertEqual(len(host.starts), 1)
 
-    def test_corrupt_state_and_no_guard_ends_the_session(self) -> None:
-        host = self.opened()
-        Path(host.config.state_path).write_text("{")
-        host.guard_ok = False
-        host.tick()
-        self.assertEqual((host.running, host.summary["phase"]), (False, "halted"))
 
 
 class ManualStartTests(HostTest):
     def test_one_manual_start_outside_the_schedule_until_the_next_stop(self) -> None:
         host = Host(self, vienna("2026-12-19 10:01"))  # Saturday
-        host.tick(manual=True)
-        self.assertEqual((host.summary["phase"], host.codes), ("api_ready", [0]))
+        host.login_run(manual=True)
+        self.assertEqual((host.summary["phase"], host.codes), ("api_ready", [0, 0]))
         host.run_until(vienna("2026-12-19 14:00"))
         self.assertTrue(host.running)
         host.running = False
@@ -689,7 +701,7 @@ class ManualStartTests(HostTest):
 
     def test_manual_start_before_the_opening_is_that_day_s_automatic_one(self) -> None:
         host = Host(self, vienna("2026-12-22 06:31"))
-        host.tick(manual=True)
+        host.login_run(manual=True)
         host.running = False
         host.run_until(vienna("2026-12-22 12:00"), coarse=True)
         self.assertEqual(len(host.starts), 1, "a second login that day needs a person")
@@ -697,7 +709,7 @@ class ManualStartTests(HostTest):
     def test_second_login_of_a_day_is_the_last_one(self) -> None:
         host = self.opened()
         host.running = False
-        host.tick(manual=True)
+        host.login_run(manual=True)
         self.assertEqual((host.summary["phase"], len(host.starts)), ("api_ready", 2))
         self.assertEqual((host.summary["auto_day"], host.summary["manual_day"]), ("2026-12-22", "2026-12-22"))
         host.running = False
@@ -705,14 +717,11 @@ class ManualStartTests(HostTest):
         host.run_until(vienna("2026-12-22 22:30"), coarse=True)
         self.assertEqual(len(host.submissions), 2)
 
-    def test_manual_start_is_refused_while_running_and_without_the_guard(self) -> None:
+    def test_manual_start_is_refused_while_running(self) -> None:
         host = self.opened()
         host.tick(manual=True)
         self.assertEqual((len(host.starts), host.codes[-1]), (1, RED))
         self.assertFalse(Path(host.config.manual_start_path).exists())
-        host.running = host.guard_ok = False
-        host.tick(manual=True)
-        self.assertEqual(len(host.starts), 1)
 
     def test_old_request_is_dropped(self) -> None:
         host = Host(self, vienna("2026-12-19 10:01"))
@@ -727,19 +736,18 @@ class HaltTests(HostTest):
     EVIDENCE = {
         "rejected": ((30, REJECTED),),
         "rejected after the re-login dialog": ((30, "IBC: Re-login is required"), (31, REJECTED)),
-        "login failed dialog": ((30, "IBC: Login failed"), (30, "IBC: Cold restart in progress")),
-        "login error dialog": ((30, "IBC: Login error message:"),),
+        "login failed dialog": ((30, "IBC: Login failed"), (30, "IBC: Cold restart in progress"), (33, ENDS)),
+        "login error dialog": ((30, "IBC: Login error message:"), (33, ENDS)),
         "locked": ((30, "IBC: Too many failed login attempts. Please wait 4 minutes & 47 seconds"),),
-        "account locked": ((30, "Your account has been locked"),),
-        "second factor": ((30, "IBC: Second Factor Authentication initiated"),),
-        "token resume": ((2, TOKEN_LOGIN),),
+        "account locked": ((30, "Your account has been locked"), (33, ENDS)),
+        "second factor": ((30, "IBC: Second Factor Authentication initiated"), (600, ENDS)),
     }
 
     def assertHalted(self, host: Host, until: str = "2026-12-23 08:10") -> None:
         """Stopped, paged once, green, and nothing starts until a clear."""
+        host.run_until(vienna("2026-12-22 08:05"))
         self.assertFalse(host.running)
         self.assertEqual((host.summary["phase"], host.codes[-1], len(host.mails)), ("halted", 0, 1))
-        self.assertNoLoginAfter(host)
         host.run_until(vienna("2026-12-22 09:30"))
         host.run_until(vienna(until), coarse=True)
         self.assertNoLoginAfter(host)
@@ -753,36 +761,21 @@ class HaltTests(HostTest):
                 host.login, host.api_after = lines, None
                 host.tick()
                 self.assertHalted(host, "2026-12-29 12:00" if name == "rejected" else "2026-12-23 08:10")
+                self.assertEqual(len(host.submissions), 1)
 
     def test_evidence_outranks_health_and_later_success_lines(self) -> None:
         for name, lines in self.EVIDENCE.items():
             with self.subTest(name):
                 host = Host(self, vienna("2026-12-22 08:00"))
-                host.guard_kills = False  # so that the later line and the healthy API are there to see
-                host.tick()
+                host.login_run()
                 self.assertEqual(host.summary["phase"], "api_ready")
                 for _, text in lines:
-                    host.log(text)
+                    if text != ENDS:  # so that the later line and the healthy API are there to see
+                        host.log(text)
                 host.log("IBC: Login has completed")
                 host.run_until(vienna("2026-12-22 08:10"))
                 self.assertFalse(host.running)
-                self.assertEqual(host.stops[0][1], "kill", "no clean stop of 90 seconds after a halt line")
                 self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
-
-    def test_slow_docker_does_not_delay_the_kill(self) -> None:
-        # Codex 2: the pusher probe takes 15 s and the rejection comes right after a log poll.
-        for login in (REJECTED_LOGIN, GOOD_LOGIN):
-            host = Host(self, vienna("2026-12-22 08:00"))
-            host.latency.update(logs=15, scan=10)
-            host.login = login
-            host.tick()
-            if login is GOOD_LOGIN:
-                host.now = vienna("2026-12-22 14:00:30")
-                host.log(REJECTED)
-                host.run_until(vienna("2026-12-22 14:05"))
-            self.assertLess(host.kills[0] - host.halt_lines[0], 7)
-            self.assertNoLoginAfter(host)
-            self.assertEqual(host.summary["phase"], "halted")
 
     def test_supervisor_killed_during_the_login(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
@@ -795,84 +788,81 @@ class HaltTests(HostTest):
         host.start_effect = crash
         with self.assertRaises(Crash):
             host.tick()
-        host.run_until(vienna("2026-12-22 08:05"))
         self.assertHalted(host)
 
     def test_compose_error_although_the_container_started(self) -> None:
-        # Codex 3: the login is watched whatever Compose reports.
+        # The login is judged whatever Compose reports.
         for login, phase in ((REJECTED_LOGIN, "halted"), (GOOD_LOGIN, "api_ready")):
-            for delay in (0, 20):
-                with self.subTest(phase=phase, delay=delay):
-                    host = Host(self, vienna("2026-12-22 08:00"))
-                    host.login = login
-
-                    def fails(host=host, delay=delay) -> int:
-                        heapq.heappush(host.events, (host.now + delay, next(host.order), host.boot_container))
-                        host.now += 1
-                        return 1
-
-                    host.start_effect = fails
-                    host.tick()
-                    self.assertEqual((host.summary["phase"], len(host.submissions)), (phase, 1))
-                    self.assertLess(host.now, vienna("2026-12-22 08:04"))
+            with self.subTest(phase=phase):
+                host = Host(self, vienna("2026-12-22 08:00"))
+                host.login = login
+                host.start_effect = lambda host=host: host.boot_container() or 1
+                host.login_run()
+                self.assertEqual((host.summary["phase"], len(host.submissions)), (phase, 1))
 
     def test_start_command_that_starts_nothing_ends_unclear(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
         host.start_effect = lambda: 1
-        host.tick()
-        self.assertEqual((host.summary["phase"], len(host.mails), host.codes), ("halted", 1, [0]))
+        host.login_run()
+        self.assertEqual((host.summary["phase"], len(host.mails), host.codes), ("halted", 1, [0, 0]))
         self.assertIn(sup.UNCLEAR_REASON, host.mails[0])
         host.start_effect = None
         host.clear()
         self.assertEqual(len(host.starts), 1, "no automatic second start")
-        host.tick(manual=True)
+        host.login_run(manual=True)
         self.assertEqual((host.summary["phase"], len(host.starts)), ("api_ready", 2))
 
     def test_lost_container_and_log_of_an_open_attempt(self) -> None:
-        # Codex 4: manual start, supervisor killed, rejection, then a cleanup deletes container and log.
-        for marker_lost in (False, True):
-            with self.subTest(marker_lost=marker_lost):
-                host = Host(self, vienna("2026-12-22 07:30"))
-                host.login = REJECTED_LOGIN
+        # Manual start, supervisor killed, rejection, then a cleanup deletes container and log.
+        host = Host(self, vienna("2026-12-22 07:30"))
+        host.login = REJECTED_LOGIN
 
-                def crash(host=host) -> int:
-                    host.boot_container()
-                    raise Crash
+        def crash() -> int:
+            host.boot_container()
+            raise Crash
 
-                host.start_effect = crash
-                with self.assertRaises(Crash):
-                    host.tick(manual=True)
-                host.now = vienna("2026-12-22 07:33")
-                host.exists, host.lines = False, []
-                if marker_lost:
-                    host.marker.unlink()
-                host.run_until(vienna("2026-12-22 09:00"))
-                self.assertNoLoginAfter(host)
-                self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
-                self.assertIn(sup.UNCLEAR_REASON if marker_lost else "the login was rejected", host.mails[0])
+        host.start_effect = crash
+        with self.assertRaises(Crash):
+            host.tick(manual=True)
+        host.now = vienna("2026-12-22 07:33")
+        host.running, host.exists, host.lines = False, False, []
+        host.run_until(vienna("2026-12-22 09:00"))
+        self.assertNoLoginAfter(host)
+        self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1))
+        self.assertIn(sup.UNCLEAR_REASON, host.mails[0])
 
     def test_full_disk(self) -> None:
-        # Codex 5: nothing that has to be written may come before the stop.
-        for guard_kills in (True, False):
-            with self.subTest(guard_kills=guard_kills):
-                host = self.opened()
-                host.disk_full, host.guard_kills = True, guard_kills
-                host.now = vienna("2026-12-22 14:04:55")
-                host.log(REJECTED)
-                host.run_until(vienna("2026-12-22 14:05"))
-                self.assertFalse(host.running)
-                self.assertNoLoginAfter(host)
-                self.assertEqual((host.summary["phase"], host.codes[-1], host.mails), ("halted", RED, []))
-                self.assertEqual(host.published()["state"], "halted")
-                host.disk_full = False
-                host.run_until(vienna("2026-12-23 09:00"), coarse=True)
-                self.assertEqual((host.summary["phase"], len(host.mails)), ("halted", 1), "paged as soon as it can")
-                self.assertNoLoginAfter(host)
+        # Nothing that has to be written may come before the stop or the page.
+        host = self.opened()
+        host.disk_full = True
+        host.now = vienna("2026-12-22 14:04:55")
+        host.log(REJECTED)
+        host.run_until(vienna("2026-12-22 15:00"))
+        self.assertFalse(host.running)
+        self.assertEqual((host.summary["phase"], host.codes[-1], len(host.mails)), ("halted", RED, 1))
+        self.assertIn("the login was rejected", host.mails[0])
+        self.assertIn("cannot be written", host.mails[0])
+        self.assertEqual(host.published()["state"], "halted")
+        host.disk_full = False
+        host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+        self.assertEqual((host.summary["phase"], host.codes[-1], len(host.mails)), ("halted", 0, 1))
+        self.assertNoLoginAfter(host)
+
+    def test_corrupt_state_on_a_full_disk_pages_once_and_hides_no_rejection(self) -> None:
+        host = self.opened()
+        Path(host.config.state_path).write_text("{")
+        host.disk_full = True
+        host.run_until(vienna("2026-12-22 09:30"))
+        self.assertEqual((host.running, len(host.mails)), (True, 1))
+        host.log(REJECTED)
+        host.run_until(vienna("2026-12-22 09:45"))
+        self.assertEqual((host.running, len(host.mails)), (False, 2))
+        self.assertIn("the login was rejected", host.mails[1])
 
     def test_halt_line_counts_although_the_rest_of_the_log_is_lost(self) -> None:
         # Codex 8: a flood after the rejection.
         host = self.opened()
-        host.guard_kills, host.logs_ok = False, False
+        host.logs_ok = False
         host.log(REJECTED)
         host.run_until(vienna("2026-12-22 08:35"))
         self.assertEqual((host.running, host.summary["phase"]), (False, "halted"))
@@ -882,51 +872,65 @@ class HaltTests(HostTest):
         host.now = vienna("2026-12-22 14:00")
         host.log(REJECTED)
         host.now = vienna("2026-12-23 07:59")
+        host.running = False
+        host.run_until(vienna("2026-12-23 09:00"), coarse=True)
+        self.assertEqual(host.summary["phase"], "halted")
+        host.clear()
+        self.assertIn("operator-clear", host.summary["notes"])
         host.run_until(vienna("2026-12-23 12:00"), coarse=True)
         self.assertNoLoginAfter(host)
-        self.assertEqual(host.summary["phase"], "halted")
-
-    def test_halt_pages_even_when_an_outage_was_already_announced(self) -> None:
-        host = self.opened()
-        host.api_after = None
-        host.run_until(vienna("2026-12-22 09:00"))
-        self.assertEqual(len(host.mails), 1)
-        host.log(REJECTED)
-        host.run_until(vienna("2026-12-22 10:00"))
-        self.assertEqual(len(host.mails), 2)
-        self.assertIn("the login was rejected", host.mails[1])
 
     def test_unfinished_login_is_a_halt_of_its_own_kind(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
         host.login, host.api_after = ((2, FULL_LOGIN), (20, "IBC: Login attempt: 1")), None
         host.tick()
-        self.assertFalse(host.running)
-        self.assertEqual([how for _, how in host.stops], ["stop"])
+        host.run_until(vienna("2026-12-22 08:10"))
+        self.assertTrue(host.running, "inside the startup time")
+        host.run_until(vienna("2026-12-22 08:15"))
+        self.assertEqual((host.running, len(host.stops), len(host.mails)), (False, 1, 1))
         self.assertIn(sup.UNFINISHED_REASON, host.mails[0])
 
+    def test_new_halt_is_mailed_whatever_was_mailed_before(self) -> None:
+        # Codex round 2, 7: an old outage, or a recovery that was never delivered, hid the next halt.
+        for undelivered_recovery in (False, True):
+            with self.subTest(undelivered_recovery=undelivered_recovery):
+                host = self.opened()
+                host.api_after = None
+                host.run_until(vienna("2026-12-22 09:00"))
+                self.assertEqual(len(host.mails), 1)
+                if undelivered_recovery:
+                    host.api_after, host.mail_ok = 1, False
+                    host.run_until(vienna("2026-12-22 09:05"))
+                    host.mail_ok = True
+                host.log(REJECTED)
+                host.run_until(vienna("2026-12-22 09:10"))
+                self.assertEqual(len(host.mails), 2)
+                self.assertIn("the login was rejected", host.mails[1])
+
     def test_real_reason_replaces_an_unclear_end(self) -> None:
-        # The guard could not write its marker at first; the unclear halt must not hide a rejection.
+        # The log was unreadable at first; the unclear halt must not hide a rejection.
         host = Host(self, vienna("2026-12-22 08:00"))
-        host.start_effect = lambda: 1
+        host.login = ()
         host.tick()
+        host.now += 60
+        host.running, host.logs_ok = False, False
+        host.run_until(vienna("2026-12-22 08:10"))
+        self.assertEqual(host.summary["phase"], "outage", "nothing is judged without the log")
+        host.logs_ok = True
+        host.run_until(vienna("2026-12-22 08:15"))
         unclear = host.published()["incident"]
-        host.marker.write_text(json.dumps({"at": host.now - 30, "reason": "the login was rejected"}))
+        self.assertIn(sup.UNCLEAR_REASON, host.mails[-1])
+        mails = len(host.mails)
+        host.log(REJECTED)
         host.tick(clear=unclear)
         self.assertEqual((host.summary["phase"], host.codes[-1]), ("halted", RED))
         self.assertIn("the login was rejected", host.mails[-1])
-        self.assertEqual(len(host.mails), 2)
-
-    def test_unreadable_marker_counts_as_a_rejection(self) -> None:
-        host = Host(self, vienna("2026-12-22 07:55"))
-        host.marker.write_text("{")
-        os.utime(host.marker, (host.now, host.now))
-        host.run_until(vienna("2026-12-22 08:30"))
-        self.assertEqual((host.starts, host.summary["phase"]), ([], "halted"))
+        self.assertEqual(len(host.mails), mails + 1)
 
     def test_halted_gateway_that_does_not_stop_fails_the_unit(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
-        host.login, host.guard_kills, host.stop_works = REJECTED_LOGIN, False, False
-        host.tick()
+        host.login, host.stop_works = REJECTED_LOGIN, False
+        host.login_run()
         self.assertEqual((host.summary["phase"], host.codes[-1]), ("halted", RED))
         self.assertIn("STILL RUNNING", host.mails[0])
         host.stop_works = True
@@ -939,14 +943,14 @@ class HaltTests(HostTest):
             "IBC: Configuration tasks completed: Lock and Exit", "IBC: Login dialog WINDOW_OPENED: LoginState is LOGGED_OUT",
             "socat[4711] N opening connection to AF=2 127.0.0.1:4002", FULL_LOGIN, "IBC: Re-login is required",
         ):
-            self.assertIsNone(sup.halt_reason(text), text)
+            self.assertFalse(halts(text), text)
 
 
 class ClearTests(HostTest):
     def halted(self) -> Host:
         host = Host(self, vienna("2026-12-22 08:00"))
         host.login = REJECTED_LOGIN
-        host.tick()
+        host.login_run()
         self.assertEqual(host.summary["phase"], "halted")
         return host
 
@@ -960,7 +964,7 @@ class ClearTests(HostTest):
         host.run_until(vienna("2026-12-22 09:00"))
         self.assertEqual(len(host.starts), 1)
         host.login = GOOD_LOGIN
-        host.tick(manual=True)
+        host.login_run(manual=True)
         self.assertEqual((host.summary["phase"], len(host.starts)), ("api_ready", 2))
         host.run_until(vienna("2026-12-23 09:00"), coarse=True)
         self.assertEqual([local(at) for at in host.starts][2:], ["Wed 2026-12-23 08:00"])
@@ -969,7 +973,7 @@ class ClearTests(HostTest):
         # Codex 1: 07:30 manual login, rejected, 07:45 clear, 08:00 nothing.
         host = Host(self, vienna("2026-12-22 07:30"))
         host.login = REJECTED_LOGIN
-        host.tick(manual=True)
+        host.login_run(manual=True)
         host.now = vienna("2026-12-22 07:45")
         host.clear()
         self.assertEqual((host.summary["phase"], host.codes[-1]), ("planned_off", 0))
@@ -981,6 +985,7 @@ class ClearTests(HostTest):
         host = self.halted()
         host.run_until(vienna("2026-12-23 09:01"), coarse=True)
         host.clear()  # Cleared the next morning: that day's automatic start follows.
+        host.run_until(vienna("2026-12-23 09:10"))
         self.assertEqual((len(host.starts), len(host.mails)), (2, 2))
         self.assertEqual(host.summary["phase"], "halted")
         self.assertIn("the login was rejected", host.mails[1])
@@ -1025,9 +1030,8 @@ class ClearTests(HostTest):
 
     def test_clear_while_the_gateway_runs_or_its_log_is_unreadable(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"))
-        host.login, host.guard_kills, host.stop_works = REJECTED_LOGIN, False, False
-        host.resubmit = lambda *_: None  # one refused login, then nothing: the incident stays the same
-        host.tick()
+        host.login, host.stop_works = REJECTED_LOGIN, False
+        host.login_run()
         host.now = vienna("2026-12-22 08:40")  # the rejection is older than any look back
         host.clear()
         self.refused(host, "not confirmed stopped")
@@ -1050,50 +1054,6 @@ class ClearTests(HostTest):
         host.clear()
         self.assertIn("operator-clear", host.summary["notes"])
         self.assertLess(host.state().logs_from, started, "only up to what was read")
-
-
-class GuardTests(HostTest):
-    def test_guard_that_comes_back_quickly_is_no_incident(self) -> None:
-        host = self.opened()
-        host.guard_ok = False
-        self.assertTrue(host.running)
-        heapq.heappush(host.events, (host.now + 5, next(host.order), host.guard_back))
-        host.tick()
-        self.assertEqual((host.summary["phase"], host.mails, host.stops), ("api_ready", [], []))
-
-    def test_guard_that_stays_away_is_an_alarm_and_ends_the_session(self) -> None:
-        host = self.opened()
-        host.guard_ok = False
-        lost = host.now
-        host.tick()
-        self.assertFalse(host.running)
-        self.assertLess(host.stops[0][0] - lost, 90)
-        self.assertEqual((len(host.mails), host.codes[-1]), (1, RED))
-        self.assertIn("log guard", host.mails[0])
-        host.guard_ok = True
-        host.run_until(vienna("2026-12-22 12:00"), coarse=True)
-        self.assertEqual((len(host.starts), len(host.mails)), (1, 1))
-        host.tick(manual=True)
-        self.assertEqual(host.summary["phase"], "api_ready")
-
-    def test_rejection_while_the_guard_is_away(self) -> None:
-        host = self.opened()
-        host.guard_ok = False
-        host.log(REJECTED)
-        heapq.heappush(host.events, (host.now + 1.5, next(host.order), host.guard_back))
-        host.run_until(vienna("2026-12-22 08:35"))
-        self.assertNoLoginAfter(host)
-        self.assertEqual(host.summary["phase"], "halted")
-
-    def test_sign_of_life_must_be_fresh(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "alive"
-            config = fixture.cfg(Path(directory), guard_heartbeat=str(path))
-            self.assertFalse(sup.guard_answers(config))
-            path.touch()
-            for age, expected in ((0, True), (14, True), (16, False), (-5, False)):
-                with mock.patch.object(sup.time, "time", return_value=path.stat().st_mtime + age):
-                    self.assertIs(sup.guard_answers(config), expected, age)
 
 
 class StopTests(HostTest):
@@ -1159,7 +1119,8 @@ class StopTests(HostTest):
         host.run_until(vienna("2026-12-22 23:10"))
         self.assertEqual((len(host.mails), host.codes[-1]), (1, 0))
         host.run_until(vienna("2026-12-23 09:00"), coarse=True)
-        self.assertEqual((len(host.mails), host.summary["phase"]), (1, "api_ready"))
+        self.assertEqual((len(host.mails), host.summary["phase"]), (2, "api_ready"))
+        self.assertIn("recovered", host.mails[1])
 
     def test_silent_docker_later_at_night_pages_only_when_it_lasts(self) -> None:
         host = self.evening()
@@ -1179,61 +1140,52 @@ class StopTests(HostTest):
 
     def test_stop_command_is_bounded_and_confirmed_by_docker(self) -> None:
         config = fixture.cfg(Path("/nonexistent"))
-        for kill, command in ((False, (["stop", "-t", "90", "ib-gateway"], 120)), (True, (["kill", "ib-gateway"], 15))):
-            for status, result in (("Exited (143) 1 second ago", True), ("Up 15 hours", False), ("", True), (None, None)):
-                calls = []
+        for status, result in (("Exited (143) 1 second ago", True), ("Up 15 hours", False), ("", True), (None, None)):
+            calls = []
 
-                def docker(_config, args, timeout=15, status=status, calls=calls):
-                    calls.append((args, timeout))
-                    if args[0] == "ps" and status is None:
-                        return sup.DockerResult(kind="timeout")
-                    return sup.DockerResult(kind="ok", stdout=f"{status}\n" if status else "")
+            def docker(_config, args, timeout=15, status=status, calls=calls):
+                calls.append((args, timeout))
+                if args[0] == "ps" and status is None:
+                    return sup.DockerResult(kind="timeout")
+                return sup.DockerResult(kind="ok", stdout=f"{status}\n" if status else "")
 
-                with mock.patch.object(sup, "docker_command", docker):
-                    self.assertIs(sup.stop_gateway(config, kill=kill), result)
-                self.assertEqual(calls[0], command)
+            with mock.patch.object(sup, "docker_command", docker):
+                self.assertIs(sup.stop_gateway(config), result)
+            self.assertEqual(calls[0], (["stop", "-t", "90", "ib-gateway"], 120))
+
+
+class RollbackCheckTests(unittest.TestCase):
+    """The check in the runbook is run as it stands there."""
+
+    def check(self, log: str, code: int = 0) -> subprocess.CompletedProcess:
+        runbook = (fixture.REPO / "hosts/hsb0/docs/IB-GATEWAY.md").read_text()
+        section = runbook[runbook.index("### Rollback"):]
+        script = section[section.index("bash -c '"):]
+        with tempfile.TemporaryDirectory() as directory:
+            docker = Path(directory) / "docker"
+            (Path(directory) / "log").write_text(log)
+            docker.write_text(f'#!/bin/sh\n[ "$*" = "logs ib-gateway" ] || exit 9\ncat "{directory}/log" >&2\nexit {code}\n')
+            docker.chmod(0o700)
+            return subprocess.run(
+                ["bash", "-c", script[:script.index("```")]], capture_output=True, text=True, check=False,
+                env={"PATH": f"{directory}:{os.environ['PATH']}"},
+            )
+
+    def test_only_a_clean_log_with_a_completed_login_passes(self) -> None:
+        clean = "\n".join([".>\t\ton2fatimeout: exit", *(text for _, text in GOOD_LOGIN)]) + "\n"
+        self.assertEqual((self.check(clean).returncode, self.check(clean).stdout), (0, "the log is clean\n"))
+        for log, code in (("", 0), (clean, 1), ("IBC: Login attempt: 1\n", 0)):
+            self.assertEqual(self.check(log, code).returncode, 1)
+        for lines in HaltTests.EVIDENCE.values():
+            for _, line in lines:
+                if halts(line):
+                    self.assertEqual(self.check(clean + line + "\n").returncode, 1, line)
+        for line in ("TWOFA", "2FA dialog", "two-factor", "Invalid credentials", "You are locked out"):
+            self.assertTrue(halts(line))
+            self.assertEqual(self.check(clean + line + "\n").returncode, 1, line)
 
 
 class PrerequisiteTests(HostTest):
-    def test_saved_login_tokens_are_removed_before_the_start(self) -> None:
-        host = Host(self, vienna("2026-12-22 08:00"))
-        inside = [host.settings / "autorestart", host.settings / "abc" / "autorestart", host.settings / "a/b/autorestart"]
-        kept = [host.settings / "jts.ini", host.settings / "abc" / "autorestart.log", host.settings / "abc" / "ibg.xml"]
-        for path in (*inside, *kept):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("x")
-        host.start_effect = lambda: self.assertFalse([p for p in inside if p.exists()]) or host.boot_container()
-        host.tick()
-        self.assertEqual(len(host.starts), 1)
-        self.assertTrue(all(path.exists() for path in kept))
-
-    def test_symlinks_and_paths_outside_are_not_touched(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root, outside = Path(directory) / "settings", Path(directory) / "outside"
-            for path in (root / "real", outside):
-                path.mkdir(parents=True)
-            (outside / "autorestart").write_text("x")
-            (root / "linked").symlink_to(outside)
-            (root / "real" / "autorestart").symlink_to(outside / "autorestart")
-            (root / "autorestart").mkdir()
-            (root / "autorestart" / "autorestart").write_text("x")
-            sup.remove_login_tokens(str(root))
-            self.assertTrue((outside / "autorestart").exists())
-            self.assertTrue((root / "real" / "autorestart").is_symlink())
-            self.assertFalse((root / "autorestart" / "autorestart").exists())
-            alias = Path(directory) / "alias"
-            alias.symlink_to(root)
-            for unsafe in (alias, Path(directory) / "missing"):
-                with self.assertRaises(OSError):
-                    sup.remove_login_tokens(str(unsafe))
-
-    def test_token_that_cannot_be_removed_starts_nothing(self) -> None:
-        host = Host(self, vienna("2026-12-22 08:00"))
-        with mock.patch.object(sup, "remove_login_tokens", side_effect=PermissionError):
-            self.assertIn("could not be removed", host.tick()["reason"])
-        self.assertEqual(host.starts, [])
-        self.assertIsNone(host.state().auto_day)
-
     def test_bad_password_file_pages_once_and_spends_nothing(self) -> None:
         def empty(host):
             host.password.chmod(0o600)
@@ -1296,14 +1248,14 @@ class StatusFileTests(HostTest):
         host.start_effect = lambda: states.append(host.published()["state"]) or host.boot_container()
         real = sup.write_status
         with mock.patch.object(sup, "write_status", lambda p, d, now: states.append(d.phase) or real(p, d, now)):
-            host.run_until(vienna("2026-12-22 08:00"))
+            host.run_until(vienna("2026-12-22 08:05"))
         self.assertEqual(list(dict.fromkeys(states)), ["planned_off", "starting", "api_ready"])
         self.assertEqual(host.published()["next_opening"], "2026-12-23T08:00:00+01:00")
 
     def test_unwritable_status_does_not_hide_a_halt(self) -> None:
         host = Host(self, vienna("2026-12-22 08:00"), status_path="/nonexistent/status.json")
         host.login = REJECTED_LOGIN
-        host.tick()
+        host.login_run()
         self.assertEqual((host.summary["phase"], len(host.mails), host.running), ("halted", 1, False))
         self.assertEqual(host.codes[-1], RED)
 

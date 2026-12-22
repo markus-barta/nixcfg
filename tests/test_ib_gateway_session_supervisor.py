@@ -75,8 +75,6 @@ def cfg(directory: Path, **overrides) -> sup.Config:
         operator_clear_path=str(directory / "operator-clear"),
         manual_start_path=str(directory / "manual-start"),
         status_path=str(directory / "status.json"),
-        guard_heartbeat=str(directory / "alive"),
-        guard_markers=(str(directory / "guard-halt.json"),),
         compose_lock=str(directory / "compose-hsb0.lock"),
         compose_file="/etc/compose/hsb0/docker-compose.yml",
         compose_project="docker",
@@ -111,7 +109,6 @@ def obs(**overrides) -> sup.Observation:
         api_listening=False,
         login_state=sup.LOGIN_LOGGED_OUT,
         clock_ok=True,
-        guard_ok=True,
     )
     values.update(overrides)
     values.setdefault("logs_until", values["now"])
@@ -193,41 +190,36 @@ class ParseHelpers(unittest.TestCase):
 
 
 class LoginLogTests(unittest.TestCase):
-    """What the supervisor reads from the log; the guard has its own suite."""
+    """What the supervisor reads from the log."""
 
     SINCE = sup.parse_iso_seconds("2026-05-28T12:00:00Z")
 
     def scan(self, *lines: str) -> sup.LogScan:
-        scan = sup.LogScan()
-        for line in lines:
-            scan.add(line if line[:2] == "20" else "2026-05-28T12:00:01.5Z " + line, self.SINCE)
-        return scan
+        stamped = [line if line[:2] == "20" else "2026-05-28T12:00:01.5Z " + line for line in lines]
+        return sup.scan_login_log("\n".join(stamped), self.SINCE)
 
     def test_login_states_and_completion(self) -> None:
         self.assertEqual(self.scan("LOGGED_OUT", "Attempt2Authenticating").login_state, sup.LOGIN_AUTHENTICATING)
         done = self.scan("Authenticating", "Login has completed", *["socat[7] N opening connection"] * 90)
-        self.assertEqual((done.login_state, done.login_completed), (sup.LOGIN_LOGGED_IN, True))
+        self.assertEqual((done.login_state, done.login_completed_at), (sup.LOGIN_LOGGED_IN, self.SINCE + 1.5))
         # A completed login stays completed even when the session is lost later.
         lost = self.scan("Login has completed", "Re-login is required")
-        self.assertEqual((lost.login_state, lost.login_completed), (sup.LOGIN_LOGGED_OUT, True))
+        self.assertEqual((lost.login_state, lost.login_completed_at), (sup.LOGIN_LOGGED_OUT, self.SINCE + 1.5))
 
     def test_lines_before_the_start_or_without_a_time_do_not_count(self) -> None:
         scan = self.scan(
             "2026-05-28T11:59:59.9Z Second Factor Authentication initiated", "2026-05-28T11:59:59Z Login has completed",
             "20 Unrecognized Username or Password",
         )
-        self.assertEqual((scan.halts, scan.login_completed, scan.login_state), ([], False, sup.LOGIN_UNKNOWN))
+        self.assertEqual((scan.halts, scan.login_completed_at, scan.login_state), ([], None, sup.LOGIN_UNKNOWN))
 
     def test_halt_lines_keep_their_time_and_survive_any_flood(self) -> None:
         scan = self.scan(
             "2026-05-28T12:00:09.25Z Unrecognized Username or Password", *["Attempt 1 Authenticating"] * 5000,
-            "autorestart file not found: full authentication will be required",
         )
         self.assertEqual(scan.halts, [(self.SINCE + 9.25, "the login was rejected")])
-        self.assertTrue(scan.full_auth)
 
     def test_each_halt_line_counts_on_its_own(self) -> None:
-        # The guard may see only one of them, and IBC's cold restart is the next password login.
         for reason, lines in {
             "rejected": (
                 "Unrecognized Username or Password", "Invalid credentials", "Incorrect password",
@@ -235,11 +227,10 @@ class LoginLogTests(unittest.TestCase):
             ),
             "locked": ("Too many failed login attempts", "You are locked out", "The account has been locked"),
             "second factor": ("Second Factor Authentication", "2FA dialog", "two-factor", "TWOFA"),
-            "saved login token": ("autorestart file found at x: authentication will not be required",),
         }.items():
             for line in lines:
                 with self.subTest(line):
-                    self.assertIn(reason, sup.halt_reason("IBC: " + line) or "")
+                    self.assertIn(reason, self.scan("IBC: " + line).halts[0][1])
 
     def test_failure_classes_are_for_the_journal(self) -> None:
         for line, name, halts in (
@@ -251,27 +242,23 @@ class LoginLogTests(unittest.TestCase):
             scan = self.scan(line)
             self.assertEqual((scan.auth_failure_class, len(scan.halts)), (name, halts))
 
-    def test_real_process_order_exit_code_and_time_limit(self) -> None:
+    def test_real_process_both_streams_exit_code_and_time_limit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             docker = Path(directory) / "docker"
             conf = cfg(Path(directory), docker_bin=str(docker))
-            for script, complete, limit in (
-                ("exit 0", True, 15), ("exit 1", False, 15), ("exec sleep 60", False, 0.5),
-            ):
+            for script, kind in (("exit 0", "ok"), ("exit 1", "nonzero"), ("exec sleep 60", "timeout")):
                 docker.write_text(
                     "#!/bin/sh\n"
-                    '[ "$*" = "logs --timestamps --since 2026-05-28T12:00:00Z ib-gateway" ] || exit 9\n'
-                    'echo "2026-05-28T12:00:01Z Authenticating"\n'
                     'echo "2026-05-28T12:00:02Z Unrecognized Username or Password" >&2\n'
                     'echo "2026-05-28T12:00:03Z Login has completed"\n'
                     f"{script}\n"
                 )
                 docker.chmod(0o700)
-                with self.subTest(script=script), mock.patch.object(sup, "LOG_SCAN_TIMEOUT_SEC", limit):
-                    scan = sup.scan_login_log(conf, self.SINCE)
-                    self.assertEqual((scan.complete, len(scan.halts)), (complete, 1))
-                    self.assertEqual(scan.login_state, sup.LOGIN_LOGGED_IN)
-            self.assertFalse(sup.scan_login_log(cfg(Path(directory), docker_bin="/nonexistent"), self.SINCE).complete)
+                with self.subTest(script=script):
+                    result = sup.docker_command(conf, ["logs"], timeout=2)
+                    self.assertEqual(result.kind, kind)
+                    self.assertIn("Unrecognized", result.stderr)
+                    self.assertIn("completed", result.stdout)
 
     def test_reads_on_from_the_last_complete_read(self) -> None:
         self.assertEqual(sup.login_logs_since(NOW - 9000, None, NOW), NOW - sup.LOG_LOOKBACK_SEC)
@@ -316,9 +303,9 @@ class DecisionMatrix(unittest.TestCase):
             )
             self.assertObservedOnly(decision, sup.PHASE_STARTING)
 
-    def test_exec_refused_right_after_a_start_keeps_watching(self) -> None:
+    def test_exec_refused_right_after_a_start_is_starting(self) -> None:
         unknown = dict(api_listening=None, container_started_at=None, probe_unknown=True, probe_reason="docker exec")
-        opened = dict(attempt_day=TODAY)
+        opened = dict(attempt_open=True)
         for observation, persist, phase in (
             (obs(**unknown), state(last_start_at=NOW - 5, **opened), sup.PHASE_STARTING),
             (obs(**unknown), state(last_start_at=NOW - 3600, **opened), sup.PHASE_OUTAGE),
@@ -326,24 +313,29 @@ class DecisionMatrix(unittest.TestCase):
         ):
             decision = sup.decide(observation, persist, self.cfg)
             self.assertObservedOnly(decision, phase)
-            self.assertEqual(decision.watch, phase == sup.PHASE_STARTING)
 
-    def test_missing_full_authentication_line_is_reported_not_stopped(self) -> None:
+    def test_working_session_closes_the_attempt(self) -> None:
         healthy = obs(api_listening=True, pusher=pusher(gateway=True))
-        decision = sup.decide(healthy, state(attempt_day=TODAY), self.cfg)
+        decision = sup.decide(healthy, state(last_start_at=NOW - 60, attempt_open=True), self.cfg)
         self.assertObservedOnly(decision, sup.PHASE_API_READY)
-        self.assertIsNone(decision.persist.attempt_day, "a working session closes the attempt")
-        self.assertIn("full-authentication-line-missing", decision.notes)
-        self.assertNotIn("full-authentication-line-missing", sup.decide(healthy, state(full_auth=True), self.cfg).notes)
+        self.assertFalse(decision.persist.attempt_open)
 
     def test_unfinished_own_login_stops_after_the_startup_time(self) -> None:
         started = NOW - 13 * 60
         current = obs(container_started_at=started, login_state=sup.LOGIN_AUTHENTICATING)
-        decision = sup.decide(current, state(last_start_at=started - 2, attempt_day=TODAY), self.cfg)
+        decision = sup.decide(current, state(last_start_at=started - 2, attempt_open=True), self.cfg)
         self.assertEqual((decision.phase, decision.action), (sup.PHASE_HALTED, sup.ACTION_STOP))
         self.assertEqual(decision.reason, sup.UNFINISHED_REASON)
         # After a completed login, or without an own start, a lost API is only observed.
         self.assertObservedOnly(sup.decide(current, state(last_start_at=started - 2), self.cfg), sup.PHASE_OUTAGE)
+
+    def test_rejection_replaces_a_halt_without_a_log_line(self) -> None:
+        # The log was unreadable when the state file turned out to be bad.
+        line = ((NOW - 300, "the login was rejected"),)
+        for earlier, reason in ((sup.CORRUPT_REASON, line[0][1]), (sup.HALT_PATTERNS[2][1], sup.HALT_PATTERNS[2][1])):
+            persist = state(phase=sup.PHASE_HALTED, halt_reason=earlier, halt_at=NOW - 60)
+            decision = sup.decide(obs(container_running=False, halts=line), persist, self.cfg)
+            self.assertEqual((decision.phase, decision.reason), (sup.PHASE_HALTED, reason))
 
     def test_quiet_book_still_generated_at_is_healthy_when_publish_is_current(self) -> None:
         decision = sup.decide(obs(api_listening=True, pusher=pusher(gateway=True)), state(), self.cfg)
@@ -374,7 +366,7 @@ class DockerProbes(unittest.TestCase):
             result = sup.docker_command(self.cfg, ["ps"])
         self.assertEqual(result.kind, "timeout")
 
-    def fake(self, status: str, ports: str = PROC_RELAY_ONLY):
+    def fake(self, status: str, ports: str = PROC_RELAY_ONLY, log: sup.DockerResult | None = None):
         def docker(_cfg: sup.Config, args: list[str], timeout: int = 15) -> sup.DockerResult:
             del timeout
             joined = " ".join(args)
@@ -382,33 +374,41 @@ class DockerProbes(unittest.TestCase):
                 return sup.DockerResult(kind="ok", stdout=status + "\n" if status else "")
             if args[0] == "exec":
                 self.assertTrue(status.startswith("Up"), "no exec into a stopped container")
+            if args[0] == "logs" and args[-1] == "ib-gateway":
+                self.assertEqual(args[:3], ["logs", "--timestamps", "--since"])
+                self.since = args[3]
+                return log
             if "/proc/1/stat" in joined:
                 return sup.DockerResult(kind="ok", stdout=fake_proc1_stat(424242) + "btime 1700000000\n")
             return sup.DockerResult(kind="ok", stdout=ports if "/proc/net/tcp" in joined else "")
 
         return mock.patch.object(sup, "docker_command", side_effect=docker)
 
-    def test_observe_running_container(self) -> None:
-        scan = sup.LogScan(complete=True, login_state=sup.LOGIN_LOGGED_IN, login_completed=True)
-        with self.fake("Up 10 minutes", PROC_API_AND_RELAY), \
-                mock.patch.object(sup, "scan_login_log", return_value=scan) as read:
-            observation = sup.observe_runtime(self.cfg, state(logs_from=NOW - 700), now=NOW)
-        started = sup.start_epoch_from_proc(1_700_000_000, 424242)
-        read.assert_called_once_with(self.cfg, max(started, NOW - 700))
-        self.assertEqual((observation.container_started_at, observation.logs_until), (started, NOW))
-        self.assertTrue(observation.api_listening and observation.relay_open and observation.login_completed)
-        self.assertFalse(observation.probe_unknown)
+    STARTED = sup.start_epoch_from_proc(1_700_000_000, 424242)
 
-    def test_observe_stopped_container_and_the_guard_s_markers(self) -> None:
-        Path(self.cfg.guard_markers[0]).write_text(json.dumps({"at": NOW - 9, "reason": "from the guard"}))
-        for complete in (True, False):
-            scan = sup.LogScan(complete=complete, halts=[(NOW - 10, "from the log")])
-            with self.fake("Exited (0) 2 minutes ago"), mock.patch.object(sup, "scan_login_log", return_value=scan):
-                observation = sup.observe_runtime(self.cfg, state(), now=NOW)
-            self.assertIs(observation.container_running, False)
-            # A halt line counts even when the rest of the log could not be read.
-            self.assertEqual(observation.halts, ((NOW - 10, "from the log"), (NOW - 9, "from the guard")))
-            self.assertEqual((observation.probe_unknown, observation.logs_until), (not complete, NOW if complete else None))
+    def test_observe_running_container(self) -> None:
+        log = sup.DockerResult(kind="ok", stdout=f"{sup.docker_since_stamp(NOW - 600)} Login has completed\n")
+        for logs_from in (NOW - 700, self.STARTED - 700):
+            with self.fake("Up 10 minutes", PROC_API_AND_RELAY, log):
+                observation = sup.observe_runtime(self.cfg, state(logs_from=logs_from), now=NOW)
+            self.assertEqual(self.since, sup.docker_since_stamp(max(self.STARTED, logs_from)))
+        self.assertEqual((observation.container_started_at, observation.logs_until), (self.STARTED, NOW))
+        self.assertTrue(observation.api_listening and observation.relay_open)
+        self.assertEqual((observation.login_completed_at, observation.probe_unknown), (NOW - 600, False))
+
+    def test_observe_stopped_container(self) -> None:
+        line = f"{sup.docker_since_stamp(NOW - 10)} Unrecognized Username or Password"
+        for kind in ("ok", "timeout"):
+            for stream in ("stdout", "stderr"):
+                with self.fake("Exited (0) 2 minutes ago", log=sup.DockerResult(kind=kind, **{stream: line})):
+                    observation = sup.observe_runtime(self.cfg, state(), now=NOW)
+                self.assertIs(observation.container_running, False)
+                # A halt line counts even when the rest of the log could not be read.
+                self.assertEqual(observation.halts, ((NOW - 10, "the login was rejected"),))
+                complete = kind == "ok"
+                self.assertEqual(
+                    (observation.probe_unknown, observation.logs_until), (not complete, NOW if complete else None)
+                )
 
     def test_observe_absent_container(self) -> None:
         with self.fake(""):
@@ -457,7 +457,7 @@ class AlertAndCycle(unittest.TestCase):
     def test_disabled_adapter_reports_blocker_and_does_not_claim_delivery(self) -> None:
         decision, code = self.cycle(cfg(self.dir), NOW, state())
         self.assertEqual(decision.phase, sup.PHASE_OUTAGE)
-        self.assertEqual(decision.persist.last_alert_status, "not-sent:alert-enable-false")
+        self.assertEqual(decision.alert, "not-sent:alert-enable-false")
         self.assertEqual(self.sent, [])
         self.assertEqual(code, 0)
 

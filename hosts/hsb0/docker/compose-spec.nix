@@ -257,6 +257,11 @@
       container_name = "ib-gateway";
       profiles = [ "ib" ];
       restart = "no";
+      # One password login per container, then the image's own scripts/run.sh.
+      entrypoint = [
+        "/bin/bash"
+        "/ib-gateway-once.sh"
+      ];
       # Cap so Gateway cannot starve AdGuard/DNS on this 8G host.
       mem_limit = "1280m";
       ports = [
@@ -265,6 +270,7 @@
       volumes = [
         "/var/lib/ib-gateway/tws_settings:/home/ibgateway/tws_settings"
         "/run/agenix/hsb0-ib-gateway-password:/run/secrets/ib-gateway-password:ro"
+        "${../../../modules/ib-gateway-session/ib-gateway-once.sh}:/ib-gateway-once.sh:ro"
       ];
       env_file = [ "/run/agenix/hsb0-ib-desk-env" ];
       environment = [
