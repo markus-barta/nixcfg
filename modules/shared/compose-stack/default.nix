@@ -100,25 +100,6 @@ let
     else
       lib.attrNames environment;
 
-  # A volume of the service itself at or below the folder would hide part of it.
-  hidesRoots =
-    volume:
-    let
-      parts = lib.splitString ":" volume;
-      target =
-        if !lib.isString volume then
-          volume.target or ""
-        else if lib.length parts > 1 then
-          lib.elemAt parts 1
-        else
-          volume;
-      # As Docker reads it: "/etc/ssl//certs/" is the same folder.
-      clean =
-        path:
-        lib.concatMapStrings (part: "/${part}") (lib.remove "." (lib.remove "" (lib.splitString "/" path)));
-    in
-    lib.hasPrefix "${rootsPath}/" "${clean target}/";
-
   withHostRoots =
     name: service:
     service
@@ -471,6 +452,8 @@ in
           The mount is a store path, so a new set on the host recreates these
           containers at the next switch, and postRecreate with them, as every
           change of the spec does. To undo it for one service, take its name out.
+          A volume of the service's own at or below /etc/ssl/certs would hide part
+          of the folder; that is not checked here.
           It does not reach a list that a program brings itself: certifi and
           grpc in Python, and Node.js, for which see nodeServices.
         '';
@@ -564,12 +547,6 @@ in
           ) (environmentNames (cfg.spec.services.${svc} or { })) == [ ]
         ) cfg.hostRootCertificates.services;
         message = "composeStack: a service in hostRootCertificates sets SSL_CERT_FILE or SSL_CERT_DIR (or, in nodeServices, NODE_OPTIONS) itself; join the two by hand.";
-      }
-      {
-        assertion = lib.all (
-          svc: !(lib.any hidesRoots (cfg.spec.services.${svc}.volumes or [ ]))
-        ) cfg.hostRootCertificates.services;
-        message = "composeStack: a service in hostRootCertificates mounts something of its own at or below ${rootsPath}.";
       }
     ];
 

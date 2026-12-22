@@ -38,7 +38,6 @@ Usage:
 from __future__ import annotations
 
 import json
-import posixpath
 import re
 import subprocess
 import sys
@@ -120,13 +119,6 @@ def variables(service: dict) -> set[str]:
     return {str(entry).split("=", 1)[0] for entry in environment}
 
 
-def hides_roots(volume) -> bool:
-    """A volume of the service's own at or below the folder would hide part of it."""
-    parts = str(volume).split(":")
-    target = volume.get("target", "") if isinstance(volume, dict) else parts[1] if len(parts) > 1 else parts[0]
-    return (posixpath.normpath("/" + target.lstrip("/")) + "/").startswith("/etc/ssl/certs/")
-
-
 def take_host_roots(services: dict, listed: dict, authored: dict) -> list[str]:
     """Remove what the module adds for hostRootCertificates; say where it is missing.
 
@@ -163,8 +155,6 @@ def take_host_roots(services: dict, listed: dict, authored: dict) -> list[str]:
         own = variables(services.get(name, {})) & ({"SSL_CERT_FILE", "SSL_CERT_DIR"} | ({"NODE_OPTIONS"} if name in node_services else set()))
         if own:
             failures.append(f"{name!r} sets {', '.join(sorted(own))} itself, next to the host's root certificates")
-        if any(map(hides_roots, services.get(name, {}).get("volumes") or [])):
-            failures.append(f"{name!r} mounts something of its own over the host's root certificates")
     return failures
 
 

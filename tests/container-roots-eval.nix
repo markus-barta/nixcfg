@@ -33,32 +33,6 @@ let
                 image = "go";
                 environment.SSL_CERT_FILE = "/own/roots.pem";
               };
-              bound = {
-                image = "go";
-                volumes = [ "/own/roots.pem:/etc/ssl/certs/ca-certificates.crt:ro" ];
-              };
-              boundLoose = {
-                image = "go";
-                volumes = [ "/own:/etc/ssl//./certs/extra/" ];
-              };
-              beside = {
-                image = "go";
-                volumes = [
-                  "/own:/etc/ssl/certs-own"
-                  "/own:/etc/ssl/private:ro"
-                  "data"
-                ];
-              };
-              boundLong = {
-                image = "go";
-                volumes = [
-                  {
-                    type = "bind";
-                    source = "/own";
-                    target = "/etc/ssl/certs";
-                  }
-                ];
-              };
               other.image = "other";
             };
           };
@@ -128,9 +102,4 @@ assert refused {
 # The service would read its own file next to the folder or instead of it.
 assert refused { services = [ "elsewhere" ]; };
 assert !(refused { services = [ "own" ]; });
-# Its own mount would hide part of the folder.
-assert refused { services = [ "bound" ]; };
-assert refused { services = [ "boundLong" ]; };
-assert refused { services = [ "boundLoose" ]; };
-assert !(refused { services = [ "beside" ]; });
 folder
