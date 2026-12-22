@@ -29,8 +29,9 @@ in
       default = null;
       description = ''
         Send changes to ${mailbox} when approved by OPS. Null logs changes locally.
-        Leave disabled until the TCP mailbox durably deduplicates Idempotency-Key
-        and replays the original 201 receipt, including after acknowledgement.
+        With mailboxReady, agentMailbox admits this host's joedesk-watcher UID as
+        the send-only sender joedesk-watcher (JOED-149 to amy only), durably
+        deduplicates Idempotency-Key and reserves executor unread capacity.
       '';
     };
     mailboxReady = lib.mkEnableOption ''
@@ -70,6 +71,11 @@ in
       {
         assertion = cfg.opsMailboxUrl == null || cfg.mailboxReady;
         message = "nixcfg.joedeskWatcher.opsMailboxUrl requires mailboxReady after OPS verifies TCP idempotency and executor capacity or a dedicated destination.";
+      }
+      {
+        assertion =
+          cfg.opsMailboxUrl == null || (cfg.mailboxRecipient == "amy" && cfg.ticket == "JOED-149");
+        message = "nixcfg.joedeskWatcher.opsMailboxUrl delivers only JOED-149 to amy; the hsb0 mailbox rejects anything else.";
       }
     ];
 

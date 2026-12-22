@@ -451,8 +451,14 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # OPS-272 — caller identity comes from the tailnet source address.
   nixcfg.agentMailbox.enable = true;
 
-  # JOED-149 — opsMailboxUrl stays null until OPS enables the mailbox route.
-  nixcfg.joedeskWatcher.enable = true;
+  # JOED-149 — deliver to amy through the hsb0 mailbox self-address sender.
+  nixcfg.joedeskWatcher = {
+    enable = true;
+    opsMailboxUrl =
+      with config.nixcfg.agentMailbox;
+      "http://${listenAddress}:${toString listenPort}/v1/messages";
+    mailboxReady = true;
+  };
 
   # OPS-116 — the container stack, rendered from Nix into the closure.
   #
