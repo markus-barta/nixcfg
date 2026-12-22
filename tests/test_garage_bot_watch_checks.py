@@ -109,6 +109,10 @@ class GarageBotWatchTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.cycle(), engine.EXIT_PROBLEMS)
         self.assertEqual(len(self.sent), 1)
+        # Outside of http(): collect() turns a failure in there into "queue unreadable".
+        self.assertIn("3 messages waiting", self.sent[0])
+        asked = [r.full_url for r in self.requests if r.full_url.endswith("/getWebhookInfo")]
+        self.assertEqual(set(asked), {self.watched_url})
 
     def assert_redacted(self) -> None:
         state_path = Path(self.checks.STATE_PATH)
@@ -297,11 +301,11 @@ class GarageBotWatchTest(unittest.TestCase):
 
     def test_own_token_file_is_watched_and_the_alert_bot_reports(self):
         self.own_token_file(self.GATE.encode() + b"\n")
-        self.confirm_polling_alarm()  # http() proves: getWebhookInfo with GATE, sendMessage with TOKEN
+        self.confirm_polling_alarm()  # asks with GATE; http() proves that sendMessage uses TOKEN
         self.assertNotIn(self.GATE, self.output.getvalue() + repr(self.sent) + Path(self.checks.STATE_PATH).read_text())
 
     def test_unusable_own_token_file_is_reported_not_replaced_by_the_alert_bot(self):
-        for contents in (None, b"", b"no token\n", self.GATE.encode() + b" two\n", b"\xff\xfe", self.GATE.encode() + b"x" * 200):
+        for contents in (None, b"", b"no token\n", self.GATE.encode() + b" two\n", b"\xff\xfe", self.GATE.encode() + b"x" * 200, self.GATE.encode().ljust(130) + b"second line"):
             with self.subTest(contents=contents):
                 (Path(self.tmp.name) / "gate-token").unlink(missing_ok=True)
                 Path(self.tmp.name, "state.json").unlink(missing_ok=True)
@@ -418,8 +422,20 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
         self.procedure = compile(source, "garage-bot-recovery-runbook", "exec")
         self.requests = []
 
-    def run_procedure(self, responses, *, contents=f"WATCHTOWER_NOTIFICATION_URL='{TARGET}'\n", read_error=None):
+    SOURCE, ALERTS, OWN = "/etc/garage-bot-watch/token-file", "/run/agenix/csb1-watchtower-env", "/run/agenix/csb1-garage-bot-token"
+
+    def run_procedure(self, responses, *, contents=f"WATCHTOWER_NOTIFICATION_URL='{TARGET}'\n", read_error=None, own=None, source=None):
+        """`own`: contents of the watched bot's own file, which the deployed watcher then uses."""
         replies = iter(responses)
+        files = {self.SOURCE: source if source is not None else self.OWN if own is not None else "", self.ALERTS: read_error or contents, self.OWN: own}
+        reads = []
+
+        def read_text(path, *, encoding):
+            reads.append(str(path))
+            found = files.get(str(path))
+            if found is None or isinstance(found, Exception):
+                raise found or FileNotFoundError(str(path))
+            return found
 
         def http(request, *, timeout, context):
             self.requests.append(request.full_url)
@@ -436,7 +452,7 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
         output = io.StringIO()
         code = 0
         with (
-            patch.object(Path, "read_text", autospec=True, return_value=contents, side_effect=read_error) as read,
+            patch.object(Path, "read_text", read_text),
             patch("urllib.request.urlopen", side_effect=http),
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output),
         ):
@@ -444,7 +460,8 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
                 exec(self.procedure, {})  # noqa: S102 -- exact documented heredoc, all I/O faked
             except SystemExit as error:
                 code = error.code
-        read.assert_called_once_with(Path("/run/agenix/csb1-watchtower-env"), encoding="utf-8")
+        self.assertEqual(reads[0], self.SOURCE)
+        self.assertEqual(self.ALERTS in reads, files[self.SOURCE] == "")
         self.assertNotIn(TOKEN, output.getvalue())
         self.assertNotIn(TARGET, output.getvalue())
         self.assertEqual(output.getvalue(), "ok\n" if code == 0 else "failure\n")
@@ -459,6 +476,18 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
             f"https://api.telegram.org/bot{TOKEN}/deleteWebhook?drop_pending_updates=true",
             API_URL,
         ])
+
+    def test_the_watched_bot_s_queue_is_dropped_and_not_that_of_the_alert_bot(self):
+        gate = GarageBotWatchTest.GATE
+        good = [{"ok": True, "result": True}, {"ok": True, "result": {"pending_update_count": 0}}]
+        self.assertEqual(self.run_procedure(good, own=gate + "\n"), 0)
+        self.assertEqual(self.requests, [f"https://api.telegram.org/bot{gate}/{call}" for call in ("deleteWebhook?drop_pending_updates=true", "getWebhookInfo")])
+        self.requests.clear()
+        # Named but missing, or unusable: no fallback to the alert bot, no "ok".
+        for own, source in ((None, self.OWN), ("", None), ("no token", None), (OSError(gate), None), (None, OSError("not deployed yet"))):
+            with self.subTest(own=own, source=source):
+                self.assertEqual(self.run_procedure([], own=own, source=source), 1)
+                self.assertEqual(self.requests, [])
 
     def test_failed_drop_stops_before_verification(self):
         for response in (

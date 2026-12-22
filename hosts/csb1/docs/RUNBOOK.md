@@ -1761,15 +1761,20 @@ same `csb1-watchtower-env` target as the other pollers; credentials stay in memo
 
 The watched token comes from `csb1-garage-bot-token` (one line, OPS-916) as soon as the
 pinned nixcfg-secrets carries that file; until then it is read out of the alert target,
-because both are the same bot. Make the file before csb1's alerts get their own bot,
-otherwise this watch follows the alert bot. A missing or unusable file pages as
-`garage-bot:unreadable`. When the gate bot gets a new token, change this file and
-`nodered-env` (csb0) in the same pin:
+because both are the same bot. A missing or unusable file pages as
+`garage-bot:unreadable`. `/etc/garage-bot-watch/token-file` names the file in use; it is
+empty as long as the token comes from the alert target.
+
+Make the file once, before csb1's alerts get their own bot, otherwise this watch follows
+the alert bot:
 
 ```bash
-# from a checkout of ops; same value as today, only ciphertext leaves csb1
+# from a checkout of ops; same value as today, only ciphertext leaves csb1; refuses an existing file
 scripts/pq-rotate.sh --host csb1 --secret csb1-garage-bot-token.age --new-from-telegram csb1-watchtower-env.age --apply
 ```
+
+A new token for the gate bot later on is another task: it goes into this file and into
+`nodered-env` (csb0) in the same pin. The command above is not for that.
 
 ```bash
 systemctl status garage-bot-watch.timer --no-pager
@@ -1804,9 +1809,10 @@ restart `csb0-nodered-1` by hand before the queue reads 0.** (The OPS-1099
 installer may, it checks the guards itself.) The watcher only observes the queue;
 it never consumes or drops updates.
 
-On csb1, run this Python heredoc as root to discard the stale updates. It reads
-`WATCHTOWER_NOTIFICATION_URL` from `/run/agenix/csb1-watchtower-env` in place,
-keeps the credential in memory, calls `deleteWebhook?drop_pending_updates=true`,
+On csb1, run this Python heredoc as root to discard the stale updates. It takes the
+token from the place the watcher uses: the file that `/etc/garage-bot-watch/token-file`
+names, or `WATCHTOWER_NOTIFICATION_URL` in `/run/agenix/csb1-watchtower-env` if it is
+empty. It keeps the credential in memory, calls `deleteWebhook?drop_pending_updates=true`,
 then verifies `getWebhookInfo` reports an integer `pending_update_count` of 0.
 It prints only `ok` after both checks succeed, or `failure` with exit status 1;
 it never prints the token, URL, response body or exception. Do not put the token
@@ -1822,7 +1828,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-try:
+def alert_token():
     target = ""
     for raw in Path("/run/agenix/csb1-watchtower-env").read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -1843,8 +1849,16 @@ try:
         and parsed.netloc.endswith("@telegram")
         and parsed.path in ("", "/")
         and not parsed.fragment
-        and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token)
     ):
+        raise ValueError
+    return token
+
+
+try:
+    # A file that is named but unusable is a failure: the alert bot's queue is another one.
+    own = Path("/etc/garage-bot-watch/token-file").read_text(encoding="utf-8").strip()
+    token = Path(own).read_text(encoding="utf-8").strip() if own else alert_token()
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise ValueError
 
     def call(method):

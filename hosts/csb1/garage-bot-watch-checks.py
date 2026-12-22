@@ -72,10 +72,11 @@ def watched_token(target: str) -> str | None:
         return notification_token(target)
     try:
         with open(WATCHED_TOKEN_FILE, encoding="ascii") as handle:
-            token = handle.read(TOKEN_MAX_LENGTH + 2).strip()
+            text = handle.read(TOKEN_MAX_LENGTH + 3)  # a line end, and one more to see that there is more
     except (OSError, ValueError):
         return None
-    return token if is_token(token) else None
+    token = text.strip()
+    return token if len(text) <= TOKEN_MAX_LENGTH + 2 and is_token(token) else None
 
 
 def unreadable() -> list[Problem]:

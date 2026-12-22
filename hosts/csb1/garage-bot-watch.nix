@@ -40,6 +40,10 @@ in
       mode = "0400";
     };
 
+  # The recovery in the RUNBOOK reads this, so that it always empties the queue that is
+  # watched here. Empty: the token in the alert target.
+  environment.etc."garage-bot-watch/token-file".text = tokenFile;
+
   systemd.services.garage-bot-watch = {
     description = "Page when the garage Telegram bot stops polling on csb0 (OPS-604)";
     after = [ "network-online.target" ];
