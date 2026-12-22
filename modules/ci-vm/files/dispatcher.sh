@@ -471,7 +471,7 @@ api_request() (
   github_curl "$2" --request "$1" "${@:3}"
 )
 
-api_get() { api_request GET "$1" "${@:2}"; }
+api_get() { api_request GET "$1"; }
 api_post() { api_request POST "$1" --header 'Content-Type: application/json' --data-raw "$2" "${@:3}"; }
 
 # Preserve both the HTTP status and transport outcome, including curl --fail.
@@ -713,71 +713,34 @@ busy_runs() {
   )
 }
 
-# Every request of the newest-run lookup passes here: at most 360 per clock hour,
-# for all repositories together. An idle tick needs one request per repository,
-# a tick that inspects runs normally at most six.
-recent_call_allowed() {
-  local hour=$((now / 3600)) used_hour='' used=0
-  if [ -f "$state/recent-run-calls" ]; then read -r used_hour used <"$state/recent-run-calls" || true; fi
-  if [ "$used_hour" != "$hour" ]; then used=0; fi
-  if ! [[ "$used" =~ ^[0-9]{1,3}$ ]] || [ "$((10#$used))" -ge 360 ]; then
-    log 'newest-run lookup: limit of 360 API calls per hour reached'
-    return 1
-  fi
-  printf '%s %s\n' "$hour" "$((10#$used + 1))" >"$state/recent-run-calls"
-}
-
 # Scan all pages; malformed/failed/truncated responses mean UNKNOWN, not idle.
 # GitHub limits filtered workflow-run searches to 1000 results: refuse a full
 # tenth page rather than incorrectly certify an empty queue.
-# The status filter can also miss a queued run (OPS-769). If the filtered lists
-# show no demand, read the newest 30 runs without a filter and inspect up to five
-# that those lists did not return. Skip runs that started over six hours ago: one
-# stuck at GitHub must not boot the VM for a whole day.
 demand_for_repo() {
-  local repo=$1 offered runner status page response count total ids run_id jobs_page jobs job_count job_total match pinned run_queued queued=false listed=
+  local repo=$1 offered runner status page response count total ids run_id jobs_page jobs job_count job_total match pinned run_queued queued=false
   # Every command is checked explicitly: this function is called in an `if`,
   # where Bash deliberately suspends errexit, even for nested commands.
   offered=$(jq -c '["self-hosted", "linux", "arm64"] + .labels | map(ascii_downcase) | unique' <<<"$repo") || return 2
   runner=$(jq -er .runnerName <<<"$repo") || return 2
   repo=$(jq -er .repository <<<"$repo") || return 2
-  for status in in_progress queued recent; do
+  for status in in_progress queued; do
     page=1
     while :; do
-      if [ "$status" = recent ]; then
-        [ "$queued" = false ] || break
-        recent_call_allowed || return 2
-        response=$(api_get "https://api.github.com/repos/$repo/actions/runs?per_page=30&page=1" --compressed) || return 2
-      else
-        response=$(api_get "https://api.github.com/repos/$repo/actions/runs?status=$status&per_page=100&page=$page") || return 2
-      fi
+      response=$(api_get "https://api.github.com/repos/$repo/actions/runs?status=$status&per_page=100&page=$page") || return 2
       jq -e '(.workflow_runs | type == "array") and (.total_count | type == "number" and . >= 0 and . <= 100000000 and . == floor) and all(.workflow_runs[]; (.id | type == "number" and . > 0 and . <= 9007199254740991 and . == floor) and ((.run_attempt // 1) | type == "number" and . > 0 and . <= 9007199254740991 and . == floor))' <<<"$response" >/dev/null || return 2
       count=$(jq '.workflow_runs | length' <<<"$response") || return 2
       total=$(jq .total_count <<<"$response") || return 2
-      if [ "$status" = recent ]; then
-        ids=$(jq -r --arg listed "$listed" --argjson now "$now" '($listed | split("\n")) as $listed |
-          if all(.workflow_runs[]; .status | type == "string") then . else error("run without a status") end |
-          [.workflow_runs[] | select((.status == "queued" or .status == "in_progress") and
-            (.run_started_at // .created_at | fromdateiso8601) > $now - 21600 and
-            (.id | tostring | IN($listed[]) | not)) | .id][:5][]' <<<"$response") || return 2
-      else
-        ids=$(jq -r '.workflow_runs[].id' <<<"$response") || return 2
-        listed+=$ids$'\n'
-      fi
+      ids=$(jq -r '.workflow_runs[].id' <<<"$response") || return 2
       for run_id in $ids; do
         jobs_page=1
         run_queued=false pinned=true
         while :; do
-          [ "$status" != recent ] || recent_call_allowed || return 2
           jobs=$(api_get "https://api.github.com/repos/$repo/actions/runs/$run_id/jobs?filter=latest&per_page=100&page=$jobs_page") || return 2
           jq -e '(.jobs | type == "array") and (.total_count | type == "number" and . >= 0 and . <= 100000000 and . == floor) and all(.jobs[]; (.status | type == "string") and (.labels | type == "array") and all(.labels[]; type == "string") and (.status != "in_progress" or (.runner_name | type == "string" and length > 0)))' <<<"$jobs" >/dev/null || return 2
           match=$(jq -r --argjson offered "$offered" --arg runner "$runner" '
             if any(.jobs[]; .status == "in_progress" and .runner_name == $runner) then "active"
             elif any(.jobs[]; .status == "queued" and (.labels | length > 0) and all(.labels[]; ascii_downcase as $label | $offered | index($label) != null)) then "queued"
             else "idle" end' <<<"$jobs") || return 2
-          if [ "$status" = recent ] && [ "$match" != idle ]; then
-            log "run=$run_id is missing from GitHub's filtered run lists; newest-run lookup found it $match"
-          fi
           if [ "$match" = active ]; then return 0; fi
           if [ "$match" = queued ]; then
             queued=true run_queued=true
@@ -799,7 +762,6 @@ demand_for_repo() {
              path:(.path // ""), pull_requests:(.pull_requests // []), host_pinned:$pinned}' <<<"$response" >>"$state/heavy-demand.jsonl" || return 2
         fi
       done
-      [ "$status" != recent ] || break
       if [ "$count" -lt 100 ] && [ "$(((page - 1) * 100 + count))" -lt "$total" ]; then return 2; fi
       if [ "$page" -eq 10 ] && [ "$count" -eq 100 ]; then return 2; fi
       if [ "$((page * 100))" -ge "$total" ]; then break; fi
