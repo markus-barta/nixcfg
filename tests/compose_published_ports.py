@@ -147,8 +147,8 @@ def host_specs(files):
     for name, content in files.items():
         if isinstance(content, dict) and "fromSource" in content:
             # A file of this repository is read by the run for "files"; a built one cannot be read here.
-            tracked = re.search(r"-source/(.+)$", content["fromSource"])
-            if "compose" in name and not (tracked and tracked[1] in compose_files()):
+            tracked = content["fromSource"].partition("-source/")[2]
+            if "compose" in name and tracked not in compose_files():
                 sys.exit(f"{name} is a built file, so its ports cannot be checked; declare it as text")
             continue
         if isinstance(content, str):
