@@ -32,6 +32,13 @@ namespace_policy = [line for line in unit_template.splitlines()
 assert namespace_policy == ["ProtectSystem=strict", "ReadWritePaths=$dir", "ProtectHome=true"], \
     "review host-load mount visibility under the changed runner namespace policy"
 print("ok guest unit text: runner namespace directives match the reviewed policy")
+# OPS-677: these two keep setuid helpers and subordinate UIDs out of reach. The
+# relaxed user namespaces and the UID-based firewall rule both rely on them.
+privileges = [line for line in unit_template.splitlines()
+              if line.split("=", 1)[0] in {"NoNewPrivileges", "CapabilityBoundingSet", "AmbientCapabilities"}]
+assert privileges == ["NoNewPrivileges=true", "CapabilityBoundingSet="], \
+    "review the user-namespace relaxation and guest firewall under the changed runner privileges"
+print("ok guest unit text: runner keeps NoNewPrivileges and an empty capability bounding set")
 register = (root / "modules/ci-vm/files/register.sh").read_text()
 bash = shutil.which("bash")
 fixture_count = 0
@@ -72,9 +79,9 @@ if command == "systemctl":
                 "DNS_ACTIVE" if "ci-vm-dns.service" in args else "RUNNER_ACTIVE")
         sys.exit(0 if os.environ.get(name, "1") == "1" else 3)
     if args[0] == "show":
-        assert args[1] in {"ssh.service", "lima-guestagent.service"}
+        assert args[1] == "lima-guestagent.service"
         assert args[2:] == ["--property=MainPID", "--value"]
-        print(os.environ.get("CONTROL_MAINPID", "2345" if args[1] == "ssh.service" else "2346"))
+        print(os.environ.get("CONTROL_MAINPID", "2346"))
     if args[0] == "freeze":
         (base / "frozen").write_text("yes")
         if os.environ.get("RACE_WORKER") == "1": (base / "worker").touch()
@@ -157,9 +164,9 @@ elif command == "getent":
 elif command == "sysctl":
     key = "kernel.apparmor_restrict_unprivileged_userns"
     value = base / "proc/sys/kernel/apparmor_restrict_unprivileged_userns"
-    if args == ["--system"]:
+    config = base / "etc/sysctl.d/99-ci-vm-userns.conf"
+    if args == ["-q", "-p", str(config)]:
         if os.environ.get("USERNS_APPLY_FAIL") == "1": sys.exit(1)
-        config = base / "etc/sysctl.d/99-ci-vm-userns.conf"
         if config.exists() and os.environ.get("USERNS_APPLY_IGNORED") != "1":
             setting, configured = config.read_text().strip().split("=")
             assert setting.strip() == key
@@ -345,7 +352,7 @@ assert (base / "etc/sysctl.d/99-ci-vm-userns.conf").read_text() == "kernel.appar
 assert (base / "proc/sys/kernel/apparmor_restrict_unprivileged_userns").read_text() == "0\n"
 missing_dropin = re.sub(r"cat >/etc/sysctl.d/99-ci-vm-userns.conf <<'USERNS_SYSCTL'\n.*?\nUSERNS_SYSCTL\n", "", userns, flags=re.S)
 restricted_dropin = userns.replace("kernel.apparmor_restrict_unprivileged_userns = 0", "kernel.apparmor_restrict_unprivileged_userns = 1")
-missing_apply = userns.replace("sysctl --system", ":")
+missing_apply = userns.replace("sysctl -q -p /etc/sysctl.d/99-ci-vm-userns.conf", ":")
 for mutant in [missing_dropin, restricted_dropin, missing_apply]:
     assert mutant != userns
     result, base = userns_case(mutant)
@@ -399,16 +406,16 @@ print("ok guest protocol: busy/absent/unknown workers, empty enrollment and malf
 
 protection = provision.split("# Protect the control path", 1)[1].split("systemctl enable --now nix-daemon.socket", 1)[0]
 base = fixture()
-for pid in [2345, 2346]:
-    write(base / f"proc/{pid}/oom_score_adj", "0\n")
+write(base / "proc/2346/oom_score_adj", "0\n")
 result = run("set -euo pipefail\n# Protect the control path" + protection, base)
 assert result.returncode == 0, result.stderr
-for unit, pid in [("ssh.service", 2345), ("lima-guestagent.service", 2346)]:
+for unit in ["ssh.service", "lima-guestagent.service"]:
     assert (base / f"etc/systemd/system/{unit}.d/ci-vm.conf").read_text() == "[Service]\nOOMScoreAdjust=-900\n"
-    assert (base / f"proc/{pid}/oom_score_adj").read_text() == "-900\n"
+assert (base / "proc/2346/oom_score_adj").read_text() == "-900\n"
+assert "systemctl show ssh.service" not in (base / "calls").read_text(), "provisioning depends on a running sshd main process"
 assert "systemctl restart" not in (base / "calls").read_text(), "control protection restarted its own transport"
 assert run("set -euo pipefail\n# Protect the control path" + protection, base, CONTROL_MAINPID="0").returncode != 0
-print("ok guest OOM: persistent sshd/guest-agent protection applied to running main processes without restart; missing PID refuses readiness")
+print("ok guest OOM: persistent sshd/guest-agent protection; applied to the running guest agent without restart, whose missing PID refuses readiness; no sshd PID needed")
 
 def start_path_contract(template):
     base = fixture()

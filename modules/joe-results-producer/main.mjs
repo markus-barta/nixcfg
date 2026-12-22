@@ -19,27 +19,22 @@ export function readJson(filename) {
 }
 
 // Derived, value-free operator diagnostics; persistence must not stop Results.
-export const EQUITY_CLOSE_DIAGNOSTICS_LIMIT = 50;
 export function createEquityCloseDiagnosticsWriter(filename = '/var/lib/joe-results-producer/equity-close-diagnostics.json',
   { io = fs, diagnostic = event => console.error(JSON.stringify(event)) } = {}) {
   const directory = path.dirname(filename), prefix = `${path.basename(filename)}.`;
+  const ownTemp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/; // randomUUID() below
   try {
     for (const entry of io.readdirSync(directory, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.startsWith(prefix) || !entry.name.slice(prefix.length).endsWith('.tmp')) continue;
+      if (!entry.isFile() || !entry.name.startsWith(prefix) || !ownTemp.test(entry.name.slice(prefix.length))) continue;
       try { io.unlinkSync(path.join(directory, entry.name)); } catch { /* Best-effort crash cleanup. */ }
     }
   } catch { /* Missing/unreadable diagnostics storage must not stop Results. */ }
   let previous, nextWarning = -Infinity;
-  return diagnostics => {
+  return summary => {
     // null means no outcomes evaluation yet; an evaluated empty list clears old warnings.
-    if (diagnostics === null) return;
-    const reasonCounts = {};
-    for (const { reason } of diagnostics) reasonCounts[reason] = (reasonCounts[reason] || 0) + 1;
-    const integrity = reason => reason.startsWith('stream_') || /duplicate_outcome|conflict|invalid|day_not_closed/.test(reason);
-    const entries = [...diagnostics].sort((a, b) => Number(integrity(b.reason)) - Number(integrity(a.reason))
-      || (b.day || '').localeCompare(a.day || '')).slice(0, EQUITY_CLOSE_DIAGNOSTICS_LIMIT);
-    const bytes = JSON.stringify({ diagnostics: entries, reasonCounts }) + '\n';
-    if (bytes === previous) return;
+    if (summary === null) return;
+    const bytes = JSON.stringify(summary) + '\n';
+    if (bytes === previous && io.existsSync(filename)) return;
     const temp = `${filename}.${randomUUID()}.tmp`;
     try {
       io.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 });
@@ -53,6 +48,17 @@ export function createEquityCloseDiagnosticsWriter(filename = '/var/lib/joe-resu
       }
     }
   };
+}
+
+export async function readExecutorHealth(url, fetchImpl = fetch) {
+  // No connection, a timeout and an unusable answer are the same outage here.
+  try {
+    const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+    if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+    const text = await response.text();
+    if (Buffer.byteLength(text) > 65536) throw new Error();
+    return JSON.parse(text);
+  } catch { throw new Error('executor_unavailable'); }
 }
 
 async function main() {
@@ -72,13 +78,7 @@ async function main() {
   });
   const runner = createRunner({ producer, transport,
     readSource: () => '/var/lib/paper-desk-executor/results-input.jsonl',
-    readHealth: async () => {
-      const response = await fetch(health, { redirect: 'error', signal: AbortSignal.timeout(3000) });
-      if (!response.ok) { await response.body?.cancel(); throw new Error('executor_unavailable'); }
-      const text = await response.text();
-      if (Buffer.byteLength(text) > 65536) throw new Error('executor_unavailable');
-      return JSON.parse(text);
-    },
+    readHealth: () => readExecutorHealth(health),
   });
   const writeCloseDiagnostics = createEquityCloseDiagnosticsWriter();
   let stopping = false;
@@ -95,8 +95,9 @@ async function main() {
   } finally { producer.close(); }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(() => {
-  console.error(JSON.stringify({ status: 'producer_start_failed' })); process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(error => {
+  const { status, reason = status } = failureDiagnostic(error);
+  console.error(JSON.stringify({ status: 'producer_start_failed', reason })); process.exitCode = 1;
 });
 
 export function executorHealthUrl(value) {

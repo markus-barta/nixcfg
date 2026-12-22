@@ -330,7 +330,7 @@ EOF2
 ### Canvas commissioning: direct route, pairing, panels and orientation (OPS-968/OPS-979)
 
 Use this six-step sequence in an announced quiet slot. It ran on 2026-12-07 at
-pin `cfa75cb` (OPS-968, steps 1-6 complete); the current pin `a2c01c8` keeps
+pin `cfa75cb` (OPS-968, steps 1-6 complete); the current pin `b710587` keeps
 OPS-980 first-panels acceptance and the packaged panel-readout one-shot below.
 The generator selects direct, retains the complete HA route and forwards the
 private panel list plus the public `verified_canvas` constant. Preparing this sequence does not authorize
@@ -623,7 +623,7 @@ No uncertain write may be retried or quarantine cleared to rerun a check.
    and neither action confirms spatial orientation.
    Only after the step 1 guard passes, perform the physical **power-button hold** and
    start pairing through the normal v3 UI according to lightycon's pinned
-   [contract v3 §8 pairing procedure](https://github.com/markus-barta/lightycon/blob/a2c01c8dddda4ed5ffa45a8c3d1133d67d80b0d2/docs/contract-v3.md#8-pairing-credential-custody-and-closed-ha-calls).
+   [contract v3 §8 pairing procedure](https://github.com/markus-barta/lightycon/blob/b7105871327b39a6a489e91a19b59dfb33b720e5/docs/contract-v3.md#8-pairing-credential-custody-and-closed-ha-calls).
    That source specifies a Nanoleaf power-button-window job, two-second polling
    and a 30-second deadline from the first 202; it does not specify a physical
    button-hold duration. Do not invent one. Pending retries do not extend the
@@ -1155,11 +1155,11 @@ clear afterwards.
 ### Hue pairing day (OPS-969)
 
 OPS-966 landed in lightycon `c5d5155`; `8fed699` added OPS-970 and OPS-972.
-`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); `cfa75cb` added OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)); `679a6d8` added OPS-984/OPS-990 (value-free refusal labels in the operator tools), OPS-989 (an unreadable per-light file refuses only that light, journal `v3-private-state-refused`), OPS-993 (rollback-safe journals: unknown fields make a file read-only), OPS-995 (LaMetric Sky accepts the firmware `standby` idle status and its brightness range) and the OPS-994/OPS-997 Hue stream commissioning tool, packaged below as a manual one-shot (OPS-1001). Rolling back from `679a6d8` to `cfa75cb` is a plain generation rollback: persisted formats are compatible; behaviour regresses to `cfa75cb`. `26ff624` added OPS-1006 to the Hue stream commissioning tool only (bridge-realistic tolerances for identify, own-release and restore readbacks; new `identify-item`/`identify-strip` phases with `--hold`, not yet wired into the one-shot); the producer runtime is unchanged from `679a6d8`. `f42c452` added OPS-1011: after a restart, a Hue claim left ambiguous by an unrecognised entertainment Start reply is cleared by a read-only proof (area inactive or foreign-owned; GETs only) instead of keeping the row quarantined. `44bcbf0` added OPS-1010: the Hue stream commissioning tool records a value-free `evidence.start_reply` and distinguishes no-reply, invalid-reply and unclassified Start outcomes (read failures no longer report a false owner-not-preserved); the two quarantine-clearance log lines are raised to WARNING so they reach the journal. `b66198a` added OPS-1008 (contract v3 amendment A12): **Light on** returns at the saved brightness, brightness changes apply to a running scene on its next frame or to a supported native effect without restarting its timer, and `capabilities.brightness` tells readers where the active route supports a brightness control. `28a6a9a` added OPS-1021: the Hue guard re-reads once (bounded) on an event-stream epoch collision and ignores blank SSE frames, ending the recurring `wz-hue-area` sync-unknown every few minutes, and logs value-free `hue-guard-lapse reason=<word>` warnings, throttled to one per reason per minute; no wire or contract change. `dd52865` added OPS-1085 (contract v3 amendment A11): a pendant lamp's late OFF report, up to 2.7 s after another sender's OFF or TOGGLE, no longer ends a newer run; a new command still ends it at once; no wire change. The current pin `a2c01c8` adds OPS-1028 (contract v3 amendment A13): a Start may carry `expect_playback` and is refused with 409 `stale` when the light no longer plays what the caller last saw; requests without the key are unchanged. Readers send the key only once this release AND its rollback predecessor accept it, so after the next lightycon release at the earliest; while they send it, do not roll back below `a2c01c8`. Its real Runtime accepts the
+`525dba5` added the direct Canvas orientation check; `1da3d70` added OPS-975 (hue-wrap fix) and OPS-980 (first-panels acceptance); `cfa75cb` added OPS-981 (recovery fingerprints drop non-physical flags, see [rollback across OPS-981](#rollback-across-ops-981-lightycon-cfa75cb)); `679a6d8` added OPS-984/OPS-990 (value-free refusal labels in the operator tools), OPS-989 (an unreadable per-light file refuses only that light, journal `v3-private-state-refused`), OPS-993 (rollback-safe journals: unknown fields make a file read-only), OPS-995 (LaMetric Sky accepts the firmware `standby` idle status and its brightness range) and the OPS-994/OPS-997 Hue stream commissioning tool, packaged below as a manual one-shot (OPS-1001). Rolling back from `679a6d8` to `cfa75cb` is a plain generation rollback: persisted formats are compatible; behaviour regresses to `cfa75cb`. `26ff624` added OPS-1006 to the Hue stream commissioning tool only (bridge-realistic tolerances for identify, own-release and restore readbacks; new `identify-item`/`identify-strip` phases with `--hold`, not yet wired into the one-shot); the producer runtime is unchanged from `679a6d8`. `f42c452` added OPS-1011: after a restart, a Hue claim left ambiguous by an unrecognised entertainment Start reply is cleared by a read-only proof (area inactive or foreign-owned; GETs only) instead of keeping the row quarantined. `44bcbf0` added OPS-1010: the Hue stream commissioning tool records a value-free `evidence.start_reply` and distinguishes no-reply, invalid-reply and unclassified Start outcomes (read failures no longer report a false owner-not-preserved); the two quarantine-clearance log lines are raised to WARNING so they reach the journal. `b66198a` added OPS-1008 (contract v3 amendment A12): **Light on** returns at the saved brightness, brightness changes apply to a running scene on its next frame or to a supported native effect without restarting its timer, and `capabilities.brightness` tells readers where the active route supports a brightness control. `28a6a9a` added OPS-1021: the Hue guard re-reads once (bounded) on an event-stream epoch collision and ignores blank SSE frames, ending the recurring `wz-hue-area` sync-unknown every few minutes, and logs value-free `hue-guard-lapse reason=<word>` warnings, throttled to one per reason per minute; no wire or contract change. `dd52865` added OPS-1085 (contract v3 amendment A11): a pendant lamp's late OFF report, up to 2.7 s after another sender's OFF or TOGGLE, no longer ends a newer run; a new command still ends it at once; no wire change. `a2c01c8` added OPS-1028 (contract v3 amendment A13): a Start may carry `expect_playback` and is refused with 409 `stale` when the light no longer plays what the caller last saw; requests without the key are unchanged. Readers send the key only once this release AND its rollback predecessor accept it, so with `b710587` at the earliest; while they send it, do not roll back below `a2c01c8`. The current pin `b710587` adds OPS-1086 (a pendant Start is no longer refused with 503 `mqtt-disconnected` because a health renewal lands between the request and its check, except right after a Stop or look of our own, and switching off never is) and OPS-1023 (an idle Hue event stream that reconnects with nothing lost is information, which the service does not print, instead of a `hue-guard-lapse reason=events-idle` warning); no wire, configuration or stored-state change; the way back is `a2c01c8`, a plain generation rollback. Its real Runtime accepts the
 bridge-only row; the offline proof requires Hue unpaired with no outputs and
 quiet pairing-only scheduling. Merge this change together with the private Hue
 endpoint change, after the private entry merges and the Linux config/package
-gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/a2c01c8dddda4ed5ffa45a8c3d1133d67d80b0d2/README.md#hue-bridge-only-pairing-and-binding-readout).
+gates pass. Follow the [pinned lightycon procedure](https://github.com/markus-barta/lightycon/blob/b7105871327b39a6a489e91a19b59dfb33b720e5/README.md#hue-bridge-only-pairing-and-binding-readout).
 Retain the protected pre-switch backup and previous generation for rollback.
 
 1. After those gates, perform the separately authorized host switch. Compare the
@@ -1236,10 +1236,10 @@ rows, and no BindingMismatch, quarantine or `v3-private-state-refused` lines.
 Sealing does not commission streaming.
 
 Rollback removes the private key and switches to the reviewed bridge-only config.
-At `679a6d8` through `a2c01c8`, bound-to-bridge-only is **not** a reverse migration: the retained
+At `679a6d8` through `b710587`, bound-to-bridge-only is **not** a reverse migration: the retained
 `lights/wz-hue-area/binding.json` fails the fingerprint comparison, raises
 `BindingMismatch`, and leaves that light blocked while preserving its evidence.
-Use the [pinned genuine-rebind procedure](https://github.com/markus-barta/lightycon/blob/a2c01c8dddda4ed5ffa45a8c3d1133d67d80b0d2/README.md#hue-bridge-only-pairing-and-binding-readout):
+Use the [pinned genuine-rebind procedure](https://github.com/markus-barta/lightycon/blob/b7105871327b39a6a489e91a19b59dfb33b720e5/README.md#hue-bridge-only-pairing-and-binding-readout):
 stop the service; privately back up binding, recovery and authority; establish
 retirement of old work using drain/closure evidence and the reviewed recovery
 window; reconcile old outputs and verify the replacement ownership/route binding.
@@ -1250,7 +1250,7 @@ ledger to force acceptance.
 
 ### Attended Hue stream commissioning one-shot (OPS-1001)
 
-Follow the [pinned attended procedure at a2c01c8](https://github.com/markus-barta/lightycon/blob/a2c01c8dddda4ed5ffa45a8c3d1133d67d80b0d2/README.md#attended-hue-stream-commissioning).
+Follow the [pinned attended procedure at b710587](https://github.com/markus-barta/lightycon/blob/b7105871327b39a6a489e91a19b59dfb33b720e5/README.md#attended-hue-stream-commissioning).
 Announce a quiet slot, keep every playback idle, save the private status baseline,
 and remain with the TV and lights throughout. Stop Farbspiel and keep it stopped
 until the selected phase finishes. Pairing must already exist in its stored Hue
@@ -2058,7 +2058,7 @@ rollout/commissioning gates before the operator switches. No host activation is
 performed by preparing this change. `LIGHTYCON_HUE_STREAM_COMMISSIONED` remains
 unset; Hue streaming is not commissioned.
 
-At lightycon `a2c01c8`, the built-in page at `:8766/` still controls contract 2.
+At lightycon `b710587`, the built-in page at `:8766/` still controls contract 2.
 If `/api/status` reports contract 3, it replaces its controls with a German
 notice directing the reader to the house dashboard, cancels polling and painting,
 and sends no further requests. Use hausnetz as the v3 UI after an authorized flip.
@@ -2398,7 +2398,7 @@ hsb1's `nixpkgs.lib.nixosSystem`; its local overlays do not replace Python/Paho.
 The VM imports the production module's exposed `farbspielProducer.pythonEnv`,
 records its imported Paho version at fixture build time, then verifies the live
 service interpreter and imported version match. This catches dependency drift
-without changing the production dependency set. Lightycon `a2c01c8` admits exactly
+without changing the production dependency set. Lightycon `b710587` admits exactly
 Paho 2.1.0 and 2.2.0 with the reviewed proxy-free profile. Other versions or an
 active SOCKS integration produce the fixed value-free warning
 `pendant.unsupported-mqtt-library version-class=other|reviewed`; credential
@@ -2419,7 +2419,7 @@ Its store executable is `<farbspielProducer>/bin/lightycon-ha-route-check`;
 the wrapper selects the packaged Python and OpenSSL libraries from any working
 directory. `--help` performs no check or device I/O. To run a real check, follow
 the pinned producer's
-[operations instructions](https://github.com/markus-barta/lightycon/blob/a2c01c8dddda4ed5ffa45a8c3d1133d67d80b0d2/README.md#one-shot-ha-route-check):
+[operations instructions](https://github.com/markus-barta/lightycon/blob/b7105871327b39a6a489e91a19b59dfb33b720e5/README.md#one-shot-ha-route-check):
 use the declared `farbspiel-ha-route-check.service` and the OPS-971 quiet-slot
 procedure above: stop v3 first, then let the unit stage its immutable one-shot
 config and HA authority as the service UID in `/run/farbspiel-ha-route-check`, mode
@@ -3915,8 +3915,26 @@ are joined with AND. Other paths, other key patterns and all other rules remain
 gated, including literal credentials or query tokens containing the same value.
 The unquoted-YAML rule covers compound keys such as `wifi_password`,
 `client_secret`, `api_password` and `access_token`, including inline mappings.
-YAML `!secret`/`!env_var` references are excluded from that rule. Scanner failure
-aborts too. This rule only scans `.yaml`/`.yml` files, so JavaScript expressions
+YAML `!secret`, `!env_var`, `!input` and `!include` are excluded from that rule. After the
+scanner the service reads every YAML file with the parser that Home Assistant uses (OPS-679)
+and refuses:
+
+- a literal under a key that contains `password`, `passwd`, `passphrase`, `secret`, `token`,
+  `api_key`, or `pass` as a word, also with a suffix (`password_hash`), quoted or dotted, and
+  everything below such a key (`api_tokens: {kitchen: ...}`);
+- a default in `!env_var NAME default`, under every key;
+- a number of four or more digits under a password, `pin` or `code` key (the scanner refuses any
+  number if the key ends in `password`), except `device_code`, `postal_code` and `zip_code`. Every other number, time or switch (`max_tokens: 300`,
+  `password_required: true`) passes, also in quotes.
+
+An object that only has such a name, for example the script `renew_token` or the blueprint input
+`mqtt_password`, is judged by its `default`, `initial`, `value` and `state`; its texts and actions
+are judged by their own keys. The lists are `OBJECT_KEYS` and `VALUE_KEYS` in
+`home-config-snapshot.py`. The journal names `rule=home-config-yaml-key` with file and line,
+or `rule=home-config-yaml-unreadable` for a file that the parser cannot read (line 0: not
+text, or no line known). One such file stops every snapshot, like every finding: repair it,
+or replace the literal by `!secret`. Scanner failure
+aborts too. The unquoted-YAML rule only scans `.yaml`/`.yml` files, so JavaScript expressions
 inside Node-RED function nodes are accepted; quoted literal credentials remain
 covered by the other rules. A failed pre-scan leaves history unchanged and
 creates no Git objects. File I/O failures identify a validated path and errno;
@@ -3939,11 +3957,14 @@ Git ref lock is left by interruption. Reserved stale runtime directories and
 temporary refs are cleared at the next full run; unknown operator files, shared
 indexes and conventional ref locks are preserved and cause refusal.
 An unborn HEAD is accepted only while there is no `snapshot-success` marker and
-the Git object store contains no files. A missing `main` after history exists
+the Git object store contains no files, apart from `info/packs`, which `git gc` also writes for
+an empty store. Until the first successful snapshot the weekly GC does nothing and
+reports `maintenance skipped` (OPS-679). A missing `main` after history exists
 refuses snapshots and GC without refreshing the success marker; the existing
 freshness witness then pages. Preserve the object store and backups for an
 explicit operator recovery rather than starting a new root history. An
-interrupted first snapshot that already wrote objects also requires review.
+interrupted first snapshot that already wrote objects also requires review:
+see "Empty history" below.
 Commit messages list
 the source (`nodered`/`homeassistant`) and changed paths; the author is
 `hsb1-home-config <root@hsb1>`. The sandbox makes sources read-only, denies
@@ -3998,6 +4019,26 @@ modified or staged operator work, the service preserves it and stops; inspect
 it privately before retrying. Do not commit directly in this repository:
 `mba` has read access, and the snapshot service owns the commit gate.
 
+**Empty history.** If the journal says `snapshot HEAD missing from existing history` and no
+snapshot has ever succeeded, the history holds at most leftovers of a failed first run. Check
+that first: the marker must be reported as `No such file or directory`, and the list may name
+`blob` and `tree`, but no `commit`:
+
+```bash
+sudo ls /home/mba/home-config/.git/snapshot-success
+sudo git -C /home/mba/home-config cat-file --batch-all-objects --batch-check='%(objecttype)' | sort | uniq -c
+```
+
+Only then move the repository aside (never delete it) and start the service, which creates a new one:
+
+```bash
+sudo mv /home/mba/home-config/.git "/home/mba/home-config-empty-$(date +%F)"
+sudo systemctl start hsb1-home-config.service
+```
+
+If the marker or a commit exists, history was lost: change nothing and recover `main` from the
+objects or the restic backup.
+
 To restore a file **by hand**, first export it to a private review directory:
 
 ```bash
@@ -4016,8 +4057,8 @@ restic backup, not this filtered history.
 
 To add an input, change the positive rules in `home-config-snapshot.py`, add a
 source watch in `home-config.nix` when appropriate, and extend the fixtures and
-eval assertions. Validate with `nix-shell -p bash python3 git gitleaks --run
-"bash tests/T121-home-config.sh"` (evaluation only, no NixOS build). Apply via
+eval assertions. Validate with `nix-shell -p bash 'python3.withPackages (ps: [ ps.pyyaml ])' git
+gitleaks --run "bash tests/T121-home-config.sh"` (evaluation only, no NixOS build). Apply via
 the normal reviewed nixcfg deployment. Never broaden this into copying an
 entire source directory.
 

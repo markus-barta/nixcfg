@@ -84,6 +84,8 @@ in
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
+    ./pixdcon-tailnet.nix # OPS-1126 — who may open the picture page over Tailscale
+    ./hausnetz.nix # OPS-506 — network map of the parents' house, own pin and state
     ../../modules/uzumaki # Consolidated module: fish, zellij, stasysmo
     # nixfleet-agent is now loaded via flake input (inputs.nixfleet.nixosModules.nixfleet-agent)
 
@@ -95,7 +97,6 @@ in
     # gerhardOnly preset (Gerhard's RSA-3072 personal key).
     inputs.inspr-modules.nixosModules.ssh-authorized
     ../../modules/shared/ssh-authorized-nixos.nix
-    ../../modules/pharos-guarded-deploy
   ];
 
   fleet.kernelPin.enable = true; # OPS-617: pin the fixed kernel.
@@ -139,6 +140,9 @@ in
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [ "restic-cron-hetzner" ];
     # OPS-430 (eMudhra): Home Assistant's own certifi bundle still trusts "emSign ECC Root CA - G3"
     # (upstream image, certifi < 2026.10.19). Mount the system bundle, which no longer trusts the
     # OPS-424 eMudhra roots, read-only over it. The source is the bundle's immutable store path: a bundle change
@@ -179,15 +183,6 @@ in
       message = "location must be either 'jhw22' (Markus home) or 'ww87' (Parents home). Current: ${location}";
     }
   ];
-
-  inspr.pharosGuardedDeploy = {
-    # PHAROS-345: Pharos 2 has no /agent/actions/claim, so the agent would only
-    # log 404s. Keep the references for an attended rollback to Pharos 1.
-    enable = false;
-    applySecretRef = "sec_1dea981613b3ba82213e";
-    rollbackSecretRef = "sec_cbd0bd3a2fa2d7fd4382";
-    updateSecretRef = "sec_5486faf22bc4e9086253";
-  };
 
   # Network configuration with location-specific settings
   networking = {
@@ -635,15 +630,15 @@ in
   # Console/KVM login for mba if SSH/Tailscale fails. This hash mirrors the LIVE
   # /etc/shadow value (set via `passwd`), so config == reality and a reinstall
   # reproduces it. Plaintext in 1Password vault "Familie Barta", entry
-  # "hsb8 - system login". SSH key auth unaffected; PasswordAuthentication stays
-  # off. (Replaced an undocumented imperative password that was set 2025-11-22.)
+  # "hsb8 - system login". `mba` still requires a key for SSH.
+  # (Replaced an undocumented imperative password that was set 2025-11-22.)
   users.users.mba.initialHashedPassword = lib.mkForce null;
   users.users.mba.hashedPasswordFile = config.age.secrets.hsb8-recovery-password.path;
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the third host of the rollout, after csb1.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.3";
     lanNetworks = [ "192.168.1.0/24" ]; # the parents' house
   };
@@ -804,6 +799,10 @@ in
   environment.etc."hsb8-home-strom.conf".source = ./docker/hsb8-home-strom.conf;
   systemd.tmpfiles.rules = [
     "d /var/lib/strom 0755 mba users - -"
+    # OPS-1126: data of the pixdcon container, which runs as root. Restic reads all of /var/lib. "C" copies the
+    # empty start configuration only while config.json is missing; it never overwrites what the page saved.
+    "d /var/lib/pixdcon 0700 root root - -"
+    "C /var/lib/pixdcon/config.json 0600 root root - ${builtins.toFile "pixdcon-config.json" ''{"devices": [], "scenes": {}}''}"
   ];
 
   services.hostdash.status = {
@@ -823,16 +822,23 @@ in
     };
   };
 
+  # German texts follow hosts/hsb8/config.js in the hostdash repository (HOSTD-83).
   services.hostdash.manifest = {
     enable = true;
     host = {
       name = "hsb8";
-      role = "parents' home";
+      role = {
+        en = "parents' home";
+        de = "Zuhause";
+      };
       os = "NixOS";
       fqdn = "hsb8.lan";
       ip = "192.168.1.100";
       site = location;
-      title = "hsb8 · parents' home";
+      title = {
+        en = "hsb8 · parents' home";
+        de = "hsb8 · Zuhause";
+      };
       heading = "Services";
       access = {
         lanHostname = "hsb8.lan";
@@ -849,30 +855,47 @@ in
         text = "hsb8-home";
         code = true;
       }
-      "Europe/Vienna"
+      {
+        text = {
+          en = "Europe/Vienna";
+          de = "Europa/Wien";
+        };
+      }
     ];
     wings = [
       {
         id = "network";
-        name = "Network Core";
+        name = {
+          en = "Network Core";
+          de = "Netzwerk";
+        };
         color = "var(--home)";
         icon = "radio-tower";
       }
       {
         id = "home";
-        name = "Home Automation";
+        name = {
+          en = "Home Automation";
+          de = "Hausautomation";
+        };
         color = "var(--media)";
         icon = "house";
       }
       {
         id = "ops";
-        name = "Fleet & Ops";
+        name = {
+          en = "Fleet & Ops";
+          de = "Betrieb";
+        };
         color = "var(--signals)";
         icon = "radar";
       }
       {
         id = "housekeeping";
-        name = "Housekeeping";
+        name = {
+          en = "Housekeeping";
+          de = "Wartung";
+        };
         color = "var(--infra)";
         icon = "refresh-cw";
       }
@@ -882,7 +905,10 @@ in
         wing = "network";
         name = "AdGuard Home";
         unit = "adguardhome.service";
-        purpose = "Local DNS, DHCP, filtering, and leases";
+        purpose = {
+          en = "Local DNS, DHCP, filtering, and leases";
+          de = "Lokales DNS, Adressvergabe (DHCP) und Werbefilter";
+        };
         icon = "logo-adguard";
         url = "http://hsb8.lan:3000/";
         sameHost = true;
@@ -892,7 +918,10 @@ in
         wing = "home";
         name = "Home Assistant";
         container = "homeassistant";
-        purpose = "Parents' home automation hub";
+        purpose = {
+          en = "Parents' home automation hub";
+          de = "Zentrale der Hausautomation";
+        };
         icon = "logo-ha";
         url = "http://hsb8.lan:8123/";
         sameHost = true;
@@ -913,30 +942,48 @@ in
         wing = "home";
         name = "Mosquitto";
         container = "mosquitto";
-        purpose = "MQTT broker for local automations";
+        purpose = {
+          en = "MQTT broker for local automations";
+          de = "Nachrichtenzentrale (MQTT) für die Hausautomation";
+        };
         icon = "logo-mqtt";
         passive = true;
-        foot = ":1883 · broker";
+        foot = {
+          en = ":1883 · broker";
+          de = ":1883 · Broker";
+        };
         statusPolicy.source = "passive";
       }
       {
         wing = "ops";
         name = "pharos-beacon";
         container = "pharos-beacon";
-        purpose = "Host status to pharosd on csb1";
+        purpose = {
+          en = "Host status to pharosd on csb1";
+          de = "Meldet den Gerätestatus an pharosd auf csb1";
+        };
         icon = "radar";
         passive = true;
-        foot = "beacon · outbound only";
+        foot = {
+          en = "beacon · outbound only";
+          de = "Beacon · nur ausgehend";
+        };
         statusPolicy.source = "pharos-runtime";
       }
       {
         wing = "housekeeping";
         name = "restic";
         container = "restic-cron-hetzner";
-        purpose = "Nightly backup to Hetzner Storage Box";
+        purpose = {
+          en = "Nightly backup to Hetzner Storage Box";
+          de = "Nächtliche Sicherung zur Hetzner Storage Box";
+        };
         icon = "hard-drive-download";
         passive = true;
-        foot = "02:30 daily · backup";
+        foot = {
+          en = "02:30 daily · backup";
+          de = "02:30 täglich · Sicherung";
+        };
         statusPolicy.source = "passive";
       }
       {
@@ -944,12 +991,21 @@ in
         # outlived it and kept advertising a container that does not exist.
         # The real updater is compose-hsb8-update.timer (OPS-125).
         wing = "housekeeping";
-        name = "Container updates";
+        name = {
+          en = "Container updates";
+          de = "Container-Updates";
+        };
         unit = "compose-hsb8-update.timer";
-        purpose = "Weekly image pull + stack converge (compose-hsb8-update)";
+        purpose = {
+          en = "Weekly image pull + stack converge (compose-hsb8-update)";
+          de = "Wöchentliche Updates für den Compose-Stack";
+        };
         icon = "refresh-cw";
         passive = true;
-        foot = "Sat 05:00 · intentionally silent; check journal";
+        foot = {
+          en = "Sat 05:00 · intentionally silent; check journal";
+          de = "Sa 05:00 · absichtlich ohne Meldung; siehe Journal";
+        };
         statusPolicy.source = "passive";
       }
     ];

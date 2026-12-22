@@ -123,7 +123,6 @@ expected_jobs = {
     ('check.yml', 'joedesk-contracts'),
     *(('check.yml', f'pharos-contracts-{n}') for n in range(1, 5)),
     ('pharos-system-update.yml', 'propose'),
-    ('pharos-host-settings.yml', 'update-and-merge'),
     ('pharos-release-rollout.yml', 'propose'),
     ('update-flake-lock.yml', 'update-and-merge'),
 }
@@ -185,8 +184,8 @@ assert jobs['check']['steps'][1]['uses'] == yaml('.github/actions/pharos-nix/act
 # consumers too, especially the two identities in the Pharos rollout job.
 writer = '${{ steps.nixcfg-token.outputs.token }}'
 reader = '${{ steps.release-token.outputs.token }}'
-for workflow_name in ('update-flake-lock', 'pharos-host-settings',
-                      'pharos-system-update', 'pharos-release-rollout'):
+for workflow_name in ('update-flake-lock', 'pharos-system-update',
+                      'pharos-release-rollout'):
     workflow = yaml(f'.github/workflows/{workflow_name}.yml')
     job, = workflow['jobs'].values()
     steps = job['steps']
@@ -267,7 +266,7 @@ for source in (yaml('.github/workflows/update-flake-lock.yml')['jobs']['update-a
                [{'run': Path('scripts/prepare-pharos-system-update.sh').read_text()}]):
     selection, = re.findall(r"jq -r '(\.nodes\[\.root\]\.inputs[^']+)' flake.lock", '\n'.join(s.get('run', '') for s in source))
     selected = subprocess.check_output(['jq', '-r', selection, 'flake.lock'], text=True).split()
-    assert selected and not {'hausnetz', 'aeon'}.intersection(selected)
+    assert selected and not {'hausnetz', 'hausnetz-hsb8', 'aeon'}.intersection(selected)
 # The public cache must finish synchronously before any private input is fetched.
 public_setup = yaml('.github/actions/pharos-nix/action.yml')
 assert public_setup['runs']['steps'][-1]['uses'].startswith('nix-community/cache-nix-action/save@')

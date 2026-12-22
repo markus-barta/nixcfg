@@ -6,9 +6,10 @@
 #    decrypts with age >= 1.3. All active NixOS hosts now use the module.
 # 2. Behaviour: the generated activation snippet runs in a scratch root and
 #    must create a 0400 hybrid identity plus an age1pq1 recipient, keep the same
-#    identity on a second run, round-trip a throwaway value, set aside empty or
-#    malformed files (age refuses every -i list with a malformed identity), and
-#    never fail the activation under NixOS' ERR trap. No real secret is touched.
+#    identity on a second run, round-trip a throwaway value, never touch an identity
+#    that exists, keep an unusable one away from agenix (age refuses every -i list with
+#    a malformed identity), and never fail the activation under NixOS' ERR trap. No real
+#    secret is touched.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -107,47 +108,61 @@ if printf '%s' "$probe" | "$agedir/age" -R "$rc" | "$agedir/age" -d -i "$work/cl
   exit 1
 fi
 
-for bad in empty malformed; do
-  chmod u+w "$id"
-  if [ "$bad" = empty ]; then : >"$id"; else printf 'not an age identity\n' >"$id"; fi
+# age-keygen itself fails (no memory, damaged store path), on one call or on every call: the
+# identity is fine and must stay where it is, or every hybrid file of the host is lost (OPS-905).
+mkdir -p "$work/fakegen"
+for failing in 1 2 3 always; do # a run with a key asks age-keygen -y three times
+  : >"$work/calls"
+  # shellcheck disable=SC2016 # the stand-in's own variables must stay literal
+  printf '#!%s\nif [ "$1" = -y ]; then echo x >>"%s"; { [ %s = always ] || [ "$(wc -l <"%s")" -eq "%s" ]; } && exit 1; fi\nexec %s "$@"\n' \
+    "$(command -v bash)" "$work/calls" "$failing" "$work/calls" "${failing/always/0}" "$agedir/age-keygen" >"$work/fakegen/age-keygen"
+  chmod +x "$work/fakegen/age-keygen"
+  good="$snippet"
+  snippet="${snippet//"$agedir/age-keygen"/"$work/fakegen/age-keygen"}"
   run >/dev/null 2>&1 || {
-    echo "FAIL activation failed with a $bad identity file"
+    echo "FAIL activation failed when age-keygen failed ($failing)"
     exit 1
   }
-  if [ ! -s "$id" ] || ! "$agedir/age-keygen" -y "$id" 2>/dev/null | grep -q '^age1pq1'; then
-    echo "FAIL no valid identity after a $bad file"
+  snippet="$good"
+  now="$(sha256sum "$id" 2>/dev/null || shasum -a 256 "$id")"
+  files=("$work"/etc/age/pq-identity.txt*)
+  if [ "$now" != "$before" ] || [ "${#files[@]}" -ne 1 ]; then
+    echo "FAIL a valid identity was moved or replaced because age-keygen failed ($failing)"
+    exit 1
+  fi
+  calls="$(wc -l <"$work/calls")"
+  if [ "$calls" -lt "${failing/always/1}" ]; then
+    echo "FAIL age-keygen never failed in this run ($failing, $calls calls)"
     exit 1
   fi
 done
-leftovers=("$work"/etc/age/pq-identity.txt.invalid-*)
-if [ "${#leftovers[@]}" -lt 2 ] || [ ! -e "${leftovers[0]}" ]; then
-  echo "FAIL both unusable identity files must be kept (unique names): ${#leftovers[@]}"
-  exit 1
-fi
+run >/dev/null
 cmp -s "$id" "$active" || {
-  echo "FAIL runtime copy not refreshed after a replacement"
+  echo "FAIL no recovery once age-keygen works again"
   exit 1
 }
 
-# Quarantine that cannot happen (read-only file system, immutable file): a
-# stand-in mv refuses every set-aside rename. agenix must not see the malformed
-# file, and a classic file must still decrypt through agenix's own loop.
-chmod u+w "$id"
-printf 'not an age identity\n' >"$id"
-mkdir -p "$work/fakebin"
-realmv="$(command -v mv)"
-# shellcheck disable=SC2016 # the stand-in's $* and $@ must stay literal
-printf '#!%s\ncase "${*: -1}" in *.invalid-*) echo "mv: simulated failure" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
-  "$(command -v bash)" "$realmv" >"$work/fakebin/mv"
-chmod +x "$work/fakebin/mv"
-out="$(PATH="$work/fakebin:$PATH" run 2>&1)" || {
-  echo "FAIL activation failed when quarantine was impossible: $out"
-  exit 1
-}
-if [ -e "$active" ] || ! grep -q 'WARNING: hybrid identity step failed' <<<"$out"; then
-  echo "FAIL a malformed identity reached agenix or no warning: $out"
-  exit 1
-fi
+# An unusable identity stays as it is, with a warning, and never reaches agenix.
+cp "$id" "$work/kept"
+for bad in empty malformed; do
+  chmod u+w "$id"
+  if [ "$bad" = empty ]; then : >"$id"; else printf 'not an age identity\n' >"$id"; fi
+  cp "$id" "$work/bad"
+  out="$(run 2>&1)" || {
+    echo "FAIL activation failed with a $bad identity file: $out"
+    exit 1
+  }
+  files=("$work"/etc/age/pq-identity.txt*)
+  if ! cmp -s "$id" "$work/bad" || [ "${#files[@]}" -ne 1 ] || ! grep -q 'it was left as it is' <<<"$out"; then
+    echo "FAIL a $bad identity file was not left as it is, or no warning: $out"
+    exit 1
+  fi
+  if [ -e "$active" ] || ! grep -q 'WARNING: hybrid identity step failed' <<<"$out"; then
+    echo "FAIL a $bad identity reached agenix or no warning: $out"
+    exit 1
+  fi
+done
+# A classic file must still decrypt through agenix's own loop.
 printf '%s' "$probe" | "$agedir/age" -r "$("$agedir/age-keygen" -y "$work/classic.txt")" -o "$work/classic.age"
 ids=()
 for identity in "$work/classic.txt" "$active"; do # agenix's own identity loop
@@ -159,12 +174,13 @@ got="$("$agedir/age" --decrypt "${ids[@]}" "$work/classic.age")" || got=""
   echo "FAIL classic decryption broke while the stored identity was malformed"
   exit 1
 }
-rm -f "$id"
+# Moved aside by hand: the next activation makes a new one.
+mv "$id" "$work/by-hand"
 run >/dev/null 2>&1
-cmp -s "$id" "$active" || {
-  echo "FAIL no recovery after the directory became writable again"
+if ! cmp -s "$id" "$active" || cmp -s "$id" "$work/kept"; then
+  echo "FAIL no new identity after the broken one was moved aside by hand"
   exit 1
-}
+fi
 temps=("$work"/etc/age/.pq-identity.new.*)
 if [ -e "${temps[0]}" ]; then
   echo "FAIL a staging file was left behind"
@@ -191,4 +207,4 @@ if [ -e "$fresh/etc/age/pq-identity.txt" ] || ! grep -q 'WARNING: hybrid identit
   exit 1
 fi
 rm -r "$fresh"
-echo "ok behaviour: 0400 hybrid identity + validated runtime copy, 0444 age1pq1 recipient, idempotent, round trip, classic key refused, empty and malformed files kept under unique names, impossible quarantine keeps agenix working, failures only warn"
+echo "ok behaviour: 0400 hybrid identity + validated runtime copy, 0444 age1pq1 recipient, idempotent, round trip, classic key refused, an existing file is never touched, a broken one keeps agenix working, failures only warn"

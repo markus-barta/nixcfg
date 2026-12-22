@@ -14,8 +14,10 @@
 # this host must decrypt. Nothing here encrypts or decrypts a secret by itself.
 #
 # Safety:
-# - an existing valid identity is never overwritten; an empty or malformed one
-#   is renamed aside under a unique name (never deleted) and replaced;
+# - an existing identity is never replaced, moved or deleted by this step, whatever age-keygen says
+#   about it: from here a broken key and a failing tool look the same, and a new key would not open
+#   the files of the old one anyway (OPS-905). The step only warns. A key that is really broken is
+#   moved aside by hand; the next activation makes a new one, and its files are re-encrypted;
 # - agenix reads only activePath, a copy on /run that is removed at the start
 #   of each activation and re-published only after validation, so a broken
 #   identity can never block decryption with the SSH host keys;
@@ -91,12 +93,6 @@ in
           install -d -m 0700 -o root -g root "$(dirname "$_pq_active")" || exit 1
           rm -f "$_pq_active" "$_pq_active.new" || exit 1
           install -d -m 0755 -o root -g root "$_pq_dir" "$(dirname "$_pq_rcpt")" || exit 1
-          if [ -e "$_pq_id" ] && ! _pq_valid "$_pq_id"; then
-            # Keep it for inspection under a unique name, outside agenix's paths.
-            _pq_bad="$(mktemp "$_pq_id.invalid-$(date +%s)-XXXXXX")" || exit 1
-            mv -f "$_pq_id" "$_pq_bad" || { rm -f "$_pq_bad"; exit 1; }
-            echo "[pq-age] WARNING: set aside an unusable identity as $_pq_bad" >&2
-          fi
           if [ ! -e "$_pq_id" ]; then
             # Stage, validate, then publish with one rename (never a partial file).
             _pq_new="$_pq_dir/.pq-identity.new.$$"
@@ -107,8 +103,11 @@ in
             rm -f "$_pq_new"
             echo "[pq-age] generated a hybrid age identity at $_pq_id"
           fi
-          _pq_valid "$_pq_id" || exit 1
           { chown root:root "$_pq_id" && chmod 0400 "$_pq_id"; } || exit 1
+          if ! _pq_valid "$_pq_id"; then
+            echo "[pq-age] WARNING: $_pq_id cannot be used, or age-keygen failed; it was left as it is (OPS-905)" >&2
+            exit 1
+          fi
           # Publish the runtime copy agenix reads, validated again after copying.
           { ( umask 077 && cp "$_pq_id" "$_pq_active.new" ) && _pq_valid "$_pq_active.new" \
             && chown root:root "$_pq_active.new" && chmod 0400 "$_pq_active.new" \

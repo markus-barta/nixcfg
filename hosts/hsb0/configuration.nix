@@ -181,7 +181,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # HNET-236 (pin 23): the HostDash declaration for this host is read-only enrichment (GET only, no
     # proxies, no redirects, 4 s timeout, 1 MiB/64 KiB caps, outside the instance lock); the key is
     # the HostDash declaration name, the base keeps /config.js and /status/ at the root after OPS-413.
-    hostdashSources."hsb0" = "http://192.168.1.99/";
+    # OPS-374: hsb1's board too. Neither board has a manifest.json; hausnetz then reads config.js. Both
+    # hosts are read at the same time: a missing or slow hsb1 shows as "unknown" and holds up only the
+    # list of declared services, by at most 4 s every 30 s.
+    hostdashSources = {
+      "hsb0" = "http://192.168.1.99/";
+      "hsb1" = "http://192.168.1.101/";
+    };
     # HNET-732 (pin 99, OPS-820; go for both targets on the Desk, capability review done): Lights in Smarthome.
     # hausnetz dials only Farbspiel on hsb1 at this literal address (GET /api/status, POST /api/settings, /api/start,
     # /api/stop; no redirects, no proxy) while a page with the section is open or on a press; Farbspiel accepts
@@ -490,6 +496,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # (verified live 2026-08-01) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [ "ncps" ];
     # OPS-789: held by hausnetz-cd and every manual switch, build and rollback included.
     autoUpdate.deployLocks = [ "/run/hsb0-deploy.lock" ];
     autoUpdate.excludeFromPull = [
@@ -710,6 +719,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     enable = true;
     dates = "weekly";
   };
+  # OPS-1127: "system prune" also deletes stopped containers, on 2026-12-21 the planned-off
+  # ib-gateway with its image. Images and build cache only; an image that a stopped
+  # container uses is kept.
+  systemd.services.docker-prune.serviceConfig.ExecStart = lib.mkForce [
+    "${lib.getExe config.virtualisation.docker.package} image prune -f"
+    "${lib.getExe config.virtualisation.docker.package} builder prune -f"
+  ];
 
   # ============================================================================
   # UZUMAKI MODULE - Fish functions, zellij, stasysmo (all-in-one)
@@ -1417,7 +1433,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   };
 
   # ============================================================================
-  # IB Gateway (paper) — enabled on default compose (see IB-GATEWAY.md)
+  # IB Gateway (paper) — started by ib-gateway-session only (see IB-GATEWAY.md)
   # ============================================================================
   # Password via agenix (do NOT invent passwords here). Paste via:
   #   just edit-secret hsb0-ib-gateway-password.age
@@ -1468,7 +1484,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # longer fails loudly at bind time.
   boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
 
-  # HOSTD-58/59: recovery remains paper-only and lock/budget guarded. Alerts
+  # HOSTD-58/59, OPS-1127: off 22:55 Vienna to 02:00 New York and at weekends
+  # (weekendOff), one automatic login per day, no restart during the day. Alerts
   # use the managed house mail relay and Aeon inbox (NIX-584). Addresses are
   # encrypted; the inbox sender key is enrolled separately.
   age.secrets.hsb0-gateway-notify-config = {

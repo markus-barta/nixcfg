@@ -50,9 +50,12 @@ STANDARD = MARKER + b"\n\n" + KERNEL + b"\n\n" + PERSONAL
 CODEX_PERSONAL = MARKER + b"\n\n" + PERSONAL
 WORKER = MARKER + b"\n\n" + KERNEL + b"\n\n" + BUILDER
 GATE_PAYLOAD = MARKER + b"\n\n" + KERNEL
+# OPS-1137: the only copy without the operator's name and mail address is Grok's.
+IDENTITY = re.search(rb"\*\*User\*\*: (?P<name>[^`]+?) \xe2\x80\x94 `(?P<mail>[^`@]+@[^`]+)` \xe2\x80\x94 ", Path(PRIVATE).read_bytes())
+ANONYMOUS = STANDARD.replace(IDENTITY[0], b"**User**: ")
 
 
-def evaluate(enabled=None, legacy=False, module=None, host=None, kernel_overrides=None, reject=False):
+def evaluate(enabled=None, legacy=False, module=None, host=None, kernel_overrides=None, reject=None):
     args = {
         "nixpkgs": NIXPKGS, "publicSource": str(Path(PUBLIC).parents[1]),
         "selfRev": "1" * 40, "legacy": legacy, "doctrineEnabled": enabled,
@@ -68,7 +71,7 @@ def evaluate(enabled=None, legacy=False, module=None, host=None, kernel_override
         "nix-instantiate", "--eval", "--strict", "--json", "--expr", expression,
     ], cwd=REPO, capture_output=True, text=True)
     if reject:
-        assert result.returncode != 0 and "Doctrine copies require" in result.stderr, "invalid kernel sources accepted"
+        assert result.returncode != 0 and reject in result.stderr, f"invalid kernel sources accepted, expected: {reject}"
         return
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -86,8 +89,17 @@ def manifest(cfg):
     return json.loads(match[2])
 
 
+def verify_grok(cfg, expected):
+    payload = asset(cfg["files"][GROK]["source"], "inspr-doctrine-grok.md").encode()
+    assert payload == expected, "Grok's file differs from the shared one by more than name and mail address"
+    assert IDENTITY["name"] not in payload and not re.search(rb"[\w.+-]+@[\w-]+\.\w+", payload), "Grok's file names the operator"
+
+
 def verify_disabled(cfg):
-    assert cfg == BASELINE, "default/explicit OFF changed the legacy files or activation"
+    verify_grok(cfg, KERNEL.replace(IDENTITY[0], b"**User**: "))
+    files = {name: file for name, file in cfg["files"].items() if name != GROK}
+    legacy = {name: file for name, file in BASELINE["files"].items() if name != GROK}
+    assert {**cfg, "files": files} == {**BASELINE, "files": legacy}, "default/explicit OFF changed the legacy files or activation"
     assert "insprDoctrineCopies" not in cfg["activation"]
 
 
@@ -97,9 +109,9 @@ def verify_enabled(cfg):
     assert cfg["markerHarnesses"] == BASELINE["markerHarnesses"]
     assert cfg["activation"]["insprAgentKernelMarkers"] == BASELINE["activation"]["insprAgentKernelMarkers"], "marker payloads changed"
     assert set(cfg["files"]) == set(BASELINE["files"])
-    for name in (PI, GROK):
-        payload = asset(cfg["files"][name]["source"], "inspr-doctrine-personal.md").encode()
-        assert payload == STANDARD, "personal doctrine missing or out of order"
+    payload = asset(cfg["files"][PI]["source"], "inspr-doctrine-personal.md").encode()
+    assert payload == STANDARD, "personal doctrine missing or out of order"
+    verify_grok(cfg, ANONYMOUS)
     for name in set(BASELINE["files"]) - {PI, GROK}:
         assert cfg["files"][name] == BASELINE["files"][name]
     activation = cfg["activation"]["insprDoctrineCopies"]
@@ -406,6 +418,20 @@ def verify_personal(cfg):
             dest.write_bytes(prefix)
             run_activation(cfg, home, assets)
             assert dest.read_bytes().startswith(prefix), "prefix bytes changed"
+        # OPS-761: an empty section after END holds nothing to back up.
+        for blank in (b"", b"\n", b"\r\n \t\n\n"):
+            dest.write_bytes(PREFIX + blank)
+            run_activation(cfg, home, assets)
+            assert dest.read_bytes() == PREFIX + b"\n" + CODEX_PERSONAL
+        assert list(dest.parent.glob("AGENTS.md.pre-hm-*")) == backups, "empty personal section backed up"
+        # First adoption in the real order, twice: upstream creates the file, then ours adds the section.
+        first_home = root / "first"
+        first = first_home / CODEX
+        for _ in range(2):
+            subprocess.run([sys.executable, str(script), str(first), str(payload)], check=True)
+            run_activation(cfg, first_home, assets)
+            assert first.read_bytes() == BEGIN + b"\nupdated upstream kernel\n" + END + b"\n\n" + CODEX_PERSONAL
+        assert not list(first.parent.glob("*.pre-hm-*")), "first adoption left a useless backup"
     print("T130: Codex canonical suffix, byte-identical upstream prefix, one backup, idempotence, Claude untouched and upstream re-run passed")
 
 
@@ -571,10 +597,15 @@ def verify_source_guards(module=None):
         {"source": PRIVATE},
         {"extraSources": []},
     ):
-        evaluate(enabled=True, module=module, kernel_overrides=overrides, reject=True)
+        evaluate(enabled=True, module=module, kernel_overrides=overrides, reject="Doctrine copies require")
 
 
 verify_source_guards()
+
+
+def verify_marker_guard(module):
+    """A kernel marker inside any text for ~/.codex/AGENTS.md must stop the evaluation."""
+    evaluate(enabled=True, module=module, reject="remove the inspr.agent-kernel BEGIN/END marker text from")
 
 
 def verify_host(host, expected):
@@ -629,6 +660,9 @@ with tempfile.TemporaryDirectory(prefix="ops754-mutants-", dir=REPO / "tests") a
         ("wrong source order", "doctrine-copies.nix", "[ kernel.source ] ++ kernel.extraSources", "kernel.extraSources ++ [ kernel.source ]", verify_enabled, True),
         ("personal agreements missing", "doctrine-copies.nix", 'generate "personal" [ ./personal-agreements.md ]', 'generate "personal" [ ./builder-home-agreements.md ]', verify_enabled, True),
         ("canonical agreements added to builder homes", "doctrine-copies.nix", 'generate "worker" [ ./builder-home-agreements.md ]', 'generate "worker" [ ./personal-agreements.md ]', verify_enabled, True),
+        ("Grok gets name and mail address", "doctrine-copies.nix", "lib.concatMapStringsSep \"\\n\" clean lines;", "text;", verify_enabled, True),
+        ("Grok gets name and mail address without the option", "doctrine-copies.nix", "lib.concatMapStringsSep \"\\n\" clean lines;", "text;", verify_disabled, None),
+        ("upstream file kept for Grok", "doctrine-copies.nix", "lib.mkIf kernel.enable {", "lib.mkIf (kernel.enable && cfg.enable) {", verify_disabled, None),
         ("agentone gets builder text", "doctrine-copies.nix", "agentone = gate;", "agentone = worker;", verify_installation, True),
         ("Cowork symlink instead of regular file", "doctrine-copies.py", "os.replace(temporary, destination)", "temporary.unlink()\n        destination.symlink_to(source)", verify_installation, True),
         ("foreign file overwritten without backup", "doctrine-copies.py", "os.link(destination, backup)", "pass  # mutant discards the foreign file", verify_installation, True),
@@ -649,6 +683,10 @@ with tempfile.TemporaryDirectory(prefix="ops754-mutants-", dir=REPO / "tests") a
         ("backup-collision loop removed", "doctrine-copies.py", "while os.path.lexists(backup):", "if False:", verify_failure_safety, True),
         ("Codex upstream block rewritten", "doctrine-copies.py", 'prefix = b"".join(lines[:ends[0] + 1])', 'prefix = b"rewritten\\n" + b"".join(lines[:ends[0] + 1])', verify_personal, True),
         ("Codex personal backup skipped", "doctrine-copies.py", "if exists and not generated:", "if exists and not generated and not personal_section:", verify_personal, True),
+        ("empty Codex section backed up", "doctrine-copies.py", "generated = not suffix.strip() or ", "generated = ", verify_personal, True),
+        ("non-regular Codex target accepted", "doctrine-copies.py", "if personal_section and (not exists or", "if False and (not exists or", verify_personal_refusals, True),
+        ("status written through a symlinked directory", "doctrine-copies.py", "if parent.is_symlink():", "if False and parent.is_symlink():", verify_status, True),
+        ("installer may run before the upstream marker writer", "doctrine-copies.nix", '          "insprAgentKernelMarkers"\n', "", verify_enabled, True),
         ("Codex kernel marker check removed", "doctrine-copies.py", 'raise Refused("kernel-markers", "refusing missing, duplicated or malformed kernel markers")', "return current + payload, False", verify_personal_refusals, True),
         ("Claude personal target touched", "doctrine-copies.py", "    results = []", '    (Path(home) / ".claude/CLAUDE.md").write_bytes(b"mutant overwrites Claude")\n    results = []', verify_personal, True),
         ("per-target status omitted", "doctrine-copies.py", "        write_status(home, results)", "        pass  # mutant omits status", verify_status, True),
@@ -671,6 +709,22 @@ with tempfile.TemporaryDirectory(prefix="ops754-mutants-", dir=REPO / "tests") a
     ):
         stage({"doctrine-copies.nix": originals["doctrine-copies.nix"].replace(before, before.replace("&&", "||"))})
         must_fail("kernel-source assertion weakened: " + before, lambda: verify_source_guards(root / "agent-kernel.nix"))
+    # OPS-761: the personal text and each kernel source, with either marker line.
+    for index, line in enumerate((BEGIN, END)):
+        marked = root / f"marked-{index}.md"
+        marked.write_bytes(b"text\n\nquoted: " + line + b" inline\nmore\n")
+        guard = originals["doctrine-copies.nix"]
+        personal = guard.replace("./personal-agreements.md", str(marked))
+        stage({"doctrine-copies.nix": personal})
+        verify_marker_guard(root / "agent-kernel.nix")
+        evaluate(enabled=True, kernel_overrides={"extraSources": [str(marked)]}, reject="marker text from " + str(marked))
+        for label, before, after in (
+            ("marker assertion removed", "assertion = markedSources == [ ];", "assertion = true;"),
+            ("personal text not checked", f"(sources ++ [ {marked} ])", "sources"),
+        ):
+            assert personal.count(before) == 1, label
+            stage({"doctrine-copies.nix": personal.replace(before, after)})
+            must_fail(label, lambda: verify_marker_guard(root / "agent-kernel.nix"))
     # Alternate Nix syntax evades the former regex: the evaluated host-option
     # assertion must reject it. This fixture never touches an actual host file.
     host_mutant = root / "host.nix"

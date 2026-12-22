@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import builtins
 import fcntl
+import functools
 import inspect
 import json
 import os
@@ -388,6 +389,13 @@ def fixture_root(paths):
     return root
 
 
+@functools.lru_cache(maxsize=8)
+def compiled(source):
+    # Nearly every test executes the same unchanged source in a new module.
+    # Code objects are immutable, so only the compilation is shared.
+    return compile(source, "docker-image-gc.py", "exec")
+
+
 def execute_source(source, root=None, *, bindings=None, evidence=None, approved_imports=()):
     # Trusted, copied GC source only. __name__ prevents the CLI entry point.
     install_audit_hook()
@@ -411,7 +419,7 @@ def execute_source(source, root=None, *, bindings=None, evidence=None, approved_
             return imported
     module.__dict__["__builtins__"] = {**vars(builtins), "__import__": guarded_import}
     with trusted.scope(), guard.transaction():
-        exec(compile(source.replace("@DECLARED_REFS@", "[]"), "docker-image-gc.py", "exec"), module.__dict__)
+        exec(compiled(source.replace("@DECLARED_REFS@", "[]")), module.__dict__)
     return module
 
 

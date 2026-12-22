@@ -111,6 +111,13 @@ in
   noWebCheckFlag = !(lib.hasInfix "\"--web-check=false\"" unit.ExecStart);
   starlinkAllowed = cfg.starlink;
   noStarlinkFlag = !(lib.hasInfix "\"--starlink=false\"" unit.ExecStart);
+  # HNET-236, OPS-374: the boards of both home servers reach the unit, by literal address and nothing else.
+  hostdashSources =
+    cfg.hostdashSources == {
+      hsb0 = "http://192.168.1.99/";
+      hsb1 = "http://192.168.1.101/";
+    };
+  hostdashArguments = lib.hasInfix ''"--hostdash" "hsb0=http://192.168.1.99/" "--hostdash" "hsb1=http://192.168.1.101/"'' unit.ExecStart;
   # HNET-44 (pin 56, Markus on Desk b12218e9): the approved read-only MQTT presence reaches the unit.
   mqttPresenceArgument = lib.hasInfix "\"--shelly-heal-mqtt-presence=true\"" unit.ExecStart;
   # HNET-417 (pin 57): loopback plus the bridge nginx dials from reach the unit, nothing wider.

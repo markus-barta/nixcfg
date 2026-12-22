@@ -1,6 +1,6 @@
 // OPS-290: observe push and local files without acknowledging either inbox.
 import { spawn } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 const ID_PATTERN = /^[0-9]{13}-[a-f0-9]{32}$/;
@@ -52,6 +52,9 @@ let child;
 let retryTimer;
 let backoff = 1;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+// Longer than any stream lives while five watchers take turns on the server's
+// four slots at the full 30 s backoff (4 x 30 s), so that rotation stays slow.
+const STABLE_MS = 3 * 60 * 1000;
 function safeName(id) {
   if (typeof id !== "string" || id.length !== 46 || !ID_PATTERN.test(id) || path.basename(id) !== id) throw new Error("invalid message id");
   return id;
@@ -63,7 +66,10 @@ function receiptPath(id) {
 }
 function claimReceipt(id) {
   try { writeFileSync(receiptPath(id), "seen\n", { flag: "wx", mode: 0o600 }); return true; }
-  catch (error) { if (error.code === "EEXIST") return false; throw error; }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  // Still unread: keep its receipt from expiring. A failure must not stop the replay.
+  try { const now = new Date(); utimesSync(receiptPath(id), now, now); } catch {}
+  return false;
 }
 function pruneReceipts() {
   const cutoff = Date.now() - RETENTION_MS;
@@ -91,7 +97,8 @@ function scanLocal() {
       if (seenLocal.has(filename)) continue;
       let contents;
       try { contents = readFileSync(localPath, "utf8"); } catch { continue; }
-      const header = (key) => contents.match(new RegExp(`^${key}: (.*)$`, "m"))?.[1]?.replace(/\r/g, "") ?? "";
+      const head = contents.split(/\r?\n\r?\n/, 1)[0];
+      const header = (key) => head.match(new RegExp(`^${key}: (.*)$`, "m"))?.[1]?.replace(/\r/g, "") ?? "";
       const remoteId = /^hsb0 mailbox ([0-9]{13}-[a-f0-9]{32})$/.exec(header("Via"))?.[1];
       if (remoteId && !claimReceipt(remoteId)) { seenLocal.add(filename); continue; }
       const body = contents.split(/\r?\n\r?\n/).slice(1).join("\n\n");
@@ -127,6 +134,7 @@ function connect() {
   args.push(`${endpoint}/v1/events`);
   child = spawn("curl", args, { stdio: ["ignore", "pipe", "ignore"] });
   let pending = "";
+  const started = Date.now();
   let healthy = false;
   let failed = false;
   child.stdout.setEncoding("utf8");
@@ -137,7 +145,7 @@ function connect() {
       if (Buffer.byteLength(pending.slice(0, end)) > 128 * 1024) { failed = true; child.kill(); return; }
       const frame = pending.slice(0, end).replace(/\r/g, "");
       pending = pending.slice(end + 2);
-      try { consume(frame); healthy = true; backoff = 1; }
+      try { consume(frame); healthy = true; }
       catch { failed = true; console.error("mbx: event delivery failed; retaining cursor"); child.kill(); break; }
     }
     // Bound the remaining incomplete frame after extracting complete events.
@@ -146,6 +154,7 @@ function connect() {
   child.on("error", () => { failed = true; });
   child.once("close", (code) => {
     if (stopped) return;
+    if (healthy && Date.now() - started >= STABLE_MS) backoff = 1;
     if (!healthy || code || failed) console.error(`mbx: hsb0 push unavailable; falling back to local poll, retry in ${backoff}s`);
     scanLocal();
     retryTimer = setTimeout(connect, backoff * 1000);

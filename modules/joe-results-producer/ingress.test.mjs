@@ -1,10 +1,14 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, symlinkSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { openProducer, createRunner, CADENCE_MS } from './producer.mjs';
+import { openJournal } from './journal.mjs';
+import { readExecutorHealth } from './main.mjs';
 import { roundTrips, dayCloses } from './fifo.mjs';
 import { dayCoverage, validateResults } from './results-validation.mjs';
 import { httpTransport, credentialHeaders, IngressError, failureDiagnostic, RESULTS_PATH } from './transport.mjs';
@@ -159,6 +163,42 @@ test('rejection diagnostics are bounded and value-free for each HTTP outcome', a
   const network = httpTransport(endpoint, { origin: 'https://board.example.invalid', headers, fetchImpl: async () => { throw new Error('synthetic-private-body'); } });
   await assert.rejects(network.send(candidate), /transport_failed/);
   producer.close();
+});
+
+test('each failure class logs its own fixed code, and no other error text', async () => {
+  const secret = 'synthetic-private-body';
+  // One failed attempt through the real runner, as main.mjs logs it.
+  async function failed({ readSource = source, readHealth = () => health, now = () => at } = {}) {
+    const producer = openProducer(path.join(temp(), 'results.jsonl'), { now });
+    const runner = createRunner({ producer, readSource, readHealth, now: () => Date.parse(at), transport: { send: async () => {} } });
+    try { await runner.tick(); } catch (error) { return failureDiagnostic(error); } finally { producer.close(); }
+    assert.fail('the attempt must fail');
+  }
+  assert.deepEqual(await failed({ readSource: () => source().map(row => row.type === 'cut' ? { ...row, authoritative: false } : row) }),
+    { status: 'source_not_authoritative' });
+  assert.deepEqual(await failed({ now: () => 'not-an-instant' }), { status: 'clock_regressed' });
+  for (const fetchImpl of [async () => { throw new TypeError(secret); }, async () => new Response(secret), async () => new Response('{}', { status: 503 })]) {
+    assert.deepEqual(await failed({ readHealth: () => readExecutorHealth('http://127.0.0.1:8472/v1/health', fetchImpl) }), { status: 'executor_unavailable' });
+  }
+  assert.deepEqual(await readExecutorHealth('http://127.0.0.1:8472/v1/health', async () => new Response('{"status":"ok"}')), { status: 'ok' });
+
+  // A damaged or missing capture file: neither its text nor its path is logged.
+  const input = path.join(temp(), `${secret}.jsonl`);
+  assert.deepEqual(await failed({ readSource: () => input }), { status: 'producer_failed', reason: 'ENOENT' });
+  openJournal(input).close(); appendFileSync(input, `${secret}\n`);
+  assert.deepEqual(await failed({ readSource: () => input }), { status: 'journal_corrupt' });
+
+  for (const error of [new TypeError(secret), new Error(`source_not_authoritative ${secret}`), Object.assign(new Error(secret), { code: secret }), secret, null, undefined]) {
+    assert.deepEqual(failureDiagnostic(error), { status: 'producer_failed' });
+  }
+  const start = spawnSync(process.execPath, [fileURLToPath(new URL('main.mjs', import.meta.url)), `/${secret}`], { encoding: 'utf8' });
+  assert.equal(start.stderr, '{"status":"producer_start_failed","reason":"invalid_settings_path"}\n'); assert.equal(start.status, 1);
+  // A code added to the service later must join the list, or the log hides it.
+  for (const file of ['main', 'producer', 'journal', 'fifo', 'results-validation', 'transport', 'verify-contracts']) {
+    for (const [, code] of readFileSync(new URL(`${file}.mjs`, import.meta.url), 'utf8').matchAll(/new Error\('([^']+)'\)/g)) {
+      assert.deepEqual(failureDiagnostic(new Error(code)), { status: code }, `${file}.mjs`);
+    }
+  }
 });
 
 test('bounded backoff covers rejection statuses; every retry reserves a fresh sequence', async () => {

@@ -328,6 +328,15 @@ in
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [
+      "fritz-tripwire"
+      "matter-server"
+      "nodered"
+      "turbogmailify"
+    ];
+    hostRootCertificates.nodeServices = [ "nodered" ];
     # OPS-430 (eMudhra): these images carry their own certifi bundle, which still trusts
     # "emSign ECC Root CA - G3" (certifi < 2026.10.19). Mount the system bundle, which no longer
     # trusts the OPS-424 eMudhra roots, read-only over each one. The source is the bundle's immutable store path:

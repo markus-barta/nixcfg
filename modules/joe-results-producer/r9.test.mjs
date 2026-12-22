@@ -165,7 +165,7 @@ test('incremental source ingestion handles partial tails, restart, rewritten anc
   producer.close(); producer = openProducer(output);
   assert.throws(() => producer.ingestJournal(input), /corrupt/);
   writeFileSync(input, '');
-  assert.throws(() => producer.ingestJournal(input), /rewritten/);
+  assert.throws(() => producer.ingestJournal(input), /corrupt/, 'a stopped reader keeps its first cause');
 });
 
 test('FX-only events preserve real authority on restart and add no position proof; round-9 replay ignores them', async t => {

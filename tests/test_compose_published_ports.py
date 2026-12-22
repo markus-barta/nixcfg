@@ -109,6 +109,106 @@ class PublishedPortsTest(unittest.TestCase):
         self.assertTrue(rule.problems("x", {"stack": {"include": ["other.yml"], "services": {}}}))
         self.assertTrue(rule.problems("x", {"stack": {"services": {"db": {"extends": {"service": "web"}}}}}))
 
+    def filtered(self, *lines, ports=("1883:1883",), allow=("127.0.0.0/8", "192.168.1.0/24", "100.64.0.0/10"), network=None, files={}, **service):
+        """The rule on hsb1 for a unit with these lines, next to a broker container."""
+        broker = {"ports": list(ports), **service}
+        spec = {"services": {"broker": broker}, "networks": {"default": network} if network else {}}
+        unit = "\n".join(["[Service]", *lines, *(f"IPAddressAllow={net}" for net in allow), "IPAddressDeny=any"])
+        own = {"192.168.1.101": ["hsb1", "hsb1.lan"], "100.64.0.7": []}
+        return rule.own_address_problems("hsb1", {"stack": spec}, own, {"a.service": {"unit": unit, **files}})
+
+    def test_the_unit_of_2026_12_06_fails(self):
+        # farbspiel.service of hsb1 at 780de895e. The port was only in the credential file.
+        unit = ['Environment="FARBSPIEL_ALLOWED_HOSTS=127.0.0.1,192.168.1.101,100.64.0.7,localhost,hsb1,hsb1.lan"',
+                'Environment="FARBSPIEL_ALLOWED_NETWORKS=127.0.0.0/8,::1/128,192.168.1.0/24,100.64.0.0/10"',
+                'Environment="FARBSPIEL_LISTEN_ADDRESSES=127.0.0.1,192.168.1.101,100.64.0.7"', 'Environment="FARBSPIEL_PORT=8766"',
+                "LoadCredential=mqtt:/run/agenix/hsb1-mqtt-client-env"]
+        self.assertEqual(self.filtered(*unit), [])
+        found = self.filtered(*unit, 'Environment="FARBSPIEL_MQTT_HOST=192.168.1.101"')
+        self.assertEqual(len(found), 1)
+        self.assertIn("a.service: FARBSPIEL_MQTT_HOST uses the host's own address 192.168.1.101, names no port", found[0])
+
+    def test_every_way_to_name_a_published_port_on_the_own_address_fails(self):
+        for line in ("ExecStart=/bin/x --mqtt-host 192.168.1.101 --mqtt-port 1883", "ExecStart=/bin/x --listen 127.0.0.1 --mqtt-host=100.64.0.7",
+                     'ExecStart=/bin/x "--mqtt-host" "192.168.1.101"', "ExecStart=/bin/x 192.168.1.101:1883", "Environment=BROKER=hsb1:1883",
+                     "Environment=URL=mqtt://user@hsb1.lan:1883/topic", "Environment=URL=mqtt://[192.168.1.101]:1883",
+                     r'"text","{\"listen\":[\"127.0.0.1\"],\"host\":\"192.168.1.101\",\"port\":1883}"',
+                     r'"text","set -eu\nexec curl http://192.168.1.101:1883/\n"', "Environment=PEERS=192.168.1.5,192.168.1.101"):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.filtered(line)), 1)
+        for ports in (["1880-1890:1880-1890"], ["192.168.1.101:1883:1883"], ["0.0.0.0:1883:1883"], [{"target": 1883, "published": "1883"}]):
+            with self.subTest(ports=ports):
+                self.assertEqual(len(self.filtered("Environment=BROKER=192.168.1.101:1883", ports=ports)), 1)
+
+    def test_what_the_filter_does_not_drop_passes(self):
+        own = "Environment=BROKER=192.168.1.101:1883"
+        for line in ("Environment=BROKER=127.0.0.1:1883", "Environment=BROKER=192.168.1.99:1883", "Environment=BROKER=192.168.1.101:1884",
+                     "ExecStart=/bin/x --listen 100.64.0.7 --port 8475", "ListenStream=100.64.0.7:9109", "SocketBindAllow=192.168.1.101",
+                     "Environment=PEERS=192.168.1.101/32", "Environment=FILE=/etc/hsb1/hsb1.json", "ExecStart=/bin/hsb1-watch",
+                     r'"text","set -eu\n  # the broker on 192.168.1.101 is a container\nexit 0"'):
+            with self.subTest(line=line):
+                self.assertEqual(self.filtered(line), [])
+        self.assertEqual(self.filtered(own, ports=["127.0.0.1:1883:1883"]), [])
+        self.assertEqual(self.filtered(own, network_mode="host"), [])
+        # An allow-list with the bridge network: Docker's own range, or the subnet that the stack names.
+        subnet = {"ipam": {"config": [{"subnet": "10.253.254.0/29"}]}}
+        self.assertEqual(self.filtered(own, allow=["172.16.0.0/12"]), [])
+        self.assertEqual(self.filtered(own, allow=["any"]), [])
+        self.assertEqual(self.filtered(own, allow=["10.253.254.0/24"], network=subnet), [])
+        self.assertEqual(len(self.filtered(own, allow=["172.16.0.0/12"], network=subnet)), 1)
+        self.assertEqual(len(self.filtered(own, allow=["172.18.0.0/16", "localhost"])), 1)
+
+    def test_a_port_next_to_the_address_decides(self):
+        for line in ("--host X --port P", '"--host" "X" "--port" "P"', "--port P --host X", "--mqtt-host=X --mqtt-port=P",
+                     '{"broker":{"host":"X","port":P}}', "connect(host='X', port=P)",
+                     "-h X -p P -t lights", '["-h","X","-p","P"]', 'HTTPConnection("X", P)', "connect('X',P)", "nc X P"):
+            with self.subTest(line=line):
+                line = "ExecStart=/bin/x " + line.replace("X", "192.168.1.101")
+                self.assertEqual(self.filtered(line.replace("P", "8766")), [])
+                self.assertEqual(len(self.filtered(line.replace("P", "1883"))), 1)
+        own = "Environment=MQTT_HOST=192.168.1.101"
+        self.assertEqual(self.filtered(own, "Environment=MQTT_PORT=8766"), [])
+        self.assertEqual(len(self.filtered(own, "Environment=MQTT_PORT=1883")), 1)
+        # The port of the next command on the same line says nothing.
+        for end in (" | ", "; ", " && "):
+            with self.subTest(end=end):
+                line = end.join(["ExecStart=/bin/x -p 1883 -h 192.168.1.101 -t a", "/bin/y -h 192.168.1.102 -p 8883 -t a"])
+                self.assertEqual(len(self.filtered(line)), 1)
+        # Neither does the port of another setting.
+        self.assertEqual(len(self.filtered(own, "Environment=PORT=8766")), 1)
+        self.assertEqual(len(self.filtered("ExecStart=/bin/x --mqtt-host 192.168.1.101 --port 8766")), 1)
+        self.assertEqual(len(self.filtered('ExecStart=/bin/x {"mqtt":{"host":"192.168.1.101"},"web":{"port":8766}}')), 1)
+
+    def test_a_host_name_counts_in_any_case_and_only_as_an_address(self):
+        for line in ("Environment=URL=mqtt://HSB1.lan:1883/topic", "Environment=BROKER=Hsb1:1883", "Environment=MQTT_HOST=HSB1",
+                     "Environment=URL=http://HSB1/", "ExecStart=mosquitto_sub -h hsb1 -p 1883 -t lights", "ExecStart=mosquitto_sub -h hsb1 -t lights",
+                     "ExecStart=/bin/x --host hsb1", "Environment=HOST=hsb1", 'ExecStart=/bin/x connect("hsb1", 1883)'):
+            with self.subTest(line=line):
+                self.assertEqual(len(self.filtered(line)), 1)
+        for line in ("Environment=HOSTNAME=hsb1", "Environment=HOSTNAME=HSB1", "ExecStart=/bin/x --name hsb1", "Description=Lights of hsb1",
+                     "ExecStart=mosquitto_sub -h hsb1 -p 8766", "Description=hsb1, 80-90 lights", "Environment=PEERS=hsb1,192.168.1.5"):
+            with self.subTest(line=line):
+                self.assertEqual(self.filtered(line), [])
+
+    def test_source_scripts_are_read(self):
+        path = "/nix/store/" + "a" * 32 + "-gateway.py"
+        unit = f"ExecStart=/bin/python3 {path} --listen 100.64.0.7"
+        self.assertEqual(self.filtered(unit, files={path: "PORT = 8475\n"}), [])
+        self.assertIn("did not get the text of gateway.py", self.filtered(unit)[0])
+        # A generated script comes under the name of its derivation.
+        self.assertEqual(self.filtered(unit, files={"/nix/store/" + "b" * 32 + "-gateway.py.drv": ""}), [])
+        for text in ('parser.add_argument("--mqtt-host", default="192.168.1.101")', 'BROKER = ("hsb1.lan", 1883)', 'client.connect("192.168.1.101", 1883)'):
+            with self.subTest(text=text):
+                self.assertEqual(len(self.filtered(unit, files={path: text})), 1)
+        for text in ('parser.add_argument("--listen", default="192.168.1.101")', "hsb1 stores only the hash", "# broker: 192.168.1.101",
+                     'ALLOWED_HOSTS = frozenset(\n    host + suffix\n    for host in ("127.0.0.1", "192.168.1.101", "hsb1", "hsb1.lan")\n)'):
+            with self.subTest(text=text):
+                self.assertEqual(self.filtered(unit, files={path: text}), [])
+        self.assertEqual(len(self.filtered(unit, files={path: 'ALLOWED_HOSTS = 1\n\nconnect("192.168.1.101")'})), 1)
+
+    def test_a_host_without_addresses_fails(self):
+        self.assertTrue(rule.own_address_problems("hsb1", {}, {}, {}))
+
     def test_repository_files_are_found(self):
         files = rule.compose_files()
         self.assertIn("hosts/csb1/docker/hausv-next/compose.yml", files)

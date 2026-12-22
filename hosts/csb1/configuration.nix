@@ -301,6 +301,17 @@ in
     # and dropping them would force-recreate every container for zero
     # behavioural change. Remove opportunistically per-service.
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [
+      "excalidraw"
+      "hostdash-auth"
+      "inspr-auth"
+      "inspr-www"
+      "jobs-at"
+      "minio"
+      "paimos-www"
+    ];
     # OPS-297: MinIO withdrew its community images from Docker Hub and quay.io,
     # so `pull minio` is denied and aborted the whole weekly update (failing
     # since at least 2026-09-26, nothing updated). minio keeps running on the
@@ -1553,8 +1564,10 @@ in
   };
 
   # Despite the name: watchtower is gone (OPS-129 ⑥, 2026-08-02). This env
-  # feeds the pharosd alert webhook and the hausv alert poller (T34 asserts
-  # both). Rename only together with a deliberate secret rotation.
+  # feeds the hausv alert poller (T34) and the other csb1 pollers. Rename only
+  # together with a deliberate secret rotation.
+  # OPS-523: pharosd no longer mounts it since Pharos 2 (PHAROS-345), so the
+  # owner 10001 explained below has no reader left; the root pollers remain.
   # NIX-353: 0440 with pharosd's container uid as OWNER (the signing-key
   # pattern below), deliberately NOT group pharos-container — gid 992 is
   # ALSO held by the dynamically allocated mandb group on live csb1, so a

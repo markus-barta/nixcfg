@@ -73,8 +73,8 @@ jobs:
       - name: Validate workflow contract
         run: tests/T14-pharos-system-update.sh
 
-      # The proposal keeps hausnetz pinned but evaluates every NixOS host.
-      - name: Read private hsb0 input (OPS-207)
+      # The proposal keeps both hausnetz pins but evaluates every NixOS host.
+      - name: Read private hsb0 and hsb8 inputs (OPS-207, OPS-506)
         uses: ./.github/actions/hausnetz-input
         with:
           deploy-key: ${{ secrets.HAUSNETZ_DEPLOY_KEY }}

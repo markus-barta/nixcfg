@@ -258,7 +258,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261220052022.0.0-cli@sha256:591fef337bc3d9c809dc4e309f41e28cd878a9b2121f983d9d80233e9ac7a723"; # release 166 Amber Axis (AEON-2903), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261222105243.0.0-cli@sha256:8bbb7f0ab5ac5ff2646adeacea138cbe3d4236bc4bb0f3177bacb5a6fda28a7c"; # release 167 Bouncy Buoy (AEON-2945), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
@@ -949,7 +949,7 @@ in
       # PHAROS-345: Pharos 2, read-only: CVEs, updates and reachability. Pin the
       # verified release index containing the linux/amd64 image and provenance.
       # Rollback needs the pharos_data backup too: runbook, Pharos 2 cutover.
-      image = "ghcr.io/inspr-at/pharos/pharosd:261221205824.0.0@sha256:5de41b3e9989c5ccabea7afa966f75f15c079bf616b91660e031dabcd4be8229";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261222071525.0.0@sha256:7e6ef67f28969285efd40380b2382492677b5b61676f1d566423fd6092e82143";
       container_name = "pharosd";
       restart = "unless-stopped";
       init = true;
@@ -1048,7 +1048,7 @@ in
     # (uid 1000) to read the nixcfg checkout natively; git computes commits-behind.
     # (Interim container deploy; native musl Nix-module onboarding is PHAROS-6/7.)
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261221205824.0.0@sha256:5de41b3e9989c5ccabea7afa966f75f15c079bf616b91660e031dabcd4be8229";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261222071525.0.0@sha256:7e6ef67f28969285efd40380b2382492677b5b61676f1d566423fd6092e82143";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;
@@ -1281,7 +1281,11 @@ in
     zitadel-postgres = {
       # 🔴 THE identity database. external+name volume below — a project-
       # prefixed volume here would start the IdP on an empty database.
-      image = "postgres:16-alpine@sha256:4e6e670bb069649261c9c18031f0aded7bb249a5b6664ddec29c013a89310d50"; # OPS-136: pinned — never float a database engine
+      # OPS-136: pinned — never float a database engine.
+      # OPS-619: 16.13 → 16.16 (2026-11-12 security release). Stays on Alpine 3.23,
+      # so ICU (76.1) and musl (1.2.5) keep their versions and no index needs a
+      # REINDEX for sort order. Alpine 3.25 (the 16-alpine tag) brings ICU 78.
+      image = "postgres:16.16-alpine3.23@sha256:9cd3f3bf488bc5b8baa92709d87b7dfd903e6f479bddc87052ffc34adcedfa06";
       container_name = "zitadel-postgres";
       restart = "unless-stopped";
       stop_grace_period = "120s";
