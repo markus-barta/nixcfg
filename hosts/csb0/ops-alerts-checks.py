@@ -250,12 +250,13 @@ def check_disk_warnings(host: dict) -> list[Problem]:
         records = [line.split("\t", 1) for line in lines]
         return [Problem(f"{key}:{record}", f"{name}: disk warning from smartd: {text}") for record, text in records]
     except Exception as error:  # noqa: BLE001
-        # No answer is no recovery: what was announced about this host stays announced.
+        # No answer is no recovery, and a disk may die right after its first warning:
+        # keep all that is known about this host, confirmed or not.
         seen = engine.load_state(STATE_PATH)["seen"]
         kept = [
             Problem(known, str(entry.get("text") or known))
             for known, entry in seen.items()
-            if known.startswith(f"{key}:") and known != f"{key}:unread" and entry.get("alerted")
+            if known.startswith(f"{key}:") and known != f"{key}:unread"
         ]
         return kept + [
             Problem(

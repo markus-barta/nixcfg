@@ -153,6 +153,14 @@ class DiskWarnings(unittest.TestCase):
         self.assertEqual(len(sent), 1, sent)
         self.assertIn("Cleared", sent[0])
 
+    def test_warning_read_once_before_the_host_dies(self):
+        self.warn("Health", "Device: /dev/sda [SAT], FAILED SMART self-check.")
+        self.assertEqual(self.poll(), [])
+        checks.DISK_HOSTS[0]["port"] = 1
+        sent = "".join(self.poll(2))
+        self.assertIn("hsb8: disk warning from smartd: Device: /dev/sda [SAT], FAILED SMART self-check.", sent)
+        self.assertIn("hsb8: disk warnings not readable", sent)
+
     def test_a_cut_answer_is_not_healthy(self):
         for answer in (b"", b"\n", b"_dev_sda.Health\tcut", b"_dev_sda.Health\ttext\n", b"no tab\nok\n", b"\xff\nok\n"):
             self.answer = lambda answer=answer: answer
