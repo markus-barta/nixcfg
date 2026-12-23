@@ -887,8 +887,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The v1 board was db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main 7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79
-(JoeDesk release-coordinate PR #348, published by its merge to main, release 82 / continuous merge: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347).; contracts unchanged from release 81); supersedes
+active v2 source is main d5a9af750d3702a654a05677e43370053c349804
+(JoeDesk release-coordinate PR #366, published by its merge to main, release 83 / continuous merge: Events: filter the decision timeline by desk and kind and count matching moments (#350). Speed up signed-out browser snapshots and recovery checks (#351). Stabilize history controls across state polls and delayed renders (#349). Preserve outage edges and desk provenance across history compaction (#352). Summarize pending settings changes and pinpoint validation errors (#353). Speed up browser width sweeps and rebalance P3 pull request workers (#354). Harden Account and History analytics across sparse and long windows (#355). Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (#357). Preserve backfill gap evidence and harden history storage and diagnostics (#356). Overlap CI preview negatives with the full browser captures (#359). Harden fleet normalization, audit diagnostics and board settings validation (#358). Harden Results, performance and formatting for long, sparse histories (#360). Protect account history during recovery and harden server request handling (#362). Speed up P6 phone checks and Results zone subsets (#363). Harden client polling, worker recovery and sparse board state (#361).; contracts unchanged from release 82); supersedes
+7cdc1d7 / 261222092530.0.0 / sequence 82, live 2026-12-23 10:32 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #348, release 82 / continuous merge: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347).; contracts unchanged from release 81),
 fbcb306 / 261221211913.0.0 / sequence 81, live 2026-12-22 10:25 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #345, release 81 / continuous merge: Fix r78 review findings: USD average size, Results coverage window, and History streak (#343).; contracts unchanged from release 80),
 a72f2d5 / 261221022505.0.0 / sequence 80, live 2026-12-21 08:20 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #339, release 80 / continuous merge: Results: best and worst trade (r101-a) (#336). Desk: open positions count per desk (r101-b) (#337). Fix JOED-173 fix3 snapshot timeout under release local checks (r103-a) (#338).; contracts unchanged from release 79),
 bf8da12 / 261220144810.0.0 / sequence 79, live 2026-12-20 17:03 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #335, release 79 / continuous merge: Desk: per-desk time since last trade (r99-a) (#333). Account: max drawdown over selected range (r99-b) (#334).; contracts unchanged from release 78),
@@ -941,22 +942,22 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree f5dc803c2dce6aef59a5354aee131b71af1ccc32,
-`inspr-calver-3` / 261222092530.0.0 / sequence 82. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-The release set comes from JoeDesk main CI run `51029420436` attempt 1 (package, browser and docker validation; reproducible identical);
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 8a30db9f944b44dae1ea8807bce7010c70f25e46,
+`inspr-calver-3` / 261223102446.0.0 / sequence 83. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+The release set comes from JoeDesk main CI run `51317777187` attempt 1 (package, browser and docker validation; reproducible identical);
 `release-set.json` SHA256 is
-`9d39bd3d8b8382f61855f58abbc8d792e0c736846417d1b3bbfc3431a0183861`.
-Its source closure SHA256 is `852318a08786a3568c069a122b91b85cdc1c50f3117451fc005b8dfd1a5f2feb`.
-Image `csb0-joe-board:source-7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79`
-has digest `sha256:265d49c2ba98d811188ab2e0c0e3bf6ba5dde6698f7c6bde732d29de06588733`.
+`e952bd6aba9ec1c5b822110c3477d2537f1d5b1fbedcfcb363b27e5293662800`.
+Its source closure SHA256 is `5e29adabea935de882b806e724585a6769b5932b9df4e1e84337230b811d9f33`.
+Image `csb0-joe-board:source-d5a9af750d3702a654a05677e43370053c349804`
+has digest `sha256:c1d715fc942f943beb2403e0e973508f395e74853b0485101ce325a64673f8cd`.
 Board-only rollback of this re-pin: revert this pin PR and switch csb0; with `pull_policy = never` the
-rollback target is `csb0-joe-board:source-fbcb306689dba84a1070d37e4cab159474e0510d` (sequence 81, image digest
-`sha256:a8d268d0026668b021aca03d7061a43910bd3e31337537d957ef9b4a0c4ecde1`). Release 81 went live on csb0 at 2026-12-22 10:25 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
-The published release-82 contracts manifest revision 12 has set SHA256
+rollback target is `csb0-joe-board:source-7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79` (sequence 82, image digest
+`sha256:265d49c2ba98d811188ab2e0c0e3bf6ba5dde6698f7c6bde732d29de06588733`). Release 82 went live on csb0 at 2026-12-23 10:32 Europe/Vienna with `/joe/healthz` verified; no adoption record is recorded.
+The published release-83 contracts manifest revision 12 has set SHA256
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`;
 published `release/contracts.json` SHA256 is
 `d3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f`.
-Both hashes are unchanged from releases 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
+Both hashes are unchanged from releases 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, and 56. Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` and `release/contracts.json` SHA256 `d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212`. The shared `sets.v2.contracts` declaration and r24 downstream pins remain at release 49's revision-11 set `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` and are unchanged by this board-only pin; T100 pins the complete deployed declaration, pins the exact published revision-12 file and permits only its digest, manifest-revision and exact revision-12-to-revision-11 participant-status label transition over the deployed declaration.
 The board accepts revision-11, revision-10 and revision-9 payloads. JOED-149
 prepared the hsb0 pusher/executor image `household-v2-switch-set-r21-202611031258`
 from nixcfg `729ddf040951a5a0f4ee3acada8613d62255227e`, with the complete vendored
