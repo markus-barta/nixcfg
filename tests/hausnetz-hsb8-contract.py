@@ -25,52 +25,131 @@ assert data["count"] >= 100, data["count"]
 print(f"OPS-506 merged hsb8 configuration, {data['count']} must-fail variants: OK", flush=True)
 
 # --- pin ------------------------------------------------------------------
-def git(*arguments):
-    return subprocess.check_output(["git", *arguments], text=True)
+# hsb8 only gets a release that hsb0 already had, so hsb0's pin must be in an older commit than hsb8's. The same
+# release on both is fine then. Only the first-parent line of origin/main counts, as far as HEAD contains it: there a
+# pull request is one commit, so it cannot give one release to both. Before the merge, neither its merge commit nor
+# the commits of a branch are on that line, so both see the same history: main without the pull request.
+def git(*arguments, **options):
+    return subprocess.check_output(["git", *arguments], text=True, **options)
 
 
-def hsb0_node(rev):
-    """hsb0's own lock node from the history, for the time when it ran this release."""
-    if not re.fullmatch(r"[0-9a-f]{40}", rev):
-        return None
-    for commit in git("log", "--format=%H", f"-S{rev}", "--", "flake.lock").split():
-        old = json.loads(git("show", f"{commit}:flake.lock"))["nodes"]["hausnetz"]
-        if old["locked"]["rev"] == rev:
-            return old
-    return None
+def pins_on_main(*repository):
+    """The lock nodes of hsb0 and hsb8 on main, newest first, back to hsb0's first pin."""
+    contained = set(git(*repository, "rev-list", "HEAD").split())
+    for commit in git(*repository, "rev-list", "--first-parent", "refs/remotes/origin/main", "--", "flake.lock").split():
+        if commit in contained:
+            nodes = json.loads(git(*repository, "show", f"{commit}:flake.lock"))["nodes"]
+            if "hausnetz" not in nodes:
+                return
+            yield nodes["hausnetz"], nodes.get("hausnetz-hsb8")
 
 
-def check_pin(lock):
+def check_pin(lock, history):
     inputs = lock["nodes"][lock["root"]]["inputs"]
     assert (inputs["hausnetz"], inputs["hausnetz-hsb8"]) == ("hausnetz", "hausnetz-hsb8")
-    node, current = lock["nodes"]["hausnetz-hsb8"], lock["nodes"]["hausnetz"]
+    node = lock["nodes"]["hausnetz-hsb8"]
     rev = node["locked"]["rev"]
-    assert rev != current["locked"]["rev"], "hsb8 must stay one accepted release behind hsb0"
-    accepted = hsb0_node(rev)
-    assert accepted, f"hsb0 never ran {rev} (needs the full history of flake.lock)"
-    # Revision, hash, lastModified, revCount and origin, exactly as hsb0 had them.
-    assert node == accepted, (node, accepted)
-    return rev
+    before = False  # older than the commit that gave hsb8 this release?
+    for hsb0, hsb8 in history:
+        before = before or hsb8 is None or hsb8["locked"]["rev"] != rev
+        if before and hsb0["locked"]["rev"] == rev:
+            # Revision, hash, lastModified, revCount and origin, exactly as hsb0 had them.
+            assert node == hsb0, (node, hsb0)
+            return rev
+    raise AssertionError(f"hsb0 did not have {rev} on main before hsb8 (this needs the full history of an up-to-date "
+                         "origin/main, and main merged into the branch)")
 
 
 lock = json.loads(Path("flake.lock").read_text())
-rev = check_pin(lock)
+history = list(pins_on_main())
+rev = check_pin(lock, history)
 pin_mutants = (
-    ("hsb0's current release", lambda node: node.update(copy.deepcopy(lock["nodes"]["hausnetz"]))),
-    ("a release hsb0 never ran", lambda node: node["locked"].update(rev="0" * 40)),
-    ("revCount", lambda node: node["locked"].update(revCount=node["locked"]["revCount"] + 1)),
-    ("lastModified", lambda node: node["locked"].update(lastModified=node["locked"]["lastModified"] + 1)),
-    ("narHash", lambda node: node["locked"].update(narHash=lock["nodes"]["hausnetz"]["locked"]["narHash"])),
-    ("original", lambda node: node["original"].update(rev=lock["nodes"]["hausnetz"]["locked"]["rev"])),
+    ("a release hsb0 gets in the same change", lambda hsb8, hsb0: [
+        node[key].update(rev="1" * 40) for node in (hsb8, hsb0) for key in ("locked", "original")]),
+    ("a release hsb0 never ran", lambda hsb8, _: hsb8["locked"].update(rev="0" * 40)),
+    ("revCount", lambda hsb8, _: hsb8["locked"].update(revCount=hsb8["locked"]["revCount"] + 1)),
+    ("lastModified", lambda hsb8, _: hsb8["locked"].update(lastModified=hsb8["locked"]["lastModified"] + 1)),
+    ("narHash", lambda hsb8, _: hsb8["locked"].update(narHash=f"sha256-{'A' * 43}=")),
+    ("original", lambda hsb8, _: hsb8["original"].update(rev="0" * 40)),
 )
 for label, change in pin_mutants:
     changed = copy.deepcopy(lock)
-    change(changed["nodes"]["hausnetz-hsb8"])
+    change(changed["nodes"]["hausnetz-hsb8"], changed["nodes"]["hausnetz"])
     try:
-        check_pin(changed)
+        check_pin(changed, history)
     except AssertionError:
         continue
     raise SystemExit(f"pin contract accepted: {label}")
+
+# The rule itself, against small histories. Each commit: its parents, then hsb0's and hsb8's release.
+COMMITS = {
+    "start": ([], "AZ"),
+    "hsb0 B": (["start"], "BZ"),
+    "then hsb8 B": (["hsb0 B"], "BB"),
+    "merge of then hsb8 B": (["hsb0 B", "then hsb8 B"], "BB"),
+    "hsb0 C": (["then hsb8 B"], "CB"),
+    "hsb0 C and hsb8 B": (["hsb0 B"], "CB"),
+    "then hsb8 C": (["hsb0 C"], "CC"),
+    "hsb8 back to B": (["then hsb8 C"], "CB"),
+    "both B": (["start"], "BB"),
+    "merge of both B": (["start", "both B"], "BB"),
+    "hsb0 C after both B": (["merge of both B"], "CB"),
+    "branch hsb0 B": (["start"], "BZ"),
+    "branch hsb8 B": (["branch hsb0 B"], "BB"),
+    "merge of the branch": (["start", "branch hsb8 B"], "BB"),
+    "hsb8 B alone": (["start"], "AB"),
+    "merge of hsb8 B alone": (["hsb0 B", "hsb8 B alone"], "BB"),
+    "hsb0 B after hsb8": (["hsb8 B alone"], "BB"),
+}
+# (origin/main, the commit under test, accepted?)
+HISTORIES = (
+    ("then hsb8 B", "then hsb8 B", True),
+    ("hsb0 B", "then hsb8 B", True),  # as a branch
+    ("hsb0 B", "merge of then hsb8 B", True),  # as a pull request
+    ("merge of then hsb8 B", "merge of then hsb8 B", True),
+    ("hsb0 C", "hsb0 C", True),  # one release behind
+    ("hsb0 B", "hsb0 C and hsb8 B", True),
+    ("hsb8 back to B", "hsb8 back to B", True),
+    ("hsb0 B", "merge of hsb8 B alone", True),
+    # Both pins in one commit: as a branch, as a pull request, merged, and after hsb0's next release.
+    ("start", "both B", False),
+    ("start", "merge of both B", False),
+    ("merge of both B", "merge of both B", False),
+    ("hsb0 C after both B", "hsb0 C after both B", False),
+    # Both pins in two commits of one branch.
+    ("start", "branch hsb8 B", False),
+    ("start", "merge of the branch", False),
+    ("merge of the branch", "merge of the branch", False),
+    # hsb0 never had it, got it after hsb8, or has it on main, but not in the history of this branch.
+    ("hsb8 B alone", "hsb8 B alone", False),
+    ("hsb0 B after hsb8", "hsb0 B after hsb8", False),
+    ("hsb0 B", "hsb8 B alone", False),
+)
+
+
+def small_lock(pins):
+    nodes = {name: {"locked": {"rev": release}} for name, release in zip(("hausnetz", "hausnetz-hsb8"), pins)}
+    return {"root": "root", "nodes": {"root": {"inputs": {name: name for name in nodes}}, **nodes}}
+
+
+with tempfile.TemporaryDirectory(prefix="ops1139-") as directory:
+    repository = ("--git-dir", directory)
+    git(*repository, "init", "--quiet", "--bare", "--initial-branch=main")
+    made = {}
+    for name, (parents, pins) in COMMITS.items():
+        blob = git(*repository, "hash-object", "-w", "--stdin", input=json.dumps(small_lock(pins))).strip()
+        tree = git(*repository, "mktree", input=f"100644 blob {blob}\tflake.lock\n").strip()
+        made[name] = git(*repository, "-c", "user.name=T143", "-c", "user.email=t143@example.invalid", "commit-tree", tree,
+                         "-m", name, *(argument for parent in parents for argument in ("-p", made[parent]))).strip()
+    for main, head, accepted in HISTORIES:
+        git(*repository, "update-ref", "refs/remotes/origin/main", made[main])
+        git(*repository, "update-ref", "--no-deref", "HEAD", made[head])
+        try:
+            result = check_pin(small_lock(COMMITS[head][1]), pins_on_main(*repository)) == COMMITS[head][1][1]
+        except AssertionError:
+            result = False
+        assert result == accepted, f"pin rule: {head!r} with main at {main!r} gave {result}"
+
 flake = Path("flake.nix").read_text()
 block = re.search(r"\n    hausnetz-hsb8 = \{\n(.*?)\n    \};", flake, re.S)[1]
 assert block.split("\n") == [
@@ -90,7 +169,8 @@ hsb0 = json.loads(subprocess.check_output(["nix-instantiate", "--eval", "--stric
 """], text=True))
 name = "--header 'Host: hausnetz.lan' "
 assert name in hsb0 and data["exportScript"] == hsb0.replace(name, ""), "export script differs from hsb0"
-print(f"OPS-506 pin against the lock history with {len(pin_mutants)} must-fail variants, export script: OK", flush=True)
+print(f"OPS-506 pin against main's lock history with {len(pin_mutants)} must-fail variants and {len(HISTORIES)} small "
+      "histories, export script: OK", flush=True)
 
 # --- tailnet guard --------------------------------------------------------
 # The real script against fake iptables binaries, never against host rules.

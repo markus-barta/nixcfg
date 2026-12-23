@@ -708,13 +708,14 @@ front page on port 80 does not depend on it.
 before Tailscale has set the address. Without it `hsb8-home` would come up with
 no network at all, front page included (OPS-521).
 
-**Update the pin.** Take only a release that hsb0 has already accepted, one
-behind hsb0. hsb8 has no key for the private repository, so copy the source
-there before the build.
+**Update the pin.** Take only a release that hsb0 has already accepted. It may
+be the one hsb0 runs now. hsb0's pin must be on `main` before the pull request
+for hsb8: T143 refuses a change that gives a new release to both. hsb8 has no
+key for the private repository, so copy the source there before the build.
 
 1. In `flake.nix` change the revision of `hausnetz-hsb8`. In `flake.lock` copy
    `rev`, `narHash`, `lastModified` and `revCount` from the `hausnetz` node of
-   the commit that pinned hsb0 to that release. Run
+   the commit that pinned hsb0 to that release. Run `git fetch origin` and
    `bash tests/T143-hausnetz-hsb8.sh`.
 2. On a workstation with access, in the merged checkout:
 
@@ -729,8 +730,9 @@ there before the build.
    collection does not remove it. A build that asks GitHub for
    `inspr-at/hausnetz` means that step 2 is missing.
 
-**Way back.** Roll back to the previous generation. That stops hausnetz, removes
-its firewall rules and recreates `hsb8-home` without 8378. The data stays.
+**Way back.** Roll back to the previous generation: the previous release runs on
+the same data. A generation from before hausnetz stops it, removes its firewall
+rules and recreates `hsb8-home` without 8378. The data stays.
 `ip_nonlocal_bind` stays 1 until the next reboot, which is harmless.
 
 ### Nightly Restic backup (OPS-1057)
