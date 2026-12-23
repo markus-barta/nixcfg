@@ -45,11 +45,18 @@ function resolveUncertain(state, broker, clientId, replayedClients) {
     if (record.action === "cancel") {
       const targets = plan?.cancellationTargets || [];
       if (!targets.length || targets.some((row) => !replayedClients.has(row.clientId))) continue;
-      // IB reuses order numbers: a stored fill with another orderRef is another order (OPS-1142).
-      const same = (item, row) => item.orderId === Number(row.orderId) && item.clientId === Number(row.clientId) && (!item.orderRef || !row.orderRef || normalizeOrderRef(item.orderRef) === normalizeOrderRef(row.orderRef));
-      const target = (row) => targets.some((item) => same(item, row));
-      const working = broker.openOrders.some((row) => target(row) && !["filled", "cancelled", "inactive", "apicancelled"].includes(String(row.status).toLowerCase()));
-      const fills = state.executions.filter((row) => target(row.execution));
+      // IB reuses order numbers (OPS-1142): the permId decides, else an equal
+      // orderRef. Anything else is unproven (null) and leaves the cancel uncertain.
+      const same = (item, row) => {
+        if (item.orderId !== Number(row.orderId) || item.clientId !== Number(row.clientId)) return false;
+        if (Number(item.permId) && Number(row.permId)) return Number(item.permId) === Number(row.permId);
+        // A cancel by orderRef selected its targets by that very reference.
+        const itemRef = item.orderRef || record.orderRef;
+        return itemRef && row.orderRef && normalizeOrderRef(itemRef) === normalizeOrderRef(row.orderRef) ? true : null;
+      };
+      if (state.executions.some((row) => targets.some((item) => same(item, row.execution) === null))) continue;
+      const working = broker.openOrders.some((row) => targets.some((item) => same(item, row) !== false) && !["filled", "cancelled", "inactive", "apicancelled"].includes(String(row.status).toLowerCase()));
+      const fills = state.executions.filter((row) => targets.some((item) => same(item, row.execution)));
       const complete = targets.every((item) => fills.filter((row) => same(item, row.execution)).reduce((sum, row) => sum + Number(row.execution.shares), 0) >= item.quantity);
       resolution = working ? "partial" : complete ? "filled" : fills.length ? "partial" : "absent";
     } else {

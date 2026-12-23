@@ -742,7 +742,11 @@ test("OPS-1142 contradicting references of one order still refuse flatten", asyn
   const other = "joe|261223|OTHER-ADBE";
   for (const [name, { stored = [], placements = [], fresh = closing() }] of Object.entries({
     "two fills on one day": { stored: [closing({ execId: "adbe-other.01", orderRef: other, time: "2026-12-23T14:35:00Z" })] },
-    "two fills on one day with different permIds": { stored: [closing({ execId: "adbe-other.01", orderRef: other, permId: 1, time: "20261223 09:35:00" })], fresh: closing({ permId: 2 }) },
+    "two fills on one day, only one with a permId": { stored: [closing({ execId: "adbe-other.01", orderRef: other, permId: 1, time: "20261223 09:35:00" })] },
+    "one permId under two order numbers": { stored: [closing({ execId: "adbe-other.01", orderRef: other, permId: 7, time: reusedDay.first })], fresh: closing({ orderId: 10838, permId: 7 }) },
+    "an unnamed fill on a day with two permIds": { stored: [closing({ execId: "adbe-other.01", permId: 1 })], fresh: closing({ orderRef: "", permId: 2 }) },
+    "an unnamed fill whose permId and execId name two owners": { stored: [closing({ orderId: 1 }), closing({ execId: "adbe-other.01", orderId: 2, orderRef: other, permId: 7 })], fresh: closing({ orderRef: "", permId: 7 }) },
+    "an unnamed fill whose permId contradicts the placement of its day": { stored: [closing({ execId: "adbe-other.01", orderId: 2, permId: 7 })], placements: [adbePlacement({ orderRef: other, day: "2026-12-23", reservedAt: "2026-12-23T14:30:00Z" })], fresh: closing({ orderRef: "", permId: 7 }) },
     "a placement on the day of the fill": { placements: [adbePlacement({ orderRef: other, day: "2026-12-23", reservedAt: "2026-12-23T14:30:00Z" })] },
     "a placement dated only by its reservation": { placements: [adbePlacement({ orderRef: other, day: undefined, reservedAt: "2026-12-23T14:30:00Z" })] },
     "a placement without any date": { placements: [adbePlacement({ day: undefined, reservedAt: undefined })] },
@@ -760,6 +764,24 @@ test("OPS-1142 contradicting references of one order still refuse flatten", asyn
   });
 });
 
+test("OPS-1142 today's reuse of a number keeps yesterday's owner away from an unnamed fill", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: reusedDay.now });
+  const named = adbe({ execId: "adbe-named.01", orderRef: reusedRefs.second, permId: 2, side: "BOT", shares: 3, time: reusedDay.second });
+  const unnamed = adbe({ execId: "adbe-unnamed.01", orderRef: "", permId: 3, side: "BOT", shares: 1, time: reusedDay.second });
+  const h = harness({ history: [fill()], executions: [fill(), named, unnamed], positions: [{ ...contract(), position: 2 }, { ...contract("ADBE", 2), position: 4 }] });
+  const state = ledger(); state.placements = [adbePlacement({ desk: "joe", intentId: "joe-adbe", orderRef: "joe|261222|ADBE" })];
+  await assert.rejects(h.run(intent("flatten", { symbol: "AAPL" }), state), /unknown or conflicting/);
+  assert.deepEqual(h.broker.placed, []);
+});
+
+test("OPS-1142 different permIds prove two named orders of one number on one day", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: reusedDay.now });
+  const rows = [adbe({ execId: "adbe-joe.01", orderRef: "joe|261223|ADBE", permId: 1, side: "BOT", shares: 1, time: "20261223 09:35:00" }), adbe({ execId: "adbe-j2.01", orderRef: reusedRefs.second, permId: 2, side: "BOT", shares: 3, time: reusedDay.second })];
+  const h = harness({ executions: rows, positions: [{ ...contract("ADBE", 2), position: 4 }] });
+  assert.equal((await h.run(intent("flatten", { desk: "j2", intentId: "j2-flat-adbe", symbol: "ADBE" }))).status, "ok");
+  assert.deepEqual(h.broker.placed.map((row) => [row.order.action, row.order.totalQuantity]), [["SELL", 3]]);
+});
+
 test("OPS-1142 an order filled after its placement day keeps its owner", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: reusedDay.now });
   const run = async (fresh, { stored = [], placements = [adbePlacement()] } = {}) => {
@@ -771,6 +793,9 @@ test("OPS-1142 an order filled after its placement day keeps its owner", async (
   const late = (overrides) => adbe({ execId: "adbe-late.01", side: "SLD", shares: 5, time: "20261223 09:30:01 US/Eastern", ...overrides });
   assert.deepEqual(await run(late({ orderRef: reusedRefs.first })), [5]);
   assert.deepEqual(await run(late({ orderRef: "" })), [5]);
+  // The permId names the owner on any day and under any number.
+  const partial = adbe({ execId: "adbe-partial.01", orderId: 1, orderRef: reusedRefs.first, permId: 44436722, side: "SLD", shares: 1, time: reusedDay.first });
+  assert.deepEqual(await run(late({ orderRef: "", permId: 44436722 }), { placements: [], stored: [partial] }), [5]);
   // Today's placement of the number wins over yesterday's for a fill of today.
   const today = adbePlacement({ intentId: "j2-adbe-again", orderRef: "j2|261223|ADBE-AGAIN", day: "2026-12-23", reservedAt: "2026-12-23T14:30:00Z" });
   const yesterdayOfJoe = adbePlacement({ desk: "joe", intentId: "joe-adbe", orderRef: "joe|261222|ADBE" });
@@ -781,20 +806,47 @@ test("OPS-1142 an order filled after its placement day keeps its owner", async (
   const earlierOfJoe = adbePlacement({ desk: "joe", intentId: "joe-adbe", orderRef: "joe|261221|ADBE", day: "2026-12-21", reservedAt: "2026-12-21T15:00:00Z" });
   await assert.rejects(run(late({ orderRef: "" }), { placements: [earlierOfJoe, adbePlacement()] }), /unknown or conflicting/);
   const before = late({ execId: "adbe-before.01", orderRef: reusedRefs.first, permId: 44436722, time: reusedDay.first });
-  await assert.rejects(run(late({ orderRef: "", permId: 576452243 }), { placements: [], stored: [before] }), /attribution is missing/);
+  await assert.rejects(run(late({ orderRef: "", permId: 576452243 }), { placements: [], stored: [before] }), /unknown or conflicting/);
   const h = harness({ history: [late({ orderRef: "", time: reusedDay.first })] });
   const state = ledger(); state.placements = [today];
   await assert.rejects(h.run(intent("flatten"), state), /attribution is missing/);
 });
 
-test("OPS-1142 an uncertain cancel is not resolved by an older fill of the reused order number", async () => {
-  const cancelled = ref("j", "cancelled-today");
-  const older = (orderRef) => [fill({ execId: "older.1", orderId: 30, orderRef, time: new Date(Date.now() - 86400000).toISOString() })];
-  for (const [executions, expected] of [[older(ref("joe", "older", Date.now() - 86400000)), "absent"], [older(ref("J", "cancelled-today")), "filled"], [older(""), "filled"]]) {
+test("OPS-1142 an uncertain cancel counts only fills proven to be of its own order", async () => {
+  const cancelled = ref("j", "cancelled-today"), earlier = Date.now() - 86400000;
+  const older = (overrides) => fill({ execId: "older.1", orderId: 30, shares: 1, time: new Date(earlier).toISOString(), ...overrides });
+  const joe = ref("joe", "older", earlier);
+  const own = (overrides) => fill({ execId: "own.1", orderId: 30, orderRef: cancelled, permId: 8, shares: 1, ...overrides });
+  for (const [name, permId, executions, expected, orders = []] of [
+    ["no fill", 8, [], "absent"],
+    ["own partial fill", 8, [own()], "partial"],
+    ["own complete fill", 8, [own({ shares: 2 })], "filled"],
+    ["own fill known by permId alone", 8, [own({ orderRef: "", shares: 2 })], "filled"],
+    ["another permId", 8, [older({ orderRef: joe, permId: 7, shares: 2 })], "absent"],
+    ["another permId without a reference", 8, [older({ orderRef: "", permId: 7 }), own()], "partial"],
+    ["an unnamed fill of yesterday and a genuine partial fill", 8, [older({ orderRef: "" }), own()], null],
+    ["another reference without a permId", 8, [older({ orderRef: joe, shares: 2 })], null],
+    ["an old record with its own fill", undefined, [own({ orderRef: ref("J", "cancelled-today"), shares: 2 })], "filled"],
+    ["an old record with an unnamed fill", undefined, [older({ orderRef: "", shares: 2 })], null],
+    ["an old record with an unproven live order", undefined, [], "partial", [order({ orderRef: joe, permId: 9 })]],
+    ["a live order with another permId", 8, [], "absent", [order({ orderRef: joe, permId: 9 })]],
+  ]) {
     const state = ledger(); state.executions = executions;
-    state.intents.set("uncertain-cancel", { status: "uncertain", action: "cancel", claimedAt: new Date().toISOString(), result: { status: "uncertain" }, brokerPlan: { clientId: 705, closing: [], cancellationTargets: [{ clientId: 705, orderId: 30, orderRef: cancelled, quantity: 2 }] } });
-    await harness().run(intent("recon"), state);
-    assert.equal(state.intents.get("uncertain-cancel").resolution.status, expected);
+    state.intents.set("uncertain-cancel", { status: "uncertain", action: "cancel", claimedAt: new Date().toISOString(), result: { status: "uncertain" }, brokerPlan: { clientId: 705, closing: [], cancellationTargets: [{ clientId: 705, orderId: 30, orderRef: cancelled, quantity: 2, ...(permId ? { permId } : {}) }] } });
+    await harness({ orders }).run(intent("recon"), state);
+    const record = state.intents.get("uncertain-cancel");
+    assert.equal(record.resolution?.status ?? null, expected, name);
+    assert.equal(record.status, expected === null || expected === "partial" ? "uncertain" : "done", name);
+  }
+});
+
+test("OPS-1142 cancel and flatten plans keep the permId of the live order", async () => {
+  for (const action of ["cancel", "flatten"]) for (const permId of [77, undefined]) {
+    const h = harness({ orders: [order({ permId })] });
+    const state = ledger(); const value = intent(action, action === "cancel" ? { orderId: 30 } : {});
+    state.intents.set(value.intentId, { status: "claimed", action });
+    await h.run(value, state);
+    assert.deepEqual(state.intents.get(value.intentId).brokerPlan.cancellationTargets, [{ orderId: 30, clientId: 705, orderRef: ref(), quantity: 2, ...(permId ? { permId } : {}) }]);
   }
 });
 
