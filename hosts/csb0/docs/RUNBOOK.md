@@ -376,7 +376,7 @@ No such item, or `sos` refused: `mba` with its old password, 1Password **`csb0 -
    No Tailscale on your device, but a key: add `-J mba@152.53.64.166:2222`. The password stays on your device.
 
 3. Netcup console. `scripts/netcup-console.mjs` in the private `ops` repo types for you, also for an
-   agent on its own; `--help` there is the full procedure. Server id `607878`. By hand:
+   agent on its own; `--help` there is the full procedure. Server id `825535`. By hand:
    <https://www.servercontrolpanel.de/> → server → Screen, type `sos`, then the password. Never use the
    page's paste button, it drops characters. Then `sudo sh`.
 4. `sos` refused: the same with `mba` and its old password (1Password `csb0 - system login`), by SSH (step 2) or here.
@@ -488,7 +488,7 @@ exec /nix/var/nix/profiles/system/init
 TOKEN=$(curl -s 'https://servercontrolpanel.de/realms/scp/protocol/openid-connect/token' \
   -d 'client_id=scp' -d "refresh_token=$(cat ~/Code/nixcfg/hosts/csb0/secrets/netcup-api-refresh-token.txt)" \
   -d 'grant_type=refresh_token' | jq -r '.access_token') && \
-  curl -X POST "https://servercontrolpanel.de/scp-core/api/v1/servers/607878/reset" \
+  curl -X POST "https://servercontrolpanel.de/scp-core/api/v1/servers/825535/reset" \
   -H "Authorization: Bearer $TOKEN"
 ```
 

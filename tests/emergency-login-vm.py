@@ -58,6 +58,7 @@ def test_account_is_shut():
     """Locked, nobody logged in, nothing left of the throwaway password."""
     server.succeed("getent shadow sostest | grep -q '^sostest:!:'", "test ! -e /run/emergency-login-throwaway", "test ! -e /run/emergency-login-test-open")
     server.fail("pgrep -u sostest", "grep 'populated 1' /sys/fs/cgroup/user.slice/user-$(id -u sostest).slice/cgroup.events")
+    server.fail("systemctl is-failed user@$(id -u sostest).service")  # nothing left that raises an alert
 
 
 def test_is_over(seconds):
