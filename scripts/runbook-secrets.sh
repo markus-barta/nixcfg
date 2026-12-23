@@ -14,6 +14,7 @@
 #
 # OPS-846: the encrypted copies live in the private repo markus-barta/nixcfg-secrets
 # (checkout: $NIXCFG_SECRETS, default ../nixcfg-secrets), never in public nixcfg.
+# Their rules are in secrets-pq.nix there: two Macs and the recovery key (OPS-908).
 # Nothing in Nix consumes them, so no `just secrets-pin` is needed after a change:
 # commit + push in nixcfg-secrets is enough.
 
@@ -132,7 +133,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HOSTS_DIR="$REPO_ROOT/hosts"
 SECRETS_REPO="${NIXCFG_SECRETS:-$REPO_ROOT/../nixcfg-secrets}"
 RUNBOOK_DIR="$SECRETS_REPO/runbook-secrets"
-AGE_KEY="${AGE_KEY:-$HOME/.ssh/id_rsa}"
+AGE_KEY="${AGE_KEY:-$HOME/.inspr/age/pq-identity.txt}"
 THEME_PALETTES="$REPO_ROOT/modules/uzumaki/theme/theme-palettes.nix"
 
 # Initialize host colors from Nix config
@@ -321,10 +322,17 @@ encrypt_host() {
 
   echo -e "${BLUE}Encrypting: $host${NC}"
 
-  # Convert SSH key to age format and encrypt (into the private nixcfg-secrets checkout)
+  # Seal for exactly the recipients of the file's rule (OPS-908), into the private nixcfg-secrets checkout
   require_secrets_repo
+  local recipients
+  if ! recipients="$(nix eval --raw --file "$SECRETS_REPO/secrets-pq.nix" \
+    --apply "rules: builtins.concatStringsSep \"\n\" rules.\"runbook-secrets/$host.age\".publicKeys" 2>/dev/null)" ||
+    [[ -z "$recipients" ]]; then
+    echo -e "${RED}Error: no rule for runbook-secrets/$host.age in $SECRETS_REPO/secrets-pq.nix; add one first${NC}"
+    exit 1
+  fi
   mkdir -p "$RUNBOOK_DIR"
-  age -R "$AGE_KEY.pub" -o "$age_file" "$md_file"
+  age -R <(printf '%s\n' "$recipients") -o "$age_file" "$md_file"
 
   echo -e "${GREEN}✓ Created: $age_file${NC}"
   echo -e "${DIM}  Publish: (cd \"$SECRETS_REPO\" && git add runbook-secrets/$host.age && git commit && git push)${NC}"
@@ -358,7 +366,7 @@ decrypt_host() {
   # Ensure secrets directory exists
   mkdir -p "$HOSTS_DIR/$host/secrets"
 
-  # Decrypt using SSH key
+  # Decrypt with this Mac's hybrid identity
   age -d -i "$AGE_KEY" -o "$md_file" "$age_file"
 
   echo -e "${GREEN}✓ Created: $md_file${NC}"
@@ -445,7 +453,7 @@ cmd_help() {
   echo "  $0 help             Show this help"
   echo ""
   echo "Environment:"
-  echo "  AGE_KEY             Path to SSH private key (default: ~/.ssh/id_rsa)"
+  echo "  AGE_KEY             Path to the age identity (default: ~/.inspr/age/pq-identity.txt)"
   echo ""
   echo "Files:"
   echo "  hosts/<host>/secrets/runbook-secrets.md  - Plain text (gitignored)"
