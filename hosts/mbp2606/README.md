@@ -420,16 +420,16 @@ history or grants admission. A pre-receive reservation starts unclassified; the
 caller can classify it with `reserve` before starting work. The lease records `lane`, `kind`, `round`
 and `phase` alongside `reserved` and live `pid` lines.
 
-| Limit                                                            | Pinned default                                      |
-| ---------------------------------------------------------------- | --------------------------------------------------- |
-| All live units (`unitsTotal`)                                    | 7 (mbp2606 override; module default 4)              |
-| New units (`unitsNewMax`)                                        | 6 (mbp2606 override; module default 3)              |
-| Finishing units (`unitsFinishingReserve`)                        | 1                                                   |
-| New units per lane (`aeonNewMax`, `aitNewMax`, `opsNewMax`)      | 2 / 6 / 1 (ait: mbp2606 override; module default 1) |
-| Browsers across lanes and phases (`browserMax`)                  | 2 (mbp2606 override; module default 1)              |
-| New units while any browser is live (`unitsNewMaxDuringBrowser`) | 2, including a new browser                          |
-| Fresh YELLOW policy                                              | new ≤ 1, browsers = 0                               |
-| Fresh RED policy                                                 | new = 0, browsers = 0; finishing reserve only       |
+| Limit                                                            | Pinned default                                     |
+| ---------------------------------------------------------------- | -------------------------------------------------- |
+| All live units (`unitsTotal`)                                    | 7 (mbp2606 override; module default 4)             |
+| New units (`unitsNewMax`)                                        | 6 (mbp2606 override; module default 3)             |
+| Finishing units (`unitsFinishingReserve`)                        | 1                                                  |
+| New units per lane (`aeonNewMax`, `aitNewMax`, `opsNewMax`)      | 2 / 6 / 2 (ait, ops: mbp2606 overrides; default 1) |
+| Browsers across lanes and phases (`browserMax`)                  | 2 (mbp2606 override; module default 1)             |
+| New units while any browser is live (`unitsNewMaxDuringBrowser`) | 2, including a new browser                         |
+| Fresh YELLOW policy                                              | new ≤ 1, browsers = 0                              |
+| Fresh RED policy                                                 | new = 0, browsers = 0; finishing reserve only      |
 
 Every live ID costs one unit, deduplicated with the existing marker sources.
 The candidate and existing units are checked together under the budget lock, so

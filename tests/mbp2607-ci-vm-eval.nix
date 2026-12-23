@@ -404,6 +404,7 @@ let
           "mbp2607"
           "hausnetz"
           "kvm"
+          "hausnetz-browser"
         ];
       };
     extensible =

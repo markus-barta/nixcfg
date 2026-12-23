@@ -195,7 +195,7 @@ else
       unitsFinishingReserve = cfg.unitsFinishingReserve == 1;
       aeonNewMax = cfg.aeonNewMax == 2;
       aitNewMax = cfg.aitNewMax == 6;
-      opsNewMax = cfg.opsNewMax == 1;
+      opsNewMax = cfg.opsNewMax == 2;
       browserMax = cfg.browserMax == 2;
       unitsNewMaxDuringBrowser = cfg.unitsNewMaxDuringBrowser == 2;
       yellowUnitsNewMax = cfg.yellowUnitsNewMax == 1;
