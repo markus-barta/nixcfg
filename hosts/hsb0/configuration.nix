@@ -1823,6 +1823,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   };
 
   # 🚨 SSH PASSWORD AUTH FALLBACK (INSPR-79)
+  # This rationale applies only while emergency login is off.
   # hsb0 is home-LAN only (no public IP, accessible only via Tailscale +
   # actual home network), so password auth is acceptable risk for the
   # defence-in-depth recovery path. Pairs with the hashedPassword above.
@@ -1836,9 +1837,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
   );
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the fifth host of the rollout, after hsb9.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.6";
     lanNetworks = [ "192.168.1.0/24" ];
     # `mba` keeps its password login here, limited to the same networks.

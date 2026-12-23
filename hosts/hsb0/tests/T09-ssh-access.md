@@ -92,7 +92,8 @@ ssh mba@192.168.1.99 'sudo grep -E "^PasswordAuthentication|^PermitRootLogin" /e
 
 **Expected**:
 
-- `PasswordAuthentication no`
+- `PasswordAuthentication no` (globally; a `Match` block turns it on only for `sos` and `mba` from the tailnet and
+  192.168.1.0/24, OPS-1090; `tests/T140-emergency-login.sh` checks the whole rule)
 - `PermitRootLogin no`
 
 ## Automated Test
@@ -111,7 +112,7 @@ This script runs 8 tests covering:
 - Passwordless sudo
 - User password security
 - SSH key configuration
-- SSH hardening (password auth disabled, root login disabled)
+- SSH hardening (password auth only from tailnet and LAN, root login disabled)
 
 ## Success Criteria
 
@@ -121,7 +122,7 @@ This script runs 8 tests covering:
 - ✅ Passwordless sudo enabled for wheel group
 - ✅ User password set (for emergency console access)
 - ✅ Only authorized SSH keys present (no external keys)
-- ✅ SSH hardening applied (no password auth, no root login)
+- ✅ SSH hardening applied (password auth only from tailnet and LAN, no root login)
 
 ## Troubleshooting
 
