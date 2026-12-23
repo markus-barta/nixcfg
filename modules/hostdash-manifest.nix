@@ -75,11 +75,30 @@ let
     "passive"
   ];
 
+  # HostDash shows the reader's language (HOSTD-83). A plain string stays a string in the JSON.
+  # Its Pharos exporter always takes `en`, and card ids hash that text: keep `en` stable.
+  localizedType = types.either types.str (
+    types.submodule {
+      options = {
+        en = mkOption {
+          type = types.str;
+          example = "Home Automation";
+          description = "English text.";
+        };
+        de = mkOption {
+          type = types.str;
+          example = "Hausautomation";
+          description = "German text.";
+        };
+      };
+    }
+  );
+
   metaItemType = types.either types.str (
     types.submodule {
       options = {
         text = mkOption {
-          type = types.str;
+          type = localizedType;
           example = "hosts/hsb8/docker";
           description = "Metadata text shown by HostDash.";
         };
@@ -101,7 +120,7 @@ let
         description = "Stable wing identifier used by service cards.";
       };
       name = mkOption {
-        type = types.str;
+        type = localizedType;
         example = "Home Automation";
         description = "Human-readable wing label.";
       };
@@ -128,14 +147,17 @@ let
         description = "Wing id that owns this service card.";
       };
       name = mkOption {
-        type = types.str;
+        type = localizedType;
         example = "Home Assistant";
         description = "Service card title.";
       };
       purpose = mkOption {
-        type = types.str;
+        type = localizedType;
         default = "";
-        example = "Home automation hub";
+        example = {
+          en = "Home automation hub";
+          de = "Zentrale der Hausautomation";
+        };
         description = "Short service purpose shown on the card.";
       };
       icon = mkOption {
@@ -232,7 +254,7 @@ let
         description = "Render the card as informational rather than clickable.";
       };
       foot = mkOption {
-        type = types.nullOr types.str;
+        type = types.nullOr localizedType;
         default = null;
         example = "agent · outbound only";
         description = "Footer text for passive cards.";
@@ -535,7 +557,7 @@ in
             description = "Host name shown by HostDash.";
           };
           role = mkOption {
-            type = types.str;
+            type = localizedType;
             default = "services";
             example = "parents' home";
             description = "Short host role or site label.";
@@ -565,7 +587,7 @@ in
             description = "Physical or logical site label.";
           };
           title = mkOption {
-            type = types.nullOr types.str;
+            type = types.nullOr localizedType;
             default = null;
             example = "hsb8 · parents' home";
             description = "Browser title override.";

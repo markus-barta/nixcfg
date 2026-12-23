@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
 
-for source in flake.nix hosts/hsb0/configuration.nix hosts/hsb0/docker/compose-spec.nix modules/pharos-guarded-deploy/default.nix tests/hausnetz-hsb0-eval.nix; do
+for source in flake.nix hosts/hsb0/configuration.nix hosts/hsb0/docker/compose-spec.nix tests/hausnetz-hsb0-eval.nix; do
   nix-instantiate --parse "$source" >/dev/null
 done
 
@@ -124,28 +124,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-defaults = json.loads(subprocess.check_output(['nix-instantiate', '--eval', '--strict', '--json', '--expr', '''
-  let
-    module = host: import ./modules/pharos-guarded-deploy/default.nix {
-      config.networking.hostName = host; lib.mkOption = x: x; inputs = {}; pkgs = {};
-    };
-    defaults = host: let opts = (module host).options.inspr.pharosGuardedDeploy; in {
-      privateInputHosts = opts.privateInputHosts.default;
-      canEvaluatePrivateInputs = opts.canEvaluatePrivateInputs.default;
-    };
-  in { hsb0 = defaults "hsb0"; hsb8 = defaults "hsb8"; }
-'''], text=True))
-# OPS-506: hsb8 has a private hausnetz input too, but no key for it.
-assert defaults == {'hsb0': {'privateInputHosts': ['hsb0', 'hsb8'], 'canEvaluatePrivateInputs': True},
-                    'hsb8': {'privateInputHosts': ['hsb0', 'hsb8'], 'canEvaluatePrivateInputs': False}}
-
 # Exercise the actual merged-config checker offline, including negative cases
 # for a global/ranged opening or an SSDP reply port on another interface.
 # CI separately applies this checker to the full real module merge.
 fixture = {
     'services': {'hausnetz': {
         'enable': True, 'listen': '0.0.0.0:8377', 'firewallInterfaces': ['br-+', 'docker0'],
-        'seed': None, 'extraArgs': [], 'starlink': True, 'energy': {'enable': True}, 'discovery': {
+        'seed': None, 'extraArgs': [], 'starlink': True,
+        'hostdashSources': {'hsb0': 'http://192.168.1.99/', 'hsb1': 'http://192.168.1.101/'},
+        'energy': {'enable': True}, 'discovery': {
             'leasesFile': '/var/lib/AdGuardHome/data/leases.json', 'openFirewallMdns': True, 'mdnsInterfaces': ['enp2s0f0'],
             'openFirewallSsdp': True, 'ssdpPort': 1901, 'ssdpInterfaces': ['enp2s0f0'],
             'passive': True, 'passiveInterfaces': ['enp2s0f0'], 'webCheck': True}},
@@ -159,7 +146,7 @@ fixture = {
             'br-+': {'allowedTCPPorts': [8377]}, 'docker0': {'allowedTCPPorts': [8377]},
             'enp2s0f0': {'allowedUDPPorts': [5353, 1901]}}}},
     'systemd': {'services': {'hausnetz': {'serviceConfig': {
-        'StateDirectory': 'hausnetz', 'ExecStart': '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.18.0.0/16" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--passive" "--passive-interfaces" "enp2s0f0" "--energy" "--energy-reader-socket" "/run/hausnetz-invoice-reader.sock"',
+        'StateDirectory': 'hausnetz', 'ExecStart': '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.18.0.0/16" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--hostdash" "hsb0=http://192.168.1.99/" "--hostdash" "hsb1=http://192.168.1.101/" "--passive" "--passive-interfaces" "enp2s0f0" "--energy" "--energy-reader-socket" "/run/hausnetz-invoice-reader.sock"',
         'RestrictAddressFamilies': ['AF_INET', 'AF_INET6', 'AF_NETLINK', 'AF_PACKET', 'AF_UNIX'],
         'MemoryMax': '512M', 'CPUQuota': '50%', 'Nice': 10, 'SupplementaryGroups': ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets', 'hausnetz-invoice']}},
         'hausnetz-invoice-reader@': {'serviceConfig': {'PrivateNetwork': True, 'RestrictAddressFamilies': ['AF_UNIX'], 'DynamicUser': True, 'NoNewPrivileges': True}}},
@@ -210,6 +197,8 @@ for path, value, failed_check in (
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome'], 'leasesCopyGroupOnly'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets'], 'leasesCopyGroupOnly'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets', 'hausnetz-invoice', 'wheel'], 'leasesCopyGroupOnly'),
+    (('services', 'hausnetz', 'hostdashSources'), {'hsb0': 'http://192.168.1.99/'}, 'hostdashSources'),
+    (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--hostdash" "hsb0=http://192.168.1.99/"', 'hostdashArguments'),
     (('services', 'hausnetz', 'energy', 'enable'), False, 'energyEnabled'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--energy" "--energy-reader-socket" "/run/other.sock"', 'energyArguments'),
     (('systemd', 'sockets', 'hausnetz-invoice-reader', 'listenStreams'), ['0.0.0.0:8379'], 'invoiceSocketPrivate'),
@@ -291,8 +280,10 @@ for location in (app, archive):
         assert directive in location, directive
 # OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
-pin = '0d7e3ed5abdb153cee30abdc5b00620b078f752f'  # HNET pin 136 (v261222095901.0.0); repo in inspr-at
-assert f'git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}' in Path('flake.nix').read_text()
+pin = '3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd'  # HNET pin 137 (v261222201225.0.0); repo in inspr-at
+# hsb8's input may name the same release, so only the hausnetz block counts.
+block = Path('flake.nix').read_text().split('\n    hausnetz = {\n', 1)[1].split('\n    };\n', 1)[0]
+assert f'      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}";' in block.split('\n'), block
 lock = json.loads(Path('flake.lock').read_text())
 assert lock['nodes'][lock['root']]['inputs']['hausnetz'] == 'hausnetz'
 node = lock['nodes']['hausnetz']
@@ -300,13 +291,13 @@ assert node['inputs'] == {'nixpkgs': ['nixpkgs']}
 for source in ('locked', 'original'):
     assert node[source]['type'] == 'git' and node[source]['rev'] == pin
     assert node[source]['url'] == 'ssh://git@github.com/inspr-at/hausnetz'
-assert node['locked']['narHash'] == 'sha256-1LYN6bzSIGMBLuBF1txKM8YexjC9pDXAQR1GNLwomUw='
-assert node['locked']['lastModified'] == 1797934800
-assert node['locked']['revCount'] == 3228  # git rev-list --count of the pin (pin 135: 3176 + 52)
+assert node['locked']['narHash'] == 'sha256-WZJWs+YH50HrS/HtfpVlTN8Mx/DlKkKOZzlJngGcTEQ='
+assert node['locked']['lastModified'] == 1797971374
+assert node['locked']['revCount'] == 3340  # git rev-list --count of the pin (pin 136: 3228 + 112)
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
-workflows = ('check', 'pharos-system-update', 'pharos-host-settings', 'update-flake-lock', 'pharos-release-rollout')
+workflows = ('check', 'pharos-system-update', 'update-flake-lock', 'pharos-release-rollout')
 for name in workflows:
     text = Path(f'.github/workflows/{name}.yml').read_text()
     # OPS-911: allow only the GitHub App helper in a step env isolated from hausnetz.
@@ -344,13 +335,6 @@ for name in workflows:
         for shard in private_shards:
             assert "if: steps.pin.outputs.pin_only != 'true'\n        uses: ./.github/actions/hausnetz-input" in jobs[shard]
         assert all('hausnetz-input' not in job for name, job in jobs.items() if name not in ('check', *private_shards))
-    if name == 'pharos-host-settings':
-        # OPS-506: every target regenerates the hsb8 manifest first, so the key step has no condition.
-        steps = re.split(r'^      - ', text, flags=re.M)[1:]
-        key_index, = [i for i, step in enumerate(steps) if 'uses: ./.github/actions/hausnetz-input' in step]
-        assert not re.search(r'^        if:', steps[key_index], re.M), name
-        first_eval = min(i for i, step in enumerate(steps) if 'nix eval' in step)
-        assert key_index < first_eval and 'nixosConfigurations.hsb8' in steps[first_eval], name
 
 # Only T38 (every host) and, in its own shard, T37 (hsb8) get the SSH override; later evals reuse the
 # stored locked sources. The private key is cleaned up in the next step even when the consumer fails.

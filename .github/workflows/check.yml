@@ -247,7 +247,7 @@ jobs:
           test "$JOEDESK_ONLY" = true
           test "$VM_RESULT" = skipped
 
-  # One owner for these contracts on both paths. T100 needs full Git history
+  # One owner for these contracts on both paths. The pin classifier needs full Git history
   # and T76 evaluates csb0 with the same locked inputs as the other shards.
   joedesk-contracts:
     name: JoeDesk board and Results contracts
@@ -374,7 +374,7 @@ jobs:
           deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
           trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
-      - name: Verify Pharos system update proposals and private-input skips
+      - name: Verify Pharos system update proposals
         if: steps.pin.outputs.pin_only != 'true'
         # ubuntu-latest supplies Bash 5; Bash 3 can falsely pass these fixtures.
         run: bash tests/T14-pharos-system-update.sh
@@ -666,7 +666,7 @@ jobs:
         # by Git; it requires neither a systemd manager nor a privileged namespace.
         run: >-
           nix-shell -E 'with import <nixpkgs> {}; mkShell {
-          packages = [ bash python3 git gitleaks ];
+          packages = [ bash (python3.withPackages (ps: [ ps.pyyaml ])) git gitleaks ];
           HOME_CONFIG_TEST_SECCOMP_LIBRARY = "${libseccomp.lib}/lib/libseccomp.so.2";
           }' --run "bash tests/T121-home-config.sh"
 
@@ -737,6 +737,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T90-nix-gc-home-manager.sh
 
+      - name: Verify root certificates and Time Machine exclusions on mbp2607 (OPS-424, OPS-305)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: tests/T148-mbp2607-ca-bundle.sh
+
       - name: Verify StaSysMo snapshots and real fish prompt layouts (NIX-604)
         if: steps.pin.outputs.pin_only != 'true'
         run: >-
@@ -783,6 +787,10 @@ jobs:
       - name: Verify read-only Codex account status and launcher selection (OPS-1061)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p bash python3 --run "bash tests/T139-codex-accounts.sh"
+
+      - name: Verify the Grok review wrapper sends only the brief and a clean export (OPS-1137)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: nix-shell -p bash python3 git --run "bash tests/T149-grok-gate.sh"
 
       - name: Verify hsb0 paper desk executor (OPS-266)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1031,7 +1039,7 @@ jobs:
           deploy-key: ${{ secrets.NIXCFG_SECRETS_DEPLOY_KEY }}
           trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
-      - name: Verify Pharos host preferences and correlated outcomes
+      - name: Verify Pharos host preferences
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T08-pharos-host-preferences.sh
 
@@ -1066,14 +1074,6 @@ jobs:
       - name: Restrict SSO to the operator domain (OPS-366)
         if: steps.pin.outputs.pin_only != 'true'
         run: python3 tests/T104-oauth2-proxy-email-domain.py
-
-      - name: Verify Pharos guarded deploy wiring
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T13-pharos-guarded-deploy.sh
-
-      - name: Verify Pharos action agent behaviour
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T15-pharos-action-agent.sh
 
       # T37 evaluates the merged hsb8 configuration (OPS-506). hsb0 stays out of this job, see T37.
       - name: Read private hsb8 input (OPS-506)
@@ -1124,6 +1124,10 @@ jobs:
       - name: Verify HostDash host-side HTTP status evidence (NIX-343)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T52-hostdash-http-status.sh
+
+      - name: Verify the generated hsb8 HostDash manifest (NIX-277)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T05-hostdash-manifest.sh
 
       - name: Verify published routing-edge pin and inactive csb1 consumer (NIX-447)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1497,7 +1501,7 @@ jobs:
       - name: Verify that no secret is readable by every account (OPS-1106)
         run: bash tests/T141-secret-file-modes.sh ${{ matrix.host }}
 
-      - name: Verify that no container port is published by accident (OPS-246)
+      - name: Verify that no container port is published by accident or blocked by a unit's IP allow-list (OPS-246, OPS-895)
         run: bash tests/T144-compose-published-ports.sh ${{ matrix.host }}
 
       - name: Verify csb1 HAUSV runner retirement and preservation (OPS-678)

@@ -126,6 +126,9 @@ while :; do
           delivered=1
           backoff=1
           [ "$once" -eq 0 ] || break
+        else
+          # Still unread: keep its receipt from expiring.
+          touch "$directory/processed/$id" || true
         fi
       fi
       event=''

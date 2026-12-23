@@ -28,7 +28,7 @@ Primary DNS and DHCP server running **AdGuard Home** as a native NixOS service, 
 | **ZFS Host ID**       | `dabfdb02`                                           |
 | **User**              | `mba` (Markus Barta)                                 |
 | **Role**              | `server-home` (via `serverMba.enable`)               |
-| **Exposure**          | LAN-only (192.168.1.0/24)                            |
+| **Exposure**          | LAN (192.168.1.0/24) and tailnet, no public address  |
 
 ## Features
 
@@ -45,14 +45,14 @@ hsb0 provides comprehensive DNS/DHCP infrastructure for the entire network:
 | F06 | DNS Rewrites (csb0 → cs0.barta.cm)    | Short names for cloud servers                          | T06  |
 | F07 | Web Management Interface (port 3000)  | Admin UI for DNS/DHCP management                       | T07  |
 | F08 | DNS Query Logging (90 days)           | Track DNS queries for troubleshooting                  | T08  |
-| F09 | SSH Remote Access + Security          | Secure SSH with key-only auth, passwordless sudo       | T09  |
+| F09 | SSH Remote Access + Security          | SSH keys, tailnet/LAN passwords for `sos` and `mba`    | T09  |
 | F10 | ZFS Storage (zroot pool)              | Reliable storage with compression & snapshots          | T10  |
 | F11 | ZFS Snapshots                         | Point-in-time backups for disaster recovery            | T11  |
 | F12 | APC UPS Monitoring + MQTT             | Power protection status published to home automation   | T16  |
 | F13 | Uptime Kuma Service Monitoring        | Web UI for monitoring service uptime                   | T15  |
 | F14 | Apprise Notification Integration      | Send alerts via 80+ services (Telegram, etc.)          | T15  |
 | F15 | ~~OpenClaw Gateway (Merlin + Nimue)~~ | Retired 2026-12-05 (OPS-860)                           | —    |
-| F16 | IB Gateway (paper, parked)            | Interactive Brokers paper API scaffold (profile off)   | —    |
+| F16 | IB Gateway (paper)                    | Interactive Brokers paper API, off nights and weekends | —    |
 
 **Test Documentation**: All features have detailed test procedures in `hosts/hsb0/tests/` with both manual instructions and automated scripts.
 
@@ -622,7 +622,7 @@ ssh mba@192.168.1.99 "sudo tcpdump -i enp2s0f0 -vvv -n 'udp port 67 or udp port 
 ### Core Services
 
 - **AdGuard Home**: DNS/DHCP with ad-blocking
-- **SSH**: Key-based authentication
+- **SSH**: keys; passwords only for `sos` and `mba`, from the tailnet and 192.168.1.0/24 (OPS-1090)
 - **Docker**: Container runtime (if needed)
 - **ZFS**: Automatic scrubbing and snapshots
 - **Uptime Kuma**: Service monitoring (port 3001)

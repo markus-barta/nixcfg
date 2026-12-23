@@ -88,8 +88,9 @@ if grep -Eq 'services\.inspr\.routingEdge\.enable[[:space:]]*=[[:space:]]*true' 
   exit 1
 fi
 
-# The provider-readiness regression is portable and never contacts Docker.
+# The provider-readiness and cleanup regressions are portable and never contact Docker.
 python3 -B -m unittest discover -s "$repo_root/tests" -p test_traefik_provider_ready.py
+python3 -B -m unittest discover -s "$repo_root/tests" -p test_traefik_isolated_cleanup.py
 
 # --- 2. isolated runtime --------------------------------------------------
 if ! docker info >/dev/null 2>&1; then
@@ -97,26 +98,40 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-cleanup() {
-  docker rm -f "$EDGE" "$BACKEND" "$PROXY" >/dev/null 2>&1 || true
-  docker image rm "$BACKEND_IMAGE" >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
-}
-on_err() {
-  local status=$?
-  local line=$1
-  cleanup
-  report_failure "$line" "$status"
-  exit "$status"
-}
-trap 'on_err "$LINENO"' ERR
-trap cleanup EXIT
-
-cleanup
-
 # Workspace path, not /tmp: Docker Desktop on macOS often turns missing
 # /tmp file binds into directories inside the VM.
 work="$repo_root/tests/.tmp/${PREFIX}"
+
+# OPS-454: rm also fails for what was never created, so its result says nothing.
+# What is still there afterwards does.
+cleanup() {
+  local left
+  docker rm -f "$EDGE" "$BACKEND" "$PROXY" >/dev/null 2>&1 || true
+  docker image rm "$BACKEND_IMAGE" >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  left=$(
+    docker ps --all --filter "name=$PREFIX" --format '{{.Names}}' &&
+      docker image ls --format '{{.Repository}}' "$BACKEND_IMAGE" &&
+      docker network ls --filter "name=$PREFIX" --format '{{.Name}}'
+  ) || left="unknown, because docker does not answer"
+  if [ -d "$work" ]; then
+    python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$work" 2>/dev/null || left="$left $work"
+  fi
+  [ -n "$left" ] || return 0
+  printf 'T75: cleanup left behind: %s\n' "$left" >&2
+  return 1
+}
+on_exit() {
+  local status=$?
+  trap - ERR
+  cleanup || [ "$status" -ne 0 ] || status=1
+  # Reported here, after the cleanup. Empty when a signal ends the script early.
+  [ "$status" -ne 0 ] || [ -z "$passed" ] || printf '%s\n' "$passed"
+  exit "$status"
+}
+passed=""
+trap on_exit EXIT
+
 mkdir -p "$work/dynamic" "$work/acme"
 : >"$work/acme/acme.json"
 : >"$work/acme/acme-http.json"
@@ -356,4 +371,4 @@ if [ -s "$work/acme/acme.json" ] && grep -Eq '"Certificates"|certificate' "$work
   exit 1
 fi
 
-printf 'csb1_traefik_3713_isolated=passed version=3.7.20 index_digest=%s\n' "$TRAEFIK_INDEX_DIGEST"
+passed="csb1_traefik_3713_isolated=passed version=3.7.20 index_digest=$TRAEFIK_INDEX_DIGEST"

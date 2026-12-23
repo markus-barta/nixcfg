@@ -37,12 +37,12 @@
     },
     "v2": {
       "board": {
-        "rev": "fbcb306689dba84a1070d37e4cab159474e0510d",
+        "rev": "7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79",
         "version_scheme": "inspr-calver-3",
-        "version": "261221211913.0.0",
-        "release_sequence": 81,
+        "version": "261222092530.0.0",
+        "release_sequence": 82,
         "tag": null,
-        "image": "csb0-joe-board:source-fbcb306689dba84a1070d37e4cab159474e0510d",
+        "image": "csb0-joe-board:source-7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79",
         "data_schema": "v2",
         "public_health": true
       },
@@ -102,7 +102,7 @@
         "activation": "blocked until exact downstream pins or declared compatibility proof; fixtures are not producer sign-off"
       },
       "backup_schema": "v2",
-      "status": "ACTIVE (OPS-354 cutover; OPS-408 r17 v2 producer flip); rollback = previous (v1 board db621bf) with hsb0 variant B (pre-cutover r16d runtime)"
+      "status": "ACTIVE (OPS-354 cutover; OPS-408 r17 v2 producer flip)"
     },
     "previous": {
       "board": {

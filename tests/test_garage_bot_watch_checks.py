@@ -36,8 +36,8 @@ POLLING_KEY = "garage-bot:not-polling"
 UNREADABLE_KEY = "garage-bot:unreadable"
 
 
-def load_checks(notification_path: str):
-    source = CHECKS.read_text().replace("@NOTIFICATION_ENV@", notification_path)
+def load_checks(notification_path: str, token_file: str = ""):
+    source = CHECKS.read_text().replace("@NOTIFICATION_ENV@", notification_path).replace("@WATCHED_TOKEN_FILE@", token_file)
     module = types.ModuleType("garage_bot_watch_checks")
     module.__dict__["__file__"] = str(CHECKS)
     exec(compile(source, str(CHECKS), "exec"), module.__dict__)  # noqa: S102
@@ -57,6 +57,7 @@ class GarageBotWatchTest(unittest.TestCase):
         self.http_error = None
         self.delivery_error = None
         self.sent = []
+        self.watched_url = API_URL
         self.requests = []
         self.output = io.StringIO()
         clock = patch.object(self.checks.time, "time", side_effect=lambda: self.now)
@@ -76,7 +77,7 @@ class GarageBotWatchTest(unittest.TestCase):
         self.assertTrue(context.check_hostname)
         if url.path.endswith("/getWebhookInfo"):
             self.assertEqual(request.get_method(), "GET")
-            self.assertEqual(request.full_url, API_URL)
+            self.assertEqual(request.full_url, self.watched_url)
             self.assertIsNone(request.data)
             if self.http_error is not None:
                 raise self.http_error
@@ -108,13 +109,17 @@ class GarageBotWatchTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.cycle(), engine.EXIT_PROBLEMS)
         self.assertEqual(len(self.sent), 1)
+        # Outside of http(): collect() turns a failure in there into "queue unreadable".
+        self.assertIn("3 messages waiting", self.sent[0])
+        asked = [r.full_url for r in self.requests if r.full_url.endswith("/getWebhookInfo")]
+        self.assertEqual(set(asked), {self.watched_url})
 
     def assert_redacted(self) -> None:
         state_path = Path(self.checks.STATE_PATH)
         observable = self.output.getvalue() + repr(self.sent)
         if state_path.exists():
             observable += state_path.read_text()
-        for credential in (TOKEN, TARGET, API_URL, urllib.parse.quote(TOKEN, safe="")):
+        for credential in (TOKEN, TARGET, API_URL, urllib.parse.quote(TOKEN, safe=""), self.GATE, urllib.parse.quote(self.GATE, safe="")):
             self.assertNotIn(credential, observable)
 
     def test_zero_is_clean_and_only_observes_queue(self):
@@ -283,6 +288,36 @@ class GarageBotWatchTest(unittest.TestCase):
         self.assertEqual(self.sent, [pending["text"]])
         self.assertIsNone(self.state()["pending"])
 
+    GATE = "67890:SYNTHETIC_ops916_gate_token"
+
+    def own_token_file(self, contents: bytes | None) -> None:
+        """OPS-916: the alerts have a bot of their own (TOKEN), the watched one is GATE."""
+        path = Path(self.tmp.name) / "gate-token"
+        if contents is not None:
+            path.write_bytes(contents)
+        self.checks = load_checks(str(self.notification), str(path))
+        self.checks.STATE_PATH = str(Path(self.tmp.name) / "state.json")
+        self.watched_url = f"https://api.telegram.org/bot{self.GATE}/getWebhookInfo"
+
+    def test_own_token_file_is_watched_and_the_alert_bot_reports(self):
+        self.own_token_file(self.GATE.encode() + b"\n")
+        self.confirm_polling_alarm()  # asks with GATE; http() proves that sendMessage uses TOKEN
+        self.assert_redacted()
+
+    def test_unusable_own_token_file_is_reported_not_replaced_by_the_alert_bot(self):
+        for contents in (None, b"", b"no token\n", self.GATE.encode() + b" two\n", b"\xff\xfe", self.GATE.encode() + b"x" * 200, self.GATE.encode().ljust(130) + b"second line"):
+            with self.subTest(contents=contents):
+                (Path(self.tmp.name) / "gate-token").unlink(missing_ok=True)
+                Path(self.tmp.name, "state.json").unlink(missing_ok=True)
+                self.sent.clear()
+                self.own_token_file(contents)
+                self.assertEqual(self.cycle(), engine.EXIT_PROBLEMS)
+                self.assertEqual(self.cycle(), engine.EXIT_PROBLEMS)
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn("csb1-garage-bot-token credential", self.sent[0])
+                self.assert_redacted()
+                self.assertFalse([r for r in self.requests if r.full_url.endswith("/getWebhookInfo")])
+
     def test_malformed_notification_files_do_not_crash_or_leak(self):
         for contents in (
             "", "# no target\n", f"OTHER={TARGET}\n",
@@ -388,8 +423,20 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
         self.procedure = compile(source, "garage-bot-recovery-runbook", "exec")
         self.requests = []
 
-    def run_procedure(self, responses, *, contents=f"WATCHTOWER_NOTIFICATION_URL='{TARGET}'\n", read_error=None):
+    SOURCE, ALERTS, OWN = "/etc/garage-bot-watch/token-file", "/run/agenix/csb1-watchtower-env", "/run/agenix/csb1-garage-bot-token"
+
+    def run_procedure(self, responses, *, contents=f"WATCHTOWER_NOTIFICATION_URL='{TARGET}'\n", read_error=None, own=None, source=None):
+        """`own`: contents of the watched bot's own file, which the deployed watcher then uses."""
         replies = iter(responses)
+        files = {self.SOURCE: source if source is not None else self.OWN if own is not None else "", self.ALERTS: read_error or contents, self.OWN: own}
+        reads = []
+
+        def read_text(path, *, encoding):
+            reads.append(str(path))
+            found = files.get(str(path))
+            if found is None or isinstance(found, Exception):
+                raise found or FileNotFoundError(str(path))
+            return found.encode().decode(encoding)
 
         def http(request, *, timeout, context):
             self.requests.append(request.full_url)
@@ -406,7 +453,7 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
         output = io.StringIO()
         code = 0
         with (
-            patch.object(Path, "read_text", autospec=True, return_value=contents, side_effect=read_error) as read,
+            patch.object(Path, "read_text", read_text),
             patch("urllib.request.urlopen", side_effect=http),
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output),
         ):
@@ -414,7 +461,8 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
                 exec(self.procedure, {})  # noqa: S102 -- exact documented heredoc, all I/O faked
             except SystemExit as error:
                 code = error.code
-        read.assert_called_once_with(Path("/run/agenix/csb1-watchtower-env"), encoding="utf-8")
+        self.assertEqual(reads[0], self.SOURCE)
+        self.assertEqual(self.ALERTS in reads, files[self.SOURCE] == "")
         self.assertNotIn(TOKEN, output.getvalue())
         self.assertNotIn(TARGET, output.getvalue())
         self.assertEqual(output.getvalue(), "ok\n" if code == 0 else "failure\n")
@@ -429,6 +477,29 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
             f"https://api.telegram.org/bot{TOKEN}/deleteWebhook?drop_pending_updates=true",
             API_URL,
         ])
+
+    def test_the_watched_bot_s_queue_is_dropped_and_not_that_of_the_alert_bot(self):
+        gate = GarageBotWatchTest.GATE
+        good = [{"ok": True, "result": True}, {"ok": True, "result": {"pending_update_count": 0}}]
+        self.assertEqual(self.run_procedure(good, own=gate + "\n"), 0)
+        self.assertEqual(self.requests, [f"https://api.telegram.org/bot{gate}/{call}" for call in ("deleteWebhook?drop_pending_updates=true", "getWebhookInfo")])
+        self.requests.clear()
+        # Named but missing, or unusable: no fallback to the alert bot, no "ok".
+        unusable = ("", "no token", f"{gate}\u00a0", gate.ljust(131), f"0:{'a' * 127}", f"{gate}\ntwo")
+        for own, source in ((None, self.OWN), *((text, None) for text in unusable), (OSError(gate), None), (None, OSError("not deployed yet"))):
+            with self.subTest(own=own, source=source):
+                self.assertEqual(self.run_procedure([], own=own, source=source), 1)
+                self.assertEqual(self.requests, [])
+        # The watcher itself refuses the same files.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "token"
+            watcher = load_checks("", str(path))
+            for text in unusable:
+                path.write_text(text, encoding="utf-8")
+                self.assertIsNone(watcher.watched_token(TARGET), text)
+            path.write_text(gate.ljust(130))
+            self.assertEqual(watcher.watched_token(TARGET), gate)
+        self.assertEqual(self.run_procedure(good, own=gate.ljust(130)), 0)
 
     def test_failed_drop_stops_before_verification(self):
         for response in (
@@ -461,6 +532,8 @@ class GarageBotRecoveryRunbookTest(unittest.TestCase):
         for contents, error in (
             ("", None), (f"WATCHTOWER_NOTIFICATION_URL=https://{TOKEN}@telegram\n", None),
             (f"WATCHTOWER_NOTIFICATION_URL='telegram://[{TOKEN}@telegram'\n", None),
+            (f"WATCHTOWER_NOTIFICATION_URL='telegram://{TOKEN}%0a@telegram'\n", None),
+            (f"WATCHTOWER_NOTIFICATION_URL='telegram://%20{TOKEN}@telegram'\n", None),
             ("", OSError(TARGET)),
         ):
             with self.subTest(contents=contents, error=error):

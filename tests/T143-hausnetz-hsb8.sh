@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # OPS-506: hausnetz on hsb8, the parents' network. Evaluates the merged host configuration with its
 # must-fail variants, then checks the tailnet guard, the nginx server and the pin without any network.
-# Needs the source of the hausnetz-hsb8 pin in the Nix store or access to the private repository.
+# Needs the source of the hausnetz-hsb8 pin in the Nix store or access to the private repository, and
+# origin/main with its full history: hsb8 only gets a release that hsb0 already had there.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

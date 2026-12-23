@@ -1309,8 +1309,9 @@ in
   # /run/agenix/traefik-variables since OPS-121. (Valid regardless of the
   # legacy tree's fate — the NIX-116 archive itself was reverted.)
   # OPS-841 (PQC pilot): host-local ML-KEM-768 + X25519 age identity. csb1 is the
-  # recovery host: hybrid-only files for other hosts also name csb1's recipient, so
-  # csb1 can re-wrap them if their host is lost. No secret uses it yet.
+  # recovery host: hybrid-only files for other servers also name csb1's recipient, so
+  # csb1 can re-wrap them if their host is lost. Not the Macs' files (OPS-905): their
+  # spare key is only in 1Password.
   services.pqAgeIdentity.enable = true;
 
   age.secrets.traefik-variables = {
@@ -1564,8 +1565,10 @@ in
   };
 
   # Despite the name: watchtower is gone (OPS-129 ⑥, 2026-08-02). This env
-  # feeds the pharosd alert webhook and the hausv alert poller (T34 asserts
-  # both). Rename only together with a deliberate secret rotation.
+  # feeds the hausv alert poller (T34) and the other csb1 pollers. Rename only
+  # together with a deliberate secret rotation.
+  # OPS-523: pharosd no longer mounts it since Pharos 2 (PHAROS-345), so the
+  # owner 10001 explained below has no reader left; the root pollers remain.
   # NIX-353: 0440 with pharosd's container uid as OWNER (the signing-key
   # pattern below), deliberately NOT group pharos-container — gid 992 is
   # ALSO held by the dynamically allocated mandb group on live csb1, so a

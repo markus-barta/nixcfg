@@ -63,26 +63,26 @@ class DeliveryTests(unittest.TestCase):
 
     def test_supervisor_waits_then_notifies_and_only_real_readiness_clears(self):
         import test_ib_gateway_session_supervisor as fixture
+        import notification_delivery  # the module that the supervisor itself uses
         sup = fixture.sup
         with tempfile.TemporaryDirectory() as directory:
-            config = fixture.cfg(Path(directory), alert_enable=True, alert_transport="email-agent-bus")
+            config = fixture.cfg(Path(directory), alert_enable=True)
             sent = {"email": [], "grok": []}
             senders = {name: (lambda text, event, name=name: sent[name].append((text, event)) or True) for name in sent}
-            state = sup.SupervisorState(unhealthy_since=fixture.NOW, last_restart_at=fixture.NOW,
-                                        restarts_this_outage=1, operator_clear_required=True)
-            first, _ = sup.run_cycle(fixture.obs(now=fixture.NOW + 599), config, state,
-                                    notification_senders=senders)
-            self.assertEqual(sent["email"], [])
-            second, _ = sup.run_cycle(fixture.obs(now=fixture.NOW + 600), config, first.persist,
-                                     notification_senders=senders)
-            self.assertEqual(len(sent["email"]), 1)
-            self.assertEqual(len(sent["grok"]), 1)
-            unknown, _ = sup.run_cycle(fixture.obs(now=fixture.NOW + 900, probe_unknown=True),
-                                      config, second.persist, notification_senders=senders)
-            self.assertEqual(len(sent["email"]), 1)
-            sup.run_cycle(fixture.obs(now=fixture.NOW + 1200, api_listening=True,
-                                     pusher=fixture.pusher(gateway=True, observed_at=fixture.NOW + 1200)),
-                          config, unknown.persist, notification_senders=senders)
+
+            def run(state, **observed):
+                with mock.patch.object(notification_delivery, "declared_senders", return_value=senders):
+                    _, decision, code = sup.run_cycle(lambda: fixture.obs(**observed), config, state)
+                return decision.persist, code
+
+            state, code = run(fixture.state(unhealthy_since=fixture.NOW), now=fixture.NOW + 599)
+            self.assertEqual((sent["email"], code), ([], 0))
+            state, code = run(state, now=fixture.NOW + 600)
+            self.assertEqual((len(sent["email"]), len(sent["grok"]), code), (1, 1, 0))
+            state, code = run(state, now=fixture.NOW + 900, probe_unknown=True)
+            self.assertEqual((len(sent["email"]), code), (1, 0))
+            run(state, now=fixture.NOW + 1200, api_listening=True,
+                pusher=fixture.pusher(gateway=True, observed_at=fixture.NOW + 1200))
             self.assertEqual(len(sent["email"]), 2)
             self.assertIn("recovered", sent["email"][1][0])
 

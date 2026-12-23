@@ -180,7 +180,7 @@
     # (no password, so it stays off), hence no env file. RUNBOOK § pixdcon.
     pixdcon = {
       # The pin, same build as hsb1. The weekly update can only fetch this digest again; a new image needs a PR.
-      image = "ghcr.io/markus-barta/pixdcon2:sha-4ebc630@sha256:c4b06b6f7a745548f5022bf34821f874175b65740402958ff9d3923112ada515";
+      image = "ghcr.io/markus-barta/pixdcon2:sha-2b29295@sha256:79004b561185d819ea29108babadea7b50be60fdf2ed50e6933f54c3343c2fe7";
       container_name = "pixdcon";
       restart = "unless-stopped";
       read_only = true;
