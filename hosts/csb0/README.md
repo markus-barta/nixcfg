@@ -22,7 +22,7 @@
 | **SSH**           | `ssh -p 2222 mba@cs0.barta.cm` or `qc0` |
 | **Provider**      | Netcup VPS 1000 G11                     |
 | **Location**      | Vienna (VIE)                            |
-| **Server ID**     | 607878                                  |
+| **Server ID**     | 825535                                  |
 
 ---
 

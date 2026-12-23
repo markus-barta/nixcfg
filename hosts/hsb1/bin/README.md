@@ -19,7 +19,7 @@ Stored in `~/secrets/netcup-monitor.env` (gitignored):
 
 ```bash
 NETCUP_REFRESH_TOKEN="..."
-CSB0_ID="607878"
+CSB0_ID="825535"
 CSB1_ID="646294"
 TELEGRAM_BOT="..."
 TELEGRAM_CHAT="..."
