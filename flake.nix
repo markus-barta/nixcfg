@@ -80,7 +80,7 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=bcb6e9417b2da159dd126888dcafafea388657f5";
       flake = false;
     };
-    # HNET pin 138: v261223103944.0.0 (sequence 211; hausnetz main 4aacb90d). Since 137: the page keeps its place and
+    # HNET pin 138: v261223103944.0.0 (sequence 211; hausnetz main ae084479). Since 137: the page keeps its place and
     # focus when data is read again (HNET-899, HNET-906, HNET-909), and more. No new option, listener, outbound host,
     # credential, right or data format (capability review by MAC-LEAD: ok). Manual switch by MAC-OPS under standing
     # approval (Desk 45df1430; OPS-1140). nginx already waits 1 h, the release needs 14 min.
@@ -88,7 +88,7 @@
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4aacb90db814e19174d037afbc4ce4346d8f668e";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=ae084479d44d3b9fa7804186b235919d2cb13f47";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
