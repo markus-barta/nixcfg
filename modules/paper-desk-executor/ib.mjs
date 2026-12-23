@@ -460,17 +460,21 @@ function ownershipEvidence(session, history, options) {
   const assignments = new Map(stateExecutions.filter((row) => ["admin", "external"].includes(row.attribution?.method)).map((row) => [row.execution.execId, row.attribution]));
   const rows = mergeExecutions(history, session.state.executions.filter((row) => executionDay(row.execution.time) === today)).map((row) => ({ ...row, attribution: assignments.get(row.execution.execId) }));
   const taggedDesk = (execution) => DESKS.find((name) => belongsToDesk(execution, name, [], clientId, attribution));
+  // IB reuses order numbers (OPS-1142): the same number on two New York days is
+  // two orders, unless both fills carry the same permId. Evidence without a
+  // readable day counts for every day, so it still conflicts.
   const refsByOrder = new Map();
+  const timeCache = new Map();
   const key = (execution, identity) => `${Number(execution.orderId)}:${identity}`;
-  const addRef = (orderKey, orderRef) => {
-    const refs = refsByOrder.get(orderKey) || new Set();
-    refs.add(normalizeOrderRef(orderRef)); refsByOrder.set(orderKey, refs);
+  const addRef = (orderKey, orderRef, day = null, permId = 0) => {
+    const refs = refsByOrder.get(orderKey) || [];
+    refs.push({ orderRef: normalizeOrderRef(orderRef), day, permId: Number(permId) || 0 }); refsByOrder.set(orderKey, refs);
   };
   for (const known of [...stateExecutions, ...rows]) {
-    if (known.execution.acctNumber === ACCOUNT && Number(known.execution.clientId) === clientId && taggedDesk(known.execution)) addRef(key(known.execution, `conId:${Number(known.contract.conId)}`), known.execution.orderRef);
+    if (known.execution.acctNumber === ACCOUNT && Number(known.execution.clientId) === clientId && taggedDesk(known.execution)) addRef(key(known.execution, `conId:${Number(known.contract.conId)}`), known.execution.orderRef, newYorkExecutionDay(known.execution.time, timeCache), known.execution.permId);
   }
   for (const placement of statePlacements) {
-    if (taggedDesk({ clientId, orderRef: placement.orderRef })) for (const orderId of placement.orderIds || []) addRef(`${orderId}:symbol:${placement.symbol}`, placement.orderRef);
+    if (taggedDesk({ clientId, orderRef: placement.orderRef })) for (const orderId of placement.orderIds || []) addRef(`${orderId}:symbol:${placement.symbol}`, placement.orderRef, newYorkExecutionDay(placement.reservedAt, timeCache) || placement.day);
   }
   // Pusher history rows carry no orderId/orderRef (OPS-266, 2026-10-07): an
   // earlier-day executor fill is attributed only through the executor's own
@@ -484,7 +488,17 @@ function ownershipEvidence(session, history, options) {
     const execution = row.execution;
     if (["admin", "external"].includes(row.attribution?.method)) return row;
     if (Number(execution.clientId) !== clientId || execution.acctNumber !== ACCOUNT || KEEP.includes(String(row.contract.symbol).toUpperCase())) return row;
-    const refs = new Set([...(refsByOrder.get(key(execution, `conId:${Number(row.contract.conId)}`)) || []), ...(refsByOrder.get(key(execution, `symbol:${row.contract.symbol}`)) || []), ...(refsByOrder.get(execKey(execution)) || [])]);
+    const day = newYorkExecutionDay(execution.time, timeCache);
+    const permId = Number(execution.permId) || 0;
+    const exact = refsByOrder.get(execKey(execution)) || [];
+    // Another permId proves another order: never lend its reference to an untagged fill.
+    const numbered = [...(refsByOrder.get(key(execution, `conId:${Number(row.contract.conId)}`)) || []), ...(refsByOrder.get(key(execution, `symbol:${row.contract.symbol}`)) || [])].filter((known) => execution.orderRef || !permId || !known.permId || known.permId === permId);
+    const sameOrder = [...exact, ...numbered.filter((known) => day && known.day === day || permId && known.permId === permId)];
+    // An order can fill after its placement day. Its fill's own orderRef or execId
+    // names the owner. Without both, and with no order of this number on the day of
+    // the fill, earlier days may name the owner, but only if they all agree.
+    const spanning = !execution.orderRef && !sameOrder.length;
+    const refs = new Set([...sameOrder, ...numbered.filter((known) => !day || !known.day || spanning && known.day < day)].map((known) => known.orderRef));
     if (refs.size > 1 || execution.orderRef && !taggedDesk(execution)) throw new Error("executor execution ownership attribution is unknown or conflicting");
     const orderRef = execution.orderRef || [...refs][0];
     if (!taggedDesk({ clientId, orderRef })) throw new Error("executor execution ownership attribution is missing");

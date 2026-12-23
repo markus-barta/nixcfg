@@ -45,10 +45,12 @@ function resolveUncertain(state, broker, clientId, replayedClients) {
     if (record.action === "cancel") {
       const targets = plan?.cancellationTargets || [];
       if (!targets.length || targets.some((row) => !replayedClients.has(row.clientId))) continue;
-      const target = (row) => targets.some((item) => item.orderId === Number(row.orderId) && item.clientId === Number(row.clientId));
+      // IB reuses order numbers: a stored fill with another orderRef is another order (OPS-1142).
+      const same = (item, row) => item.orderId === Number(row.orderId) && item.clientId === Number(row.clientId) && (!item.orderRef || !row.orderRef || normalizeOrderRef(item.orderRef) === normalizeOrderRef(row.orderRef));
+      const target = (row) => targets.some((item) => same(item, row));
       const working = broker.openOrders.some((row) => target(row) && !["filled", "cancelled", "inactive", "apicancelled"].includes(String(row.status).toLowerCase()));
       const fills = state.executions.filter((row) => target(row.execution));
-      const complete = targets.every((item) => fills.filter((row) => item.orderId === Number(row.execution.orderId) && item.clientId === Number(row.execution.clientId)).reduce((sum, row) => sum + Number(row.execution.shares), 0) >= item.quantity);
+      const complete = targets.every((item) => fills.filter((row) => same(item, row.execution)).reduce((sum, row) => sum + Number(row.execution.shares), 0) >= item.quantity);
       resolution = working ? "partial" : complete ? "filled" : fills.length ? "partial" : "absent";
     } else {
       if (!ref) continue;
