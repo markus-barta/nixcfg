@@ -358,6 +358,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   services.openssh.ports = [ 2222 ];
 
   # SSH password auth: DELIBERATE, not temporary (INSPR-80, decided 2026-08-18).
+  # This rationale applies only while emergency login is off.
   #
   # This was once a migration fallback with a TODO to remove it. That TODO is
   # resolved: it stays, as the recovery path if key auth fails. The hsb1 lockout
@@ -381,9 +382,9 @@ assert inputs.joedesk.rev == joeSet.board.rev;
   );
 
   # OPS-1090: emergency user `sos` with a password of its own, tested every day.
-  # Off until this host's turn in the rollout; then set enable = true.
+  # Enabled on the sixth host of the rollout, after hsb0.
   nixcfg.emergencyLogin = {
-    enable = false;
+    enable = true;
     tailnetAddress = "100.64.0.8";
     # `mba` keeps its password login here, limited to the same networks.
     passwordUsers = [
