@@ -165,7 +165,11 @@ let
         ! grep -qs 'populated 1' "/sys/fs/cgroup/user.slice/user-$uid.slice/cgroup.events"; then
         # Three times in a row, for a login that was just under way.
         quiet=$((quiet + 1))
-        [ "$quiet" -lt 3 ] || exit 0
+        if [ "$quiet" -ge 3 ]; then
+          # Its user manager was killed below and would stay behind as a failed unit, which raises alerts.
+          systemctl reset-failed "user@$uid.service" 2>/dev/null || true
+          exit 0
+        fi
       else
         quiet=0
         systemctl kill -s KILL "user-$uid.slice" 2>/dev/null || true

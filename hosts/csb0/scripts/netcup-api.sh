@@ -8,8 +8,8 @@
 set -euo pipefail
 
 # Configuration - csb0
-SERVER_ID="${NETCUP_SERVER_ID:-607878}"
-SERVER_NAME="${NETCUP_SERVER_NAME:-v2202401214994252795}"
+SERVER_ID="${NETCUP_SERVER_ID:-825535}"
+SERVER_NAME="${NETCUP_SERVER_NAME:-v2202601214994425422}"
 API_BASE="https://servercontrolpanel.de/scp-core/api/v1"
 AUTH_URL="https://servercontrolpanel.de/realms/scp/protocol/openid-connect/token"
 
