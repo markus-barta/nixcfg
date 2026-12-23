@@ -2280,8 +2280,10 @@ No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb0 -
 
 3. Screen and keyboard on the machine. Type `sos`, the password, then `sudo sh`.
 4. `sos` refused: the same with `mba` and its old password (1Password `hsb0 - system login`), by SSH (step 2) or here.
-5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu.
-   Generations from before `sos` know only `mba`.
+5. No prompt, both refused or `sudo` broken: restart and choose an older generation in the boot menu, **number 530 or
+   newer** if there is one. Those before it (switched before 2026-12-22, 22:55) start the trading gateway by themselves:
+   then follow [IB-GATEWAY.md](IB-GATEWAY.md#rollback-to-a-generation-from-before-ops-1127) at once.
+   Generations up to 532 know only `mba`.
 6. Does not boot: NixOS ISO on a USB stick.
 
 **Upkeep**
@@ -2292,7 +2294,7 @@ No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb0 -
 | Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.6 9108`, the first number is the last success (`date -d @NUMBER`)                            |
 | Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                                                       |
 | New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                                            |
-| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                                               |
+| Rollback                   | an older generation (530 to 532, see step 5 above) removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                |
 
 Read `/var/emergency-login` only through these commands; never print it.
 
