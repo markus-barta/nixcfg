@@ -754,6 +754,8 @@ test("OPS-1142 contradicting references of one order still refuse flatten", asyn
     "one permId on two days": { stored: [closing({ execId: "adbe-other.01", orderRef: other, permId: 7, time: reusedDay.first })], fresh: closing({ permId: 7 }) },
     "the same execution": { stored: [closing({ orderId: 1, orderRef: other })] },
     "the same execution without an order number": { stored: [closing({ orderId: undefined, orderRef: other })] },
+    "an unnamed fill and a stored fill, both without an order number": { stored: [closing({ execId: "adbe-other.01", orderId: undefined, orderRef: other })], fresh: closing({ orderId: undefined, orderRef: "" }) },
+    "an unnamed fill and a placement, both with order number 0": { placements: [adbePlacement({ orderIds: [0], day: "2026-12-23", reservedAt: "2026-12-23T14:30:00Z" })], fresh: closing({ orderId: 0, orderRef: "" }) },
     "an unknown desk": { fresh: closing({ orderRef: "UNKNOWN|261223|FLAT-ADBE" }) },
     "no reference at all": { fresh: closing({ orderRef: "" }) },
   })) await t.test(name, async () => {
@@ -772,6 +774,27 @@ test("OPS-1142 today's reuse of a number keeps yesterday's owner away from an un
   const state = ledger(); state.placements = [adbePlacement({ desk: "joe", intentId: "joe-adbe", orderRef: "joe|261222|ADBE" })];
   await assert.rejects(h.run(intent("flatten", { symbol: "AAPL" }), state), /unknown or conflicting/);
   assert.deepEqual(h.broker.placed, []);
+});
+
+test("OPS-1142 unnamed fills of one permId cannot get two owners", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: reusedDay.now });
+  const today = { day: "2026-12-23", reservedAt: "2026-12-23T14:30:00Z" };
+  const placements = [adbePlacement({ ...today, orderIds: [10] }), adbePlacement({ ...today, orderIds: [20], desk: "joe", intentId: "joe-adbe", orderRef: "joe|261223|ADBE" })];
+  const rows = (permIds) => permIds.map((permId, index) => adbe({ execId: `adbe-${index}.01`, orderId: [10, 20][index], orderRef: "", permId, side: "BOT", shares: 1, time: reusedDay.second }));
+  const run = (permIds) => {
+    const h = harness({ history: [fill()], executions: [fill(), ...rows(permIds)], positions: [{ ...contract(), position: 2 }, { ...contract("ADBE", 2), position: 2 }] });
+    const state = ledger(); state.placements = structuredClone(placements);
+    return h.run(intent("flatten", { symbol: "AAPL" }), state);
+  };
+  for (const permIds of [[7, 8], [undefined, undefined], [0, 0]]) assert.equal((await run(permIds)).status, "ok");
+  await assert.rejects(run([7, 7]), /unknown or conflicting/);
+});
+
+test("OPS-1142 named fills without an order number do not conflict by number", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: reusedDay.now });
+  const row = (execId, orderRef) => adbe({ execId, orderId: undefined, orderRef, side: "BOT", shares: 1, time: reusedDay.second });
+  const h = harness({ history: [fill()], executions: [fill(), row("adbe-joe.01", "joe|261223|ADBE"), row("adbe-j2.01", reusedRefs.second)], positions: [{ ...contract(), position: 2 }, { ...contract("ADBE", 2), position: 2 }] });
+  assert.equal((await h.run(intent("flatten", { symbol: "AAPL" }))).status, "ok");
 });
 
 test("OPS-1142 different permIds prove two named orders of one number on one day", async (t) => {
@@ -825,10 +848,15 @@ test("OPS-1142 an uncertain cancel counts only fills proven to be of its own ord
     ["another permId", 8, [older({ orderRef: joe, permId: 7, shares: 2 })], "absent"],
     ["another permId without a reference", 8, [older({ orderRef: "", permId: 7 }), own()], "partial"],
     ["an unnamed fill of yesterday and a genuine partial fill", 8, [older({ orderRef: "" }), own()], null],
-    ["another reference without a permId", 8, [older({ orderRef: joe, shares: 2 })], null],
+    ["own complete fill under another order number", 8, [own({ orderId: 31, shares: 2 })], "filled"],
+    ["another order number without a permId", 8, [own({ orderId: 31, permId: undefined, shares: 2 })], "absent"],
+    ["another reference without a permId", 8, [older({ orderRef: joe, shares: 2 })], "absent"],
+    ["an old record with an older fill of another reference", undefined, [older({ orderRef: joe, permId: 7, shares: 2 })], "absent"],
+    ["an old record with an older fill of another reference and its own partial fill", undefined, [older({ orderRef: joe, permId: 7, shares: 2 }), own()], "partial"],
     ["an old record with its own fill", undefined, [own({ orderRef: ref("J", "cancelled-today"), shares: 2 })], "filled"],
     ["an old record with an unnamed fill", undefined, [older({ orderRef: "", shares: 2 })], null],
-    ["an old record with an unproven live order", undefined, [], "partial", [order({ orderRef: joe, permId: 9 })]],
+    ["an old record with an unproven live order", undefined, [], "partial", [order({ orderRef: "", permId: 9 })]],
+    ["an old record with a live order of another reference", undefined, [], "absent", [order({ orderRef: joe, permId: 9 })]],
     ["a live order with another permId", 8, [], "absent", [order({ orderRef: joe, permId: 9 })]],
   ]) {
     const state = ledger(); state.executions = executions;

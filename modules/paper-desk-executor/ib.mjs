@@ -465,8 +465,11 @@ function ownershipEvidence(session, history, options) {
   // Evidence without a readable day counts for every day, so it still conflicts.
   const refsByOrder = new Map();
   const timeCache = new Map();
-  const key = (execution, identity) => `${Number(execution.orderId)}:${identity}`;
+  const permOwners = new Map();
+  // Without a valid order number there is no numbered evidence.
+  const key = ({ orderId }, identity) => Number.isSafeInteger(Number(orderId)) && Number(orderId) > 0 ? `${Number(orderId)}:${identity}` : null;
   const addRef = (orderKey, orderRef, day = null, permId = 0) => {
+    if (!orderKey) return;
     const refs = refsByOrder.get(orderKey) || [];
     refs.push({ orderRef: normalizeOrderRef(orderRef), day, permId: Number(permId) || 0 }); refsByOrder.set(orderKey, refs);
   };
@@ -476,7 +479,7 @@ function ownershipEvidence(session, history, options) {
     if (Number(known.execution.permId)) addRef(`permId:${Number(known.execution.permId)}`, known.execution.orderRef);
   }
   for (const placement of statePlacements) {
-    if (taggedDesk({ clientId, orderRef: placement.orderRef })) for (const orderId of placement.orderIds || []) addRef(`${orderId}:symbol:${placement.symbol}`, placement.orderRef, newYorkExecutionDay(placement.reservedAt, timeCache) || placement.day);
+    if (taggedDesk({ clientId, orderRef: placement.orderRef })) for (const orderId of placement.orderIds || []) addRef(key({ orderId }, `symbol:${placement.symbol}`), placement.orderRef, newYorkExecutionDay(placement.reservedAt, timeCache) || placement.day);
   }
   // Pusher history rows carry no orderId/orderRef (OPS-266, 2026-10-07): an
   // earlier-day executor fill is attributed only through the executor's own
@@ -507,6 +510,9 @@ function ownershipEvidence(session, history, options) {
     if (refs.size > 1 || !named.length && evidence.some(distinct) || execution.orderRef && !taggedDesk(execution)) throw new Error("executor execution ownership attribution is unknown or conflicting");
     const orderRef = execution.orderRef || [...refs][0];
     if (!taggedDesk({ clientId, orderRef })) throw new Error("executor execution ownership attribution is missing");
+    // Two inferred owners of one permId contradict each other as well.
+    if (permId && (permOwners.get(permId) ?? normalizeOrderRef(orderRef)) !== normalizeOrderRef(orderRef)) throw new Error("executor execution ownership attribution is unknown or conflicting");
+    permOwners.set(permId, normalizeOrderRef(orderRef));
     return orderRef === execution.orderRef ? row : { ...row, execution: { ...execution, orderRef } };
   });
   const start = Date.parse(history.coverage?.target?.fromInclusive);

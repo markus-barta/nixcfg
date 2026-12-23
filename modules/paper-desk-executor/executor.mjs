@@ -45,14 +45,14 @@ function resolveUncertain(state, broker, clientId, replayedClients) {
     if (record.action === "cancel") {
       const targets = plan?.cancellationTargets || [];
       if (!targets.length || targets.some((row) => !replayedClients.has(row.clientId))) continue;
-      // IB reuses order numbers (OPS-1142): the permId decides, else an equal
-      // orderRef. Anything else is unproven (null) and leaves the cancel uncertain.
+      // IB reuses order numbers (OPS-1142): the permId decides, else the number with
+      // the orderRef. A missing orderRef proves nothing (null): stay uncertain.
       const same = (item, row) => {
-        if (item.orderId !== Number(row.orderId) || item.clientId !== Number(row.clientId)) return false;
         if (Number(item.permId) && Number(row.permId)) return Number(item.permId) === Number(row.permId);
+        if (item.orderId !== Number(row.orderId) || item.clientId !== Number(row.clientId)) return false;
         // A cancel by orderRef selected its targets by that very reference.
         const itemRef = item.orderRef || record.orderRef;
-        return itemRef && row.orderRef && normalizeOrderRef(itemRef) === normalizeOrderRef(row.orderRef) ? true : null;
+        return itemRef && row.orderRef ? normalizeOrderRef(itemRef) === normalizeOrderRef(row.orderRef) : null;
       };
       if (state.executions.some((row) => targets.some((item) => same(item, row.execution) === null))) continue;
       const working = broker.openOrders.some((row) => targets.some((item) => same(item, row) !== false) && !["filled", "cancelled", "inactive", "apicancelled"].includes(String(row.status).toLowerCase()));
