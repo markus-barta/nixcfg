@@ -22,6 +22,7 @@ let
     checks = ./fleet-backup-watch-checks.py;
     substitutions = {
       STORE_PATH = storePath;
+      SYSTEMCTL_BIN = "${pkgs.systemd}/bin/systemctl"; # OPS-936: result of the AEON dump unit
       NOTIFICATION_ENV = config.age.secrets.csb1-watchtower-env.path;
     };
   };

@@ -2,10 +2,12 @@
 
 import contextlib
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 import subprocess
@@ -22,7 +24,8 @@ OLD = "260929232203.0.0"
 NEW = "260930075300.0.0"
 OLD_DIGEST = "sha256:" + "a" * 64
 NEW_DIGEST = "sha256:" + "b" * 64
-PIN = {"version": NEW, "digest": NEW_DIGEST}
+PIN = {"tag": NEW, "version": NEW, "digest": NEW_DIGEST}
+CLI_PIN = {"tag": NEW + "-cli", "version": NEW, "digest": NEW_DIGEST}
 TAG_SHA = "c" * 40
 MAIN_SHA = "d" * 40
 T125_MODES = [*(f"transactions-{n}" for n in range(1, 5)), "mutants", "coverage"]
@@ -35,8 +38,44 @@ def compose(version=OLD, digest=OLD_DIGEST, service="aeon", image="aeon"):
         f"    {service} = {{\n"
         f'      image = "ghcr.io/inspr-at/{image}:{version}@{digest}"; # release\n'
         '      restart = "unless-stopped";\n'
-        "    };\n  };\n}\n"
+        "    };\n  };\n"
+        '  networks = {\n    aeon = {\n      driver = "bridge";\n    };\n  };\n}\n'
     )
+
+
+HOST = """{ config, ... }:
+let
+  # image = "only a comment";
+  hostdashPharos = import ../../lib/hostdash-pharos.nix {
+    host = "csb1";
+    baseSpec = import ./docker/compose-spec.nix;
+    selected = [ "csb1" ];
+  };
+  pill = "${config.x."image name"} aeon"; /* aeon.image = "x"; */
+in
+{
+  nixcfg.composeStack = {
+    enable = true;
+    spec =
+      let
+        spec = hostdashPharos.spec;
+      in
+      spec
+      // {
+        services = spec.services // {
+          traefik = spec.services.traefik // {
+            labels = [ "a=${builtins.hashString "sha256" (toString { a = ''b ''${c} image''; })}" ];
+          };
+          # Labels only.
+          aeon = spec.services.aeon // {
+            labels = map (l: l) spec.services.aeon.labels;
+          };
+        };
+      };
+  };
+  networking.hosts = config.nixcfg.composeStack.spec.services.traefik.image;
+}
+"""
 
 
 class DiffFixtures(unittest.TestCase):
@@ -61,6 +100,8 @@ class DiffFixtures(unittest.TestCase):
         self.path = self.repo / gate.PIN_PATH
         self.path.parent.mkdir(parents=True)
         self.path.write_text(compose())
+        self.host = self.repo / gate.HOST_PATH
+        self.host.write_text(HOST)
         self.base = self.commit()
 
     def git(self, *args):
@@ -79,6 +120,243 @@ class DiffFixtures(unittest.TestCase):
     def test_pin_only_with_release_comment(self):
         self.path.write_text(compose(NEW, NEW_DIGEST).replace("; # release\n", "; # next release\n"))
         self.assertEqual(self.classify(), PIN)
+
+    def changed_pin(self):
+        return gate.changed_pin(self.repo, self.base, self.commit())
+
+    def test_cli_image_is_a_pin_in_every_direction(self):
+        for before, after, pin in ((OLD + "-cli", NEW + "-cli", CLI_PIN), (OLD, NEW + "-cli", CLI_PIN),
+                                   (OLD + "-cli", NEW, PIN), (NEW, NEW + "-cli", CLI_PIN)):
+            with self.subTest(before=before, after=after):
+                self.path.write_text(compose(before))
+                self.base = self.commit()
+                self.path.write_text(compose(after, NEW_DIGEST))
+                head = self.commit()
+                self.assertEqual(gate.classify(self.repo, self.base, head), pin)
+                self.assertEqual(gate.changed_pin(self.repo, self.base, head), pin)
+
+    def test_this_repositorys_own_pin_is_known(self):
+        # NIX-614: the tag form changed with release 155, the made-up lines in
+        # these tests did not, and the gate stopped checking without a word.
+        for name in (gate.PIN_PATH, gate.HOST_PATH, gate.HOSTDASH_PATH):
+            (self.repo / name).parent.mkdir(exist_ok=True)
+            (self.repo / name).write_bytes((ROOT / name).read_bytes())
+        self.assertIsNotNone(self.changed_pin())
+        real = self.host.read_text()
+        merge = "aeon = spec.services.aeon // {\n"
+        self.assertEqual(real.count(merge), 1)
+        self.host.write_text(real.replace(merge, merge + 'image = "elsewhere";\n'))
+        with self.assertRaises(gate.GateError):
+            self.changed_pin()
+
+    def assert_refused(self, path, texts, reason="nix"):
+        """Refused with a reason, with a new pin and with the pin left alone."""
+        before = path.read_text() if path.exists() else None
+        for name, text in texts.items():
+            for pin in ((OLD, OLD_DIGEST), (NEW + "-cli", NEW_DIGEST)):
+                with self.subTest(name, pin=pin[0]):
+                    self.path.write_text(compose(*pin))
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(text(compose(*pin)) if callable(text) else text)
+                    argv = ["gate", "verify", "--repo", str(self.repo), "--base", self.base, "--head", self.commit()]
+                    out = io.StringIO()
+                    with patch.object(gate.sys, "argv", argv), contextlib.redirect_stdout(out), \
+                            patch.object(gate, "verify_registry"), patch.object(gate, "verify_tag"), \
+                            self.assertRaisesRegex(gate.GateError, reason):
+                        gate.main()
+                    self.assertEqual(out.getvalue(), "")
+        if before is None:
+            path.unlink()
+        else:
+            path.write_text(before)
+
+    def test_a_second_source_of_the_image_in_the_spec_fails(self):
+        image, end = "      image =", "    };\n  };\n  networks"
+        self.assertEqual(compose().count(image), 1)
+        self.assertEqual(compose().count(end), 1)
+
+        def swap(old, new):
+            return lambda text: text.replace(old, new, 1)
+
+        self.assert_refused(self.path, {
+            "merged after the braces": swap(end, "    } // { inherit image; };\n  };\n  networks"),
+            "merged on the next line": swap(end, "    }\n    # why\n    // extra;\n  };\n  networks"),
+            "merged before the braces": swap("    aeon = {", "    aeon = base // {"),
+            "second assignment": swap(image, '      image = "other";\n' + image),
+            "quoted name": swap(image, '      "image" = "other";\n' + image),
+            "computed name": swap(image, '      ${"image"} = "other";\n' + image),
+            "inherited": swap(image, "      inherit (other) image;\n" + image),
+            "only inherited": swap(image, "      inherit image; old ="),
+            "path into the service": swap("  networks", "  services.aeon.image = other;\n  networks"),
+            "path next to the service": swap("    aeon = {", "    aeon.image = other;\n    aeon = {"),
+            "service twice": swap("    aeon = {", '    "aeon" = other;\n    aeon = {'),
+            "services merged": swap(end, "    };\n  } // extra;\n  networks"),
+            "services computed": swap("  services = {", "  services = withDefaults {"),
+            "whole file merged": lambda text: text + "// extra\n",
+            "whole file computed": lambda text: "withDefaults " + text,
+        })
+
+    def test_a_second_source_of_the_image_in_the_host_fails(self):
+        merge, end = "aeon = spec.services.aeon // {\n", "aeon.labels;\n          };\n        };\n      };\n"
+        for text in (merge, end):
+            self.assertEqual(HOST.count(text), 1)
+        self.assert_refused(self.host, {
+            "image": HOST.replace(merge, merge + 'image = "other";\n'),
+            "image by path": HOST.replace("  networking", "  a.b.aeon.image = other;\n  networking"),
+            "quoted image": HOST.replace(merge, merge + '"image" = "other";\n'),
+            "inherited image": HOST.replace(merge, merge + "inherit (other) image;\n"),
+            "image helper": HOST.replace("let\n", 'let\n  fix = s: s // { image = "other"; };\n', 1),
+            "merged after the braces": HOST.replace(end, end.replace("};", "} // extra;", 1)),
+            "merged from a name": HOST.replace(merge, "aeon = spec.services.aeon // extra;\n x = {"),
+            "replaced": HOST.replace(merge, "aeon = extra // {\n"),
+            "inherited service": HOST.replace(merge, "inherit (other) aeon;\n x = {"),
+            "path into the service": HOST.replace(merge, "aeon.pull = extra;\n" + merge),
+            "services merged": HOST.replace(end, end.replace("        };\n      };", "        } // extra;\n      };")),
+            "spec merged": HOST.replace(end, end.removesuffix("};\n") + "} // extra;\n"),
+            "spec built otherwise": HOST.replace("spec.services // {", "fix spec.services // {"),
+            "merged in a second place": HOST.replace(
+                "  networking", "  other = let x = 1; in spec // { services = spec.services // { }; };\n  networking"),
+            "spec set twice": HOST.replace("  networking", "  nixcfg.composeStack.spec = extra;\n  networking"),
+            "string without end": HOST + "\'\'",
+            "brace without end": HOST + "{",
+        })
+        self.assert_refused(self.repo / gate.HOSTDASH_PATH, {
+            "image": '{ baseSpec }: baseSpec // { x.image = "other"; }\n',
+            "aeon": "{ baseSpec }: baseSpec // { services.aeon = other; }\n",
+        })
+        self.host.unlink()
+        with self.assertRaisesRegex(gate.GateError, "is missing"):
+            self.changed_pin()
+
+    def test_host_merge_without_an_image_passes(self):
+        for name, text in (("other labels", HOST.replace("map (l: l)", "map (l: l + l)")),
+                           ("no Aeon merge", HOST.replace("aeon = spec.services.aeon //", "other = spec.services.other //"))):
+            with self.subTest(name):
+                self.assertNotEqual(text, HOST)
+                self.host.write_text(text)
+                self.path.write_text(compose())
+                self.assertIsNone(self.changed_pin())
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST))
+                self.assertEqual(self.changed_pin(), CLI_PIN)
+
+    def test_pin_is_verified_when_the_image_was_unclear_before(self):
+        self.host.write_text(HOST.replace("            labels = map", '            image = "other";\n            labels = map'))
+        self.base = self.commit()
+        self.host.write_text(HOST)
+        self.assertEqual(self.changed_pin(), {"tag": OLD, "version": OLD, "digest": OLD_DIGEST})
+
+    def test_another_source_of_the_spec_fails(self):
+        source, call = "spec = hostdashPharos.spec;", "hostdashPharos = import ../../lib/hostdash-pharos.nix {"
+        base, end = "baseSpec = import ./docker/compose-spec.nix;", 'selected = [ "csb1" ];\n  };'
+        for text in (source, call, base, end):
+            self.assertEqual(HOST.count(text), 1)
+        # Rewrites every string of the spec, so also the image, without naming it.
+        mirror = ('lib.mapAttrsRecursive (_: v: if builtins.isString v then builtins.replaceStrings '
+                  '[ "ghcr.io/inspr-at/" ] [ "mirror.example/" ] v else v) ')
+        self.assert_refused(self.host, {
+            "rewritten": HOST.replace(source, f"spec = {mirror}hostdashPharos.spec;"),
+            "rewritten pin file": HOST.replace(source, f"spec = {mirror}(import ./docker/compose-spec.nix);"),
+            "rewritten one step later": HOST.replace(source, source + f" spec' = {mirror}spec;"),
+            "rewritten as a whole": HOST.replace("spec =\n      let", f"spec = {mirror}(let"),
+            "rewritten before hostdash": HOST.replace(base, f"baseSpec = {mirror}(import ./docker/compose-spec.nix);"),
+            "other pin file": HOST.replace(base, "baseSpec = import ./docker/other.nix;"),
+            "pin file from outside": HOST.replace(base, "inherit baseSpec;"),
+            "other hostdash": HOST.replace(call, "hostdashPharos = import ./hostdash.nix {"),
+            "hostdash merged": HOST.replace(end, end.replace("};", "} // extra;")),
+            "hostdash from outside": HOST.replace(call, "inherit (extra) hostdashPharos; old = {"),
+            "hostdash bound again": HOST.replace(
+                "composeStack = {", "composeStack = let inherit (extra) hostdashPharos; in {"),
+        }, "the source of spec changed: check the image by hand and update this gate")
+
+    def test_known_sources_of_the_spec(self):
+        for name, old, new in (
+            ("the pin file itself", "spec = hostdashPharos.spec;", "spec = import ./docker/compose-spec.nix;"),
+            ("comments and lines", "spec = hostdashPharos.spec;", "spec = # why\n hostdashPharos\n.spec ;"),
+            ("no canary sender", 'selected = [ "csb1" ];', "selected = [ ];"),
+            ("another reader", "  networking", "  x = hostdashPharos.exporter;\n  networking"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(HOST.count(old), 1)
+                self.host.write_text(HOST.replace(old, new))
+                self.path.write_text(compose())
+                self.assertIsNone(self.changed_pin())
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST))
+                self.assertEqual(self.changed_pin(), CLI_PIN)
+
+    def test_comments_and_whitespace_change_nothing(self):
+        for name, old, new in (
+            ("comment behind services", "  services = {\n", "  services = { # all of them; { }\n"),
+            ("comment behind aeon", "    aeon = {\n      image", "    aeon = { # AEON-13 // { image = 1; }\n      image"),
+            ("block comment", "  services = {\n", '  services = /* image = "x"; */ {\n'),
+            ("brace on its own line", "  services = {\n", "  services =\n    # why\n    {\n"),
+            ("closing braces", "    };\n  };\n  networks", "    } # aeon\n    ;\n\n  }; # services\n  networks"),
+            ("indentation", "    aeon = {\n      image =", "\taeon={\n  image\n   ="),
+            ("image inside a string", "      image =", '      note = "${x "}"} image = {";\n      more = \'\'\n image = "x"; \'\'\';\n\'\';\n      image ='),
+        ):
+            with self.subTest(name):
+                self.assertEqual(compose().count(old), 1)
+                self.path.write_text(compose().replace(old, new))
+                self.assertIsNone(self.changed_pin())
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST).replace(old, new))
+                self.assertEqual(self.changed_pin(), CLI_PIN)
+
+    def test_pin_among_other_changes_is_still_verified(self):
+        text = compose(NEW + "-cli", NEW_DIGEST)
+        for name, content in (
+            ("header", text.replace("# release header", "# updated release header")),
+            ("same service", text.replace('restart = "unless-stopped"', 'restart = "always"')),
+            ("added line", text + "# extra line\n"),
+            ("line above the image", text.replace("    aeon = {\n", '    aeon = {\n      container_name = "aeon";\n')),
+        ):
+            with self.subTest(name):
+                self.path.write_text(content)
+                self.assertEqual(self.changed_pin(), CLI_PIN)
+        (self.repo / "other.txt").write_text("a merge group with a second PR")
+        self.assertEqual(self.changed_pin(), CLI_PIN)
+        self.path.chmod(0o755)
+        self.assertEqual(self.changed_pin(), CLI_PIN)
+
+    def test_verify_mode_compares_a_pin_among_other_changes(self):
+        self.path.write_text(compose(NEW + "-cli", NEW_DIGEST) + "# extra line\n")
+        argv = ["gate", "verify", "--repo", str(self.repo), "--base", self.base, "--head", self.commit()]
+        with patch.object(gate.sys, "argv", argv), \
+                patch.object(gate, "verify_registry", side_effect=gate.GateError("wrong digest")) as registry:
+            with self.assertRaisesRegex(gate.GateError, "wrong digest"):
+                gate.main()
+        registry.assert_called_once_with(CLI_PIN)
+
+    def test_unknown_pin_form_fails(self):
+        good = compose(NEW + "-cli", NEW_DIGEST)
+        image = f'"ghcr.io/inspr-at/aeon:{NEW}-cli@{NEW_DIGEST}"'
+        for text in (
+            compose("latest", NEW_DIGEST), compose(NEW + "-arm64", NEW_DIGEST), compose(NEW + "-cli-cli", NEW_DIGEST),
+            compose(NEW + "-cli", "sha256:" + "b" * 63), good.replace("@" + NEW_DIGEST, ""),
+            good.replace("ghcr.io", "ghcr.example"), good.replace("inspr-at/aeon", "inspr-at/other"),
+            good.replace(image, "aeonImage"), good.replace(image, image + ' + "x"'),
+            good.replace("      image =", "      # image ="), good.replace("    aeon = {", "    app = {"),
+        ):
+            with self.subTest(text=text):
+                self.path.write_text(text)
+                with self.assertRaises(gate.GateError):
+                    self.changed_pin()
+        self.path.unlink()
+        with self.assertRaises(gate.GateError):
+            self.changed_pin()
+
+    def test_diff_without_an_aeon_pin_is_not_applicable(self):
+        self.path.write_text(compose().replace("; # release\n", "; # comment\n"))
+        self.assertIsNone(self.changed_pin())
+        self.path.write_text(compose().replace('restart = "unless-stopped"', 'restart = "always"'))
+        self.assertIsNone(self.changed_pin())
+        self.assertIsNone(gate.changed_pin(self.repo, self.base, self.base))
+        self.assertIsNone(gate.changed_pin(self.repo, "", self.base))
+        (self.repo / "other.txt").write_text("unrelated fixture")
+        self.path.write_text(compose())
+        head = self.commit()
+        with patch.object(gate, "command", wraps=gate.command) as calls:
+            self.assertIsNone(gate.changed_pin(self.repo, self.base, head))
+        read = {call.args[0][-1].partition(":")[2] for call in calls.call_args_list if "show" in call.args[0]}
+        self.assertEqual(read, {gate.PIN_PATH, gate.HOST_PATH})
 
     def test_second_hunk_runs_full_suite(self):
         self.path.write_text(compose(NEW, NEW_DIGEST).replace("# release header", "# updated release header"))
@@ -156,7 +434,7 @@ class RegistryFixtures(unittest.TestCase):
     def setUp(self):
         self.payload = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json"}'
         self.digest = "sha256:" + hashlib.sha256(self.payload).hexdigest()
-        self.pin = {"version": NEW, "digest": self.digest}
+        self.pin = {"tag": NEW, "version": NEW, "digest": self.digest}
         self.responses = [
             (b'{"token":"synthetic-fixture"}', {}),
             (self.payload, {"Docker-Content-Digest": self.digest}),
@@ -195,6 +473,69 @@ class RegistryFixtures(unittest.TestCase):
     def test_redirects_are_rejected(self):
         with self.assertRaises(gate.GateError):
             gate.NoRedirect().redirect_request(None, None, 302, "redirect", {}, "https://elsewhere.invalid/")
+
+
+class RealRegistryAnswer(unittest.TestCase):
+    """The gate against what ghcr.io really sent for release 166 on 2026-12-22."""
+
+    TAG, DIGEST = "261220052022.0.0", "sha256:591fef337bc3d9c809dc4e309f41e28cd878a9b2121f983d9d80233e9ac7a723"
+    OCI = "application/vnd.oci.image."
+    LAYERS = (
+        ("e2de96513ba9eb53b431787ec8a65cdde380ac4772a3e4c4b714dcfde2a102b5", 3849738),
+        ("9b1d0552a9aff877cdd7ae88881ed42d977f4f67a3fbe6f5e66ea87620022bbd", 369922252),
+        ("b716f594f4197ad45ebffbff3d3c9ec391e09745e876b3172c84b7350f26af2e", 151),
+        ("a0d7af1db36b3b9f901920830183f689f5902af61e80aa88c4dfb875a90f3516", 44392838),
+        ("956a851cc8e5f712977636f9c42d959565b32cd9c0d937a9bf08852d29bc6aeb", 3115),
+        ("98da275de1e483c85ba14fbc712355f255163c924cc152fc630cb874a891b748", 158132203),
+    )
+
+    def setUp(self):
+        layers = [{"mediaType": self.OCI + "layer.v1.tar+gzip", "digest": "sha256:" + digest, "size": size}
+                  for digest, size in self.LAYERS]
+        layers[-1]["annotations"] = {"buildkit/rewritten-timestamp": "0"}
+        cli = json.dumps({
+            "schemaVersion": 2, "mediaType": self.OCI + "manifest.v1+json",
+            "config": {"mediaType": self.OCI + "config.v1+json", "size": 3134,
+                       "digest": "sha256:0487a60760b30dd587e08dfb55261a273f768ee555acd44639a1866f60a96be4"},
+            "layers": layers}, indent=2).encode()
+        # json.dumps keeps the key order above; ghcr sends digest before size.
+        cli = re.sub(rb'"size": 3134,\n    ("digest": "[^"]+")', rb'\1,\n    "size": 3134', cli)
+        self.assertEqual("sha256:" + hashlib.sha256(cli).hexdigest(), self.DIGEST, "not the real bytes")
+        plain = b'{"schemaVersion":2,"mediaType":"the image without the CLI"}'
+        self.manifests = {self.TAG + "-cli": cli, self.DIGEST: cli, self.TAG: plain}
+        opener = patch.object(gate.urllib.request, "build_opener")
+        opener.start().return_value.open.side_effect = self.answer
+        self.addCleanup(opener.stop)
+
+    def answer(self, request, timeout):
+        url, bearer = request.full_url, request.get_header("Authorization")
+        if url == "https://ghcr.io/token?service=ghcr.io&scope=repository%3Ainspr-at%2Faeon%3Apull":
+            return self.response(b'{"token":"synthetic-fixture"}\n', "application/json")
+        reference = url.removeprefix("https://ghcr.io/v2/inspr-at/aeon/manifests/")
+        if bearer != "Bearer synthetic-fixture" or reference not in self.manifests:
+            raise gate.urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        payload = self.manifests[reference]
+        self.assertIn(self.OCI + "manifest.v1+json", request.get_header("Accept"))
+        return self.response(payload, self.OCI + "manifest.v1+json",
+                             "docker-content-digest: sha256:" + hashlib.sha256(payload).hexdigest())
+
+    @staticmethod
+    def response(payload, media_type, *headers):
+        # Header names arrive in lower case, unlike in the dicts above.
+        lines = [f"content-length: {len(payload)}", f"content-type: {media_type}", *headers]
+        answer = contextlib.nullcontext(io.BytesIO(payload))
+        answer.enter_result.status = 200
+        answer.enter_result.headers = http.client.parse_headers(io.BytesIO("\r\n".join(lines + ["", ""]).encode()))
+        return answer
+
+    def test_right_digest_passes_for_the_tag_that_is_pinned(self):
+        gate.verify_registry({"tag": self.TAG + "-cli", "version": self.TAG, "digest": self.DIGEST})
+
+    def test_digest_of_the_other_image_or_an_unknown_one_fails(self):
+        for tag, digest in ((self.TAG, self.DIGEST), (self.TAG + "-cli", NEW_DIGEST),
+                            ("261217071020.0.0-cli", self.DIGEST)):
+            with self.subTest(tag=tag, digest=digest), self.assertRaises(gate.GateError):
+                gate.verify_registry({"tag": tag, "version": tag[:16], "digest": digest})
 
 
 class GitTransportFixtures(unittest.TestCase):
@@ -354,7 +695,8 @@ os.execvp('git', ['git', 'upload-pack', os.environ['FIXTURE_GIT_REMOTE']])
 class JobFixtures(unittest.TestCase):
     def run_mode(self, mode, pin):
         output = io.StringIO()
-        with patch.object(gate, "classify", return_value=pin), patch.object(gate.sys, "argv", ["gate", mode]), contextlib.redirect_stdout(output):
+        with patch.object(gate, "classify", return_value=pin), patch.object(gate, "changed_pin", return_value=pin), \
+                patch.object(gate.sys, "argv", ["gate", mode]), contextlib.redirect_stdout(output):
             gate.main()
         return output.getvalue()
 
@@ -401,10 +743,11 @@ class WorkflowFixtures(unittest.TestCase):
             self.assertIn('>> "$GITHUB_OUTPUT"', steps[1]["run"])
             for step in steps[2:]:
                 with self.subTest(shard=shard, step=step.get("name", step.get("uses"))):
-                    # Cleanup also runs after T38 fails; exact pin-only diffs
-                    # still skip every rollout step, including cleanup.
+                    # Cleanup also runs after T38 or T37 fails; exact pin-only
+                    # diffs still skip every rollout step, including cleanup.
                     expected = "steps.pin.outputs.pin_only != 'true'"
-                    if step.get("name") == "Clean up private hsb0 input access (OPS-355)":
+                    if step.get("name") in ("Clean up private hsb0 input access (OPS-355)",
+                                            "Clean up private hsb8 input access (OPS-506)"):
                         expected = "always() && " + expected
                     self.assertEqual(step["if"], expected)
 
@@ -490,12 +833,16 @@ printf 'validated=%s\n' "$checked"
 
     def test_shards_keep_job_local_prerequisites(self):
         shards = [self.workflow["jobs"][name]["steps"] for name in self.contracts]
-        private, = [steps for steps in shards if any(step.get("id") == "hausnetz-input" for step in steps)]
-        evidence, = [i for i, step in enumerate(private) if "tests/T38-" in step.get("run", "")]
-        self.assertEqual(private[evidence - 1]["id"], "hausnetz-input")
-        self.assertEqual(private[evidence + 1]["name"], "Clean up private hsb0 input access (OPS-355)")
+        # OPS-506: T37 evaluates the merged hsb8 configuration in a shard of its own.
+        self.assertEqual(sum(step.get("id") == "hausnetz-input" for steps in shards for step in steps), 2)
+        for test, cleanup in (("tests/T37-", "Clean up private hsb8 input access (OPS-506)"),
+                              ("tests/T38-", "Clean up private hsb0 input access (OPS-355)")):
+            (private, evidence), = [(steps, i) for steps in shards for i, step in enumerate(steps)
+                                    if test in step.get("run", "")]
+            self.assertEqual(private[evidence - 1]["id"], "hausnetz-input")
+            self.assertEqual(private[evidence + 1]["name"], cleanup)
         for test in ("T64-fleet-nix-maintenance.sh", "T54-doctrine-private-fleet-boundary.sh",
-                     "T68-ncps-warmer-fleet.sh", "T99-hausnetz-hsb0.sh"):
+                     "T68-ncps-warmer-fleet.sh", "T99-hausnetz-hsb0.sh", "T143-hausnetz-hsb8.sh"):
             consumer, = [i for i, step in enumerate(private) if test in step.get("run", "")]
             self.assertGreater(consumer, evidence + 1)
         routing, = [steps for steps in shards if any("git submodule update" in step.get("run", "") for step in steps)]

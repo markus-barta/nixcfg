@@ -159,8 +159,20 @@ if [ -z "$(git -C "${repo}" status --porcelain 2>/dev/null)" ]; then
       invalid = host.extendModules {
         modules = [{ nixcfg.composeStack.autoUpdate.excludeFromPull = [ "ops297-unknown-service" ]; }];
       };
+      twoLogins = host.extendModules {
+        modules = [{
+          nixcfg.composeStack.registryLogins = host.pkgs.lib.mkForce (map (registry: {
+            inherit registry;
+            username = "ops789";
+            passwordFile = "/ops789-password";
+          }) [ "first.example" "second.example" ]);
+        }];
+      };
     in {
       script = cfg.systemd.services."compose-csb1-update".script;
+      locks = cfg.systemd.services."compose-csb1-update".environment.COMPOSE_UPDATE_DEPLOY_LOCKS;
+      state = cfg.systemd.services."compose-csb1-update".serviceConfig.StateDirectory;
+      twoLogins = twoLogins.config.systemd.services."compose-csb1-update".preStart;
       services = builtins.mapAttrs (_: service: {
         hasImage = service ? image;
         profiles = service.profiles or [];
@@ -180,6 +192,8 @@ words = shlex.split(contract["script"].replace("\\\n", ""))
 command = words[next(i for i, word in enumerate(words)
                      if word.endswith("/bin/compose-update-transaction")):]
 assert command[8] == "targets", "csb1 must use targeted pulls"
+assert contract["locks"] == "/run/nixos/switch-to-configuration.lock", "a switch must hold off the updater (OPS-789)"
+assert contract["state"] == "compose-csb1-update", "the updater must remember an unreachable registry (OPS-789)"
 targets = command[9:]
 services = contract["services"]
 assert contract["composeProfiles"] == "", "enabled Compose profiles need pull-set coverage"
@@ -194,6 +208,8 @@ assert len(contract["rejected"]) == 1, "unknown exclusion did not fail its asser
 assert "ops297-unknown-service" in contract["rejected"][0]["message"]
 print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK")
 ' <<<"${csb1_contract}"
+  # OPS-789: run the generated login step for two registries with a stub docker.
+  python3 "${repo}/tests/compose-registry-login.py" <<<"${csb1_contract}"
   # NIX-384: once the pull token exists, both root-run units must log in to
   # ghcr.io before compose touches the private inspr-auth image.
   # OPS-846: the ciphertext lives in the private nixcfg-secrets input. Resolve it in a
@@ -211,11 +227,30 @@ print("OPS-297 evaluated csb1 pull selection and unknown-exclusion assertion OK"
           echo "FAIL: ${unit} does not log in to ghcr.io before compose (NIX-384)"
           exit 1
         }
+      # OPS-789: only the weekly update may skip an unreachable registry at login.
+      case "${unit}:${pre_start}" in
+      compose-csb1-update:*/bin/registry-attempt*registry-unreachable*) ;;
+      compose-csb1-update:* | compose-csb1:*registry-attempt*)
+        echo "FAIL: ${unit} handles an unreachable registry at login wrongly (OPS-789)"
+        exit 1
+        ;;
+      esac
     done
   fi
 else
   echo "SKIP: dirty tree — NIX-348 evidence guard blocks csb1 eval; commit first"
 fi
+
+# OPS-1039: a rotated mail relay key converges the smtp service alone, on every host with a relay.
+[[ "$(nix-instantiate --eval --strict "${repo}/tests/compose-service-trigger-eval.nix")" == true ]]
+while read -r config; do
+  host="$(basename "$(dirname "$config")")"
+  grep -Fq "serviceRestartTriggers.smtp = [ config.age.secrets.${host}-mailrelay-env.file ];" "$config" ||
+    {
+      echo "FAIL: ${host} keeps the old relay key after a rotation (OPS-1039)"
+      exit 1
+    }
+done < <(grep -l 'age.secrets.[a-z0-9]*-mailrelay-env = ' "${repo}"/hosts/*/configuration.nix)
 
 # OPS-1064: every checkout file bind must independently change only Restic's label.
 nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" --apply '
@@ -229,13 +264,14 @@ if [[ ${GITHUB_ACTIONS:-} != true ]]; then
   nix eval --impure --raw --file "${repo}/tests/compose-stack-eval.nix" csb1.checkAssertions
 fi
 python3 -B "${repo}/tests/csb1-postgres-backup.py"
+python3 -B "${repo}/hosts/csb1/scripts/test-aeon-backup.py"
 
 # OPS-1051: keep the hsb0 backup roots and read-only mounts in sync. A separate
 # AdGuardHome bind would dereference the symlink and duplicate private/ data.
 (
   cd "$repo"
-  # The public compose CI job lacks the private hausnetz input. CI evaluates
-  # hsb0 in its dedicated flake job. Locally check the merged assertions too.
+  # CI evaluates hsb0 in its dedicated flake job, not here. Locally check the
+  # merged assertions too.
   if [[ ${GITHUB_ACTIONS:-} != true ]]; then
     nix eval --impure --raw --file tests/compose-stack-eval.nix hsb0.checkAssertions
   fi
@@ -277,6 +313,8 @@ python3 -B "${repo}/tests/csb1-postgres-backup.py"
     assert builtins.all (p: builtins.elem p job.path) [ "curl" "unzip" ];
     assert host.services.hausnetz.listen == "0.0.0.0:8377";
     assert builtins.elem "127.0.0.1/32" host.services.hausnetz.allowFrom;
+    # OPS-789: the lock hausnetz-cd and every manual hsb0 switch hold.
+    assert host.nixcfg.composeStack.autoUpdate.deployLocks == [ "/run/hsb0-deploy.lock" ];
     job.script
   ')
   # Keep the evaluated shell script out of Python's command-line arguments.
@@ -492,7 +530,7 @@ PY
 )
 
 # OPS-1057: force merged assertions and pin the rendered backup mounts, schedule
-# and Pharos-only reporting. Neither family host needs the hsb0 export timer.
+# and Pharos-only reporting. T143 covers the hausnetz export timer on hsb8.
 (
   cd "$repo"
   # shellcheck disable=SC2016 # Nix interpolation.
@@ -542,22 +580,51 @@ PY
   ' >/dev/null
 )
 
+# OPS-1126: hsb8's picture page has no login. Merged host: it is published on the
+# host's LAN and tailnet address only, a guard in front of the container drops every
+# tailnet device that is not listed, 8080 stays closed in the NixOS firewall, only a
+# PR changes the image, and /data is a directory of its own that Restic reads.
+(
+  cd "$repo"
+  nix eval --impure --json --file tests/compose-stack-eval.nix hsb8 --apply '
+    host: {
+      service = host.renderedSpec.services.pixdcon;
+      lan = map (ip: ip.address) host.interfaces.enp2s0f0.ipv4.addresses;
+      restic = host.renderedSpec.services.restic-cron-hetzner.volumes;
+      firewall = {
+        inherit (host.firewall) allowedTCPPorts allowedTCPPortRanges interfaces;
+      };
+      inherit (host) tmpfiles;
+      nonlocalBind = host.sysctl."net.ipv4.ip_nonlocal_bind" or 0;
+      compose = { inherit (host.services.compose-hsb8) requires after; };
+      guard = {
+        inherit (host.services.pixdcon-tailnet-guard)
+          before wantedBy reloadIfChanged preStop postStop serviceConfig;
+      };
+      # What the rule copies to config.json; the unit test compares the content.
+      start = builtins.concatMap (
+        rule:
+        let
+          source = builtins.match "C /var/lib/pixdcon/config.json .* (/nix/store/[^ ]+)" rule;
+        in
+        if source == null then [ ] else [ (builtins.readFile (builtins.head source)) ]
+      ) host.tmpfiles;
+    }
+  ' | python3 -B "${repo}/tests/hsb8-pixdcon.py"
+)
+
 # NIX-385: hsb8 intentionally has no host notification transport. Keep the
 # operational decision visible both on its dashboard and in the runbook until a
 # reviewed fleet-wide transport exists; do not silently regress to an implied
 # alert path that operators cannot rely on.
-grep -Fq 'foot = "Sat 05:00 · intentionally silent; check journal";' \
-  "${repo}/hosts/hsb8/configuration.nix" ||
-  {
-    echo "FAIL: hsb8 HostDash no longer states the compose-update notification decision (NIX-385)"
-    exit 1
-  }
-grep -Fq '"foot": "Sat 05:00 · intentionally silent; check journal"' \
-  "${repo}/hosts/csb1/docker/pharos/manifests/hsb8.json" ||
-  {
-    echo "FAIL: csb1 Pharos manifest no longer carries the hsb8 notification decision (NIX-385)"
-    exit 1
-  }
+# The board shows either language (OPS-762), so both texts state it.
+for foot in 'en|Sat 05:00 · intentionally silent; check journal' 'de|Sa 05:00 · absichtlich ohne Meldung; siehe Journal'; do
+  grep -Fq "${foot%%|*} = \"${foot#*|}\";" "${repo}/hosts/hsb8/configuration.nix" ||
+    {
+      echo "FAIL: hsb8 HostDash no longer states the compose-update notification decision (NIX-385): ${foot}"
+      exit 1
+    }
+done
 grep -Fq '**Decision (NIX-385): keep this updater intentionally silent for now.**' \
   "${repo}/hosts/hsb8/docs/RUNBOOK.md" ||
   {
@@ -610,9 +677,8 @@ fi
 # OPS-308: both Aeon service bindings must resolve to the mounted file transport.
 bash "${repo}/tests/T97-aeon-upstream-transport.sh"
 
-# hsb0 needs the private hausnetz input, which this CI job can't fetch.
-# Run `python3 tests/compose_stack_gate.py hsb0` where that key is available
-# (follow-up PIXD-107).
+# CI leaves hsb0 out of this job. Run `python3 tests/compose_stack_gate.py hsb0`
+# where its private hausnetz input is available (follow-up PIXD-107).
 python3 "${gate}" csb0 csb1 hsb1 hsb8 hsb9
 
 echo "T37 compose-stack contract OK"

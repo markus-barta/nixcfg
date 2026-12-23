@@ -264,9 +264,11 @@ The upstream store template contains no users. After upstream preStart and the
 existing static-leases hook, the injector runs as DynamicUser, reads the private
 systemd credential and atomically replaces runtime YAML (0600, same ownership).
 No root merge or sandbox relaxation is used. `LoadCredential` and agenix are
-only declared when the ciphertext exists. An empty `SetCredential` fallback
-lets a missing runtime source reach the injector instead of failing in systemd.
-Missing or malformed users cause a fresh random bcrypt user and loopback-only
+only declared when the ciphertext exists. There is no fallback for a missing
+runtime source (OPS-812): without `/run/agenix/<host>-adguard-users` systemd does
+not start AdGuard (`status=243/CREDENTIALS`) and DNS/DHCP are down; roll back as
+above. systemd retries every 10 seconds and starts AdGuard once the file is back.
+Malformed users cause a fresh random bcrypt user and loopback-only
 HTTP binding, preserving DNS/DHCP settings. The unknown password is discarded;
 the runtime marker causes the minute health check to fail visibly. Restoring a
 valid secret and restarting recopies the template, restores the configured HTTP
@@ -326,6 +328,10 @@ cd ~/nixcfg
 git pull
 just switch
 ```
+
+Changed firewall rules reload the NixOS firewall, which drops packets for a
+moment. hsb8 serves DNS and DHCP for the house, so switch such a change in the
+daytime and check a real DHCP renewal on one device afterwards.
 
 ### Rollback to Previous Generation
 
@@ -424,7 +430,7 @@ grep "location =" ~/nixcfg/hosts/hsb8/configuration.nix
 ### Emergency login `sos` (OPS-1090)
 
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
-Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+Manager and no `/home`. Enabled with the hsb8 rollout step (OPS-1090).
 The password is in 1Password, item **`sos hsb8`**, and on this host only. SSH accepts it from the
 tailnet and this house's LAN, never from the internet.
 
@@ -505,6 +511,101 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 - Data lives under `/srv/hsb8/mounts/` (NIX-236 moved it off `/home/gb`).
   `/home/gb/docker/` is **retired and gone** — if a doc still points there, it is stale.
 
+### pixdcon (OPS-1126)
+
+Picture page for an e-paper frame in this LAN: it mirrors one shared photo album
+and renders the pictures that the frame fetches. No pixel displays, no MQTT.
+
+| Item             | Value                                                                            |
+| ---------------- | -------------------------------------------------------------------------------- |
+| **At home**      | <http://192.168.1.100:8080/> for every device in this LAN, no login              |
+| **On Tailscale** | <http://100.64.0.3:8080/>, only for the devices listed in `pixdcon-tailnet.nix`  |
+| **Data**         | `/var/lib/pixdcon`, `/data` in the container, root only                          |
+| **Outgoing**     | HTTPS to Apple, every 15 minutes                                                 |
+| **Memory**       | limit 1 GB; it uses about 40 MB when idle                                        |
+| **Pin**          | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it |
+
+`frames/` under the data directory holds everything entered on the page: the
+album link (`album/source.json`), paired frames with their token hashes
+(`clients.json`) and the mirrored photos. Whoever has the link sees the album, so
+nothing from there goes into Git, a ticket or a chat. `config.json` is for pixel
+displays and stays empty. The system creates it when it is missing and never
+overwrites it.
+
+Do not open 8080 in the NixOS firewall: Docker forwards both addresses past it.
+After a switch, check from all sides:
+
+```bash
+curl -sS -m 5 http://192.168.1.100:8080/api/health # on hsb8 or in its LAN: "status":"ok"
+curl -sS -m 5 http://100.64.0.3:8080/api/health    # on a listed device: the same
+ssh -p 2222 mba@100.64.0.4 curl -sS -m 5 http://100.64.0.3:8080/ # from csb1: must time out
+ssh mba@100.64.0.3 "docker ps --filter name=pixdcon --format '{{.Status}}'" # (healthy)
+ssh mba@100.64.0.3 sudo iptables -t raw -vnL pixdcon-tailnet # one RETURN per device, DROP last
+```
+
+**Who may open it over Tailscale.** Only the addresses in `devices` in
+`hosts/hsb8/pixdcon-tailnet.nix`. To add or change a device, change two lines:
+the list and `DEVICES` in `tests/hsb8-pixdcon.py`, with the address from
+`tailscale status`. Then merge and switch. That reloads
+`pixdcon-tailnet-guard.service` and restarts nothing. The tailnet policy is wider
+and does not protect this page: it lets the user devices and the servers reach
+every port here.
+
+The guard drops TCP 8080 from `tailscale0` for everyone else, before Docker and
+Tailscale accept it. Its rules stay when the service stops, until the next boot.
+Look at `journalctl -u pixdcon-tailnet-guard` when it fails:
+
+- **On a changed list** it closes the page for every tailnet device, so that a
+  removed one does not stay in. The LAN is not affected. Once the cause is gone,
+  `sudo systemctl reload pixdcon-tailnet-guard` opens it for the new list.
+- **At boot** the page does not start at all, in the LAN neither: the container
+  mounts `/run/pixdcon-tailnet-guard`, which exists only while the guard is
+  active. Repair with the command below. The restart of `compose-hsb8` also
+  recreates `hsb8-home`, so the front page and hausnetz on 8378 are away for a
+  few seconds.
+
+```bash
+sudo systemctl restart pixdcon-tailnet-guard && sudo systemctl restart compose-hsb8
+```
+
+**Tailnet address off again.** Remove `"100.64.0.3:8080:8080"` and the guard's
+mount from `docker/compose-spec.nix`, and `pixdcon-tailnet.nix` with its import
+and tests; or roll back to the previous generation. Both recreate the container
+and leave its data alone. The rules for 8080 stay until the next boot and do no
+harm.
+
+**Stop for now.** `docker stop pixdcon`, and `docker start pixdcon` to bring it
+back. A boot, the weekly update or a switch that changes the compose stack also
+starts it again; other switches leave it stopped.
+
+**Take it out.** Remove the `pixdcon` service from `docker/compose-spec.nix`, its
+two tmpfiles rules from `configuration.nix`, `pixdcon-tailnet.nix` with its script
+and import, and its test (`tests/hsb8-pixdcon.py`, called in T37), then switch:
+`removeOrphans` removes the container. The data stays in `/var/lib/pixdcon` until
+someone deletes it, and in the backups for as long as they are kept.
+
+**Restore `frames/`.** Paired frames and the album link come back with it. Not
+between 02:30 and 04:00, when backup and cleanup run. `latest` is last night's
+state; `docker exec restic-cron-hetzner restic snapshots` lists older ones. In
+bash or zsh on a workstation:
+
+```bash
+ssh mba@192.168.1.100 'sudo bash -euo pipefail -s' <<'EOF'
+new=$(mktemp -d /var/lib/pixdcon-restore.XXXXXX)
+docker exec restic-cron-hetzner restic dump latest /backup/var/lib/pixdcon/frames |
+  tar -xp -C "$new" --strip-components 4
+test -s "$new/frames/clients.json" || test -s "$new/frames/album/source.json"
+docker stop pixdcon
+if [ -e /var/lib/pixdcon/frames ]; then mv /var/lib/pixdcon/frames "$new/frames.before"; fi
+mv "$new/frames" /var/lib/pixdcon/frames
+docker start pixdcon
+echo "previous state: $new"
+EOF
+```
+
+If a step before `docker stop` fails, nothing has changed. Remove the directory
+with the previous state once the page is right; Restic would keep saving it.
+
 ### Home Assistant (Deployed 2025-12-21)
 
 | Item                    | Value                                  |
@@ -524,9 +625,10 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 # Expected containers:
 # - homeassistant (HA core)
 # - mosquitto (local MQTT, may be unused)
-# - hsb8-home (HostDash nginx)
+# - hsb8-home (nginx: HostDash on 80, hausnetz on 8378)
 # - pharos-beacon (fleet reporting, outbound only)
 # - restic-cron-hetzner (backups)
+# - pixdcon (picture page for an e-paper frame, LAN and two tailnet devices)
 #
 # NOT watchtower. It was retired and is actively reaped by
 # composeStack removeOrphans = true. If it ever reappears, something
@@ -567,6 +669,69 @@ Installed custom integrations are in `/srv/hsb8/mounts/homeassistant/custom_comp
 To install new integrations: HACS → Integrations → Explore & Download
 
 ---
+
+### hausnetz (OPS-506)
+
+Network map of this house, configured in `hosts/hsb8/hausnetz.nix`. It has its
+own pin and its own data and shares nothing with hsb0.
+
+| Item             | Value                                                                  |
+| ---------------- | ---------------------------------------------------------------------- |
+| **At home**      | <http://192.168.1.100:8378/>                                           |
+| **On Tailscale** | <http://100.64.0.3:8378/> for the nodes the Headscale ACL lets through |
+| **Login**        | none, as on hsb0                                                       |
+| **Data**         | `/var/lib/private/hausnetz`, empty at first start                      |
+| **On**           | sweep, ARP table, AdGuard leases (copy), mDNS, SSDP, web check         |
+| **Nightly copy** | 01:50 to `/var/lib/hausnetz-export`, 7 kept; Restic follows at 02:30   |
+
+Off on purpose, each with a test in T143: Shelly healing, MQTT presence,
+Starlink, passive ARP/DHCP capture, energy, invoice reader, sheets, share
+origin, Farbspiel, automatic deployment.
+
+The browser talks to nginx in `hsb8-home` on 8378, nginx to `hausnetz.service`
+on 8377. Port 8377 is open for the container bridge only. Tailscale accepts its
+own traffic before the NixOS firewall is asked, so
+`hausnetz-tailnet-guard.service` drops TCP 8377 and UDP 5353 and 1901 from
+`tailscale0`, IPv4 and IPv6. hausnetz does not start without it.
+The other containers on that bridge (Mosquitto, Restic) can reach 8377 too. That
+is accepted: hausnetz has no login, and every device in the house may open 8378.
+
+For mDNS answers the LAN firewall now lets UDP 5353 in. Home Assistant listens
+on the same port, hears them too and may offer newly found devices.
+
+If 8378 answers 403 to everyone, Docker has recreated `docker_default` with
+another subnet: update `allowFrom` in `hausnetz.nix` and the gateway address in
+`docker/hsb8-home-hausnetz.conf`. 502 means `hausnetz.service` is down; the
+front page on port 80 does not depend on it.
+
+`net.ipv4.ip_nonlocal_bind = 1` lets Docker publish 100.64.0.3:8378 at boot
+before Tailscale has set the address. Without it `hsb8-home` would come up with
+no network at all, front page included (OPS-521).
+
+**Update the pin.** Take only a release that hsb0 has already accepted, one
+behind hsb0. hsb8 has no key for the private repository, so copy the source
+there before the build.
+
+1. In `flake.nix` change the revision of `hausnetz-hsb8`. In `flake.lock` copy
+   `rev`, `narHash`, `lastModified` and `revCount` from the `hausnetz` node of
+   the commit that pinned hsb0 to that release. Run
+   `bash tests/T143-hausnetz-hsb8.sh`.
+2. On a workstation with access, in the merged checkout:
+
+   ```bash
+   src=$(nix eval --impure --raw --expr '(builtins.getFlake (toString ./.)).inputs.hausnetz-hsb8.outPath')
+   nix copy --no-check-sigs --to ssh-ng://mba@100.64.0.3 "$src"
+   ssh mba@100.64.0.3 nix hash path --type sha256 --sri "$src" # must equal narHash in flake.lock
+   ```
+
+3. Build and switch as in "Update & Switch Configuration", with its note on the
+   firewall. The system keeps the source, so garbage
+   collection does not remove it. A build that asks GitHub for
+   `inspr-at/hausnetz` means that step 2 is missing.
+
+**Way back.** Roll back to the previous generation. That stops hausnetz, removes
+its firewall rules and recreates `hsb8-home` without 8378. The data stays.
+`ip_nonlocal_bind` stays 1 until the next reboot, which is harmless.
 
 ### Nightly Restic backup (OPS-1057)
 
@@ -674,8 +839,12 @@ journalctl -u compose-hsb8-update.service --since '2 weeks ago' | tail -40
 > Pharos status file, while the Telegram bot is owned remotely by csb0. Reusing
 > either path here would widen secret access or couple this family server to a
 > different host. A failed update remains durable and visible as a failed
-> systemd unit; it is not converted into success. Check the unit journal after
-> the Saturday run.
+> systemd unit; it is not converted into success. Two cases change nothing and
+> end as `compose update skipped: …` with exit 0 (OPS-789): a running switch or
+> deploy, and a registry that is not reachable (exact list:
+> `modules/shared/compose-stack/registry-attempt.sh`). A second run in a row
+> without the registry fails the unit. Check the unit journal after the Saturday
+> run.
 
 Revisit this decision when a reviewed fleet-wide host-alert transport exists,
 or before increasing the update cadence. At that point, add failure-only

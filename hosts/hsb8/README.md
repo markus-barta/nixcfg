@@ -17,10 +17,11 @@
 | **Storage**           | 120 GB Kingston SV300S37A SSD (111.8 GB usable)                            |
 | **Filesystem**        | ZFS (zroot pool, 7% used, compression enabled)                             |
 | **Static IP**         | `192.168.1.100`                                                            |
-| **MAC Address**       | `40:6c:8f:18:dd:24`                                                        |
+| **MAC Address**       | not in this public repository; `ip link` on hsb8 shows it                  |
 | **Network Interface** | `enp2s0f0`                                                                 |
 | **SSH Access**        | `ssh mba@192.168.1.100` or `ssh mba@hsb8.lan`                              |
 | **HostDash**          | `http://hsb8.lan/` or `http://192.168.1.100/`                              |
+| **hausnetz**          | `http://192.168.1.100:8378/`, see [RUNBOOK](./docs/RUNBOOK.md)             |
 | **Location**          | Currently at jhw22 (Markus' home), deployment target: ww87 (parents' home) |
 | **Users**             | `mba` (admin), `gb` (Gerhard)                                              |
 | **ZFS Host ID**       | `cdbc4e20`                                                                 |
@@ -327,11 +328,11 @@ AdGuard Home: Enabled (DNS + DHCP)
 
 ### Static DHCP Lease
 
-The MAC address `40:6c:8f:18:dd:24` has a static lease configured in miniserver99's AdGuard Home:
+The MAC address `<HSB8_MAC>` has a static lease configured in miniserver99's AdGuard Home:
 
 ```json
 {
-  "mac": "40:6c:8f:18:dd:24",
+  "mac": "<HSB8_MAC>",
   "ip": "192.168.1.100",
   "hostname": "hsb8"
 }
@@ -584,8 +585,8 @@ The static leases are based on the Pi-hole backup from parents' network and incl
 
 ```json
 [
-  {"mac": "78:d2:94:ac:3a:76", "ip": "192.168.1.2", "hostname": "orbi-rbr"},
-  {"mac": "98:9e:63:2e:f1:be", "ip": "192.168.1.168", "hostname": "imac-gb"},
+  {"mac": "AA:BB:CC:DD:EE:01", "ip": "192.168.1.2", "hostname": "orbi-rbr"},
+  {"mac": "AA:BB:CC:DD:EE:02", "ip": "192.168.1.168", "hostname": "imac-gb"},
   ...
 ]
 ```
@@ -707,12 +708,12 @@ The IP address `192.168.1.100` was thoroughly investigated before assignment to 
 - ✅ Not in active use by any machine or service
 - ✅ Not assigned in AdGuard Home (current DNS/DHCP server)
 - ✅ Only present in inactive Pi-hole configs (legacy, decommissioned)
-- ✅ Historically associated with this MAC address (`40:6c:8f:18:dd:24`)
+- ✅ Historically associated with this MAC address (`<HSB8_MAC>`)
 
 **Historical Usage:**
 
 - Found in old Pi-hole migration backup as "miniserver" at 192.168.1.100
-- Same MAC address: `40:6c:8f:18:dd:24`
+- Same MAC address: `<HSB8_MAC>`
 - Suggests this machine **IS** the old "miniserver" that previously held this IP
 - Makes this assignment a **return to its original IP address**
 

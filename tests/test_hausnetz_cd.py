@@ -41,7 +41,7 @@ mutant = os.environ.get("HAUSNETZ_CD_SOURCE")
 if mutant is not None:
     SOURCE = mutant_source(mutant)
 sys.path.insert(0, str(SOURCE))
-from common import (Manual, EXECUTOR_BUDGET, POLL_BUDGET, POLL_INTERVAL, SSH_RETRY_TIMEOUT,
+from common import (ACCEPTANCE_TIMEOUT, Manual, EXECUTOR_BUDGET, POLL_BUDGET, POLL_INTERVAL, SSH_RETRY_TIMEOUT,
                     UNIT_RUNTIME_MAX, coordinate, gate_closures, gate_g1, gate_g2, gate_g4, gate_units,
                     parse_export, prepare_result, strict_json)
 from orchestrate import REMOTE, ledger, save_state, tick, validate_result
@@ -172,7 +172,10 @@ class Fixture:
             "ssh_retry_timeout": 0.4, "backup_preflight_budget": 0.1, "backup_copy_budget": 0.1, "backup_ack_margin": 0.05,
             "acceptance_command": [str(self.bin / "acceptance"), "{trusted_rev}", "just", "acceptance",
                                    "{url}", "{version}", "{caps_sha256}"],
-            "acceptance_url": "http://fixture.invalid", "acceptance_timeout": 2,
+            # OPS-964: the checker gets the production budget, so a slow machine does not make it a red checker. The
+            # clock stays real: a machine that stalls past poll_timeout, the backup ack window or tick()'s own limit
+            # still fails a live tick. A test about the checker's deadline sets its own short one.
+            "acceptance_url": "http://fixture.invalid", "acceptance_timeout": ACCEPTANCE_TIMEOUT,
             "alarm_command": [str(self.bin / "alarm")],
             "secondary_telegram_command": [str(self.bin / "ssh"), "-T", "-o", "BatchMode=yes",
                                            "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=yes",
@@ -383,28 +386,6 @@ class TestCD(unittest.TestCase):
         self.assertEqual(entrypoint.count("execute.main()"), 1)
         self.f.executor_path.write_text(entrypoint.replace("execute.main()", setup + "\nexecute.main()"))
 
-    def logical_acceptance_clock(self):
-        # These cap tests need the real checker's infra verdict, independent
-        # of process scheduling. Only its subprocess timeout sees logical time;
-        # tick() still bounds the whole controller with a real 36s timeout.
-        entrypoint = self.f.orchestrator_path.read_text()
-        self.assertEqual(entrypoint.count("orchestrate.main()"), 1)
-        setup = '''
-from types import FunctionType
-from unittest import mock
-original = orchestrate.acceptance
-real_run = original.__globals__["run"]
-def checker_run(*args, **kwargs):
-    # Keep command execution, output, exit status and classification real.
-    # The fixture checker consumes zero logical seconds even under CPU load.
-    with mock.patch("subprocess._time", return_value=0):
-        return real_run(*args, **kwargs)
-orchestrate.acceptance = FunctionType(original.__code__, dict(original.__globals__, run=checker_run),
-                                     original.__name__, original.__defaults__, original.__closure__)
-orchestrate.acceptance.__kwdefaults__ = original.__kwdefaults__
-'''
-        self.f.orchestrator_path.write_text(entrypoint.replace("orchestrate.main()", setup + "\norchestrate.main()"))
-
     def expire_backup_wait_after_decision(self):
         # A real short timeout can finish before the controller's rejection,
         # leaving a reservation behind. Keep the wall-clock budget generous
@@ -593,6 +574,39 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
     def test_g1_extra_file(self):
         self.f.advance("extra.nix", "{}\n")
         self.manual("live")
+
+    def test_g1_pause_fetches_checker_and_target(self):
+        import orchestrate
+        self.f.advance("extra.nix", "{}\n")
+        self.f.orchestrator["mode"] = "live"
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(self.f.live_state))
+        self.f.save()
+        clone = Path(self.f.orchestrator["cache_dir"]) / "hausnetz"
+        original = orchestrate.cache_repo
+        for failure, reason in ((Manual("command_unavailable_or_timeout"), "command_unavailable_or_timeout"),
+                                (OSError("fixture path text"), "input_error"), (None, None)):
+            def fetch(*args, **kwargs):
+                if kwargs.get("worktree"):
+                    self.assertEqual(args[2:], (self.f.old_hnet, self.f.new_hnet))  # checker, then target
+                    # The pause is recorded and sent before this slower step.
+                    self.assert_g1_retryable("G1_extra_change")
+                    self.assertEqual(len(self.f.events("alarm")), 1)
+                    if failure:
+                        raise failure
+                return original(*args, **kwargs)
+            with self.subTest(reason=reason), mock.patch.dict(os.environ, self.f.env), \
+                    mock.patch("orchestrate.cache_repo", side_effect=fetch), \
+                    redirect_stdout(io.StringIO()) as output:
+                tick(self.f.orchestrator)
+                logged = [line for line in output.getvalue().splitlines() if "commits not fetched" in line]
+                self.assertEqual([line.split(" reason=")[1] for line in logged], [reason] if failure else [])
+                self.assertEqual(clone.exists(), failure is None)
+                self.assert_g1_retryable("G1_extra_change")
+                self.assert_g1_notifications("G1_extra_change", 1)
+                self.assertFalse(self.f.events("prepare"))
+                self.expire_g1_cache()
+        for rev in (self.f.old_hnet, self.f.new_hnet):
+            self.f.git(clone, "cat-file", "-e", rev + "^{commit}")
 
     def g1_behind(self, *, pin_extra=False, merge=True, routine=False):
         self.f.git(self.f.repo, "switch", "--quiet", "-c", "catchup", self.f.old)
@@ -1283,10 +1297,14 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             else:
                 # OPS-711: never replace a bare number across a whole document
                 # (revCount 1800 also occurs in an unrelated RUNBOOK image tag).
-                # The 40-hex rev and the narHash are unique; the integers only
-                # change on T99's own assertion lines.
+                # The 40-hex rev and the narHash are unique, except in flake.nix: hsb8
+                # may have the same release pinned (OPS-1139), so only the hausnetz
+                # input changes there. The integers only change on T99's own
+                # assertion lines.
+                start = text.index("\n    hausnetz = {\n") if path == "flake.nix" else 0
                 for before, after in replacements[:2]:
-                    text = text.replace(before, after)
+                    limit = 1 if path == "flake.nix" else -1
+                    text = text[:start] + text[start:].replace(before, after, limit)
                 for key, (before, after) in zip(("lastModified", "revCount"), replacements[2:]):
                     text = re.sub(r"(\['" + key + r"'\] == )" + before + r"\b", r"\g<1>" + after, text)
             (self.f.repo / path).write_text(text)
@@ -1856,14 +1874,38 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.f.new = self.f.commit(self.f.repo)
         self.manual()
         self.assertEqual(self.f.terminal()["gates"]["G4"], "manual")
+        self.assertEqual(self.f.terminal()["reason"], "G4_nix_changed")
         self.assertFalse(self.f.events("prepare"))
+        self.assertIn("G4:manual (nix files changed),", self.f.events("ticket")[0]["text"])
+
+    def test_g4_git_error_reads_differently_in_the_ticket(self):
+        # The exception text stays out, whatever it says.
+        for failure in (Manual("command_failed"), Manual("command_unavailable_or_timeout"), OSError("fixture path text")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory(prefix="t125-g4-") as temporary:
+                fixture = Fixture(Path(temporary))
+                with mock.patch.dict(os.environ, fixture.env), mock.patch("orchestrate.gate_g4", side_effect=failure):
+                    tick(fixture.orchestrator)
+                self.assertEqual(fixture.terminal()["gates"]["G4"], "manual")
+                text = fixture.events("ticket")[0]["text"]
+                self.assertIn("G4:manual (git command failed),", text)
+                self.assertNotIn("fixture path text", text)
+                self.assertFalse(fixture.events("prepare"))
 
     def test_g4_flake_and_lock_changes_are_manual(self):
+        before = self.f.old_hnet
         for path in ("flake.nix", "flake.lock"):
             self.f.write(self.f.hnet / path, "changed\n")
             new = self.f.commit(self.f.hnet)
-            with self.subTest(path=path), self.assertRaises(Manual):
-                gate_g4(self.f.hnet, self.f.old_hnet, new)
+            # Each commit against the one before it: only this path differs.
+            with self.subTest(path=path):
+                with self.assertRaises(Manual) as caught:
+                    gate_g4(self.f.hnet, before, new)
+                self.assertEqual(str(caught.exception), "G4_nix_changed")
+            before = new
+        # A git error is no nix change, and never a pass.
+        with self.assertRaises(Manual) as caught:
+            gate_g4(self.f.hnet, self.f.old_hnet, "f" * 40)
+        self.assertEqual(str(caught.exception), "command_failed")
 
     def test_lock_parse_errors_retry_silently(self):
         for text in ("{broken", "{}", '{"nodes":[],"root":"root"}'):
@@ -2051,6 +2093,44 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             tick(self.f.orchestrator)
         self.assertEqual(log.call_count, 2)
         self.assert_no_delivery()
+
+    def test_skipped_tick_line_names_time_phase_and_reason(self):
+        evidence_file = Path(self.f.executor["evidence_file"])
+        good = evidence_file.read_text()
+        unknown = json.dumps({"schema": "inspr.pharos.nix-deployment-evidence.v1", "source_revision": "f" * 40})
+        line = re.compile(r"hausnetz-cd: tick skipped; source or running evidence unavailable "
+                          r"at=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00) phase=(\w+) reason=(\w+)\n")
+        secret = "https://fixture-user:fixture-secret@fixture.invalid/x.git"
+        for phase, reason, scenario, stored, failure in (
+            # A real git failure on an unreachable origin.
+            ("fetch", "command_failed", {}, good, "origin"),
+            ("fetch", "command_unavailable_or_timeout", {}, good, Manual("command_unavailable_or_timeout")),
+            # An exception text outside Manual may hold a URL: closed word only.
+            ("fetch", "input_error", {}, good, OSError(secret)),
+            ("evidence", "command_failed", {"ssh_fail": "evidence"}, good, None),
+            ("evidence", "running_evidence_schema", {}, "{}", None),
+            # The running revision is not in the source any more.
+            ("fetch", "command_failed", {}, unknown, None),
+            ("generation", "command_failed", {"ssh_fail": "generation"}, good, None),
+        ):
+            with self.subTest(phase=phase, reason=reason), \
+                    mock.patch.dict(os.environ, self.f.env), redirect_stdout(io.StringIO()) as output:
+                evidence_file.write_text(stored)
+                self.f.scenario = scenario
+                self.f.save()
+                config = {**self.f.orchestrator, **({"nixcfg_url": str(self.f.root / "fixture-secret")}
+                                                    if failure == "origin" else {})}
+                before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+                if isinstance(failure, Exception):
+                    with mock.patch("orchestrate.cache_repo", side_effect=failure):
+                        tick(config)
+                else:
+                    tick(config)
+                found = line.fullmatch(output.getvalue())
+                self.assertIsNotNone(found, output.getvalue())
+                self.assertEqual(found.groups()[1:], (phase, reason))
+                self.assertLessEqual(before, datetime.datetime.fromisoformat(found[1]))
+                self.assert_no_delivery()
 
     def test_executor_rejects_changed_gated_baseline(self):
         # Both revs exist and G1 would pass against the actual old revision;
@@ -3124,6 +3204,36 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(self.f.terminal()["status"], "succeeded")
         self.assertEqual(self.f.state()["attended_remaining"], 2)
 
+    def test_stop_past_deadline_while_awaiting_ack_is_no_unknown(self):
+        self.attended_setup()
+        self.f.tick("live")
+        state = self.f.state()
+        first = state["pending"]
+        self.assertEqual(first["phase"], "awaiting_ack")
+        # The workstation slept past the whole poll budget; then the stop came.
+        first["deadline"] = time.time() - 1
+        self.f.write(Path(self.f.orchestrator["state_file"]), json.dumps(state))
+        self.operator_stop()
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "operator_disabled")
+        self.assertNotIn("disabled", self.f.state())
+        self.assertIn("operator_stop", self.f.state())
+        self.assertFalse(self.f.state()["attempted"])
+        self.assertFalse(self.f.state()["failed"])
+        self.assertFalse([e for e in self.f.events("alarm") if "awaiting attended ack" not in e["text"]])
+        # The stop holds until it is cleared; then a new run needs a new ack.
+        self.f.tick()
+        self.assertIsNone(self.f.state()["pending"])
+        self.f.tick(args=("--clear-disable", "--reason", "inspected stop"))
+        self.f.write(Path(self.f.orchestrator["state_file"]).parent / ("ack-live-" + first["run_id"]), first["run_id"])
+        self.f.tick()
+        self.f.tick()
+        second = self.f.state()["pending"]
+        self.assertEqual(second["phase"], "awaiting_ack")
+        self.assertNotEqual(second["run_id"], first["run_id"])
+        self.assertFalse(self.f.events("start"))
+        self.assertFalse(self.f.events("switch"))
+
     def test_attended_failure_does_not_decrement(self):
         self.attended_setup()
         self.f.auto_ack = True
@@ -3198,7 +3308,6 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(self.f.terminal()["status"], "succeeded")
 
     def test_two_post_switch_infra_failures_tombstone(self):
-        self.logical_acceptance_clock()
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
             "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
             "infra":"unavailable", "reason":"guest_unavailable"}))
@@ -3226,21 +3335,72 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
                   "acceptance infrastructure failed after switch twice; manual" in e["text"]]
         self.assertEqual(len(alarms), 1)  # one alarm, mac-lead only
 
-    def test_post_switch_infra_new_pair_resets_counter(self):
-        from orchestrate import finish
+    def test_post_switch_infra_new_pair_has_its_own_counter(self):
+        from orchestrate import finish, infra_counts
         state = copy.deepcopy(self.f.live_state)
-        state["post_switch_infra"] = {"run_key":self.f.old_hnet + "-" + "c"*40, "count":1}
+        # The form of the controller before OPS-811: one pair, no "earlier".
+        other = {"run_key":self.f.old_hnet + "-" + "c"*40, "count":1}
+        state["post_switch_infra"] = dict(other)
         result = {**self.pending_record(), "status":"failed", "reason":"acceptance_failed_or_timeout",
                   "switched":True, "rollback":"succeeded", "acceptance_infra_unavailable":True,
                   "checker_verdict":"infra_unavailable"}
         with mock.patch("orchestrate.report"), mock.patch("orchestrate.deliver_alarms"), \
                 mock.patch("orchestrate.acceptance_release"):
             finish(self.f.orchestrator, state, result)
+        self.assertEqual(state["post_switch_infra"]["run_key"], self.f.key)
         self.assertEqual(state["post_switch_infra"]["count"], 1)
         self.assertFalse(state["failed"])
+        self.assertEqual(infra_counts(state), [other, {"run_key":self.f.key, "count":1}])
+
+    def test_post_switch_infra_counters_are_bounded_and_cleared_by_target(self):
+        from orchestrate import infra_counts, keep_infra_counts
+        state = copy.deepcopy(self.f.live_state)
+        pairs = [{"run_key":f"{n:040x}-" + "c"*40, "count":1} for n in range(250)]
+        for n in range(len(pairs)):
+            keep_infra_counts(state, [*infra_counts(state), pairs[n]])
+        self.assertEqual(infra_counts(state), pairs[-200:])
+        # An operator clears a target: its count goes for every running revision.
+        kept = pairs[-2:]
+        target = self.f.new_hnet
+        keep_infra_counts(state, [{"run_key":"d"*40 + "-" + target, "count":1}, *kept,
+                                  {"run_key":self.f.key, "count":2}])
+        save_state(self.f.orchestrator, state)
+        self.f.tick(args=("--clear-failed", target, "--reason", "inspected infrastructure"))
+        self.assertEqual(infra_counts(self.f.state()), kept)
+
+    def test_post_switch_infra_cap_survives_another_candidate(self):
+        infra = {"acceptance_exit":75, "acceptance_output":json.dumps({
+            "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
+            "infra":"unavailable", "reason":"instance_not_reached"})}
+        self.f.scenario.update(infra)
+        self.f.tick("live")
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        first = self.f.new_hnet
+        # Another candidate is pinned and refused before its executor starts.
+        self.f.write(self.f.hnet / "other.txt", "another candidate\n")
+        self.f.new_hnet = self.f.commit(self.f.hnet)
+        self.f.pin(self.f.new_hnet, 3)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.scenario["acceptance_preflight_busy"] = True
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
+        self.assertEqual(self.f.terminal()["hausnetz_rev"], self.f.new_hnet)
+        self.assertEqual(len(self.f.events("start")), 1)
+        # The first candidate comes back: one more try, not two.
+        self.f.new_hnet = first
+        self.f.pin(first, 4)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.scenario["acceptance_preflight_busy"] = False
+        self.f.tick()
+        self.assertEqual(self.f.terminal()["reason"], "acceptance_infrastructure_failed_after_switch_twice")
+        self.assertIn(first, self.f.state()["failed"])
+        self.f.pin(first, 5)
+        self.f.new = self.f.commit(self.f.repo)
+        self.f.tick()
+        self.assertEqual(len(self.f.events("start")), 2)
+        self.assertEqual(len(self.f.events("switch")), 4)
 
     def test_post_switch_infra_cap_survives_moving_main(self):
-        self.logical_acceptance_clock()
         self.f.scenario.update(acceptance_exit=75, acceptance_output=json.dumps({
             "schema":"hausnetz-cd.acceptance-adapter.v1", "ok":False,
             "infra":"unavailable", "reason":"guest_unavailable"}))
@@ -3270,10 +3430,8 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
     def test_clear_failed_resets_post_switch_infra_cap(self):
         from orchestrate import finish
         # Exercise cap/clear/alarm receipts with completed executor results,
-        # like test_post_switch_infra_new_pair_resets_counter. Four full
-        # transactions made this test depend on unrelated wall-clock budgets:
-        # a slow checker could miss its 2s deadline and become a real failure
-        # before post_switch_infra existed. Switch/rollback and classification
+        # like test_post_switch_infra_new_pair_has_its_own_counter. Four full
+        # transactions add nothing here: switch/rollback and classification
         # remain covered by test_infra_after_switch_rolls_back_retryable; the
         # real two-failure tombstone stays covered end to end by
         # test_two_post_switch_infra_failures_tombstone.
@@ -3382,7 +3540,8 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
 
     def acceptance_bad(self, **scenario):
         self.f.scenario.update(scenario)
-        self.f.orchestrator["acceptance_timeout"] = 0.2 if scenario.get("acceptance_hang") else 2
+        if scenario.get("acceptance_hang"):
+            self.f.orchestrator["acceptance_timeout"] = 0.2
         self.f.tick("live")
         self.assertEqual(self.f.terminal()["status"], "failed")
         self.assertEqual(self.f.terminal()["rollback"], "succeeded")
@@ -3392,6 +3551,12 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertIn("ACCEPTANCE FAILED", self.f.events("mailbox")[0]["text"])
         self.assertIn("generation=" + str(self.f.root / "system-2-link"), self.f.events("mailbox")[0]["text"])
         self.assertIn("reason=acceptance_failed_or_timeout", self.f.events("mailbox")[0]["text"])
+
+    def test_slow_checker_is_no_red_checker(self):
+        # Longer than the 2 s that the fixture once allowed the checker (OPS-964).
+        self.f.scenario["acceptance_delay"] = 2.5
+        self.f.tick("live")
+        self.assertEqual(self.f.terminal()["status"], "succeeded")
 
     def test_acceptance_red_rolls_back(self):
         self.acceptance_bad(acceptance_output='{"schema":"hausnetz.acceptance.v1","ok":false}')
@@ -4133,6 +4298,41 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
             future.result(timeout=5)
         self.assertEqual(path.read_text(), "fail\n")
         self.assertFalse(list(path.parent.glob(".acceptance-*")))
+
+    def test_backup_ack_is_never_visible_before_its_digest(self):
+        # OPS-1073: tee creates its destination before it writes. An executor
+        # poll in that window read an empty ack and refused a healthy release.
+        # Hold the ack writer there until the executor has polled again.
+        held, polled = self.f.root / "ack-held", self.f.root / "executor-polled"
+        self.configure_executor("import time\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
+                                + "def poll(_seconds):\n"
+                                + "    Path(" + repr(str(polled)) + ").touch()\n"
+                                + "    time.sleep(0.01)\n"
+                                + "execute.time = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=poll)")
+        writer = self.f.bin / "tee"
+        writer.write_text("#!" + sys.executable + "\nimport json, re, sys, time\nfrom pathlib import Path\n"
+                          + "held, polled = Path(" + repr(str(held)) + "), Path(" + repr(str(polled)) + ")\n"
+                          + "results = Path(" + repr(self.f.executor["state_dir"]) + ") / 'results'\n"
+                          + "ack = re.search(r'/\\.?ack-([0-9a-f]{32})', sys.argv[1])\n"
+                          + "def finished(): return json.loads((results / (ack[1] + '.json')).read_text())['phase'] == 'complete'\n"
+                          + "with open(sys.argv[1], 'w') as output:\n"
+                          # The first sleep may follow a check from before this
+                          # open; only the second proves a poll in the window.
+                          + "    for _ in range(2 if ack else 0):\n"
+                          + "        polled.unlink(missing_ok=True)\n"
+                          + "        while not polled.exists() and not finished(): time.sleep(0.01)\n"
+                          + "        held.touch()\n"
+                          + "    output.write(sys.stdin.read())\n")
+        writer.chmod(0o700)
+        self.f.tick("live")
+        self.assertTrue(held.exists(), "ack writer must reach the observed window")
+        result = self.f.terminal()
+        self.assertEqual((result["status"], result["reason"]), ("succeeded", None))
+        state = Path(self.f.executor["state_dir"])
+        ack = state / ("ack-" + result["run_id"])
+        self.assertEqual(ack.read_text(), result["export_sha256"] + "\n")
+        self.assertEqual(ack.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(list(state.glob(".ack-*")))
 
     def test_pending_alarm_survives_crash_and_delivers_once(self):
         from orchestrate import queue_alarm, deliver_alarms
@@ -5183,7 +5383,8 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         release.write_text('import os,sys,time\nfrom pathlib import Path\n'
                            'root = Path(__file__).parent\n'
                            'assert sys.argv[1:] == ["--release"]\n'
-                           '(root / "release-ready").write_text(str(os.getpid()))\n'
+                           '(root / "ready.part").write_text(str(os.getpid()))\n'
+                           '(root / "ready.part").rename(root / "release-ready")  # never seen empty\n'
                            'while not (root / "controller-killed").exists(): time.sleep(0.02)\n'
                            '(root / "release-done").touch()\n')
         config = {**self.f.orchestrator, "acceptance_command": [sys.executable, str(release),
@@ -5195,15 +5396,19 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
                                       env=self.f.env, start_new_session=True)
         ready, done = self.f.root / "release-ready", self.f.root / "release-done"
         try:
-            deadline = time.monotonic() + 5
+            # Hang guards only: a slow machine must not look like a dead release.
+            deadline = time.monotonic() + 60
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertTrue(ready.exists())
             os.killpg(controller.pid, signal.SIGTERM)
-            controller.wait(timeout=3)
+            controller.wait(timeout=30)
             (self.f.root / "controller-killed").touch()
-            deadline = time.monotonic() + 2
             while not done.exists() and time.monotonic() < deadline:
+                try:
+                    os.kill(int(ready.read_text()), 0)
+                except ProcessLookupError:
+                    break  # gone: finished with its marker, or died with the group
                 time.sleep(0.02)
             self.assertTrue(done.exists(), "release died with the controller process group")
         finally:
@@ -5315,8 +5520,7 @@ execute.execute.__kwdefaults__ = original.__kwdefaults__
         self.assertEqual(len(self.f.events("alarm")), 1)  # one alarm per outage
         self.assertEqual(self.f.terminal()["status"], "acceptance_infra_unavailable")
         self.assertFalse(reservation.exists())
-        # A successful run uses the normal ack wait: the controller's tee
-        # creates the file before its digest is necessarily readable.
+        # A successful run uses the normal ack wait, not the expiring clock.
         self.f.executor_path.write_text(entrypoint)
         self.f.scenario.pop("data_read_fail")
         state = self.f.state()
@@ -5847,6 +6051,25 @@ class TestAcceptanceEvidence(unittest.TestCase):
                     record = json.loads(ledger(self.config, "acceptance-evidence", pending["run_id"]).read_text())
                     self.assertEqual(record["evidence_not_stored"], pending["evidence_not_stored"])
 
+    def test_verdict_by_schema_version(self):
+        def result(version, **fields):
+            return json.dumps({"schema": "hausnetz.acceptance.v" + version, **fields})
+        for output, code, expected in (
+            (result("1", ok=True), 0, "pass"),
+            (result("1", ok=True), 1, "fail"),
+            (result("2", ok=True, outcome="pass"), 0, "pass"),
+            (result("2", ok=True, outcome="pass"), 1, "fail"),
+            (result("2", ok=True), 0, "fail"),
+            (result("2", ok=True, outcome="passed"), 0, "fail"),
+            (result("2", ok=False, outcome="pass"), 0, "fail"),
+            (result("3", ok=True, outcome="pass"), 0, "fail"),
+            # Only the adapter's own infrastructure result is retryable.
+            (result("2", ok=False, outcome="not-reached"), 69, "fail"),
+            (result("2", ok=False, outcome="not-reached"), 75, "fail"),
+        ):
+            with self.subTest(output=output, code=code):
+                self.assertEqual(self.accept(output, code, self.pending.copy()), expected)
+
     def test_evidence_sanitisation(self):
         from orchestrate import write_acceptance_evidence
         value = {"schema": "hausnetz.acceptance.v1", "ok": False, "views": {"plan": {
@@ -6219,7 +6442,13 @@ def mutants(only=None, start_after=None):
         ("G2 digest format", "common.py", [('    digest(value["manifest_sha256"])', '    pass'), ('    digest(value["running_manifest_sha256"])', '    pass')], "test_prepare_schema_and_coordinates_fail_closed"),
         ("G2 full-history clone", "common.py", [('git(path, "fetch", "--quiet", "--unshallow", "origin")', 'pass')], "test_full_history_clone_is_maintained"),
         ("G4 nix directory", "common.py", [('def gate_g4(repo, old, new):\n', 'def gate_g4(repo, old, new):\n    return\n')], "test_g4_nix_directory_change_is_manual"),
-        ("G4 flake and lock", "common.py", [('"--", "nix/", "flake.nix", "flake.lock")', '"--", "nix/")')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("OPS806 G4 reason word", "common.py", [('require(code != 1, "G4_nix_changed")', 'pass')], "test_g4_nix_directory_change_is_manual"),
+        ("OPS806 G4 git error passes", "common.py", [('require(code == 0, "command_failed")', 'pass')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("OPS806 G1 pause fetch", "orchestrate.py", [('if result.get("g1_retryable"):\n                # An acceptance', 'if False:\n                # An acceptance')], "test_g1_pause_fetches_checker_and_target"),
+        ("OPS806 stop after the deadline", "orchestrate.py", [('if pending.get("phase") == "awaiting_ack" and merge_disable(config, state):', 'if False:')], "test_stop_past_deadline_while_awaiting_ack_is_no_unknown"),
+        ("G4 flake.nix", "common.py", [('"--", "nix/", "flake.nix", "flake.lock"], return_status=True)', '"--", "nix/", "flake.lock"], return_status=True)')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("G4 flake.lock", "common.py", [('"--", "nix/", "flake.nix", "flake.lock"], return_status=True)', '"--", "nix/", "flake.nix"], return_status=True)')], "test_g4_flake_and_lock_changes_are_manual"),
+        ("OPS806 G4 git error reads as a nix change", "orchestrate.py", [('if result.get("reason") == "G4_nix_changed"', 'if True')], "test_g4_git_error_reads_differently_in_the_ticket"),
         ("G3 unit allowlist", "common.py", [('all(unit in allowed[action] for unit in units)', 'True')], "test_g3_extra_unit_on_stderr"),
         ("G3 closure allowlist", "common.py", [('name in {"hausnetz", "etc", "etc-json", "etc-pharos-deployment-evidence.json",\n                         "pharos-deployment-evidence"}', 'True')], "test_g3_extra_closure"),
         ("shared deploy lock", "execute.py", [('fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)', 'pass')], "test_lock_busy_is_skip_and_can_retry"),
@@ -6271,7 +6500,7 @@ def mutants(only=None, start_after=None):
         ("G2 extra stdout", "common.py", [('value = strict_json(stdout)', 'value = json.JSONDecoder().raw_decode(stdout.decode())[0]')], "test_prepare_extra_stdout_is_manual"),
         ("G2 app timeout", "common.py", [('capture_output=True, timeout=600, check=False)', 'capture_output=True, timeout=None, check=False)')], "test_prepare_timeout_is_manual"),
         ("fresh starting status", "execute.py", [('    save()\n    attempt = state', '    attempt = state')], "test_starting_status_precedes_lock"),
-        ("lock parse errors per tick", "orchestrate.py", [('except (Manual, OSError, KeyError, TypeError, ValueError):\n            pre_pair_failure(config, state)', 'except OSError:\n            pre_pair_failure(config, state)')], "test_lock_parse_errors_retry_silently"),
+        ("lock parse errors per tick", "orchestrate.py", [('except (Manual, OSError, KeyError, TypeError, ValueError) as exc:\n            pre_pair_failure(config, state)', 'except OSError as exc:\n            pre_pair_failure(config, state)')], "test_lock_parse_errors_retry_silently"),
         ("built package versus prepared version", "execute.py", [('require(result["new_proof"]["version"] == expected_version,', 'require(True,')], "test_built_version_must_match_prepare"),
         ("activation never killed by timeout", "execute.py", [('run(new_system + "/bin/switch-to-configuration", ["switch"], timeout=None)', 'run(new_system + "/bin/switch-to-configuration", ["switch"], timeout=120)')], "test_poll_and_runtime_budgets"),
         ("remote expected revision regex", "orchestrate.py", [('[[ "$expected" =~ ^[0-9a-f]{40}$ ]]', 'true')], "test_remote_rev_and_digest_regexes"),
@@ -6282,8 +6511,10 @@ def mutants(only=None, start_after=None):
         ("G3 strip all escapes", "common.py", [('r"\\x1b\\[[0-9;]*m"', 'r"\\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\\x07]*(?:\\x07|\\x1b\\\\)|.)"')], "test_g3_other_escapes_and_controls_fail"),
         ("G3 controls rejected", "common.py", [('all(char == "\\n" or char.isprintable() for char in text)', 'True')], "test_g3_other_escapes_and_controls_fail"),
         ("G3 raw control bytes preserved", "execute.py", [('timeout=G3_COMMAND_TIMEOUT, binary=True).decode("utf-8")', 'timeout=G3_COMMAND_TIMEOUT)')], "test_g3_control_bytes_are_not_normalized_away"),
-        ("pre-pair SSH failure is retryable", "orchestrate.py", [('            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)\n            return', '            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_unchanged_pin_and_evidence_ssh_failure_across_two_commits"),
-        ("pre-pair old source failure is retryable", "orchestrate.py", [('            print("hausnetz-cd: tick skipped; source or running evidence unavailable", flush=True)\n            return', '            state["failed"].append(expected)\n            save_state(config, state)\n            return')], "test_missing_old_source_retries_without_tombstone"),
+        ("pre-pair SSH failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return\n        state.pop("pre_pair_failure", None)', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return\n        state.pop("pre_pair_failure", None)')], "test_unchanged_pin_and_evidence_ssh_failure_across_two_commits"),
+        ("pre-pair old source failure is retryable", "orchestrate.py", [('"input_error"), flush=True)\n            return\n        state.pop("pre_pair_failure", None)', '"input_error"), flush=True)\n            state["failed"].append(expected)\n            save_state(config, state)\n            return\n        state.pop("pre_pair_failure", None)')], "test_missing_old_source_retries_without_tombstone"),
+        ("OPS786 skipped tick phase", "orchestrate.py", [('source_phase = "generation"', 'pass')], "test_skipped_tick_line_names_time_phase_and_reason"),
+        ("OPS786 foreign exception text in the log", "orchestrate.py", [('" reason=" + (str(exc) if isinstance(exc, Manual) else "input_error"), flush=True)', '" reason=" + str(exc), flush=True)')], "test_skipped_tick_line_names_time_phase_and_reason"),
         ("executor gated baseline", "execute.py", [('require(old_rev == gated_running,', 'require(True,')], "test_executor_rejects_changed_gated_baseline"),
         ("G2 running release checker", "common.py", [('git(repo, "checkout", "--quiet", "--detach", old)', 'git(repo, "checkout", "--quiet", "--detach", new)')], "test_prepare_exact_command"),
         ("G2 independent ancestry", "common.py",
@@ -6388,6 +6619,7 @@ def mutants(only=None, start_after=None):
         ("acceptance alarm never persisted", "orchestrate.py", [('state.setdefault("pending_alarms", {}).setdefault(key,', 'dict().setdefault(key,')], "test_acceptance_failure_alarm_recovers_exact_save_send_crash"),
         ("acceptance timeout kills without TERM", "common.py", [('cancel_group(signal.SIGTERM)', 'cancel_group(signal.SIGKILL)')], "test_acceptance_timeout_terms_adapter_before_kill"),
         ("acceptance decision exposes partial write", "orchestrate.py", [('printf \'%s\\n\' "$digest" | sudo -n tee "$temporary"', 'printf \'%s\\n\' "$digest" | sudo -n tee "$state/acceptance-$run_id"')], "test_acceptance_decision_rename_is_atomic"),
+        ("backup ack exposes partial write", "orchestrate.py", [('sudo -n tee "$partial"', 'sudo -n tee "$state/ack-$run_id"')], "test_backup_ack_is_never_visible_before_its_digest"),
         ("completed vm-test failure stays retryable", "orchestrate.py", [('return "failed", "vm_test_completed_" + str(latest.get("conclusion"))', 'return "manual", "vm_test_not_successful_or_unavailable"')], "test_completed_vm_test_failure_marks_pair_failed"),
         ("trial shares production report key", "orchestrate.py", [('("trial-" if config.get("manual_dry_run") else "")', '""')], "test_trial_report_and_outbox_survive_real_run"),
         ("executor trial first tombstone skip removed", "execute.py", [('if mode != "rehearse" and not trial and attempt.exists():\n        refuse', 'if mode != "rehearse" and attempt.exists():\n        refuse')], "test_trial_executor_skips_both_attempt_checks_and_write"),
@@ -6585,11 +6817,18 @@ def mutants(only=None, start_after=None):
     ])
     cases.extend([
         ("OPS752 moving main resets infra cap", "orchestrate.py",
-         [('pair = {"run_key": key}', 'pair = {"run_key": key, "main": result["nixcfg_rev"]}')],
+         [('pair = key  #', 'pair = key + result["nixcfg_rev"]  #')],
          "test_post_switch_infra_cap_survives_moving_main"),
+        ("OPS811 another candidate resets infra cap", "orchestrate.py",
+         [('        if config["mode"] == "live" and not startup_preflight(config, state):',
+           '        state.pop("post_switch_infra", None)\n        if config["mode"] == "live" and not startup_preflight(config, state):')],
+         "test_post_switch_infra_cap_survives_another_candidate"),
+        ("OPS811 other infra counts dropped", "orchestrate.py",
+         [('"earlier": counts[-200:-1]', '"earlier": []')], "test_post_switch_infra_new_pair_has_its_own_counter"),
+        ("OPS811 infra counts unbounded", "orchestrate.py",
+         [('counts[-200:-1]', 'counts[:-1]')], "test_post_switch_infra_counters_are_bounded_and_cleared_by_target"),
         ("OPS752 clear failed leaves infra cap", "orchestrate.py",
-         [('if matches_attempt(state.get("post_switch_infra", {}).get("run_key", "")):\n                state.pop("post_switch_infra", None)',
-           'if False:\n                state.pop("post_switch_infra", None)')],
+         [('if not matches_attempt(entry["run_key"])', 'if True')],
          "test_clear_failed_resets_post_switch_infra_cap"),
         ("OPS752 cleared cap alarm receipt reused", "orchestrate.py",
          [('key + "-infra-manual-" + result["run_id"]', 'key + "-infra-manual"')],
@@ -6604,13 +6843,15 @@ def mutants(only=None, start_after=None):
          [('if deadline is not None and deadline - time.time() < fixture_limit(config, "backup_ack_margin", 15):',
            'if False:')], "test_copy_export_deadline_guards"),
         ("OPS752 post-switch cap removed", "orchestrate.py",
-         [('if counter["count"] >= 2:', 'if False:')], "test_two_post_switch_infra_failures_tombstone"),
+         [('if count >= 2:', 'if False:')], "test_two_post_switch_infra_failures_tombstone"),
         ("OPS752 checker verdict infra guard removed", "orchestrate.py",
          [('and not result.get("disable_reason") and result.get("checker_verdict") != "fail"',
            'and not result.get("disable_reason")')], "test_checker_fail_is_not_infra_even_with_infra_marker"),
         ("OPS752 schema check removed", "orchestrate.py",
-         [('require(value.get("schema") == "hausnetz.acceptance.v1", "acceptance_schema")', 'pass')],
+         [('                or (value.get("schema")', '                or True or (value.get("schema")')],
          "test_schemaless_green_rolls_back"),
+        ("OPS811 v2 pass without its outcome", "orchestrate.py",
+         [(' and value.get("outcome") == "pass"),', '),')], "TestAcceptanceEvidence.test_verdict_by_schema_version"),
         ("OPS752 executor reservation without infra decision", "execute.py",
          [('and decision.read_text().strip() == "infra_unavailable"', 'and True')],
          "test_failed_verdict_keeps_executor_reservation"),

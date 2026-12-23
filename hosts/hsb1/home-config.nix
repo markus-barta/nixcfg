@@ -18,7 +18,9 @@ let
         pkgs.gitleaks
       ]
     }
-    exec ${pkgs.python3}/bin/python3 /etc/hsb1-home-config/snapshot.py "$@"
+    exec ${
+      pkgs.python3.withPackages (ps: [ ps.pyyaml ])
+    }/bin/python3 /etc/hsb1-home-config/snapshot.py "$@"
   '';
   fleetLib = import ../../modules/shared/fleet-alerts/lib.nix { inherit pkgs lib; };
   witness = fleetLib.mkPoller {

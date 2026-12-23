@@ -126,10 +126,12 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ./lg-devmode-renew.nix # OPS-309 — daily webOS Developer Mode renewal
     ./fritz-guest-uplink.nix # OPS-401 — transit uplink for the 7530's guest network (wallboxes)
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
+    ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/ib-gateway-session # HOSTD-58 — paper Gateway session supervisor
     ../../modules/paper-desk-executor # OPS-266 — tailnet paper desk executor
     ../../modules/joe-results-producer # JOED-39 — paper-only Results producer
+    ../../modules/joedesk-watcher # JOED-149 — unauthenticated JoeDesk/nixcfg state watcher
     ../../modules/agent-mailbox # OPS-272 — Amy/OPS tailnet text mailbox
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
@@ -179,7 +181,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # HNET-236 (pin 23): the HostDash declaration for this host is read-only enrichment (GET only, no
     # proxies, no redirects, 4 s timeout, 1 MiB/64 KiB caps, outside the instance lock); the key is
     # the HostDash declaration name, the base keeps /config.js and /status/ at the root after OPS-413.
-    hostdashSources."hsb0" = "http://192.168.1.99/";
+    # OPS-374: hsb1's board too. Neither board has a manifest.json; hausnetz then reads config.js. Both
+    # hosts are read at the same time: a missing or slow hsb1 shows as "unknown" and holds up only the
+    # list of declared services, by at most 4 s every 30 s.
+    hostdashSources = {
+      "hsb0" = "http://192.168.1.99/";
+      "hsb1" = "http://192.168.1.101/";
+    };
     # HNET-732 (pin 99, OPS-820; go for both targets on the Desk, capability review done): Lights in Smarthome.
     # hausnetz dials only Farbspiel on hsb1 at this literal address (GET /api/status, POST /api/settings, /api/start,
     # /api/stop; no redirects, no proxy) while a page with the section is open or on a press; Farbspiel accepts
@@ -443,6 +451,15 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # OPS-272 — caller identity comes from the tailnet source address.
   nixcfg.agentMailbox.enable = true;
 
+  # JOED-149 — deliver to amy through the hsb0 mailbox self-address sender.
+  nixcfg.joedeskWatcher = {
+    enable = true;
+    opsMailboxUrl =
+      with config.nixcfg.agentMailbox;
+      "http://${listenAddress}:${toString listenPort}/v1/messages";
+    mailboxReady = true;
+  };
+
   # OPS-116 — the container stack, rendered from Nix into the closure.
   #
   # 🟡 reconcile = false while this host is prepared: the spec lands in /etc and
@@ -467,8 +484,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
       ./docker/hsb0-home-hausnetz.conf
       ./docker/hsb0-home-inflight.conf
       ./docker/hsb0-home-videos.conf
-      ./docker/hsb0-home-pharosfleet.conf
+      ./docker/hsb0-home-fleet.conf
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.hsb0-mailrelay-env.file ];
     # ncps must not start on an empty /var/lib/ncps — the old docker-ncps
     # ordering unit was a phantom (QA-2). Wants+After, not Requires: the stack
     # must not fail outright if the cache mount does.
@@ -477,6 +496,11 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # (verified live 2026-08-01) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [ "ncps" ];
+    # OPS-789: held by hausnetz-cd and every manual switch, build and rollback included.
+    autoUpdate.deployLocks = [ "/run/hsb0-deploy.lock" ];
     autoUpdate.excludeFromPull = [
       "joe-board-pusher"
     ]
@@ -695,6 +719,13 @@ assert joeSet.pusher != null && joeSet.executor != null;
     enable = true;
     dates = "weekly";
   };
+  # OPS-1127: "system prune" also deletes stopped containers, on 2026-12-21 the planned-off
+  # ib-gateway with its image. Images and build cache only; an image that a stopped
+  # container uses is kept.
+  systemd.services.docker-prune.serviceConfig.ExecStart = lib.mkForce [
+    "${lib.getExe config.virtualisation.docker.package} image prune -f"
+    "${lib.getExe config.virtualisation.docker.package} builder prune -f"
+  ];
 
   # ============================================================================
   # UZUMAKI MODULE - Fish functions, zellij, stasysmo (all-in-one)
@@ -1402,7 +1433,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
   };
 
   # ============================================================================
-  # IB Gateway (paper) — enabled on default compose (see IB-GATEWAY.md)
+  # IB Gateway (paper) — started by ib-gateway-session only (see IB-GATEWAY.md)
   # ============================================================================
   # Password via agenix (do NOT invent passwords here). Paste via:
   #   just edit-secret hsb0-ib-gateway-password.age
@@ -1453,7 +1484,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # longer fails loudly at bind time.
   boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
 
-  # HOSTD-58/59: recovery remains paper-only and lock/budget guarded. Alerts
+  # HOSTD-58/59, OPS-1127: off 22:55 Vienna to 02:00 New York and at weekends
+  # (weekendOff), one automatic login per day, no restart during the day. Alerts
   # use the managed house mail relay and Aeon inbox (NIX-584). Addresses are
   # encrypted; the inbox sender key is enrolled separately.
   age.secrets.hsb0-gateway-notify-config = {
@@ -1484,8 +1516,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
   environment.etc."hsb0-home-inflight.conf".source = ./docker/hsb0-home-inflight.conf;
   # OPS-380: /videos/ location (VID's video overview, AEON-1480), same pattern as /inflight/.
   environment.etc."hsb0-home-videos.conf".source = ./docker/hsb0-home-videos.conf;
-  # OPS-508: /pharosfleet/ location (Pharos fleet overview), same pattern as /videos/.
-  environment.etc."hsb0-home-pharosfleet.conf".source = ./docker/hsb0-home-pharosfleet.conf;
+  # OPS-508/509: /fleet/ location (fleet overview) and the old /pharosfleet redirect, same pattern as /videos/.
+  environment.etc."hsb0-home-fleet.conf".source = ./docker/hsb0-home-fleet.conf;
   # OPS-774: use the shared HostDash default server; hausnetz has its own conf.d vhost.
   environment.etc."hsb0-home-hausnetz-redirect.conf".source =
     ./docker/hsb0-home-hausnetz-redirect.conf;
@@ -1530,7 +1562,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
     "d /var/lib/inflight 0755 mba users - -"
     # OPS-380: video overview page content; mba pushes index.html, hsb0-home reads it (ro mount).
     "d /var/lib/videos 0755 mba users - -"
-    # OPS-508: Pharos fleet overview page content; mba pushes index.html, hsb0-home reads it (ro mount).
+    # OPS-508: fleet overview page content; mba pushes index.html, hsb0-home reads it (ro mount).
+    # OPS-509: served at /fleet/. The directory keeps its name: a move needs a new publish right after the
+    # switch, a publisher change at the same moment, and a cleanup by hand.
     "d /var/lib/pharosfleet 0755 mba users - -"
   ];
 

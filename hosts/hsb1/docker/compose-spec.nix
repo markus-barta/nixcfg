@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 0d47fcb (PIXD-196 #141: rollback note keeps the current store, honest property
-  # oracles and live differential, comparison exit and save after rollback, pruned ETag dates);
-  # multi-arch image built by CI; updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-0d47fcb@sha256:720bed1945774711d17d80da6c942e0a57ebc700a6e0d5c86f77bbcffcac80d3";
+  # pixdcon main 2b29295 (PIXD-218 battery record of the photo frames, PIXD-217 extreme power prices);
+  # rollback: sha-672a9da, keeping the current store; multi-arch image built by CI;
+  # updated only by PR
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2b29295@sha256:79004b561185d819ea29108babadea7b50be60fdf2ed50e6933f54c3343c2fe7";
 in
 {
   services = {
@@ -76,9 +76,7 @@ in
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
-    # PIXD-117: v1 is retired; v2 serves the existing :8080 bookmark.
-    # Before switching, run bin/pixdcon-handover.sh retire ON hsb1 to stop v1
-    # and end the MQTT transition (statusBaseTopic = baseTopic, then restart).
+    # PIXD-117: v1 is retired (code removed in PIXD-135); v2 serves the existing :8080 bookmark.
     # Keep v1's data directories: scenes/generated-scenes remain read-only,
     # except home3's scenes/pixoo/.state. Digest-pinned, updated only by PR.
     pixdcon2-edge = {
@@ -494,7 +492,7 @@ in
     # Pharos beacon (PHAROS-6) — reports this host's status + nix freshness to
     # pharosd (csb1) every 60s; succeeds the FleetCom bosun agent above.
     pharos-beacon = {
-      image = "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042";
+      image = "ghcr.io/inspr-at/pharos/pharosd:261222071525.0.0@sha256:7e6ef67f28969285efd40380b2382492677b5b61676f1d566423fd6092e82143";
       container_name = "pharos-beacon";
       restart = "unless-stopped";
       init = true;

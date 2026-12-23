@@ -2,14 +2,14 @@ import "../../tests/paper-desk-account-fixture.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createFxSampler, requestFxSnapshot, fxSlot, FX_RETENTION_DAYS } from './fx-sampler.mjs';
 import { createResultsSampler } from './server.mjs';
 import { ACCOUNT } from './policy.mjs';
+import { tempDir } from './test-temp.mjs';
 
-const root = () => mkdtempSync(path.join(tmpdir(), 'joed20-fx-'));
+const root = () => tempDir('joed20-fx-');
 const iso = time => new Date(time).toISOString();
 
 test('Results-off has no sampler or ledger reads; bad ID JSON and client conflicts disable only the sampler', async () => {

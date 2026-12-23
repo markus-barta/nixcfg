@@ -140,7 +140,9 @@ preview tabs/newlines become spaces. `read`/`wait` preserve tabs/newlines in
 their sanitised display, and kept/archived files stay byte-exact. It observes
 the local `to-ops` inbox concurrently; when push is unavailable it reports the
 fallback on stderr and continues local polling. Reconnect backoff is 1–30
-seconds; heartbeat/data resets it. `MBX_HSB0` overrides the endpoint.
+seconds. Only a stream that delivered data and lasted three minutes resets it,
+so more than four watchers do not evict each other every second. `MBX_HSB0`
+overrides the endpoint.
 Push watch always uses `$HOME/.local/share/agent-mailbox`; it accepts no mailbox
 root argument or `MBX_ROOT` override. With a non-default `MBX_ROOT`, `mbx watch ops`
 reports the fallback on stderr and uses the existing local poll at that root.
@@ -154,12 +156,20 @@ Receipts are created exclusively before announcing a message, so concurrent
 watchers do not announce the same remote ID twice. An invalid saved cursor is
 renamed to `cursor.invalid` and replay starts without a cursor; if that rename
 fails, the watcher exits with status 2 and an `mbx:` error. Receipts older than
-30 days are pruned at startup and hourly; unread messages can be announced again after
-receipt expiry. Pulled hsb0 files share those receipts, so `mbx list ops`
-does not cause the watch to announce a pushed message again.
-Watching archives nothing. Existing OPS read/list/wait still pull and explicitly
-ack after writing local files. Node/curl are needed for push; Python 3 is still
-needed for send/pull and terminal sanitisation.
+30 days are pruned at startup and hourly. Each replay renews the receipt of a message
+that is still unread, so it is announced again only after 30 days without a watcher.
+Pulled hsb0 files share those receipts, so `mbx list ops` does not cause the watch to
+announce a pushed message again.
+Watching archives nothing. Push requires Node/curl. Send, pull and terminal
+sanitisation require Python 3.
+
+`mbx list ops`, `mbx read ops` and `mbx wait ops` pull hsb0 mail into `to-ops/`
+by default. A first body line matching `^For: ([a-z0-9-]{1,32})$` routes only
+to an existing, user-owned `to-<name>/` directory (no symlinks). Routing preserves
+the untrusted body and `To: ops`, adding `Routed-From: ops (hsb0 For:)`.
+The client acknowledges each message only after a successful local write.
+After a successful hsb0 POST, `mbx send amy` also saves a local `to-amy/` copy
+for waiters. The `-f` sender applies only to that copy.
 
 OPS installs **after review**, from the repository checkout (these commands
 are documentation, not part of the builder's edit-only work):
@@ -211,11 +221,16 @@ newlines. Bodies never become shell code. Hooks should be idempotent by ID:
 a crash after hook success but before saving its receipt can run it again.
 A hook has a default 60-second timeout, with a five-second kill grace period.
 `AMY_MAILBOX_HOOK_TIMEOUT` sets seconds; `0` disables the timeout wrapper.
+A hook must hand its work off and return within seconds: one that runs longer than the
+timeout is killed midway and started again.
 A failed or timed-out hook leaves no receipt and no cursor advancement, and is retried
-after reconnect. Restarts replay unread and skip successful per-ID receipts;
+after reconnect. Later messages wait behind it. To skip a message whose hook always fails,
+create its receipt (`touch ~/.local/share/amy-mailbox/processed/<id>`) or acknowledge it.
+Restarts replay unread and skip successful per-ID receipts;
 retain `processed/` even if a folder watcher consumes the inbox files. Receipt
-IDs older than 30 days are pruned on each reconnect, matching archive retention;
-still-unread messages may then be processed again. Run
+IDs older than 30 days are pruned on each reconnect, matching archive retention.
+Each replay renews the receipt of a message that is still unread, so it is processed
+again only after 30 days without a watcher. Run
 only one watcher per state directory. The watcher never automatically acks.
 Systemd treats watcher exits 130/143 as successful stops. User services need
 a live user manager; Amy can enable lingering if

@@ -27,7 +27,7 @@ A dedicated Bluetooth keyboard for children that plays fun cartoon sounds when k
 ## Hardware Details
 
 **Keyboard**: ACME BK03 Bluetooth Keyboard  
-**MAC Address**: `20:73:00:04:21:4F`  
+**MAC Address**: `<KEYBOARD_MAC>` (this repository is public; `bluetoothctl devices` on hsb1 shows it)  
 **Device Name**: `ACME BK03`  
 **Device Type**: Keyboard (Class 0x00000540)  
 **Connection**: Bluetooth (paired, bonded, trusted)
@@ -37,7 +37,7 @@ A dedicated Bluetooth keyboard for children that plays fun cartoon sounds when k
 1. **Power on**: Slide power switch to ON position (side or back of keyboard)
 2. **Enter pairing mode**: Press and hold **ESC + K** for 3 seconds
 3. **Indicator**: Red LED at bottom will blink (pairing mode active)
-4. **Pair**: On hsb1, run `bluetoothctl connect 20:73:00:04:21:4F`
+4. **Pair**: On hsb1, run `bluetoothctl connect <KEYBOARD_MAC>`
 5. **PIN entry**: If prompted, enter PIN displayed on screen
 
 **First-time pairing** (see RUNBOOK.md for detailed commands):
@@ -48,9 +48,9 @@ bluetoothctl
 > discoverable on
 > agent KeyboardOnly
 > default-agent
-> pair 20:73:00:04:21:4F  # Enter PIN when prompted
-> trust 20:73:00:04:21:4F
-> connect 20:73:00:04:21:4F
+> pair <KEYBOARD_MAC>  # Enter PIN when prompted
+> trust <KEYBOARD_MAC>
+> connect <KEYBOARD_MAC>
 ```
 
 ---
@@ -242,7 +242,7 @@ sudo systemctl restart funkeykid
 script = ''
   sleep 3
   for i in {1..5}; do
-    bluetoothctl connect 20:73:00:04:21:4F && exit 0
+    bluetoothctl connect <KEYBOARD_MAC> && exit 0
     sleep 2
   done
 '';
@@ -343,11 +343,11 @@ sudo journalctl -u acme-bk03-reconnect.service -n 5
 # Should show: "ACME BK03 connected successfully!" or "Warning: Could not connect"
 
 # 3. Bluetooth keyboard trusted
-bluetoothctl info 20:73:00:04:21:4F | grep Trusted
+bluetoothctl info <KEYBOARD_MAC> | grep Trusted
 # Should show: "Trusted: yes"
 
 # 4. Keyboard connected
-bluetoothctl info 20:73:00:04:21:4F | grep Connected
+bluetoothctl info <KEYBOARD_MAC> | grep Connected
 # Should show: "Connected: yes" (may take 10-15 seconds after boot)
 
 # 5. Device exists (check by name)
@@ -376,7 +376,7 @@ ssh mba@hsb1.lan
 sudo systemctl start acme-bk03-reconnect
 
 # Check connection
-bluetoothctl info 20:73:00:04:21:4F | grep Connected
+bluetoothctl info <KEYBOARD_MAC> | grep Connected
 ```
 
 ---
@@ -433,10 +433,10 @@ sudo systemctl show funkeykid --property=User
 
 ```bash
 # 1. Check Bluetooth status
-bluetoothctl info 20:73:00:04:21:4F
+bluetoothctl info <KEYBOARD_MAC>
 
 # 2. If "Connected: no", reconnect
-bluetoothctl connect 20:73:00:04:21:4F
+bluetoothctl connect <KEYBOARD_MAC>
 
 # 3. If pairing lost, re-pair (see RUNBOOK.md)
 
@@ -459,10 +459,10 @@ sudo systemctl restart bluetooth
 
 # If keyboard won't connect:
 # 1. Check Bluetooth connection
-bluetoothctl info 20:73:00:04:21:4F
+bluetoothctl info <KEYBOARD_MAC>
 
 # 2. If disconnected, reconnect
-bluetoothctl connect 20:73:00:04:21:4F
+bluetoothctl connect <KEYBOARD_MAC>
 
 # 3. If pairing lost, re-pair (see RUNBOOK.md)
 ```
@@ -674,7 +674,7 @@ sudo nixos-rebuild switch --flake .#hsb1
 **For issues**:
 
 1. Check service logs: `sudo journalctl -u funkeykid -n 50`
-2. Verify Bluetooth connection: `bluetoothctl info 20:73:00:04:21:4F`
+2. Verify Bluetooth connection: `bluetoothctl info <KEYBOARD_MAC>`
 3. Test audio manually: `sudo -u kiosk paplay /var/lib/funkeykid-sounds/ad10.mp3`
 4. Restart service: `sudo systemctl restart funkeykid`
 5. Check MQTT: `docker exec mosquitto mosquitto_sub -v -t 'home/hsb1/funkeykid/#' -u smarthome -P <password>`

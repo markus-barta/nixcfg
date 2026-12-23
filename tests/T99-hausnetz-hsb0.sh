@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
 
-for source in flake.nix hosts/hsb0/configuration.nix hosts/hsb0/docker/compose-spec.nix modules/pharos-guarded-deploy/default.nix tests/hausnetz-hsb0-eval.nix; do
+for source in flake.nix hosts/hsb0/configuration.nix hosts/hsb0/docker/compose-spec.nix tests/hausnetz-hsb0-eval.nix; do
   nix-instantiate --parse "$source" >/dev/null
 done
 
@@ -82,8 +82,8 @@ assert "/etc/hsb0-home-hausnetz-redirect.conf:/etc/nginx/hostdash-extra/hausnetz
 assert "/etc/hostdash-nginx.conf:/etc/nginx/conf.d/default.conf:ro" in home["volumes"]
 assert "/var/lib/videos:/srv/videos:ro" in home["volumes"]  # OPS-380
 assert "/etc/hsb0-home-videos.conf:/etc/nginx/hostdash-extra/videos.conf:ro" in home["volumes"]
-assert "/var/lib/pharosfleet:/srv/pharosfleet:ro" in home["volumes"]  # OPS-508
-assert "/etc/hsb0-home-pharosfleet.conf:/etc/nginx/hostdash-extra/pharosfleet.conf:ro" in home["volumes"]
+assert "/var/lib/pharosfleet:/srv/fleet:ro" in home["volumes"]  # OPS-508/509
+assert "/etc/hsb0-home-fleet.conf:/etc/nginx/hostdash-extra/fleet.conf:ro" in home["volumes"]
 assert c["proxySource"].endswith("/hosts/hsb0/docker/hsb0-home-hausnetz.conf")
 assert c["hasFrontPageOverride"] is False
 assert c["redirectSource"].endswith("/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf")
@@ -96,7 +96,7 @@ assert c["hosts"]["192.168.1.99"] == ["hsb0", "hsb0.lan", "hausnetz.lan", "hausn
 for name in ("hausnetz.lan", "hausnetz"):
     assert [ip for ip, names in c["hosts"].items() if name in names] == ["192.168.1.99"]
 assert "15 text lan" in c["dhcpOptions"]
-for snippet in ("hsb0-home-hausnetz-redirect.conf", "hsb0-home-hausnetz.conf", "hsb0-home-inflight.conf", "hsb0-home-videos.conf", "hsb0-home-pharosfleet.conf"):
+for snippet in ("hsb0-home-hausnetz-redirect.conf", "hsb0-home-hausnetz.conf", "hsb0-home-inflight.conf", "hsb0-home-videos.conf", "hsb0-home-fleet.conf"):
     assert any(t.endswith("/hosts/hsb0/docker/" + snippet) for t in c["restartTriggers"]), snippet
 ssh = c["ssh"]
 assert "Match host github.com localuser root" in ssh["extraConfig"]
@@ -124,27 +124,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-defaults = json.loads(subprocess.check_output(['nix-instantiate', '--eval', '--strict', '--json', '--expr', '''
-  let
-    module = host: import ./modules/pharos-guarded-deploy/default.nix {
-      config.networking.hostName = host; lib.mkOption = x: x; inputs = {}; pkgs = {};
-    };
-    defaults = host: let opts = (module host).options.inspr.pharosGuardedDeploy; in {
-      privateInputHosts = opts.privateInputHosts.default;
-      canEvaluatePrivateInputs = opts.canEvaluatePrivateInputs.default;
-    };
-  in { hsb0 = defaults "hsb0"; hsb8 = defaults "hsb8"; }
-'''], text=True))
-assert defaults == {'hsb0': {'privateInputHosts': ['hsb0'], 'canEvaluatePrivateInputs': True},
-                    'hsb8': {'privateInputHosts': ['hsb0'], 'canEvaluatePrivateInputs': False}}
-
 # Exercise the actual merged-config checker offline, including negative cases
 # for a global/ranged opening or an SSDP reply port on another interface.
 # CI separately applies this checker to the full real module merge.
 fixture = {
     'services': {'hausnetz': {
         'enable': True, 'listen': '0.0.0.0:8377', 'firewallInterfaces': ['br-+', 'docker0'],
-        'seed': None, 'extraArgs': [], 'starlink': True, 'energy': {'enable': True}, 'discovery': {
+        'seed': None, 'extraArgs': [], 'starlink': True,
+        'hostdashSources': {'hsb0': 'http://192.168.1.99/', 'hsb1': 'http://192.168.1.101/'},
+        'energy': {'enable': True}, 'discovery': {
             'leasesFile': '/var/lib/AdGuardHome/data/leases.json', 'openFirewallMdns': True, 'mdnsInterfaces': ['enp2s0f0'],
             'openFirewallSsdp': True, 'ssdpPort': 1901, 'ssdpInterfaces': ['enp2s0f0'],
             'passive': True, 'passiveInterfaces': ['enp2s0f0'], 'webCheck': True}},
@@ -158,7 +146,7 @@ fixture = {
             'br-+': {'allowedTCPPorts': [8377]}, 'docker0': {'allowedTCPPorts': [8377]},
             'enp2s0f0': {'allowedUDPPorts': [5353, 1901]}}}},
     'systemd': {'services': {'hausnetz': {'serviceConfig': {
-        'StateDirectory': 'hausnetz', 'ExecStart': '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.18.0.0/16" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--passive" "--passive-interfaces" "enp2s0f0" "--energy" "--energy-reader-socket" "/run/hausnetz-invoice-reader.sock"',
+        'StateDirectory': 'hausnetz', 'ExecStart': '"hausnetz" "--allow-from" "127.0.0.1/32,::1/128,172.18.0.0/16" "--ssdp-port" "1901" "--shelly-heal-mqtt-presence=true" "--hostdash" "hsb0=http://192.168.1.99/" "--hostdash" "hsb1=http://192.168.1.101/" "--passive" "--passive-interfaces" "enp2s0f0" "--energy" "--energy-reader-socket" "/run/hausnetz-invoice-reader.sock"',
         'RestrictAddressFamilies': ['AF_INET', 'AF_INET6', 'AF_NETLINK', 'AF_PACKET', 'AF_UNIX'],
         'MemoryMax': '512M', 'CPUQuota': '50%', 'Nice': 10, 'SupplementaryGroups': ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets', 'hausnetz-invoice']}},
         'hausnetz-invoice-reader@': {'serviceConfig': {'PrivateNetwork': True, 'RestrictAddressFamilies': ['AF_UNIX'], 'DynamicUser': True, 'NoNewPrivileges': True}}},
@@ -170,7 +158,7 @@ fixture = {
         'hsb0-home-hausnetz-redirect.conf': {'source': '/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf'}}},
     'nixcfg': {'composeStack': {'extraRestartTriggers': [
         '/hosts/hsb0/docker/hsb0-home-hausnetz.conf', '/hosts/hsb0/docker/hsb0-home-inflight.conf',
-        '/hosts/hsb0/docker/hsb0-home-videos.conf', '/hosts/hsb0/docker/hsb0-home-pharosfleet.conf',
+        '/hosts/hsb0/docker/hsb0-home-videos.conf', '/hosts/hsb0/docker/hsb0-home-fleet.conf',
         '/modules/files/hostdash-nginx.conf', '/hosts/hsb0/docker/hsb0-home-hausnetz-redirect.conf']}},
 }
 
@@ -209,6 +197,8 @@ for path, value, failed_check in (
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome'], 'leasesCopyGroupOnly'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets'], 'leasesCopyGroupOnly'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'SupplementaryGroups'), ['hausnetz-leases', 'hausnetz-shelly', 'hausnetz-smarthome', 'hausnetz-sheets', 'hausnetz-invoice', 'wheel'], 'leasesCopyGroupOnly'),
+    (('services', 'hausnetz', 'hostdashSources'), {'hsb0': 'http://192.168.1.99/'}, 'hostdashSources'),
+    (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--hostdash" "hsb0=http://192.168.1.99/"', 'hostdashArguments'),
     (('services', 'hausnetz', 'energy', 'enable'), False, 'energyEnabled'),
     (('systemd', 'services', 'hausnetz', 'serviceConfig', 'ExecStart'), '"hausnetz" "--energy" "--energy-reader-socket" "/run/other.sock"', 'energyArguments'),
     (('systemd', 'sockets', 'hausnetz-invoice-reader', 'listenStreams'), ['0.0.0.0:8379'], 'invoiceSocketPrivate'),
@@ -290,7 +280,7 @@ for location in (app, archive):
         assert directive in location, directive
 # OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
-pin = 'd905c18a6807d7c38f0039ff738f1692e009acb0'  # HNET pin 135 (v261220133935.0.0); repo in inspr-at
+pin = '3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd'  # HNET pin 137 (v261222201225.0.0); repo in inspr-at
 assert f'git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}' in Path('flake.nix').read_text()
 lock = json.loads(Path('flake.lock').read_text())
 assert lock['nodes'][lock['root']]['inputs']['hausnetz'] == 'hausnetz'
@@ -299,13 +289,13 @@ assert node['inputs'] == {'nixpkgs': ['nixpkgs']}
 for source in ('locked', 'original'):
     assert node[source]['type'] == 'git' and node[source]['rev'] == pin
     assert node[source]['url'] == 'ssh://git@github.com/inspr-at/hausnetz'
-assert node['locked']['narHash'] == 'sha256-AuLqXN6h2c8ec7wNMGl87wOYi/pbNaQM3xODtiFELkM='
-assert node['locked']['lastModified'] == 1797775231
-assert node['locked']['revCount'] == 3176  # git rev-list --count of the pin (pin 134: 3161 + 15)
+assert node['locked']['narHash'] == 'sha256-WZJWs+YH50HrS/HtfpVlTN8Mx/DlKkKOZzlJngGcTEQ='
+assert node['locked']['lastModified'] == 1797971374
+assert node['locked']['revCount'] == 3340  # git rev-list --count of the pin (pin 136: 3228 + 112)
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
-workflows = ('check', 'pharos-system-update', 'pharos-host-settings', 'update-flake-lock', 'pharos-release-rollout')
+workflows = ('check', 'pharos-system-update', 'update-flake-lock', 'pharos-release-rollout')
 for name in workflows:
     text = Path(f'.github/workflows/{name}.yml').read_text()
     # OPS-911: allow only the GitHub App helper in a step env isolated from hausnetz.
@@ -330,34 +320,40 @@ for name in workflows:
     assert text.count('GIT_CONFIG_') == allowed_git_config, name
     assert 'HAUSNETZ_DEPLOY_KEY' not in text.split('jobs:', 1)[0], name
     uses = list(re.finditer(r'uses: \./\.github/actions/hausnetz-input\n\s+with:\n\s+deploy-key: \$\{\{ secrets\.HAUSNETZ_DEPLOY_KEY \}\}', text))
-    assert len(uses) == (2 if name == 'check' else 0 if name in ('update-flake-lock', 'pharos-release-rollout') else 1), name
+    assert len(uses) == (3 if name == 'check' else 0 if name in ('update-flake-lock', 'pharos-release-rollout') else 1), name
     assert text.count('secrets.HAUSNETZ_DEPLOY_KEY') == len(uses), name
     if name == 'check':
         jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', text.split('jobs:', 1)[1], re.M | re.S))
         assert 'secrets.NIXCFG_AUTOMATION_APP_' not in text
         assert 'secrets.INSPR_RELEASE_READER_APP_' not in text
-        assert "if: matrix.host == 'hsb0'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
-        private_shard, = [name for name, job in jobs.items()
+        assert "if: matrix.host == 'hsb0' || matrix.host == 'hsb8'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
+        private_shards = [name for name, job in jobs.items()
                           if name.startswith('pharos-contracts-') and 'uses: ./.github/actions/hausnetz-input' in job]
-        assert "if: steps.pin.outputs.pin_only != 'true'\n        uses: ./.github/actions/hausnetz-input" in jobs[private_shard]
-        assert all('hausnetz-input' not in job for name, job in jobs.items() if name not in ('check', private_shard))
-    if name == 'pharos-host-settings':
-        assert "if: inputs.host == 'hsb0'\n        uses: ./.github/actions/hausnetz-input" in text
+        assert len(private_shards) == 2, private_shards
+        for shard in private_shards:
+            assert "if: steps.pin.outputs.pin_only != 'true'\n        uses: ./.github/actions/hausnetz-input" in jobs[shard]
+        assert all('hausnetz-input' not in job for name, job in jobs.items() if name not in ('check', *private_shards))
 
-# Only T38 gets the SSH override; later hsb0 evals reuse its stored locked source.
-# The private key is cleaned up in the next step even when T38 fails.
-steps = re.split(r'^      - ', jobs[private_shard], flags=re.M)[1:]
-key_index, = [i for i, step in enumerate(steps) if 'uses: ./.github/actions/hausnetz-input' in step]
-assert 'run: tests/T38-pharos-deployment-evidence.sh' in steps[key_index + 1]
-assert 'id: hausnetz-input' in steps[key_index]
-assert 'persist-ssh-command: "false"' in steps[key_index]
-assert 'GIT_SSH_COMMAND: ${{ steps.hausnetz-input.outputs.git-ssh-command }}' in steps[key_index + 1]
-assert all('GIT_SSH_COMMAND' not in step for step in steps[key_index + 2:])
-cleanup = steps[key_index + 2]
-assert 'name: Clean up private hsb0 input access (OPS-355)' in cleanup
-assert "if: always() && steps.pin.outputs.pin_only != 'true'\n" in cleanup
-cleanup_script = '\n'.join(line[10:] for line in cleanup.split('        run: |\n', 1)[1].splitlines())
-assert any('run: bash tests/T14-pharos-system-update.sh' in step for step in steps)
+# Only T38 (every host) and, in its own shard, T37 (hsb8) get the SSH override; later evals reuse the
+# stored locked sources. The private key is cleaned up in the next step even when the consumer fails.
+consumers, cleanup_scripts = {}, set()
+for shard in private_shards:
+    steps = re.split(r'^      - ', jobs[shard], flags=re.M)[1:]
+    key_index, = [i for i, step in enumerate(steps) if 'uses: ./.github/actions/hausnetz-input' in step]
+    consumer, = re.findall(r'^        run: .*?tests/(T\d+)-', steps[key_index + 1], re.M)
+    consumers[consumer] = steps
+    assert 'id: hausnetz-input' in steps[key_index]
+    assert 'persist-ssh-command: "false"' in steps[key_index]
+    assert 'GIT_SSH_COMMAND: ${{ steps.hausnetz-input.outputs.git-ssh-command }}' in steps[key_index + 1]
+    assert all('GIT_SSH_COMMAND' not in step for step in steps[key_index + 2:])
+    cleanup = steps[key_index + 2]
+    assert re.match(r'name: Clean up private hsb[08] input access \(OPS-(355|506)\)\n', cleanup), cleanup
+    assert "if: always() && steps.pin.outputs.pin_only != 'true'\n" in cleanup
+    # The YAML ends the script at the first blank line or comment of the next step.
+    cleanup_scripts.add('\n'.join(line[10:] for line in re.split(r'\n(?=\n|      #)', cleanup.split('        run: |\n', 1)[1])[0].splitlines()))
+assert sorted(consumers) == ['T37', 'T38'], sorted(consumers)
+cleanup_script, = cleanup_scripts
+assert any('run: bash tests/T14-pharos-system-update.sh' in step for step in consumers['T38'])
 
 # Execute the real composite action script with a non-secret fixture. No SSH
 # connection is made; prove file modes, host pinning and absence from logs/env.
@@ -452,7 +448,7 @@ printf '%s\\n' "$*" >> "$WARMER_REALISED"
     assert '/nix/store/fixture-substitute' in (root / 'realised').read_text()
 
 # Run the selection expression from each real update path against a lock fixture.
-fixture = {"root": "root", "nodes": {"root": {"inputs": {"nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "home-manager": "hm", "alias": ["nixpkgs"]}}}}
+fixture = {"root": "root", "nodes": {"root": {"inputs": {"nixpkgs": "nixpkgs", "hausnetz": "hausnetz", "hausnetz-hsb8": "hausnetz-hsb8", "home-manager": "hm", "alias": ["nixpkgs"]}}}}
 for path in ('.github/workflows/update-flake-lock.yml', 'scripts/prepare-pharos-system-update.sh'):
     text = Path(path).read_text()
     expression = re.search(r"jq -r '([^']+)' flake.lock", text)[1]

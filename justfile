@@ -833,10 +833,12 @@ flake-update:
 cleanup:
     bash scripts/hsb0-deploy-lock.sh just _cleanup
 
+# Not `docker system prune`: it also deletes containers that were stopped on purpose, on hsb0 the planned-off ib-gateway (OPS-1127).
 _cleanup:
     duf
     sudo journalctl --vacuum-time=3d
-    docker system prune -f
+    docker image prune -f
+    docker builder prune -f
     sudo rm -rf ~/.local/share/Trash/*
     sudo nix-collect-garbage -d
     nix-collect-garbage -d
@@ -1300,12 +1302,15 @@ pixoo-logs:
 # vendor release and verifies the build. That is a repo change — commit it, then
 # `just switch`. Its line is `-`-prefixed: an offline or failed Cursor bump is
 # reported but never skips the Codex doctor.
+# Hosts whose CLIs live under another npm prefix pass it (OPS-639), for example
+# agm2: `just update-ai-clis ~/.local`. Only the npm step uses it; the version
+# lines and the doctor follow PATH.
 
-# Bump AI CLIs (claude-code, codex, grok, pi) to npm latest and the Cursor CLI pin, then run the Codex daemon doctor
+# Bump AI CLIs (claude-code, codex, grok, pi) to npm latest in the npm prefix (an absolute path) and the Cursor CLI pin, then run the Codex daemon doctor
 [group('ai')]
-update-ai-clis:
+update-ai-clis prefix=(env('HOME') / '.npm-global'):
     @date
-    python3 ./scripts/update-ai-clis.py --prefix "$HOME/.npm-global"
+    python3 ./scripts/update-ai-clis.py --prefix {{ quote(prefix) }}
     @echo "---"
     -./scripts/update-cursor-agent.sh
     @echo "---"
@@ -1340,11 +1345,6 @@ codex-doctor *args:
 [group('ci')]
 mbp2606-builder action='status' *args='':
     ./scripts/mbp2606-builder.sh {{ quote(action) }} {{ args }}
-
-# OPS-354: private rollback record, exact previous pins/data and human switch.
-[group('ops')]
-rollback-joedesk record='/var/lib/joedesk-rollback/record.json':
-    node scripts/rollback-joedesk.mjs --record {{ quote(record) }}
 
 # Workstation only; --dry-run prints the volume plan and runs offline swap tests.
 [group('tests')]

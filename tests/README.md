@@ -68,8 +68,12 @@ Nix and a local `<nixpkgs/lib>`). It also checks the HTTP round's single delayed
 recheck, timing limits, malformed responses and literal arguments using probe,
 clock and sleep stubs, with must-fail controls for the retry and 10-second guard.
 It does not build or evaluate a host configuration.
-`tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest and its
-csb1 mirror, but evaluates `nixosConfigurations`; leave it to target-host/CI
+It runs the generated status script with stubs (OPS-562, OPS-772) and
+evaluates a synthetic exporter host (NIX-613); `tests/hostdash-export-vm.sh`
+boots that host on a VM (Linux with KVM only, own CI workflow) and starts the
+exporter before and after tmpfiles.
+`tests/T05-hostdash-manifest.sh` checks the generated hsb8 manifest, but
+evaluates `nixosConfigurations`; leave it to target-host/CI
 validation when only cheap local checks are authorized. Live timer freshness,
 HTTP serving and authentication still require post-deployment checks.
 
@@ -326,15 +330,32 @@ python3 -B -m unittest discover -s tests -p 'test_joedesk_pin.py' -v
 `.github/workflows/check.yml` keeps the Pharos job reporting on every run. It
 also omits expensive shard steps when the complete merge-base-to-head diff replaces
 exactly the Aeon `image` line in `hosts/csb1/docker/compose-spec.nix`. Both lines
-must contain an Aeon calendar version and immutable SHA256 digest. Any additional
-line, file, service change, or mode change runs the full suite. Pin automation
-must leave the separate release header comment unchanged to qualify.
+must contain an Aeon calendar version, with or without `-cli` (the image with the
+matching CLI), and immutable SHA256 digest. Any additional line, file, service change, or mode
+change runs the full suite. Pin automation must leave the separate release header
+comment unchanged to qualify.
 
-The independent `aeon-pin-gate` job reports on every run. Exact pin replacements must
-resolve on public GHCR by both tag and digest, with matching manifest bytes and
-digest headers, and their release tag's commit must be reachable from paimos
-`main`. Other changes report `not_applicable`. Attestation verification remains
-deferred to AEON-407; it is not claimed by this gate. The repository's required
+The independent `aeon-pin-gate` job reports on every run. Every new Aeon pin, alone
+or among other changes, must resolve on public GHCR by both tag and digest, with
+matching manifest bytes and digest headers, and its release tag's commit must be
+reachable from paimos `main`. A pin in a form the gate does not know fails; only a
+diff that leaves the pin alone reports `not_applicable` (NIX-614).
+
+The gate reads text and evaluates no Nix. So on every run it first makes sure that
+the image of the `aeon` service is one plain string in `compose-spec.nix`, and that
+`hosts/csb1/configuration.nix` and `lib/hostdash-pharos.nix` cannot change it: they
+set no `image`, and `aeon` only as `spec.services.aeon // { ... };`. A second
+assignment, an `inherit`, one more `//` or a merge built differently fails and names
+the file; comments and whitespace do not matter. The `spec` it starts from must be
+`hostdashPharos.spec` with `compose-spec.nix` as its `baseSpec`, or that file itself.
+Any other source, such as a function that rewrites all images, fails: check the image
+by hand and update the gate. It cannot see an override in a further file that these
+import, in another module, a rewrite inside `lib/hostdash-pharos.nix` that names
+neither `image` nor `aeon`, or a function put around the finished stack. The gate
+protects ordinary pin pull requests, not a rebuild of this configuration: whoever
+changes how the stack is put together checks the Aeon image by hand.
+
+Attestation verification remains deferred to AEON-407; it is not claimed by this gate. The repository's required
 checks must include `aeon-pin-gate` when the workflow change lands.
 
 PRs use the checked-out merge commit; merge queues use the whole group against
@@ -444,7 +465,7 @@ Examples:
 - `T02-no-plain-secrets.sh` — Ensure no unencrypted secrets in repo
 - `T03-hostname-consistency.sh` — Check old hostnames aren't referenced
 - `T48-paimos-delivery-stage.sh` — NIX-584: classic Paimos container/delivery retired; Aeon redirects remain
-- `T56-paimos-agentd-home-manager.sh` — NIX-584: classic paimos-cli/agentd retired; aeon-agentd remains
+- `T56-paimos-agentd-home-manager.sh` — NIX-584/NIX-585: classic Paimos CLI, input and agentd are gone; `paimos` is the Aeon client
 - `test_aeon_agentd.py` — Opt-in Aeon HM service, pinned upstream argv, no classic agentd, private-file metadata and isolated state
 - `T71-pharos-flow-host.sh` — csb1 Pharos Flow host config contract (NIX-442)
 - `T74-public-routing-consumer.sh` — published routing-edge pin + active csb1 consumer, Traefik 3.7.20 under allowUnpinnedTraefik (NIX-447, OPS-1077)
@@ -458,6 +479,7 @@ Examples:
 - `T90-nix-gc-home-manager.sh` — macOS standalone Home Manager: weekly dead-paths-only Nix GC (Sunday 04:00) plus a 30 min low-space guard exist on exactly one account per Mac, the one owning the console session (markus@mbp2607, ci@mbp2606), none elsewhere; eval-only, no GC runs (NIX-603)
 - `T92-headscale-policy.sh` — csb0 headscale 0.29 ACL: stage 1 is allow-all and referenced; stage 2 keeps markus@ and gerhard@ on `*:*` and limits amy@ to tcp 100.64.0.6:8470 (OPS-266)
 - `T84-pi-inspr-kernel.sh` — Pi global AGENTS.md via inspr.agent-kernel (NIX-508)
+- `T149-grok-gate.sh` — `grok-gate` sends a Grok review only the brief and a clean export: fake grok, refusals, failures, time limit and lock; on macOS also the real sandbox (OPS-1137)
 - `T95-aeon-review-app.sh` — OPS-269: evaluated AEON review App environment, private mounts, agenix metadata and synthetic atomic credential rotation; Bash 5 and coreutils, no NixOS build or real secret reads
 
 ## Writing Shell Tests

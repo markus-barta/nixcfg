@@ -32,7 +32,8 @@ let
       [ "@CONFIG@" "@GUEST@" ]
       [
         (toString adapterSettings)
-        (toString (source + "/acceptance-guest.py"))
+        # OPS-893: interpolate, never toString: only this keeps the file in the closure.
+        "${source + "/acceptance-guest.py"}"
       ]
       (builtins.readFile (source + "/acceptance-adapter.py"))
   );

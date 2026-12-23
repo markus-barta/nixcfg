@@ -1,13 +1,12 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 import { ACCOUNT, activityAttribution, belongsToDesk } from "./policy.mjs";
 import { deskPositions as bookPositions } from "./ib.mjs";
 import { assertPlacementAttribution, attributionConfig, planReattribution, reconcileAttribution } from "./attribution.mjs";
 import { openLedger } from "./state.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const config = attributionConfig({ clientIds: { executor: 705, recon: 700 }, ownership: { j: [28, 702], joe: [701] } });
 const contract = { conId: 11, symbol: "NVDA", secType: "STK", currency: "USD" };
@@ -15,7 +14,7 @@ const opening = () => ({ contract, execution: { execId: "paper-short.01.01", acc
 const outside = () => ({ contract, execution: { execId: "paper-outside.01.01", acctNumber: ACCOUNT, clientId: 28, orderId: 101, permId: 102, orderRef: "", side: "BOT", shares: 4, price: 98, time: "2026-10-12T19:50:12Z" } });
 const request = (extra = {}) => ({ execId: outside().execution.execId, desk: "joe", actor: "ops-test", reason: "Assign an outside cover to its desk", ...extra });
 function fixture() {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-attribution-")));
+  const ledger = openLedger(tempDir("ops313-attribution-"));
   const state = ledger.load();
   Object.assign(state, { executions: [opening(), outside()], ownershipComplete: true, ownershipSnapshot: { account: ACCOUNT, positions: [], ownershipComplete: true }, marks: { 11: { price: 99 } }, commissions: [{ execId: opening().execution.execId, commission: 0.1, currency: "USD" }, { execId: outside().execution.execId, commission: 0.2, currency: "USD" }] });
   ledger.save(state);
@@ -134,7 +133,7 @@ test("the existing journal alert channel emits one structured account-free event
 });
 
 test("an unknown execution dry run does not initialize a missing ledger", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops313-empty-attribution-")));
+  const ledger = openLedger(tempDir("ops313-empty-attribution-"));
   assert.throws(() => ledger.reattribute(request()), (error) => error.statusCode === 404);
   assert.deepEqual(readdirSync(ledger.root), []);
 });
@@ -211,14 +210,17 @@ test("admin refuses unknown, owned, invalid, non-paper and KEEP executions witho
   }
 });
 
-test("external disposition previews without writes, clears the execution gate, and changes no desk PnL", () => {
+test("external disposition previews without writes, clears the execution gate, and changes no realized desk PnL", () => {
   const { ledger, state } = fixture();
   const change = { execId: outside().execution.execId, disposition: "external", actor: "ops-test", reason: "Acknowledge an external cover" };
   const before = readFileSync(ledger.statePath, "utf8");
   const preview = ledger.reattribute(change, { config });
   assert.equal(preview.dryRun, true);
   assert.equal(preview.to, "external");
-  assert.deepEqual(preview.after.pnlPerDesk, preview.before.pnlPerDesk);
+  // The confirmed flat retires joe's lot from the positions and from the open PnL alike (OPS-318).
+  const { joe, ...others } = preview.before.pnlPerDesk;
+  assert.equal(joe.unrealized, 4);
+  assert.deepEqual(preview.after.pnlPerDesk, { ...others, joe: { ...joe, unrealized: 0 } });
   assert.deepEqual(preview.after.deskPositions, []);
   assert.equal(preview.after.foreignPositions[0].needsAttribution, false);
   assert.equal(readFileSync(ledger.statePath, "utf8"), before);
@@ -226,7 +228,7 @@ test("external disposition previews without writes, clears the execution gate, a
   assert.throws(() => ledger.reattribute({ ...change, desk: "joe" }, { config }), /cannot assign a desk/);
   assert.throws(() => ledger.reattribute({ ...change, disposition: "unknown" }, { config }), /disposition/);
   const applied = ledger.reattribute({ ...change, dryRun: false }, { config, peer: "100.64.0.14" });
-  assert.deepEqual(applied.after.pnlPerDesk, preview.before.pnlPerDesk);
+  assert.deepEqual(applied.after.pnlPerDesk, preview.after.pnlPerDesk);
   const saved = ledger.load(), journal = saved.attributionJournal[0];
   assert.equal(journal.disposition, "external"); assert.equal(journal.to, "external");
   assert.equal(journal.actor, "ops-test"); assert.equal(journal.peer, "100.64.0.14");

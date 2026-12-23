@@ -15,6 +15,6 @@ in
   injectorLast = starts != [ ] && lib.hasSuffix "-adguard-users-secret" (lib.last starts);
   noUsersInStoreSettings = !(cfg.settings ? users);
   secretRotationRestarts = builtins.elem cfg.usersSecretFile unit.restartTriggers;
-  runtimeFallback = unit.serviceConfig.SetCredential == [ "adguard-users:" ];
+  missingSecretStopsStart = (unit.serviceConfig.SetCredential or [ ]) == [ ];
   upstreamRuntimeDirectory = unit.serviceConfig.RuntimeDirectory == "AdGuardHome";
 }

@@ -441,8 +441,11 @@ let
     persistentUserNamespaces =
       lib.hasInfix "/etc/sysctl.d/99-ci-vm-userns.conf" provision
       && lib.hasInfix "kernel.apparmor_restrict_unprivileged_userns = 0" provision
-      && lib.hasInfix "sysctl --system" provision;
-    userNamespaceReadiness = lib.hasInfix ''test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 0'' provision;
+      && lib.hasInfix "sysctl -q -p /etc/sysctl.d/99-ci-vm-userns.conf" provision;
+    # Provisioning has the same check: look at the readiness helper itself.
+    userNamespaceReadiness =
+      lib.hasInfix ''test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 0''
+        (builtins.readFile (ciFiles + "/control.sh"));
     qosBeforeRunner = lib.hasInfix "ConditionPathExists=/run/ci-vm-host-qos-ready" provision;
     nixFeatures = lib.hasInfix "system-features = nixos-test benchmark big-parallel kvm" provision;
     perRepositoryUser =

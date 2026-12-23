@@ -26,6 +26,7 @@ nixcfg_paths=(
   hosts/hsb1/docker/compose-spec.nix
   hosts/hsb8/docker/compose-spec.nix
   hosts/hsb9/docker/compose-spec.nix
+  tests/T80-shared-flow-activation.sh
 )
 
 validate_main_base() {
@@ -71,6 +72,9 @@ prepare_candidate() {
 
   if [[ -n "$(git -C "$root" diff --name-only --diff-filter=ACMR)" ]]; then
     changed=true
+    python3 "$script_root/scripts/pharos-release-metadata.py" t80-pin \
+      --root "$root" --base HEAD --candidate "$metadata" \
+      "$root/tests/T80-shared-flow-activation.sh"
     git -C "$root" config user.name 'Markus Barta'
     git -C "$root" config user.email 'markus@barta.com'
     git -C "$root" switch -c "$branch"

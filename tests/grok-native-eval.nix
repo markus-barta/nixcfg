@@ -14,7 +14,6 @@ let
         cursor-agent = final.callPackage (root + "/pkgs/cursor-agent") { };
         # Unrelated private flake inputs are deliberately absent from this test.
         aeon-paimos = final.hello;
-        paimos-cli = final.hello;
       })
     ];
   };

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""INSPR-572/576: evaluate media, admin uploads and ingress offline, without builds."""
+"""INSPR-572/576, OPS-395: evaluate media, admin uploads and ingress offline, without builds."""
 
 from copy import deepcopy
 import json
@@ -171,6 +171,12 @@ def main():
     }) (import ./hosts/csb1/docker/compose-spec.nix).services''')
     check_paimos(services)
     self_check_paimos(services)
+
+    # OPS-395: the sign-in host is DNS-only too. cloudflarewarp would let any
+    # container on csb1 choose the client address ZITADEL records.
+    auth = dict(label.split("=", 1) for label in services["zitadel"]["labels"])
+    assert auth["traefik.http.routers.zitadel.rule"] == "Host(`auth.inspr.at`)"
+    assert auth["traefik.http.routers.zitadel.middlewares"] == "inspr-edge-hsts@docker"
 
     # Lazily select tmpfiles only: inert dependencies avoid derivations and secrets.
     rules = evaluate('''(import ./hosts/csb1/configuration.nix {

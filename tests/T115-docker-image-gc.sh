@@ -3,15 +3,34 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo}"
-python3 -B -m unittest discover -s tests -p 'test_docker_image_gc.py' -v
-python3 -B tests/docker-image-gc-unit-orders.py --order random --seed 32706
-python3 -B tests/docker-image-gc-unit-orders.py --order reverse
+# The three orders share no state (own process, own temporary directories), so
+# they run side by side. Each line of output names its order.
+orders=(discovery random reverse)
+pids=()
+for order in "${orders[@]}"; do
+  # One subshell per order, so that each PID carries the pipefail status. Under
+  # bash -c, bash 5.2 otherwise keeps only the status of sed for an early end.
+  (
+    set -o pipefail
+    python3 -B tests/docker-image-gc-unit-orders.py --order "${order}" --seed 32706 2>&1 | sed -u "s/^/[${order}] /"
+  ) &
+  pids+=("$!")
+done
+failed=0
+for i in "${!orders[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    echo "T115 FAILED: ${orders[$i]} order. See the lines marked [${orders[$i]}]; 'Timeout' there means that one test exceeded its limit and the stack names it." >&2
+    failed=1
+  fi
+done
+[ "${failed}" = 0 ]
 for file in hosts/csb1/docker-image-gc.nix tests/docker-image-gc-names.nix tests/docker-image-gc-vm.nix; do
   nix-instantiate --parse "${file}" >/dev/null
 done
 python3 - <<'CHECK'
 from pathlib import Path
 import ast
+import re
 module = Path('hosts/csb1/docker-image-gc.nix').read_text()
 source = Path('hosts/csb1/docker-image-gc.py').read_text()
 assert './docker-image-gc.nix' in Path('hosts/csb1/configuration.nix').read_text()
@@ -64,6 +83,9 @@ assert len(calls) == 2
 assert {ast.literal_eval(node.args[1]) for node in calls} == {'DELETE', 'POST'}
 assert 'PRUNE_PATH = "/build/prune?"' in source
 assert '"all": "1"' in source and '"until": [f"{KEEP_DAYS * 24}h"]' in source
+# OPS-289: no csb1 page may tell anybody to run a manual prune.
+advice = re.compile(r'^\s*(?:\$ )?(?:sudo )?docker (?:\w+ )?prune\b', re.M)
+assert [str(path) for path in Path('hosts/csb1').rglob('*.md') if advice.search(path.read_text())] == []
 print('T115 static r34 contract ok')
 CHECK
 if [ "$(uname -s)" = Linux ]; then

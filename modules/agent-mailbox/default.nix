@@ -12,7 +12,14 @@ let
   peerAddresses = lib.attrNames cfg.peers;
   dynamicIdentities = lib.unique (map (rule: rule.identity) config.nixcfg.tailnetPeers.rules);
   identities = lib.unique (lib.attrValues cfg.peers ++ dynamicIdentities);
-  mailboxIdentities = identities ++ lib.optional localSender "paper-desk-executor";
+  watcher = config.nixcfg.joedeskWatcher or { enable = false; };
+  # JOED-149: hsb0's own watcher posts over loopback to the self address.
+  selfSender = watcher.enable && watcher.mailboxReady && watcher.opsMailboxUrl != null;
+  mailboxIdentities =
+    identities
+    ++ lib.optional localSender "paper-desk-executor"
+    ++ lib.optional selfSender "joedesk-watcher";
+  selfRule = "OUTPUT -o lo -s ${cfg.listenAddress} -d ${cfg.listenAddress} -p tcp --dport ${toString cfg.listenPort} -j agent-mailbox-self";
   tailnetAddress =
     address:
     lib.match "100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.]([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])[.]([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])" address
@@ -84,6 +91,10 @@ in
       {
         assertion = !(lib.elem "paper-desk-executor" identities);
         message = "paper-desk-executor is a host-local send-only identity, never a network peer";
+      }
+      {
+        assertion = !(lib.elem "joedesk-watcher" identities) && !(lib.elem cfg.listenAddress peerAddresses);
+        message = "joedesk-watcher and the hsb0 self address are never network peers";
       }
       {
         assertion = stack.enable;
@@ -159,7 +170,8 @@ in
       ]
       ++ lib.optionals localSender [
         "AGENT_MAILBOX_LOCAL_SOCKET=/run/agent-mailbox-local/sender/mailbox.sock"
-      ];
+      ]
+      ++ lib.optionals selfSender [ "AGENT_MAILBOX_SELF_SENDER=joedesk-watcher" ];
       entrypoint = [ "node" ];
       command = [ "/mailbox/server.mjs" ];
       labels = [
@@ -188,6 +200,14 @@ in
           iptables -t raw -I PREROUTING -i tailscale0 -d ${cfg.listenAddress} -p tcp --dport ${toString cfg.listenPort} -j agent-mailbox-peers
         ${peerRules "-I"}
         iptables -C nixos-fw -j agent-mailbox-dyn-fw 2>/dev/null || iptables -I nixos-fw -j agent-mailbox-dyn-fw
+        ${lib.optionalString selfSender ''
+          # JOED-149: only the joedesk-watcher UID may reach the self address.
+          iptables -N agent-mailbox-self 2>/dev/null || true
+          iptables -F agent-mailbox-self
+          iptables -A agent-mailbox-self -m owner --uid-owner joedesk-watcher -j RETURN
+          iptables -A agent-mailbox-self -p tcp -j REJECT --reject-with tcp-reset
+          iptables -C ${selfRule} 2>/dev/null || iptables -I ${selfRule}
+        ''}
         ) 9>/run/lock/tailnet-peer-sync.lock || echo "tailnet admission firewall hook failed" >&2
       '';
       extraStopCommands = ''
@@ -198,6 +218,9 @@ in
         iptables -t raw -F agent-mailbox-peers 2>/dev/null || true
         iptables -t raw -X agent-mailbox-peers 2>/dev/null || true
         iptables -D nixos-fw -j agent-mailbox-dyn-fw 2>/dev/null || true
+        iptables -D ${selfRule} 2>/dev/null || true
+        iptables -F agent-mailbox-self 2>/dev/null || true
+        iptables -X agent-mailbox-self 2>/dev/null || true
         ) 9>/run/lock/tailnet-peer-sync.lock || echo "tailnet admission firewall hook failed" >&2
       '';
     };

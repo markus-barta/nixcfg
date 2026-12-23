@@ -54,10 +54,10 @@ class Harness:
     def senders(self):
         return {name: self.sender(name) for name in self.calls}
 
-    def run(self, *, health: bool | None, eligible: bool = False, advance: float = 0) -> int:
+    def run(self, *, health: bool | None, eligible: bool = False, advance: float = 0, incident: str = "") -> int:
         self.now += advance
         return notification_state.run_notifications(
-            str(self.directory), self.now, health, eligible, self.problem, self.senders
+            str(self.directory), self.now, health, eligible, self.problem, self.senders, incident
         )
 
     def state(self, channel: str) -> dict:
@@ -83,7 +83,7 @@ class NotificationStateTests(unittest.TestCase):
 
     def test_email_success_is_not_resent_when_grok_fails(self) -> None:
         self.h.fail = {"grok"}
-        self.assertEqual(self.h.run(health=False, eligible=True), engine.EXIT_UNDELIVERED)
+        self.assertEqual(self.h.run(health=False, eligible=True, incident="outage 1"), engine.EXIT_UNDELIVERED)
         self.assertEqual(len(self.h.calls["email"]), 1)
         self.assertEqual(len(self.h.calls["grok"]), 1)
         self.assertEqual(self.h.state("email")["outage"]["event_id"], self.h.state("grok")["pending"]["event_id"])
@@ -169,6 +169,38 @@ class NotificationStateTests(unittest.TestCase):
         self.assertEqual(len(self.h.calls["email"]), 2)
         self.assertEqual(len(self.h.calls["grok"]), 3)
         self.assertIsNone(self.h.state("grok")["outage"])
+
+    def test_another_incident_is_told_whatever_came_before_it(self) -> None:
+        def problem(incident: str) -> int:
+            return self.h.run(health=False, eligible=True, incident=incident)
+
+        def told() -> tuple[int, int]:
+            return len(self.h.calls["email"]), len(self.h.calls["grok"])
+
+        problem("outage 1")
+        problem("outage 1")
+        self.assertEqual(told(), (1, 1))
+        # After one that was told.
+        problem("halt 2")
+        self.assertEqual(told(), (2, 2))
+        # After one that one channel never got: no waiting for its retry time.
+        self.h.fail = {"grok"}
+        problem("halt 3")
+        self.assertEqual(problem("halt 3"), engine.EXIT_UNDELIVERED)
+        self.assertEqual(told(), (3, 3))
+        self.h.fail.clear()
+        self.assertEqual(problem("halt 4"), engine.EXIT_PROBLEMS)
+        self.assertEqual(told(), (4, 4))
+        # After a recovery that never got through, even for the same incident.
+        self.h.fail = {"grok"}
+        self.assertEqual(self.h.run(health=True), engine.EXIT_UNDELIVERED)
+        self.h.fail.clear()
+        problem("halt 4")
+        self.assertEqual(told(), (6, 6))
+        self.assertEqual(self.h.state("grok")["outage"]["incident"], "halt 4")
+        # Not yet due: nothing is replaced.
+        self.h.run(health=False, eligible=False)
+        self.assertEqual((told(), self.h.state("email")["outage"]["incident"]), ((6, 6), "halt 4"))
 
 
 if __name__ == "__main__":
