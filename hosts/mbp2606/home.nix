@@ -63,6 +63,7 @@ in
   # Materializes encrypted secrets in nixcfg-secrets agents/host/<this-host>/ to
   # /Users/mba/.inspr/secrets/agents/<NAME>.env at HM activation (INSPR-164 canonical).
   inspr.secrets.agents.enable = true;
+  nixcfg.homePqAgeIdentity.enable = true; # OPS-905: hybrid age identity next to the SSH key
 
   # ============================================================================
   # INSPR — Git identity (personal only)

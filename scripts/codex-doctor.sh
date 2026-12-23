@@ -302,6 +302,8 @@ daemon_json() { # → JSON from `daemon version`, written to $TMP/daemon.json
 #     the socket check in daemon_clients is what catches it.
 #   servers: PIDs of app-server server processes (the daemon, or an embedded
 #     one), i.e. `app-server` not followed by daemon/proxy/generate-*/help.
+#     ChatGPT.app runs its own bundled codex this way; it is never the CLI
+#     daemon and a repair does not restart it (OPS-639).
 codex_processes() {
   # pipefail preserves a ps failure without storing its output on disk.
   if ! ps -eo pid=,command= | awk -v mode="$1" '
@@ -313,6 +315,7 @@ codex_processes() {
       executable = 2
       if (basename($executable) == "node") executable++
       if (basename($executable) != "codex") next
+      if (mode == "servers" && $executable ~ /\/ChatGPT\.app\/Contents\//) next
       info = 0
       for (i = executable + 1; i <= NF && $i ~ /^-/; i++) {
         if ($i ~ /^(-h|--help|-V|--version)$/) info = 1
@@ -463,7 +466,7 @@ report() {
       if older_than_cli "$pkg_ver"; then
         DAEMON_DRIFT=1
         bad "daemon package ${pkg_ver:-unreadable} older than CLI $CLI_VER ($pkg_path)"
-      elif [ "$pkg_ver" = "$CLI_VER" ]; then
+      elif [ "$(version_cmp "$pkg_ver" "$CLI_VER")" = 0 ]; then
         ok "daemon package $pkg_ver matches CLI"
       else
         ok "daemon package $pkg_ver newer than CLI (upstream update loop)"

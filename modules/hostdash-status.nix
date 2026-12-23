@@ -140,13 +140,36 @@ let
 
       # --- systemd units ------------------------------------------------------
       units_json="{}"
+      jobs_json="{}"
       for u in ${lib.concatStringsSep " " cfg.units}; do
         active="$(systemctl is-active "$u" 2>/dev/null || true)"
         enabled="$(systemctl is-enabled "$u" 2>/dev/null || true)"
+        # OPS-772: with the type and the last result the board can tell a oneshot that has
+        # finished from a daemon that is down. Only services have a type. One call, so that
+        # state and result belong to the same moment.
+        type="" result="" last=""
+        if [[ "$u" == *.service ]]; then
+          while IFS='=' read -r name value; do
+            case "$name" in
+              ActiveState) active="$value" ;;
+              ExecMainExitTimestamp) last="$value" ;;
+              Result) result="$value" ;;
+              Type) type="$value" ;;
+            esac
+          done < <(systemctl show --timestamp=unix \
+            -p ActiveState,ExecMainExitTimestamp,Result,Type "$u" 2>/dev/null)
+        fi
         units_json="$(jq -c \
-          --arg u "$u" --arg a "''${active:-unknown}" --arg e "''${enabled:-unknown}" \
-          '. + {($u): {running: ($a == "active" or $a == "activating"), active: $a, enabled: $e}}' \
+          --arg u "$u" --arg a "''${active:-unknown}" --arg e "''${enabled:-unknown}" --arg t "$type" \
+          '. + {($u): ({running: ($a == "active" or $a == "activating"), active: $a, enabled: $e}
+            + (if $t == "" then {} else {type: $t} end))}' \
           <<<"$units_json")"
+        # No result before the first run since boot, and none while the unit starts or stops:
+        # ExecStartPost or ExecStopPost can still fail after ExecStart has succeeded.
+        if [[ "$type" == oneshot && "$last" == @* && "$active" != *activating ]]; then
+          jobs_json="$(jq -c --arg u "$u" --arg r "$result" --argjson last "''${last#@}" \
+            '. + {($u): {ok: ($r == "success"), last: $last}}' <<<"$jobs_json")"
+        fi
       done
 
       # --- extras: retained MQTT topics ---------------------------------------
@@ -160,12 +183,12 @@ let
         ${lib.concatStringsSep "\n" (
           lib.mapAttrsToList (name: topic: ''
             val="$(
-              set -a
               # shellcheck source=/dev/null  # agenix-materialized, absent at lint time
               . ${cfg.mqttEnvFile}
-              set +a
-              timeout 5 mosquitto_sub -h "$MQTT_HOST" -u "$MQTT_USER" -P "$MQTT_PASS" \
-                -t '${topic}' -C 1 -W 3 2>/dev/null || true
+              # OPS-562: from the printf builtin through a pipe, because every local process can
+              # read arguments. mosquitto takes the rest of each line verbatim.
+              printf '%s\n' "-h $MQTT_HOST" "-u $MQTT_USER" "-P $MQTT_PASS" |
+                timeout 5 mosquitto_sub -o /dev/stdin -t '${topic}' -C 1 -W 3 2>/dev/null || true
             )"
             if [ -n "$val" ] && jq -e . >/dev/null 2>&1 <<<"$val"; then
               extras="$(jq -c --arg k '${name}' --argjson v "$val" '. + {($k): $v}' <<<"$extras")"
@@ -180,6 +203,7 @@ let
       jq -n \
         --argjson containers "$containers" \
         --argjson units "$units_json" \
+        --argjson jobs "$jobs_json" \
         --argjson extras "$extras" \
         --argjson http "$http_json" \
         --arg host "${cfg.host}" \
@@ -192,7 +216,8 @@ let
            containers: $containers,
            units: $units,
            extras: $extras
-         } + (if ($http | length) > 0 then { http: $http } else { } end))' > "$TMP"
+         } + (if ($jobs | length) > 0 then { jobs: $jobs } else { } end)
+           + (if ($http | length) > 0 then { http: $http } else { } end))' > "$TMP"
 
       # Atomic swap — nginx must never serve a half-written file.
       chmod 0644 "$TMP"
@@ -294,6 +319,11 @@ in
         ExecStart = lib.getExe exportSnapshot;
         User = "hostdash-export";
         Group = "hostdash-export";
+        # NIX-613: the status timer can start this unit before tmpfiles has run for a new
+        # generation. systemd creates the directory ahead of the sandbox, which needs it.
+        # Same owner and mode as the tmpfiles rule, so an existing directory stays as it is.
+        StateDirectory = baseNameOf exportDir;
+        StateDirectoryMode = "0755";
         UMask = "0077";
         TimeoutStartSec = "10s";
         NoNewPrivileges = true;

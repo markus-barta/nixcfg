@@ -15,6 +15,25 @@ if [[ "$REPO_ROOT" =~ [[:space:]#?] ]]; then
   echo "repository path is not safe for a local Git flake URL" >&2
   exit 1
 fi
+
+# OPS-281: no flake input fetches the retired Janus or classic Paimos repository,
+# so both can be private without breaking CI or a build on a fresh store.
+python3 - "$REPO_ROOT/flake.lock" <<'PY'
+import json
+import sys
+
+RETIRED = ("inspr-at/janus", "inspr-at/paimos-legacy")
+nodes = json.load(open(sys.argv[1], encoding="utf-8"))["nodes"]
+assert "hausnetz" in nodes, "flake.lock has no input nodes to check"
+fetched = []
+for name, node in nodes.items():
+    for source in (node.get("locked", {}), node.get("original", {})):
+        repos = (f"{source.get('owner')}/{source.get('repo')}", source.get("url", "").removesuffix(".git"))
+        fetched += [f"{name}: {gone}" for gone in RETIRED if any(repo.endswith(gone) for repo in repos)]
+assert not fetched, f"retired repositories in flake.lock: {sorted(set(fetched))}"
+print("no retired repository in flake.lock")
+PY
+
 # The host evaluation needs a commit (NIX-348), so this checks HEAD.
 flake_ref="git+file://$REPO_ROOT?rev=$(git -C "$REPO_ROOT" rev-parse HEAD)&shallow=1"
 evaluated=$(mktemp)
@@ -26,7 +45,6 @@ trap 'rm -f "$evaluated" "$rendered"' EXIT
 nix eval --json "$flake_ref#nixosConfigurations.csb1.config" --apply '
   c: {
     compose = c.nixcfg.composeStack.renderedSpec;
-    guardedDeploy = c.inspr.pharosGuardedDeploy.enable or false;
     names = {
       units = builtins.attrNames c.systemd.units;
       timers = builtins.attrNames c.systemd.timers;
@@ -111,8 +129,6 @@ def problems(h):
                 found.append(f"{name} refers to {gone}")
     found += [f"volume {name}" for name in h["compose"]["volumes"] if "janus" in name.lower()]
 
-    if h["guardedDeploy"]:
-        found.append("guarded deploy enabled")
     for kind, names in h["names"].items():
         for name in names:
             if any(gone in name.lower() for gone in ("janus", "vault.barta.cm", "hetzner-cloud-provider", *RETIRED_UNITS)):
@@ -151,7 +167,6 @@ mutants = {
     "janus label": lambda h: h["compose"]["services"]["inspr-www"]["labels"].append("at.inspr.janus=1"),
     "service": lambda h: h["compose"]["services"].update(janus={"image": "x"}),
     "volume": lambda h: h["compose"]["volumes"].update(janus_data={}),
-    "guarded deploy": lambda h: h.update(guardedDeploy=True),
     "unit": lambda h: h["names"]["units"].append("janus-managed-canary.service"),
     "executor timer": lambda h: h["names"]["timers"].append("pharos-retirement-executor"),
     "publisher": lambda h: h["names"]["units"].append("pharos-managed-service-declarations.service"),

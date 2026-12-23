@@ -11,6 +11,27 @@ import { readEquityCloses } from './equity-closes.mjs';
 export const CADENCE_MS = 25_000; // room for source/transport time inside 30 s
 export const MIDNIGHT_RETRIES = 1;
 
+export const EQUITY_CLOSE_DIAGNOSTICS_LIMIT = 50;
+const integrity = reason => reason.startsWith('stream_') || /duplicate_outcome|conflict|invalid|day_not_closed/.test(reason);
+// Integrity reasons first, then the newest day.
+const closeOrder = (a, b) => Number(integrity(b.reason)) - Number(integrity(a.reason)) || (b.day || '').localeCompare(a.day || '');
+
+// What the local file needs: the first entries in that order and a count of every
+// reason. A corrupt stream can yield a very long list; never copy or sort all of it.
+export function summarizeCloseDiagnostics(all) {
+  const diagnostics = [], reasonCounts = {};
+  for (const entry of all) {
+    reasonCounts[entry.reason] = (reasonCounts[entry.reason] || 0) + 1;
+    if (diagnostics.length === EQUITY_CLOSE_DIAGNOSTICS_LIMIT) {
+      if (closeOrder(entry, diagnostics.at(-1)) >= 0) continue;
+      diagnostics.pop();
+    }
+    const i = diagnostics.findIndex(other => closeOrder(entry, other) < 0);
+    diagnostics.splice(i < 0 ? diagnostics.length : i, 0, entry);
+  }
+  return { diagnostics, reasonCounts };
+}
+
 // Local executor loopback diagnostics, never a household health/account input
 // and never proof for the broker Results comparison.
 export function executorHealth(health, checkedAt, disagreement = false) {
@@ -179,14 +200,12 @@ export function openProducer(filename, { keepSymbols = ['SXR8', 'TSLA'], now = (
       for (const day of earlierGapDays(stage0, affected, intervals, positionProofs, proofFrom)) earlierGaps.add(day);
     }
     const outcomes = equityClosePath ? readEquityCloses(equityClosePath, at, { fromDay: viennaDate(start) }) : { closes: new Map(), diagnostics: [] };
-    closeDiagnostics = outcomes.diagnostics;
-    const currentDiagnostics = new Set(closeDiagnostics.map(detail => JSON.stringify(detail)));
+    closeDiagnostics = summarizeCloseDiagnostics(outcomes.diagnostics);
+    const currentDiagnostics = new Set(outcomes.diagnostics.map(detail => JSON.stringify(detail)));
     const added = [...currentDiagnostics].filter(key => !previousCloseDiagnostics.has(key)).map(detail => JSON.parse(detail));
-    // Log only new/changed reasons, with a fixed per-snapshot budget. The full
-    // diagnostic list remains available locally, outside Results wire fields.
-    const integrity = reason => reason.startsWith('stream_') || /duplicate_outcome|conflict|invalid|day_not_closed/.test(reason);
-    added.sort((a, b) => Number(integrity(b.reason)) - Number(integrity(a.reason))
-      || (b.day || '').localeCompare(a.day || ''));
+    // Log only new/changed reasons, with a fixed per-snapshot budget. The local
+    // file gets the bounded summary above; neither enters Results wire fields.
+    added.sort(closeOrder);
     const batch = added.slice(0, 20);
     for (const detail of batch) diagnostic({ event: 'desk_equity_close', ...detail });
     if (added.length > 20) {

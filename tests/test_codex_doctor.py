@@ -75,7 +75,7 @@ case "$*" in
         "${TEST_DAEMON_STATUS:-running}" "$sock" "$ver"
     else
       printf '{"status":"%s","managedCodexPath":"%s","managedCodexVersion":"%s","socketPath":"%s","appServerVersion":"%s"}\\n' \\
-        "${TEST_DAEMON_STATUS:-running}" "$pkg" "$ver" "$sock" "$ver"
+        "${TEST_DAEMON_STATUS:-running}" "$pkg" "$ver" "$sock" "${TEST_RUNNING_VERSION:-$ver}"
     fi ;;
   'app-server daemon update --from-cli --yes')
     umask > "$TEST_CALLS.umask"
@@ -115,6 +115,10 @@ elif [ "$TEST_LIVE" = exec-remote ]; then
   echo '42 /npm/bin/codex exec --remote unix:///tmp/sock work'
 elif [ "$TEST_LIVE" = exec-prompt-tui ]; then
   echo '42 /npm/bin/codex exec draw a diagram'
+elif [ "$TEST_LIVE" = chatgpt-app ]; then
+  echo '49 /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex app-server --listen stdio://'
+elif [ "$TEST_LIVE" = other-app-server ]; then
+  echo '49 /opt/tool/bin/codex app-server --listen stdio://'
 elif [ "$TEST_LIVE" = proxy ]; then
   echo '47 /npm/bin/codex app-server proxy'
 elif [ "$TEST_LIVE" = prompt ]; then
@@ -496,6 +500,18 @@ exit 99
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("older than CLI 0.154.0", result.stdout)
 
+    def test_old_running_daemon_with_current_package_and_cache_is_drift(self):
+        # A replaced package does not restart the daemon: the old binary keeps serving.
+        self.env.update(TEST_DAEMON_VERSION="0.154.0", TEST_RUNNING_VERSION="0.153.4")
+        self.cache.write_text(self.cache.read_text().replace("0.153.4", "0.154.0"))
+        before = self.cache.read_bytes()
+        result = self.run_command("bash", str(DOCTOR), "--check")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("daemon package 0.154.0 matches CLI", result.stdout)
+        self.assertIn("app-server daemon running on 0.153.4, older than CLI 0.154.0", result.stdout)
+        self.assertIn("models cache written by client 0.154.0", result.stdout)
+        self.assert_read_only(before)
+
     def test_legacy_standalone_package_is_drift_and_repair_moves_it(self):
         self.env.update(TEST_LAYOUT="legacy", TEST_DAEMON_VERSION="0.154.0", TEST_LIVE="0")
         self.cache.write_text(self.cache.read_text().replace("0.153.4", "0.154.0"))
@@ -675,12 +691,31 @@ exit 99
                 self.assertIn("while an app-server runs; refusing repair", result.stderr)
                 self.assert_read_only(before)
 
+    def test_bundled_chatgpt_app_server_is_not_the_cli_daemon(self):
+        # OPS-639: no daemon runs (`daemon version` then fails) and none was ever
+        # installed. Only the stale cache is refreshed, also while ChatGPT.app is open.
+        self.env.update(TEST_DAEMON_STATUS="stopped", TEST_DAEMON_JSON="fail", TEST_LSOF="fail")
+        before = self.cache.read_bytes()
+        self.env["TEST_LIVE"] = "other-app-server"
+        result = self.run_command("bash", str(DOCTOR), "--fix")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("while an app-server runs; refusing repair", result.stderr)
+        self.assert_read_only(before)
+        self.env["TEST_LIVE"] = "chatgpt-app"
+        result = self.run_command("bash", str(DOCTOR), "--fix")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("no daemon package", result.stdout)
+        self.assertIn("Fixed.", result.stdout)
+        self.assertNotIn("daemon update", self.log.read_text())
+        self.assertEqual(json.loads(self.cache.read_text())["client_version"], "0.154.0")
+
     def test_build_metadata_is_ignored(self):
         self.env.update(TEST_CLI_VERSION="0.154.0+build.7", TEST_DAEMON_VERSION="0.154.0")
         self.cache.write_text(self.cache.read_text().replace("0.153.4", "0.154.0"))
         result = self.run_command("bash", str(DOCTOR), "--check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("No drift.", result.stdout)
+        self.assertIn("daemon package 0.154.0 matches CLI", result.stdout)
 
     def test_recipe_scopes_script_approvals_and_accepts_deferral(self):
         result = self.run_command("just", "update-ai-clis")
@@ -693,6 +728,25 @@ exit 99
         self.assertRegex(result.stdout, r"cursor-agent: pin \S+ is current")
         self.assertNotIn("nix ", calls)
 
+    def test_recipe_installs_into_the_default_or_the_given_prefix(self):
+        # OPS-639: agm2 keeps its CLIs under ~/.local.
+        default = self.root / "user-home/.npm-global"
+        other = self.root / "other prefix's"
+        for args, used, unused in (((str(other),), other, default), ((), default, None)):
+            with self.subTest(args=args):
+                result = self.run_command("just", "update-ai-clis", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for command in ("claude", "codex", "grok", "pi"):
+                    target = (used / "bin" / command).resolve(strict=True)
+                    self.assertTrue(target.is_relative_to((used / ".ai-cli-updates").resolve()))
+                self.assertFalse(unused and unused.exists())
+
+    def test_recipe_refuses_a_relative_prefix_before_installing(self):
+        result = self.run_command("just", "update-ai-clis", "prefix=~/.local")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--prefix must be an absolute path: prefix=~/.local", result.stderr)
+        self.assertFalse(self.log.exists())
+
     def test_activation_and_recipe_share_one_allow_list(self):
         # NIX-517: a switch installs the same CLIs as `just update-ai-clis`;
         # both must take the allow-list from the one file, never inline.
@@ -703,7 +757,7 @@ exit 99
         module = AI_CLIS_MODULE.read_text()
         self.assertIn("--allow-scripts ${./ai-clis-npm-allow-scripts.json}", module)
         self.assertIn("${../../scripts/update-ai-clis.py}", module)
-        recipe = JUSTFILE.read_text().split("\nupdate-ai-clis:\n", 1)[1].split("\n\n", 1)[0]
+        recipe = JUSTFILE.read_text().split("\nupdate-ai-clis prefix=", 1)[1].split("\n\n", 1)[0]
         self.assertIn("python3 ./scripts/update-ai-clis.py", recipe)
         updater = (REPO / "scripts/update-ai-clis.py").read_text()
         self.assertIn("modules/uzumaki/ai-clis-npm-allow-scripts.json", updater)

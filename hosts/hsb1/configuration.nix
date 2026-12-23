@@ -27,6 +27,12 @@ let
       (old: {
         postInstall = (old.postInstall or "") + ''
           rm -rf "$out/share/hostdash-hsb1/joe"
+          # OPS-1097: the lamps are controlled in hausnetz; :8766 is only the API behind it. The
+          # card opens that page and reports the service from host evidence alone, since a browser
+          # probe would now measure hausnetz.
+          substituteInPlace "$out/share/hostdash-hsb1/config.js" \
+            --replace-fail 'url: "http://hsb1.lan:8766/", sameHost: true, port: ":8766"' \
+                           'url: "http://hausnetz.lan/#/control", path: "hausnetz.lan", probe: false'
         '';
       });
 in
@@ -316,10 +322,21 @@ in
       ./docker/hsb1-home-kig.conf
       ./docker/hsb1-home-baustellenspiel.conf
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.hsb1-mailrelay-env.file ];
     # All project-docker services are declared here. PIXD-117: also removes
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [
+      "fritz-tripwire"
+      "matter-server"
+      "nodered"
+      "turbogmailify"
+    ];
+    hostRootCertificates.nodeServices = [ "nodered" ];
     # OPS-430 (eMudhra): these images carry their own certifi bundle, which still trusts
     # "emSign ECC Root CA - G3" (certifi < 2026.10.19). Mount the system bundle, which no longer
     # trusts the OPS-424 eMudhra roots, read-only over each one. The source is the bundle's immutable store path:

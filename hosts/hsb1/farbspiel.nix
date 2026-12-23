@@ -108,9 +108,14 @@
 # PY
 {
   config,
-  inputs,
   lib,
   pkgs,
+  # OPS-846: always passed by the module system (flake commonArgs, private nixcfg-secrets
+  # input). A direct import (tests) must pass stubs; these defaults only explain that.
+  secretPath ? (
+    rel:
+    throw "OPS-846: secretPath comes from flake commonArgs; pass a stub when importing this file directly (${rel})"
+  ),
   ...
 }:
 let
@@ -126,8 +131,8 @@ let
   lightycon = pkgs.fetchFromGitHub {
     owner = "markus-barta";
     repo = "lightycon";
-    rev = "dd52865345318893819ae37e29063895ab2862d4";
-    hash = "sha256-fINUrgQ7Tsb4+SgvBGR6O2F6XA1yNYoqk37w0EhdzHs=";
+    rev = "b7105871327b39a6a489e91a19b59dfb33b720e5";
+    hash = "sha256-OEIV7V2Duqnghfpz17juypBCsMsON6WRCpSiT0T5UcA=";
   };
   pythonEnv = pkgs.python3.withPackages (ps: [ ps.paho-mqtt ]);
   # V3 uses only the standard library and the existing Paho dependency.
@@ -175,7 +180,9 @@ let
   ];
   # Non-secret identities/bindings belong only in the private flake input.
   # Build-time reads avoid IFD; the coordinator provisions this file before CI.
-  v3DevicesFile = "${inputs.nixcfg-secrets}/lightycon-v3-devices.json";
+  # OPS-991: secretPath gives the file its own content-addressed store path, so a
+  # secrets pin that leaves it unchanged does not restart farbspiel.
+  v3DevicesFile = secretPath "lightycon-v3-devices.json";
   v3Config =
     pkgs.runCommand "farbspiel-v3-config.json"
       {

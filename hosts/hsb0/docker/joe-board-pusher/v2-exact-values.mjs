@@ -149,6 +149,10 @@ const provenDayFx = (day, id, fx) => {
   // bounds the SOD proof's clocks; applyExactValues checks current freshness.
   // Legacy SOD without a recorded foreign-rate proof still cannot be exact.
   if (fx === null) return day.sodFx === null || sodFx === null;
+  // null inside a recorded proof: the desk was reconciled and pure EUR at SOD,
+  // so that snapshot used no rate (OPS-501). Unrecorded is no proof (day.sodFx
+  // null), an unknown or second rate is false.
+  if (sodFx === null) return Boolean(fx?.rate) && units(fx.rate) > 0n;
   return sodFx && fx && sodFx.base === fx.base && sodFx.quote === fx.quote
     && sodFx.rate && fx.rate && units(sodFx.rate) > 0n && units(fx.rate) > 0n
     && instant(sodFx.observedAt) && sodFx.observedAt <= day.periodStart;

@@ -387,4 +387,12 @@ observed_pairs=$(ESCAPED_PAIRS="$escaped_pairs" "$BASH" -c '
 [[ "$observed_pairs" == "key'\$(printf injected); *"$'\n'"$quoted_url"$'\nsecond-key\nhttp://127.0.0.1:8002/?a=1&b=2' ]] ||
   fail generated_shell_argument_injection
 
+# NIX-613: the exporter's directory, as Compose and as the unit's first start need it. The real
+# first activation runs in tests/hostdash-export-vm.nix.
+[[ "$(nix-instantiate --eval --strict "$repo_root/tests/hostdash-export-eval.nix")" == true ]] ||
+  fail export_directory
+
+# OPS-562, OPS-772: the generated status script with stubs for the host commands.
+python3 -B "$repo_root/tests/test_hostdash_status.py" || fail generated_status
+
 printf 'hostdash_http_status=ok probes=%s\n' "${#expected_probes[@]}"

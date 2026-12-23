@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/a72f2d5b55db16683910d242cf4543e4d4e29389";
+      url = "github:markus-barta/joedesk/fbcb306689dba84a1070d37e4cab159474e0510d";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,29 +77,25 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=52d8b17c2d2a0ccfe5c8b1c0b5164162c9335bba";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c50d3d99410032db08feee4539e260461c9bcb1b";
       flake = false;
     };
-    # HNET pin 135: v261220133935.0.0 (sequence 206; hausnetz main d905c18a). Since 134: own pictures per device
-    # type (HNET-874 step 2, PR #708). internal/server, icons and backup change; no new capability, option, listener,
-    # outbound host or write path (capabilities.json unchanged). Manual switch by MAC-OPS under standing approval (Desk
-    # 45df1430; OPS-1124). Rollback: previous generation (pin 134; r134 reads r135 data).
+    # HNET pin 137: v261222201225.0.0 (sequence 210; hausnetz main 3f8be16b). Since 136: no change is lost while
+    # saving (HNET-779), and more. No new option, listener, outbound host, credential, right or data format (capability
+    # review by MAC-LEAD: ok). Manual switch by MAC-OPS under standing approval (Desk 45df1430; OPS-1139).
+    # Rollback: previous generation (pin 136; r136 reads r137 data).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d905c18a6807d7c38f0039ff738f1692e009acb0";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # OPS-907: Janus runs nowhere. Only modules/pharos-guarded-deploy (hsb8,
-    # disabled) still names this engine package; the input goes with that module.
-    janus = {
-      url = "github:inspr-at/janus/rust-engine-v0.1.17";
+    # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, one accepted release behind hsb0, so a bump of
+    # the pin above never changes hsb8. Pin 134: v261219081440.0.0 (hausnetz main bcafd4cc). hsb8 has no key for the
+    # private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
+    hausnetz-hsb8 = {
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=bcafd4cc0c8db7bce230b1f9d9bf83383993338f";
       inputs.nixpkgs.follows = "nixpkgs";
-    };
-    # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-    paimos = {
-      url = "github:inspr-at/paimos-legacy/v260922071824.0.0";
-      flake = false;
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
     # tag; upstream flake with a pinned vendorHash. Its own nixpkgs is kept
@@ -119,11 +115,12 @@
     # (fresh history); earlier commits live only in the archived repository.
     # The inspr CLI's checkout paths come from inspr.cli.fleet (NIX-607).
     # INSPR-483: keep this input synchronized with the doctrine gitlink.
-    # Rollback: previous pair 9eedb7f8 (v261008075622.0.0) resolves only while
-    # the archive is reachable under this name (INSPR-299 runbook).
+    # INSPR-598: v261222033439.0.0 lets agent-secrets open files sealed to a native
+    # age identity and replaces files only after all of them could be decrypted.
+    # Rollback: previous pair 4b3c7ef3 (v261009132555.0.0), same public history.
     # Bump the agm-nixcfg agent-kernel pin (its inspr-modules flake input) in the
     # same change window; its gate-time check compares the two pins (OPS-759).
-    inspr-modules.url = "github:inspr-at/inspr-modules/4b3c7ef3bba1c45055a7a31a21121d6dbef1216f"; # v261009132555.0.0
+    inspr-modules.url = "github:inspr-at/inspr-modules/2ce971efba622d0616c6dd1ff54173c990f13a73"; # v261222033439.0.0
     inspr-modules.inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -171,10 +168,6 @@
       overlays-local = final: prev: {
         pingt = final.callPackage ./pkgs/pingt { };
         tokstat = final.callPackage ./pkgs/tokstat { };
-        # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-        paimos-cli = final.callPackage ./pkgs/paimos-cli {
-          src = inputs.paimos;
-        };
         # OPS-231 / NIX-584: see modules/uzumaki/aeon.nix for PATH ownership.
         aeon-cli = aeonCli final;
         # NIX-584: `paimos` is the Aeon client in paimos mode.
@@ -455,10 +448,6 @@
         # pingt - Timestamped ping with color-coded output
         pingt = pkgs.callPackage ./pkgs/pingt { };
 
-        # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-        paimos-cli = pkgs.callPackage ./pkgs/paimos-cli {
-          src = inputs.paimos;
-        };
         aeon-cli = aeonCli pkgs;
         inherit (inputs.aeon.packages.x86_64-linux) aeon-agentd;
         claude-agent-sdk = pkgs.callPackage ./pkgs/claude-agent-sdk { };
@@ -526,10 +515,6 @@
         in
         {
           pingt = pkgsDarwin.callPackage ./pkgs/pingt { };
-          # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-          paimos-cli = pkgsDarwin.callPackage ./pkgs/paimos-cli {
-            src = inputs.paimos;
-          };
           claude-agent-sdk = pkgsDarwin.callPackage ./pkgs/claude-agent-sdk { };
           higgsfield-cli = pkgsDarwin.callPackage ./pkgs/higgsfield-cli { };
         };
@@ -545,10 +530,6 @@
         in
         {
           pingt = pkgsDarwin.callPackage ./pkgs/pingt { };
-          # NIX-584: kept only for pma until it moves to Aeon (evening 2026-09-28); remove in the follow-up
-          paimos-cli = pkgsDarwin.callPackage ./pkgs/paimos-cli {
-            src = inputs.paimos;
-          };
           aeon-cli = aeonCli pkgsDarwin;
           aeon-agentd = pkgsDarwin.callPackage ./pkgs/aeon-agentd-signed { }; # NIX-588
           claude-agent-sdk = pkgsDarwin.callPackage ./pkgs/claude-agent-sdk { };

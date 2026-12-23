@@ -22,8 +22,9 @@ in
     default = null;
     description = ''
       Agenix-encrypted JSON array of admin users (name and bcrypt password).
-      Evaluation rejects missing ciphertext. At runtime an unavailable or
-      malformed credential locks admin login while preserving DNS/DHCP.
+      Evaluation rejects missing ciphertext. At runtime a missing secret stops
+      AdGuard Home from starting (OPS-812); a malformed one locks admin login
+      while preserving DNS/DHCP.
     '';
   };
   options.services.adguardhome.usersSecretPeers = lib.mkOption {
@@ -68,10 +69,8 @@ in
     systemd.services.adguardhome = {
       restartTriggers = lib.optional hasSecret cfg.usersSecretFile;
       serviceConfig = {
+        # No SetCredential fallback: a missing source must stop the start (OPS-812).
         LoadCredential = lib.optional hasSecret "adguard-users:${config.age.secrets.${secretName}.path}";
-        # Empty, deliberately invalid fallback: systemd tolerates a missing
-        # LoadCredential source when SetCredential supplies the same ID.
-        SetCredential = [ "adguard-users:" ];
         # Keep upstream's /run/AdGuardHome (also used for its pidfile).
         RuntimeDirectoryMode = "0700";
         ExecStartPre = lib.mkAfter [ "${injectUsers}" ];

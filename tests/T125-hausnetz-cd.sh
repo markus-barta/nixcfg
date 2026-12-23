@@ -89,6 +89,11 @@ assert {"colima", "git", "openssh", "coreutils", "python3"}.issubset(a["runtimeI
 assert "COLIMA_HOME" in a["text"] and "PYTHONPATH" in a["text"]
 assert "@CONFIG@" not in a["entrypoint"] and "@GUEST@" not in a["entrypoint"]
 compile(a["entrypoint"], "adapter", "exec")
+# OPS-893: without this reference garbage collection removes the guest script.
+guest_file = next(ast.literal_eval(node.value) for node in ast.parse(a["entrypoint"]).body
+                  if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
+                  and target.id == "GUEST_FILE" for target in node.targets))
+assert guest_file in a["entrypointInputs"], "guest script is not in the adapter closure"
 assert c["hostAssertion"] is True and c["otherHostAssertion"] is False
 assert any(p.endswith("/modules/hausnetz-cd") for p in c["hostImports"])
 assert any(p.endswith("/hosts/mbp2607/hausnetz-cd.nix") for p in c["homeImports"])

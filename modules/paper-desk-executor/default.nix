@@ -575,7 +575,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d /var/lib/paper-desk-executor 0700 1000 1000 - -"
-      "f /var/lib/paper-desk-executor/HALT 0600 1000 1000 - -"
+      # Never create HALT here: an empty file halts the desks (OPS-333).
       # Repair ownership when upgrading the former root-owned ledger.
       "Z /var/lib/paper-desk-executor - 1000 1000 - -"
       "z /var/lib/paper-desk-executor/HALT 0600 1000 1000 - -"

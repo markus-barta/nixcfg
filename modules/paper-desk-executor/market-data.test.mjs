@@ -1,9 +1,7 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import test from "node:test";
 
@@ -11,6 +9,7 @@ import { createMarketData, MARKET_DATA_CLIENT_ID } from "./market-data.mjs";
 import { assertContract, resolveStock } from "./ib.mjs";
 import { DESKS } from "./policy.mjs";
 import { createServer } from "./server.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const events = Object.fromEntries([
   "error", "connected", "disconnected", "nextValidId", "contractDetails", "contractDetailsEnd",
@@ -123,7 +122,7 @@ function fixture(options = {}) {
   const audit = [];
   const app = createServer({
     testMode: true, listenHost: "127.0.0.1", listenPort: 0, gatewayPort: 4002, gatewayHost: "100.64.0.6",
-    allowlist: ["127.0.0.1"], stateDir: mkdtempSync(path.join(tmpdir(), "ops311-market-data-")),
+    allowlist: ["127.0.0.1"], stateDir: tempDir("ops311-market-data-"),
     marketData: { runtime, now: () => time, timeoutMs: 250, reconnectDelayMs: 0, ...options.marketData },
     marketDataAudit: (row) => audit.push(row), ...options.server,
   });

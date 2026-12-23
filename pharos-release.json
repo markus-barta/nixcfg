@@ -1,9 +1,9 @@
 {
   "schema": "inspr.pharos.fleet-release.v2",
   "version_scheme": "inspr-calver-3",
-  "version": "261220143148.0.0",
+  "version": "261222071525.0.0",
   "release_channel": "stable",
-  "release_sequence": 36,
+  "release_sequence": 38,
   "migration_anchor": {
     "last_legacy_version": "0.2.0",
     "last_legacy_release_sequence": 0,
@@ -14,11 +14,11 @@
     "first_calendar_v2_version": "260909194540.0.0",
     "first_calendar_v2_release_sequence": 6
   },
-  "source_commit": "0f4bed794e742715b88733f0375cbac3c80d06ca",
-  "tag": "v261220143148.0.0",
+  "source_commit": "dc6388e9c61916d928bd5c95998d467e76502399",
+  "tag": "v261222071525.0.0",
   "image": "ghcr.io/inspr-at/pharos/pharosd",
-  "digest": "sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042",
-  "reference": "ghcr.io/inspr-at/pharos/pharosd:261220143148.0.0@sha256:3678c2cc82ceb6154c52a3f8ba401bcd6c6c46ba4fe01f7248f32a9b3d02e042",
+  "digest": "sha256:7e6ef67f28969285efd40380b2382492677b5b61676f1d566423fd6092e82143",
+  "reference": "ghcr.io/inspr-at/pharos/pharosd:261222071525.0.0@sha256:7e6ef67f28969285efd40380b2382492677b5b61676f1d566423fd6092e82143",
   "legacy_rollback": {
     "version_scheme": "legacy",
     "version": "0.2.0",

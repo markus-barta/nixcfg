@@ -8,6 +8,8 @@ import { failure, ID_PATTERN, parseMessage, parseStoredMessage, validIdentity } 
 
 export const UNREAD_LIMIT = 500;
 export const POST_LIMIT = 120;
+export const EXECUTOR_RESERVE = 100;
+const KEYED_SENDERS = ["paper-desk-executor", "joedesk-watcher"];
 export const HOUR_MS = 60 * 60 * 1000;
 export const RETENTION_MS = 30 * 24 * HOUR_MS;
 
@@ -135,8 +137,10 @@ export function openMailbox(stateDir, identities, now = Date.now) {
     // durable dedupe receipt, including after Amy acknowledges it.
     let deliveryId;
     if (localDeliveryKey !== undefined) {
-      if (sender !== "paper-desk-executor" || !/^[a-f0-9]{64}$/.test(localDeliveryKey)) throw failure(400, "delivery key is invalid");
-      deliveryId = `0000000000000-${createHash("sha256").update(localDeliveryKey).digest("hex").slice(0, 32)}`;
+      if (!KEYED_SENDERS.includes(sender) || !/^[a-f0-9]{64}$/.test(localDeliveryKey)) throw failure(400, "delivery key is invalid");
+      // The executor keeps its existing receipt ids; other keyed senders are namespaced.
+      const scope = sender === "paper-desk-executor" ? localDeliveryKey : `${sender}:${localDeliveryKey}`;
+      deliveryId = `0000000000000-${createHash("sha256").update(scope).digest("hex").slice(0, 32)}`;
       for (const kind of ["inbox", "archive"]) {
         try {
           const prior = readJSON(directory(kind, parsed.to), deliveryId, 128 * 1024, true);
@@ -146,6 +150,8 @@ export function openMailbox(stateDir, identities, now = Date.now) {
       }
     }
     if (unread(parsed.to) >= UNREAD_LIMIT) throw failure(429, "recipient unread limit reached");
+    // The watcher never consumes the slots reserved for paper-executor alerts.
+    if (sender === "joedesk-watcher" && unread(parsed.to) >= UNREAD_LIMIT - EXECUTOR_RESERVE) throw failure(429, "recipient watcher capacity reached");
     const epoch = now();
     const id = deliveryId ?? `${String(epoch).padStart(13, "0")}-${randomBytes(16).toString("hex")}`;
     const createdAt = new Date(epoch).toISOString();

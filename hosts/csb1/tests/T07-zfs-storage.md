@@ -115,11 +115,17 @@ sudo zfs list -o name,used,available,refer
 du -sh /home/mba/docker/*
 ```
 
-Clean up old data or Docker images:
+Clean up old data. For Docker images and build cache, use the image GC (OPS-327,
+runs daily at 04:30). It keeps release images and never touches volumes:
 
 ```bash
-docker system prune -a
+sudo docker-image-gc                    # dry run: shows what it would delete
+sudo systemctl start docker-image-gc    # real run
 ```
+
+🔴 Never prune Docker by hand on csb1 (image, system, volume or builder): it deletes
+release images and data volumes that no container mounts. See
+[RUNBOOK: Clean Up Disk Space](../docs/RUNBOOK.md#clean-up-disk-space).
 
 ### Scrub Errors
 

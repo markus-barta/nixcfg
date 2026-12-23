@@ -83,6 +83,14 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [
+      "hostdash-auth"
+      "restic-cron-hetzner"
+      "uptime-kuma"
+    ];
+    hostRootCertificates.nodeServices = [ "uptime-kuma" ];
     autoUpdate.excludeFromPull = [ "joe-board" ];
     # Build and tag the existing service from the immutable application revision.
     # `pull_policy = "never"` in every set (OPS-354 attempt 3): the tag embeds the

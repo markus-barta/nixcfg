@@ -112,8 +112,13 @@ let
 
     ${pkgs.coreutils}/bin/rm -rf "$staging_dir"
     ${pkgs.coreutils}/bin/install -d -m 0700 "$staging_dir"
-    if ! ${pkgs.docker}/bin/docker exec --user postgres "$container" \
-      pg_dump -U postgres -d aeon -Fc >"$staging_dir/aeon.dump"; then
+    # OPS-936: a killed `docker exec` leaves pg_dump running in the container with
+    # its locks. So the container ends it, before the unit's own TimeoutStartSec,
+    # and the session name lets aeonPostgresBackupCleanup find exactly this dump.
+    if ! ${pkgs.docker}/bin/docker exec --user postgres \
+      --env PGAPPNAME=aeon-postgres-backup-snapshot "$container" \
+      timeout --kill-after=15 840 \
+      pg_dump -U postgres -d aeon -Fc --lock-wait-timeout=60s >"$staging_dir/aeon.dump"; then
       echo "aeon-db pg_dump failed; keeping the previous recovery point" >&2
       exit 1
     fi
@@ -129,6 +134,19 @@ let
     ${pkgs.coreutils}/bin/mv "$staging_dir" "$snapshot_dir"
     ${pkgs.coreutils}/bin/rm -rf "$previous_dir"
     echo "aeon-postgres recovery point published"
+  '';
+  # OPS-936: after a stopped or failed run, end a dump session that outlived it.
+  # The session name is set only by the script above, so no other session matches.
+  aeonPostgresBackupCleanup = pkgs.writeShellScript "aeon-postgres-backup-cleanup" ''
+    set -eu
+    [ "$SERVICE_RESULT" != success ] || exit 0
+    ended="$(${pkgs.docker}/bin/docker exec --user postgres aeon-db \
+      timeout 20 psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d aeon -c "
+        SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+        WHERE application_name = 'aeon-postgres-backup-snapshot'
+          AND datname = 'aeon' AND usename = 'postgres'
+          AND backend_type = 'client backend'")"
+    echo "aeon-postgres leftover dump sessions ended: $ended"
   '';
 
   # OPS-1056: these three postgres:16 services use their image's local
@@ -283,6 +301,17 @@ in
     # and dropping them would force-recreate every container for zero
     # behavioural change. Remove opportunistically per-service.
     autoUpdate.enable = true;
+    # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
+    # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
+    hostRootCertificates.services = [
+      "excalidraw"
+      "hostdash-auth"
+      "inspr-auth"
+      "inspr-www"
+      "jobs-at"
+      "minio"
+      "paimos-www"
+    ];
     # OPS-297: MinIO withdrew its community images from Docker Hub and quay.io,
     # so `pull minio` is denied and aborted the whole weekly update (failing
     # since at least 2026-09-26, nothing updated). minio keeps running on the
@@ -326,6 +355,8 @@ in
       config.services.inspr.routingEdge.generatedFragmentFile
       legacyFlowFragmentFile
     ];
+    # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
+    serviceRestartTriggers.smtp = [ config.age.secrets.csb1-mailrelay-env.file ];
     spec =
       let
         spec = hostdashPharos.spec;
@@ -1014,8 +1045,9 @@ in
     };
   };
 
-  # AEON-73: the ~778 MB dump now exceeds 3 minutes; start at 00:50 with a
-  # 900-second timeout to finish by 01:05, before HAUSV's 01:10 dump and Restic's 01:30 backup.
+  # AEON-73: the ~778 MB dump now exceeds 3 minutes. Started at 00:50, it is over by
+  # 01:08:30 even if the timer fires a minute late and all five stop phases time out:
+  # before HAUSV's 01:10 dump and Restic's 01:30 backup.
   systemd.services.aeon-postgres-backup-snapshot = {
     description = "Publish a consistent Aeon PostgreSQL recovery point";
     requires = [ "docker.service" ];
@@ -1026,7 +1058,9 @@ in
     serviceConfig = {
       Type = "oneshot";
       ExecStart = aeonPostgresBackupSnapshot;
+      ExecStopPost = aeonPostgresBackupCleanup;
       TimeoutStartSec = "900";
+      TimeoutStopSec = "30";
     };
   };
 
@@ -1275,8 +1309,9 @@ in
   # /run/agenix/traefik-variables since OPS-121. (Valid regardless of the
   # legacy tree's fate — the NIX-116 archive itself was reverted.)
   # OPS-841 (PQC pilot): host-local ML-KEM-768 + X25519 age identity. csb1 is the
-  # recovery host: hybrid-only files for other hosts also name csb1's recipient, so
-  # csb1 can re-wrap them if their host is lost. No secret uses it yet.
+  # recovery host: hybrid-only files for other servers also name csb1's recipient, so
+  # csb1 can re-wrap them if their host is lost. Not the Macs' files (OPS-905): their
+  # spare key is only in 1Password.
   services.pqAgeIdentity.enable = true;
 
   age.secrets.traefik-variables = {
@@ -1530,8 +1565,10 @@ in
   };
 
   # Despite the name: watchtower is gone (OPS-129 ⑥, 2026-08-02). This env
-  # feeds the pharosd alert webhook and the hausv alert poller (T34 asserts
-  # both). Rename only together with a deliberate secret rotation.
+  # feeds the hausv alert poller (T34) and the other csb1 pollers. Rename only
+  # together with a deliberate secret rotation.
+  # OPS-523: pharosd no longer mounts it since Pharos 2 (PHAROS-345), so the
+  # owner 10001 explained below has no reader left; the root pollers remain.
   # NIX-353: 0440 with pharosd's container uid as OWNER (the signing-key
   # pattern below), deliberately NOT group pharos-container — gid 992 is
   # ALSO held by the dynamically allocated mandb group on live csb1, so a

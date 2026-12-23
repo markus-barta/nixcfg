@@ -1,16 +1,16 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
 import { admitIntent, MAX_RECON_EVIDENCE_BYTES, MAX_STATE_BYTES, openLedger, pruneState, RECON_RETENTION_MS, RETENTION_MS } from "./state.mjs";
 import { digest, newYorkDay, parseIntent } from "./policy.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 test("read-only sampler load never initializes, migrates, archives or invokes capture", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "joed20-readonly-"));
+  const root = tempDir("joed20-readonly-");
   const ledger = openLedger(root, { beforePrune: () => assert.fail("read-only load invoked capture") });
   ledger.load({ readOnly: true });
   assert.deepEqual(readdirSync(root), []);
@@ -47,7 +47,7 @@ test("bounded admission refuses overload without discarding existing claims", ()
 });
 
 test("byte capacity counts Map evidence and refuses oversized saves without replacing the ledger", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops266-capacity-")));
+  const ledger = openLedger(tempDir("ops266-capacity-"));
   const state = ledger.load();
   const original = readFileSync(ledger.statePath, "utf8");
   const evidence = { status: "uncertain", payload: "x".repeat(16 * 1024 * 1024) };
@@ -59,7 +59,7 @@ test("byte capacity counts Map evidence and refuses oversized saves without repl
 });
 
 test("ledger dictionaries round-trip as Maps and reject reserved or malformed keys", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "ops266-keys-"));
+  const root = tempDir("ops266-keys-");
   const ledger = openLedger(root);
   const state = ledger.load();
   state.intents.set("valid-id", { status: "uncertain" });
@@ -101,7 +101,7 @@ test("ledger dictionaries round-trip as Maps and reject reserved or malformed ke
 });
 
 test("ledger and audit reads refuse symlinks; atomic writes ignore predictable temporary links", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "ops266-files-"));
+  const root = tempDir("ops266-files-");
   const ledger = openLedger(root);
   const state = ledger.load();
   const victim = path.join(root, "unrelated.txt");
@@ -115,7 +115,7 @@ test("ledger and audit reads refuse symlinks; atomic writes ignore predictable t
   assert.match(ledger.haltBody(), /operator stop/);
   assert.equal(readFileSync(victim, "utf8"), "preserve me");
   for (const file of ["ledger.json", "audit.jsonl"]) {
-    const otherRoot = mkdtempSync(path.join(tmpdir(), "ops266-links-"));
+    const otherRoot = tempDir("ops266-links-");
     symlinkSync(victim, path.join(otherRoot, file));
     const other = openLedger(otherRoot);
     assert.throws(() => file === "ledger.json" ? other.load() : other.audit({ event: "test" }), /ELOOP/);
@@ -124,7 +124,7 @@ test("ledger and audit reads refuse symlinks; atomic writes ignore predictable t
 });
 
 test("concurrent ledger initialization publishes one complete ledger without overwriting the winner", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "ops266-init-"));
+  const root = tempDir("ops266-init-");
   const initializations = Array.from({ length: 6 }, () => new Promise((resolve, reject) => {
     const worker = new Worker(`
       const { parentPort, workerData } = require("node:worker_threads");
@@ -159,7 +159,7 @@ test("first-order coverage dates survive pruning old filled placements", () => {
 });
 
 test("audit rotation remains bounded and HALT and ledger persist independently", () => {
-  const root = mkdtempSync(path.join(tmpdir(), "ops266-ledger-"));
+  const root = tempDir("ops266-ledger-");
   const ledger = openLedger(root);
   const state = ledger.load();
   ledger.setHalt("operator stop");
@@ -173,7 +173,7 @@ test("audit rotation remains bounded and HALT and ledger persist independently",
 });
 
 test("unresolved stop modifications retain their bracket beyond normal placement retention and round-trip", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops266-stop-history-")));
+  const ledger = openLedger(tempDir("ops266-stop-history-"));
   const state = ledger.load();
   const old = new Date(Date.now() - RETENTION_MS - 1000).toISOString();
   state.placements = ["reserved", "uncertain", "submitted"].map((status) => ({ desk: "j", symbol: "AAPL", reservedAt: old, status: "submitted", stopHistory: [{ at: old, from: 95, to: 100, intentId: `j-stop-${status}`, status }] }));
@@ -195,7 +195,7 @@ function evidenceRows(ledger, file = ledger.reconEvidencePath) {
 }
 
 test("thousands of recon snapshots persist far below the byte limit with matching canonical evidence", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-many-")));
+  const ledger = openLedger(tempDir("ops331-many-"));
   const state = ledger.load();
   for (let index = 0; index < 4000; index++) {
     const id = `recon-${String(index).padStart(4, "0")}`;
@@ -224,7 +224,7 @@ test("thousands of recon snapshots persist far below the byte limit with matchin
 });
 
 test("recon count exhaustion cannot exhaust the state-changing claim budget", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-count-")));
+  const ledger = openLedger(tempDir("ops331-count-"));
   const state = ledger.load();
   for (let index = 0; index < 5000; index++) state.intents.set(`recon-${index.toString().padStart(4, "0")}`, { action: "recon", status: "claimed", claimedAt: new Date().toISOString() });
   assert.throws(() => admitIntent(state, "recon"), /capacity/);
@@ -255,6 +255,49 @@ test("48-hour recon retention preserves the replay window and leaves full state-
   assert.equal(custom.intents.size, 1);
   for (const value of [0, -1, 15 * 60_000, 16 * 60_000 - 1, RETENTION_MS + 1, NaN, Infinity]) assert.throws(() => openLedger("/unused", { reconRetentionMs: value }), /recon retention/);
   assert.doesNotThrow(() => openLedger("/unused", { reconRetentionMs: 16 * 60_000 }));
+});
+
+test("OPS-460 retention logs one line with the counts when it prunes, and nothing otherwise", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const expired = (ms) => new Date(Date.now() - ms - 1000).toISOString();
+  for (const beforePrune of [undefined, () => {}]) {
+    warn.mock.resetCalls();
+    const ledger = openLedger(tempDir("ops460-prune-"), { beforePrune });
+    const state = ledger.load();
+    for (const [id, action, ms] of [["recon-old-1", "recon", RECON_RETENTION_MS], ["recon-old-2", "recon", RECON_RETENTION_MS], ["place-old", "place", RETENTION_MS], ["place-kept", "place", RECON_RETENTION_MS]]) state.intents.set(id, { action, status: "done", claimedAt: expired(ms) });
+    state.placements.push({ desk: "j", symbol: "AAPL", status: "filled", reservedAt: expired(RETENTION_MS) });
+    ledger.save(state);
+    assert.deepEqual([...ledger.load().intents.keys()], ["place-kept"]);
+    ledger.save(ledger.load());
+    assert.deepEqual(warn.mock.calls.map((call) => JSON.parse(call.arguments[0])), [{ event: "ledger_retention_pruned", intents: 3, reconIntents: 2, placements: 1, intentsKept: 1 }]);
+  }
+  // Nothing is logged for an attempt that is refused or not published; the next save counts those rows once.
+  for (const beforePrune of [undefined, () => {}]) {
+    warn.mock.resetCalls();
+    const ledger = openLedger(tempDir("ops460-refused-"), { beforePrune });
+    const full = ledger.load();
+    full.intents.set("place-old", { action: "place", status: "done", claimedAt: expired(RETENTION_MS) });
+    full.executions = Array(50_000).fill({});
+    writeFileSync(ledger.statePath, JSON.stringify({ ...full, intents: Object.fromEntries(full.intents), firstOrders: {} }));
+    for (let attempt = 0; attempt < 2; attempt++) assert.throws(() => admitIntent(ledger.load(), "place", ledger), /capacity reached/);
+    const state = ledger.load();
+    state.executions = [];
+    admitIntent(state, "place", ledger);
+    state.oversized = "x".repeat(MAX_STATE_BYTES);
+    assert.throws(() => ledger.save(state), /size limit/);
+    assert.equal(ledger.load().intents.has("place-old"), true);
+    assert.equal(warn.mock.callCount(), 0);
+    delete state.oversized;
+    ledger.save(state);
+    ledger.save(state);
+    assert.deepEqual(warn.mock.calls.map((call) => JSON.parse(call.arguments[0])), [{ event: "ledger_retention_pruned", intents: 1, reconIntents: 0, placements: 0, intentsKept: 0 }]);
+    assert.equal(readFileSync(ledger.statePath, "utf8").includes("pruned"), false);
+  }
+  warn.mock.mockImplementation(() => { throw new Error("no log"); });
+  const ledger = openLedger(tempDir("ops460-nolog-")), state = ledger.load();
+  state.intents.set("place-old", { action: "place", status: "done", claimedAt: expired(RETENTION_MS) });
+  ledger.save(state);
+  assert.equal(ledger.load().intents.size, 0);
 });
 
 test("recon retention environment accepts finite fractional hours and rejects invalid or out-of-range values clearly", (t) => {
@@ -289,7 +332,7 @@ test("the 16-minute floor retains recon receipts throughout validity plus future
 });
 
 test("OPS-331 incident regression: a ledger above admission headroom migrates and immediately admits new intents", (t) => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-incident-")));
+  const ledger = openLedger(tempDir("ops331-incident-"));
   ledger.load();
   const legacy = JSON.parse(readFileSync(ledger.statePath, "utf8"));
   delete legacy.reconStorageVersion;
@@ -347,7 +390,7 @@ test("OPS-331 incident regression: a ledger above admission headroom migrates an
 });
 
 test("recon evidence rotation retains two complete 0600 generations and repeated saves append nothing", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-rotation-")));
+  const ledger = openLedger(tempDir("ops331-rotation-"));
   const state = ledger.load();
   for (let index = 0; index < 4; index++) {
     const id = `recon-rotate-${index}`;
@@ -369,7 +412,7 @@ test("recon evidence rotation retains two complete 0600 generations and repeated
 
 test("migration fails closed on unusable backup paths without replacing the original ledger", () => {
   for (const blocked of ["directory", "symlink"]) {
-    const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-failure-")));
+    const ledger = openLedger(tempDir("ops331-failure-"));
     ledger.load();
     const value = JSON.parse(readFileSync(ledger.statePath, "utf8"));
     delete value.reconStorageVersion;
@@ -387,7 +430,7 @@ test("migration still compacts and admits mutations when its evidence archive is
   const logged = [];
   t.mock.method(console, "error", (line) => logged.push(JSON.parse(line)));
   for (const blocked of ["directory", "symlink"]) {
-    const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-archive-failure-")));
+    const ledger = openLedger(tempDir("ops331-archive-failure-"));
     ledger.load();
     const value = JSON.parse(readFileSync(ledger.statePath, "utf8"));
     delete value.reconStorageVersion;
@@ -420,7 +463,7 @@ test("migration still compacts and admits mutations when its evidence archive is
 
 test("future or unknown recon storage versions fail closed without archiving, backup or downgrade", () => {
   for (const version of [2, 3, "1", null, 0]) {
-    const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-version-")));
+    const ledger = openLedger(tempDir("ops331-version-"));
     ledger.load();
     const value = JSON.parse(readFileSync(ledger.statePath, "utf8"));
     value.reconStorageVersion = version;
@@ -435,7 +478,7 @@ test("future or unknown recon storage versions fail closed without archiving, ba
 });
 
 test("a crash after publishing recon evidence and before writing the migrated ledger is safely retried", () => {
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-crash-")));
+  const ledger = openLedger(tempDir("ops331-crash-"));
   ledger.load();
   const value = JSON.parse(readFileSync(ledger.statePath, "utf8"));
   delete value.reconStorageVersion;
@@ -470,7 +513,7 @@ test("a crash after publishing recon evidence and before writing the migrated le
 
 test("recon evidence rejects symlinks and oversized individual results before compacting", () => {
   for (const blocked of ["link", "size"]) {
-    const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-evidence-boundary-")));
+    const ledger = openLedger(tempDir("ops331-evidence-boundary-"));
     const state = ledger.load(), before = readFileSync(ledger.statePath, "utf8");
     const id = "recon-boundary", row = reconRow(id, "x".repeat(blocked === "size" ? MAX_RECON_EVIDENCE_BYTES : 1));
     state.intents.set(id, row);
@@ -487,7 +530,7 @@ test("recon evidence rejects symlinks and oversized individual results before co
 
 test("headroom reports disk bytes and emits one warning per 75-percent crossing", (t) => {
   const warn = t.mock.method(console, "warn", () => {});
-  const ledger = openLedger(mkdtempSync(path.join(tmpdir(), "ops331-headroom-")));
+  const ledger = openLedger(tempDir("ops331-headroom-"));
   const state = ledger.load();
   state.intents.set("mutation-large", { action: "place", status: "uncertain", result: { evidence: "x".repeat(12 * 1024 * 1024) } });
   ledger.save(state);
@@ -506,7 +549,7 @@ test("headroom reports disk bytes and emits one warning per 75-percent crossing"
 });
 
 test('save invokes capture exactly once before compaction and retention', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'joed20-once-'));
+  const root = tempDir('joed20-once-');
   let calls = 0;
   const ledger = openLedger(root, { beforePrune: state => {
     calls++;

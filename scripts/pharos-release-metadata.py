@@ -16,6 +16,7 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -626,6 +627,27 @@ def command_select(args: argparse.Namespace) -> None:
     write_document(args.output, selected)
 
 
+def command_t80_pin(args: argparse.Namespace) -> None:
+    """T80 may differ from its base revision only in the pin the release moves."""
+
+    def base(path: str) -> bytes:
+        return subprocess.run(
+            ["git", "-C", str(args.root), "show", f"{args.base}:{path}"],
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+
+    new = load_document(args.candidate)["reference"].encode()
+    try:
+        old = json.loads(base("pharos-release.json"))["reference"].encode()
+        expected = base("tests/T80-shared-flow-activation.sh")
+        actual = args.file.read_bytes()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise MetadataError("t80_unreadable") from error
+    if expected.count(old) != 1 or actual != expected.replace(old, new):
+        raise MetadataError("t80_not_base_plus_pin")
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser()
     commands = result.add_subparsers(dest="command", required=True)
@@ -659,6 +681,13 @@ def parser() -> argparse.ArgumentParser:
     select.add_argument("--output", type=Path, required=True)
     select.add_argument("candidates", type=Path, nargs="*")
     select.set_defaults(handler=command_select)
+
+    t80_pin = commands.add_parser("t80-pin")
+    t80_pin.add_argument("--root", type=Path, required=True)
+    t80_pin.add_argument("--base", required=True)
+    t80_pin.add_argument("--candidate", type=Path, required=True)
+    t80_pin.add_argument("file", type=Path)
+    t80_pin.set_defaults(handler=command_t80_pin)
     return result
 
 

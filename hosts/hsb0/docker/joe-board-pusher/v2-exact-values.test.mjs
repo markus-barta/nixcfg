@@ -262,14 +262,13 @@ for (const id of desks) test(`household DAY requires all three exact desks (${id
   }
 });
 
-for (const variant of ["missing-desk", "different-currency", "unrecorded", "eur-only-sod", "missing-time", "after-snapshot", "after-sod", "before-oldest", "zero", "precision", "multiple"]) test(`DAY with ${variant} SOD FX stays null/not_exact_yet`, () => {
+for (const variant of ["missing-desk", "different-currency", "unrecorded", "missing-time", "after-snapshot", "after-sod", "before-oldest", "zero", "precision", "multiple"]) test(`DAY with ${variant} SOD FX stays null/not_exact_yet`, () => {
   const input = source();
   const sodFx = { ...fx, rate: 0.90, observedAt: input.dayPnl.evidence.sourceObservedAt };
   input.dayPnl.evidence.sodFx = { j: sodFx, joe: null, joel: null };
   if (variant === "missing-desk") delete input.dayPnl.evidence.sodFx.j;
   if (variant === "different-currency") sodFx.base = "GBP";
   if (variant === "unrecorded") delete input.dayPnl.evidence.sodFx;
-  if (variant === "eur-only-sod") input.dayPnl.evidence.sodFx.j = null;
   if (variant === "missing-time") delete sodFx.observedAt;
   if (variant === "after-snapshot") sodFx.observedAt = "2026-10-25T04:00:00.000Z";
   if (variant === "after-sod") sodFx.observedAt = "2026-10-25T04:00:01.000Z";
@@ -287,6 +286,30 @@ for (const variant of ["missing-desk", "different-currency", "unrecorded", "eur-
   assert.equal(snapshot.totals.reasons.dayPnl, "not_exact_yet");
   for (const field of ["equity", "openPnl", "totalPnl"]) assert.notEqual(snapshot.desks[0].money[field], null);
   for (const desk of snapshot.desks.slice(1)) assert.notEqual(desk.money.dayPnl, null);
+});
+
+for (const revision of [10, 11]) test(`OPS-501 rev ${revision}: DAY is exact when a desk was proven pure EUR at SOD and holds USD now`, () => {
+  const input = source();
+  input.dayPnl.evidence.sodFx = { j: null, joe: null, joel: null };
+  const snapshot = build(input, at, revision);
+  const [desk] = snapshot.desks;
+  assert.deepEqual(desk.money.dayPnl, { amount: "1", currency: "EUR", fx: { ...fx, rate: "0.91" } });
+  assert.equal(Object.hasOwn(desk.money, "reasons"), false);
+  assert.equal(desk.pnlSources.day.status, "available");
+  for (const field of ["fx", "detail"]) assert.equal(Object.hasOwn(desk.pnlSources.day, field), false, "there is no SOD rate to name");
+  assert.equal(snapshot.totals.dayPnl.amount, "6.00000000");
+  assert.deepEqual(snapshot.desks.slice(1), build(source(), at, revision).desks.slice(1), "EUR-only desks are unchanged");
+  // The current rate still has to be fresh, and an unrecorded SOD is no marker.
+  for (const fault of ["stale", "unknown", "unrecorded"]) {
+    const faulty = source();
+    faulty.dayPnl.evidence.sodFx = { j: null, joe: null, joel: null };
+    if (fault === "stale") faulty.deskEquities.phaseBDesks.j.fx = { ...fx, observedAt: old };
+    if (fault === "unknown") faulty.deskEquities.phaseBDesks.j.fx = false;
+    if (fault === "unrecorded") delete faulty.dayPnl.evidence.sodFx;
+    const { money } = build(faulty, at, revision).desks[0];
+    assert.equal(money.dayPnl, null, fault);
+    assert.equal(money.reasons.dayPnl, "not_exact_yet", fault);
+  }
 });
 
 test("current FX freshness still gates two-rate DAY at the inclusive 300-second bound", () => {

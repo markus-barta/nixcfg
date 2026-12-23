@@ -52,7 +52,7 @@ hsb0 provides comprehensive DNS/DHCP infrastructure for the entire network:
 | F13 | Uptime Kuma Service Monitoring        | Web UI for monitoring service uptime                   | T15  |
 | F14 | Apprise Notification Integration      | Send alerts via 80+ services (Telegram, etc.)          | T15  |
 | F15 | ~~OpenClaw Gateway (Merlin + Nimue)~~ | Retired 2026-12-05 (OPS-860)                           | —    |
-| F16 | IB Gateway (paper, parked)            | Interactive Brokers paper API scaffold (profile off)   | —    |
+| F16 | IB Gateway (paper)                    | Interactive Brokers paper API, off nights and weekends | —    |
 
 **Test Documentation**: All features have detailed test procedures in `hosts/hsb0/tests/` with both manual instructions and automated scripts.
 
@@ -72,7 +72,7 @@ hsb0 provides comprehensive DNS/DHCP infrastructure for the entire network:
 ## Web routing (OPS-774)
 
 HostDash uses the shared default nginx server at `/`, including `/status/`,
-`/inflight/`, `/videos/` and `/pharosfleet/`. hausnetz has its own server for
+`/inflight/`, `/videos/` and `/fleet/`. hausnetz has its own server for
 `hausnetz.lan` and `hausnetz`, with the same LAN-only access, API/SSE routing,
 legacy `/ops` handling and import limits. `/hausnetz` and `/hausnetz/` on hsb0
 serve a small redirect page that preserves browser fragments and offers a plain

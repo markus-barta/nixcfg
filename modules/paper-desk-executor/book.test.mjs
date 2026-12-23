@@ -1,10 +1,8 @@
 import "../../tests/paper-desk-account-fixture.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import fs, { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import fs, { readFileSync, readdirSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { BOOK_CLIENT_ID, createBook } from "./book.mjs";
@@ -12,6 +10,7 @@ import { createMarketData } from "./market-data.mjs";
 import { ACCOUNT } from "./policy.mjs";
 import { attributionConfig } from "./attribution.mjs";
 import { createServer } from "./server.mjs";
+import { tempDir } from "./test-temp.mjs";
 
 const events = Object.fromEntries(["connected", "disconnected", "nextValidId", "error", "managedAccounts", "position", "positionEnd", "openOrder", "openOrderEnd", "accountSummary", "accountSummaryEnd", "updateAccountValue", "updatePortfolio", "accountDownloadEnd"].map((key) => [key, key]));
 const contract = { conId: 1, symbol: "AAPL", exchange: "SMART", currency: "USD", secType: "STK" };
@@ -86,7 +85,7 @@ async function request(app, method, url, body, peer = "127.0.0.1") {
 }
 
 function server(h, extra = {}) {
-  return createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, allowlist: ["127.0.0.1"], adminAllowlist: ["127.0.0.1"], stateDir: mkdtempSync(path.join(tmpdir(), "ops313-book-http-")), gatewayReachable: () => true, book: { runtime: h.runtime, reconnectDelayMs: 0, ownershipClientIds: { j: [28] }, accountEnabled: true }, marketDataAudit: () => {}, ...extra });
+  return createServer({ testMode: true, listenHost: "127.0.0.1", listenPort: 0, allowlist: ["127.0.0.1"], adminAllowlist: ["127.0.0.1"], stateDir: tempDir("ops313-book-http-"), gatewayReachable: () => true, book: { runtime: h.runtime, reconnectDelayMs: 0, ownershipClientIds: { j: [28] }, accountEnabled: true }, marketDataAudit: () => {}, ...extra });
 }
 
 test("book polls overlapping recon then claim cannot overwrite the claim or original alert delivery", async t => {

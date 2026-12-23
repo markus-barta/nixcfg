@@ -66,6 +66,7 @@ def fixture(work, host):
             "var/lib/speedtest-tracker/keys/cert.key", "home/x/docker/smtp/variables.env",
             "home/x/backups/speedtest-tracker/pre-app-key-rotation-test/config.tar.gz",
             "var/lib/archive/openclaw-20261205.tar.zst",
+            "var/lib/ib-gateway-session/supervisor.json",
         })
         keep.update({
             "var/lib/systemd/timers/stamp", "var/lib/samba/public/data",
@@ -73,6 +74,7 @@ def fixture(work, host):
             "var/lib/speedtest-tracker/keys/cert.crt", "var/lib/archive/other.tar.zst",
             "home/x/backups/speedtest-tracker/pre-app-key-rotation-test/database.sqlite",
             "home/x/project/id_example", "home/x/Preferences.xml",
+            "var/lib/ib-gateway/tws_settings/jts.ini",
         })
         for data in ("var/lib/AdGuardHome", "var/lib/private/AdGuardHome"):
             skip.add(f"{data}/AdGuardHome.yaml")

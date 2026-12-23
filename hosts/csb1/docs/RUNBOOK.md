@@ -36,7 +36,7 @@ ssh mba@152.53.64.166 -p 2222
 ║ VNC:       servercontrolpanel.de/SCP                       ║
 ╠════════════════════════════════════════════════════════════╣
 ║ 🌐 SERVICES                                                ║
-║ • PAIMOS (PM): https://pm.barta.cm                         ║
+║ • PAIMOS Aeon: https://aeon.barta.cm                       ║
 ║ • Paperless:   https://paperless.barta.cm                  ║
 ║ • Docmost:     https://docmost.barta.cm                    ║
 ║ • Excalidraw:  https://draw.barta.cm                       ║
@@ -372,8 +372,9 @@ same name. Preserve the GitHub registration.
 | csb1-restic-cron-hetzner-1  | Backup                                                        |
 | csb1-smtp-1                 | Mail relay                                                    |
 | csb1-excalidraw-1           | Whiteboard (draw.barta.cm)                                    |
-| ppm                         | PAIMOS PM (pm.barta.cm)                                       |
-| minio                       | S3 for ppm attachments                                        |
+| aeon                        | PAIMOS Aeon (aeon.barta.cm; pm.barta.cm redirects here)       |
+| aeon-db                     | PostgreSQL 18 with pgvector for Aeon                          |
+| minio                       | S3, attachments of the retired ppm                            |
 | paimos-www                  | Idle caddy; Traefik off, pending separate retirement          |
 | inspr-www                   | inspr.at family edge + paimos.com (caddy)                     |
 | inspr-auth                  | OIDC session backend (inspr.at/{enter,login,welcome,logout})  |
@@ -383,6 +384,8 @@ same name. Preserve the GitHub registration.
 `inspr-www` also serves `paimos.com` and `www.paimos.com` (Cloudflare-proxied). The `paimos` TLS router retains `cloudflarewarp@file` and `paimos-www-redirect@docker` for the permanent www-to-apex redirect, and uses the shared `inspr-sites` service. Both hosts join `inspr-sites-http` for permanent HTTP-to-HTTPS upgrades. `paimos-www` remains idle with `traefik.enable=false` and no HTTP router, middleware, or service labels, pending retirement in a separate ticket (INSPR-572).
 
 `inspr-www` mounts `/home/mba/docker/inspr-at/media:/srv/media:ro`; tmpfiles creates the host directory as `0755 mba:users`. The inspr-site-owned Caddyfile serves `media.inspr.at` from `/srv/media` once inspr-site's INSPR-572 release deploys; until then Caddy answers 404. This hostname is DNS-only; its Traefik router omits `cloudflarewarp` and limits in-flight requests to 16 per source IP using an explicit `ipStrategy` with depth 0: the connection address, which Docker port forwarding preserves. Viewers behind a shared NAT/CGNAT share one bucket (about 8 concurrent viewers). Excess requests receive an immediate 429, with no `Retry-After` and no queueing.
+
+`auth.inspr.at` (zitadel) is DNS-only as well, so its router omits `cloudflarewarp` (OPS-395). The plugin takes the client address from `CF-Connecting-IP` when the connection comes from Cloudflare or from `172.16.0.0/12`, that is from any container here. Traefik itself drops `X-Forwarded-*` sent by clients and sets the connection address, the only one ZITADEL reads. After a change to this router: `curl -fsS -D - https://auth.inspr.at/.well-known/openid-configuration` must show `strict-transport-security` and the issuer `https://auth.inspr.at`, `python3 tests/T104-oauth2-proxy-email-domain.py --live` must pass, and one real sign-in must work.
 
 OPS is the writer: the operator uses rsync as `mba`; film files are write-once per version (`films/<ep>/v<n>/...`). Only `films/manifest.json` is replaced in place; rsync's temp file plus rename inside `media/` is fine. `deploy.sh` never touches `media/`. Write inside `media/` and never replace or rename the directory itself, because the bind mount keeps the old inode.
 
@@ -540,7 +543,11 @@ fleet-drift.service fleet-backup-watch.timer fleet-backup-watch.service`. The
   `sudo cat /var/lib/docker/volumes/csb1_pharos_data/_data/pharos.json | jq -r '.[] | "\(.hostname // .name // .id)\t\(((.token_hash // "") | length) > 0)"'`
   Then copy `pharos.json` to `/root/pharos-backups/`. Pharos writes it atomically,
   so a plain copy is consistent.
-- **Rollback:** once a beacon has measured a CalVer3 container, Pharos 1 refuses
+- **Rollback, no longer usable as written (checked 2026-12-22, OPS-523):**
+  reverting the cutover commit conflicts in 14 files, beacons with the HostDash
+  feed send host-report v8, which Pharos 1 does not know, and Janus and the
+  manifest copy it used are gone. Use an earlier Pharos 2 release or a fix. The
+  original steps: once a beacon has measured a CalVer3 container, Pharos 1 refuses
   to start on that store, and a Pharos 2 restart on a restored store spoils it
   again. Nothing else may touch the stack until the switch, so tell other sessions
   first:
@@ -637,6 +644,264 @@ reviewed release-126 image pin.
 (browser 302, API 410). Do not recreate the `ppm` container. The named volume
 `csb1_ppm_data` stays declared so compose does not delete it. Historical pin /
 rollback steps: `docs/PPM-RUNBOOK.md`.
+
+---
+
+## Aeon (aeon.barta.cm): deploy, go back, restore (NIX-595)
+
+State 2026-12-22, release 166. This section must stand alone: the detailed procedures are Paimos Knowledge (project OPS: `aeon-release-run-by-ops`, `aeon-csb1-manual-rollback`), and Paimos is what is down when you need them.
+
+| What             | Where                                                                                                                  |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| App              | container `aeon`; the release is one line, the image pin of `aeon` in `docker/compose-spec.nix`                        |
+| Database         | container `aeon-db` (Postgres 18, pgvector), volume `csb1_aeon_db_data`, 9.8 GB, database and role `aeon`              |
+| Uploaded files   | `/var/lib/csb1-docker/aeon-files`; not in any database dump                                                            |
+| Release dumps    | `/home/mba/aeon-pre-<version>-<time>.dump`, written by the release kit before each switch (0.95 GB)                    |
+| Nightly dump     | `/var/lib/csb1-docker/aeon-postgres-backup-snapshot/aeon.dump` (root), 00:50, then in the 01:30 Restic backup          |
+| Releases on file | `/var/lib/docker-image-gc/keep.d/aeon-live.refs` and `aeon-previous.refs` (see the release baseline under Maintenance) |
+
+There is no `aeon-rollout` unit and no automatic lane. Both were planned (NIX-592, NIX-596) and not built; the release kit below does the work.
+
+### Deploy a release
+
+1. **Rehearse the migrations** on a lab machine with a fresh dump of this database (see "Restore drill" below).
+2. **Pin PR:** change only the `aeon` image line to `ghcr.io/inspr-at/aeon:<version>-cli@sha256:<digest>`. The check `aeon-pin-gate` must say `verified` and name this digest. ⚠️ `not_applicable` means it compared nothing, as it did for every `-cli` tag from release 155 until NIX-614: then compare the digest with the published release by hand.
+3. **Release kit:** `csb1-switch-<seq>.sh` from the OPS tooling (`ops-qa/csb1/`), copied from the previous release's kit. Only labels, run-file names and the two expectations change: `EXPECT_MAX` (newest migration) and `EXPECT_NEW` (exactly the new ones). Another model family reviews it. Start it detached, so a dropped connection cannot interrupt the switch:
+
+   ```bash
+   scp -P 2222 csb1-switch-<seq>.sh mba@cs1.barta.cm:/tmp/
+   ssh -p 2222 mba@cs1.barta.cm "setsid nohup bash /tmp/csb1-switch-<seq>.sh <pin merge sha> <version> > /tmp/rel<seq>-run.log 2>&1 < /dev/null &"
+   ssh -p 2222 mba@cs1.barta.cm "tail -5 /tmp/rel<seq>-run.log; cat /tmp/rel<seq>-run.rc"   # empty .rc: still running
+   ```
+
+The kit pulls the checkout and refuses unless it is exactly the pin merge. It dumps the database and reads the dump back in full, builds and pulls, stops the app, checks database memory and open transactions, switches, then checks version, health, migrations and indexes. It writes the role files last.
+
+- **It refuses to start** 00:30-01:30 (backup) and 04:20-05:00 (image clean-up), within 3 h before `compose-csb1-update` (Saturday 05:00), and with less free space than the database plus 5 GiB.
+- **Exit codes:** `0` live and checked · `1` stopped before the switch, the old release runs again · `2` switch or start failed · `3` out of memory or monitoring gap, app stopped · `4` live, but a check failed or the role files are incomplete · `5` succeeded, status not written.
+- **Release 166 took** 3:50 min for the dump and 54 s without the app.
+
+### Go back
+
+Three rules. No command here deletes a database or a dump. Facts come from the kit's log, from the generation that ran before the switch and from the database, never from the role files: the kit writes those last. One person, one shell: log in, `zellij`, then `bash` (the login shell is fish); after a dropped connection `zellij attach`. Nobody else deploys to csb1 meanwhile.
+
+**Stop if**
+
+- the new release runs and is not really bad: look at `/api/ready`, `/api/version` and the app in a browser. A kit can report `2` over a healthy release when an unrelated unit failed. If `/api/version` names the **old** release, never stop for this reason: a way back was started and is not finished. Go on with step 1;
+- `/tmp/rel<seq>-run.rc` is empty (the kit still runs) or says `1` (the old release already runs again: only revert the pin, step 7);
+- a line prints `STOP` or an error, or something else than its comment says;
+- the shell from step 2 is gone, and the lock with it: start again at step 1.
+
+**1. Facts** (changes nothing)
+
+```bash
+S=166                                            # number of the bad release
+L=/tmp/rel$S-run.log; C=/etc/compose/csb1/docker-compose.yml; K=/var/lib/docker-image-gc/keep.d
+from_log() { sed -n "s/.*$1.*/${2:-\\1}/p" $L | tail -1; }
+aeon() { jq -r .services.aeon.image "$1$C"; }
+images() { jq -r '.services|to_entries[]|"\(.key) \(.value.image // "built here")"' "$1$C" | sort; }
+Q() { docker exec aeon-db psql -X -U postgres -v ON_ERROR_STOP=1 -d "$@"; }
+oid() { Q postgres -Atc "select oid from pg_database where datname='$1'"; }
+move() { # oid, name, new name: renames only the database that has this oid
+  [ -n "$1" ] && [ "$(oid "$2")" = "$1" ] && [ -z "$(oid "$3")" ] || { echo "STOP: $2 is not $1, or $3 exists"; return 1; }
+  Q postgres -c "ALTER DATABASE $2 RENAME TO $3" && echo "$1 is now $3" | tee -a /var/tmp/aeon-back.txt; }
+fresh() { Q postgres -c 'CREATE DATABASE aeon OWNER aeon' && X=$(oid aeon) && echo "new: $X"; }
+restore() { # only into the database that fresh() made; ANALYZE is not optional, a dump has no statistics
+  [ -n "$X" ] && [ "$X" != "$O" ] && [ "$(oid aeon)" = "$X" ] || { echo "STOP: aeon is not the new database"; return 1; }
+  docker exec -i -e PGOPTIONS='-c max_parallel_maintenance_workers=0' aeon-db \
+    pg_restore -U postgres -d aeon --exit-on-error "$@" <"$f" && Q aeon -c ANALYZE &&
+    echo "restored: $X" | tee -a /var/tmp/aeon-back.txt || echo "STOP: the restore failed"; }
+schema() { local s; s=$(Q aeon -Atc "select count(*)||' '||max(version) from schema_migrations")
+  [ -n "$s" ] && [ -n "$BASE" ] || { echo "STOP: no schema version"; return 2; }
+  [ "$s" = "$BASE" ] || { echo "DIFFERENT: $s, before the switch $BASE"; return 1; }; echo "same as before the switch: $s"; }
+start() { sudo docker compose -p csb1 -f "$1$C" --project-directory /home/mba/Code/nixcfg/hosts/csb1/docker \
+  up -d --no-deps --no-build --pull never --timeout 60 aeon; }
+
+cat /tmp/rel$S-run.rc; grep -E 'guards ok|dump ok|migration baseline|CRITICAL|WARN|EXIT' $L
+G=$(readlink -f /nix/var/nix/profiles/system-*-link | sort -u | grep -F "/$(from_log 'rollback gen \([^ ]*\)')")
+N=$(readlink -f /nix/var/nix/profiles/system)    # G: ran before the switch, N: now
+OLD=$(aeon "$G"); NEW=$(aeon "$N"); V=$(from_log 'image \([0-9.]*\); db')
+RUN=$(aeon /run/current-system); ETC=$(aeon "")  # what is active now: the system and /etc
+f=$(from_log 'dump ok: \([^ ]*\)'); BASE=$(from_log 'migration baseline.* max \([^,]*\), \([0-9]*\) applied' '\2 \1')
+printf '%s\n' "$G" "$OLD" "$N" "$NEW" "$RUN" "$ETC" "$f" "$BASE"
+if ! { [ -d "$G" ] && [ -n "$OLD" ] && [ -n "$V" ] && [ -s "$f" ] && [ -n "$BASE" ]; }; then echo STOP
+elif [[ $NEW == *":$V"* && $OLD != "$NEW" ]]; then echo "facts ok"
+elif [ "$NEW $RUN $ETC" = "$OLD $OLD $OLD" ]; then echo "OLD IS ACTIVE"
+elif [ "$NEW" = "$OLD" ]; then echo "HALF BACK"; else echo STOP; fi
+docker images -a --digests --format '{{.Digest}}' | grep "${OLD##*@}"                    # one line: the old image is here
+sudo head -1 $K/aeon-previous.refs $K/aeon-live.refs                                     # OLD, NEW
+tail -1 /var/tmp/aeon-back.txt                                                           # no such file, or: restored
+```
+
+- **The last line says `is now r<seq>_aeon` or `is now failed_…`:** the shell got lost in step 4. Do step 2 and the `docker stop` of step 3, so that nothing starts the bad release or dumps half a database. Then stop here and ask; the facts to collect are at the end of step 4.
+- **Role files:** after exit `2`, `3` or `4` they are one release behind, `aeon-live.refs` still names OLD. The log wins. Stop only if OLD is in neither file.
+- **`facts ok`:** go on with step 2, also when the old release runs again already (the shell got lost after step 5): until the switch in step 6 a reboot starts the bad release.
+- **`OLD IS ACTIVE` or `HALF BACK`:** the bad release never got its generation, or a part of the way back is done. Look how far the app is (changes nothing):
+
+  ```bash
+  docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"           # equal
+  schema                                                                                 # same
+  systemctl show compose-csb1 compose-csb1-update -p ExecCondition | grep -c "${OLD##*@}"  # 2: the hold is there
+  ```
+
+  If one of the three is different, do steps 2, 3 and 5 now, and 4 if step 3 says so. After that:
+  - `OLD IS ACTIVE`: the system profile, the running system and `/etc` all name the old image. Only step 7 is left, not 6.
+  - `HALF BACK`: only the system profile names it; the shell got lost in step 6 before the switch was through. Keep the hold, and do not reboot: until the switch the server still boots the bad release. When `systemctl is-active aeon-back` says `inactive`, set `T=$N` and go on in step 6 at "Then switch".
+
+**2. Hold and lock**
+
+```bash
+for u in compose-csb1 compose-csb1-update; do sudo mkdir -p /run/systemd/system/$u.service.d
+  printf '[Service]\nExecCondition=/run/current-system/sw/bin/grep -qF %s %s\n' "${OLD##*@}" $C |
+    sudo tee /run/systemd/system/$u.service.d/aeon-hold.conf; done; sudo systemctl daemon-reload
+systemctl show compose-csb1 compose-csb1-update -p ExecCondition | grep -c "${OLD##*@}"  # 2
+sudo systemctl stop compose-csb1-update.timer aeon-watch.timer aeon-postgres-backup-snapshot.timer
+exec 9</run/lock/compose-csb1.lock; flock -w 600 9 && echo locked
+systemctl is-active compose-csb1 compose-csb1-update aeon-postgres-backup-snapshot       # active or failed, inactive, inactive
+```
+
+- With the hold, a reconcile that starts now skips itself until the active compose file names the old image.
+- First or second line `activating`: that one was already waiting for the lock and does not know the hold. After you it would start the bad release, so end it: `sudo systemctl stop compose-csb1 compose-csb1-update`.
+- Third line `activating`: the nightly dump is running. Wait until it is `inactive`.
+- ⚠️ The hold lives in `/run`. **A reboot before the switch in step 6 removes it and starts the bad release, which would migrate restored data again.**
+
+**3. Stop the app, ask the database**
+
+```bash
+docker stop -t 60 aeon; docker ps -q --filter name=^aeon$                                # only the name: stopped
+schema                                                                                   # same: step 5. DIFFERENT: step 4
+```
+
+**4. Only if DIFFERENT: restore the dump**
+
+Everything written since the dump is lost, also the last minutes before the switch. **Only the owner decides this.** Never start the old image on the newer schema: in the lab it looked healthy and wrote with old code into the new schema.
+
+```bash
+Q postgres -Atc "select pid,usename,application_name from pg_stat_activity where datname='aeon'"   # empty
+df -h /var/lib/docker | tail -1                                                          # 20 GB free or more
+BAD=r${S}_aeon; O=$(oid aeon); X=
+move "$O" aeon "$BAD" && fresh && restore --single-transaction                           # restored
+Q aeon -Atc 'select count(*) from pg_index where not indisvalid'                         # 0
+schema                                                                                   # same
+```
+
+- **`r166_aeon` already exists:** an earlier try. Leave it, set `BAD=r166b_aeon` and repeat the `move` line.
+- **The restore failed:** `move "$X" aeon failed_$(date +%H%M%S) && fresh && restore --single-transaction`, then the last two lines.
+- **`out of shared memory`:** the restore needs about 8,800 locks, this server holds about 9,400. Do the same without `--single-transaction` (not measured).
+- **Forward again instead:** only in the shell that ran this step, and only if step 1 said `facts ok` (otherwise `$N` is already the old release). In every other case stop here and ask. Without a restore only `start "$N"`; after one `move "$X" aeon failed_$(date +%H%M%S) && move "$O" "$BAD" aeon && start "$N"`. Then `exec 9<&-` and only the last block of step 7.
+- **The shell got lost in this step: stop here and ask.** The new shell does not know which database is whole. Rename, restore and start nothing, do not reboot. Collect the output of step 1 and this (changes nothing):
+
+  ```bash
+  cat /var/tmp/aeon-back.txt; ls -l "$f"; schema
+  Q postgres -c 'select oid,datname,pg_size_pretty(pg_database_size(oid)) from pg_database order by 2'
+  Q postgres -c 'select datname,usename,application_name,state from pg_stat_activity where datname is not null'
+  docker ps -a --no-trunc --filter name=^aeon$ --format '{{.Image}} {{.Status}}'
+  systemctl show compose-csb1 compose-csb1-update -p ExecCondition
+  ```
+
+**5. Start the old image**, the lock still held
+
+```bash
+schema && start "$G"
+docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"             # equal
+curl -sS -m 5 -o /dev/null -w '%{http_code}\n' https://aeon.barta.cm/api/ready           # 200
+curl -sS -m 5 https://aeon.barta.cm/api/version | head -c 60; echo                       # the old version
+exec 9<&-                                                                                # only now: release the lock
+```
+
+Sign in, open the project list, write one item.
+
+**6. Switch the system**
+
+```bash
+diff <(images "$G") <(images "$N"); nix store diff-closures "$G" "$N"
+```
+
+- **The first list shows only `aeon` and the second nothing you want to keep:** `T=$G`.
+- **Anything else:** do not switch to `$G`, it takes the whole host back. One day after release 166 it would have removed the emergency login; from 166 back to 162 it starts Zitadel 4.20 on a database that 4.22 has upgraded. Revert only the pin in nixcfg by PR (as in step 7) and build that:
+
+  ```bash
+  cd ~/Code/nixcfg && git pull --ff-only --no-recurse-submodules && sudo nixos-rebuild build --flake .#csb1
+  T=$(readlink -f result); diff <(images "$T") <(images "$N"); aeon "$T"; echo "$OLD"    # only aeon; the last two equal
+  ```
+
+Then switch:
+
+```bash
+sudo nix-env --profile /nix/var/nix/profiles/system --set "$T"
+sudo systemd-run --unit=aeon-back --collect "$T/bin/switch-to-configuration" switch
+sudo journalctl -fu aeon-back                                                            # Ctrl-C does not stop it
+readlink -f /run/current-system; echo "$T"                                               # equal
+sudo systemctl start compose-csb1; systemctl is-active compose-csb1                      # active: the reconcile ran, not only the switch
+docker ps --no-trunc --filter name=^aeon$ --format '{{.Image}}'; echo "$OLD"             # equal
+```
+
+**7. Finish**, on every way back
+
+Role files: live becomes the old release, previous the one before it. The block may run twice, and it also repairs a kit that stopped between the two files. If `aeon-previous.pre-$V` does not exist, the kit had not touched them: skip it.
+
+```bash
+sudo flock -w 300 /run/lock/compose-csb1.lock bash -ec "
+  test -s $K/aeon-previous.pre-$V
+  if grep -qF ':$V' $K/aeon-live.refs; then
+    grep -qF '$OLD' $K/aeon-previous.refs
+    cp $K/aeon-previous.refs $K/.aeon-live.tmp; mv $K/.aeon-live.tmp $K/aeon-live.refs
+  fi
+  grep -qF '$OLD' $K/aeon-live.refs
+  cp $K/aeon-previous.pre-$V $K/.aeon-previous.tmp; mv $K/.aeon-previous.tmp $K/aeon-previous.refs"
+sudo head -1 $K/aeon-live.refs $K/aeon-previous.refs
+```
+
+The pin: revert it in nixcfg by PR, only the `aeon` line, also when the first switch failed early. The kit had already pulled the bad pin into the checkout, so the next deploy by anybody would bring the bad release back; until the merge the hold guards against that, and there is no nightly dump and no `aeon-watch`. After the merge:
+
+```bash
+cd ~/Code/nixcfg && git pull --ff-only --no-recurse-submodules
+grep -cF "$OLD" hosts/csb1/docker/compose-spec.nix                                       # 1. With 0 the PR is not in: keep the hold, wait
+```
+
+Last, end the hold and start the timers. A run that was missed starts at once, the nightly dump too.
+
+```bash
+sudo rm /run/systemd/system/compose-csb1{,-update}.service.d/aeon-hold.conf; sudo systemctl daemon-reload
+sudo systemctl start compose-csb1-update.timer aeon-watch.timer aeon-postgres-backup-snapshot.timer
+```
+
+`r<seq>_aeon` and `failed_*` stay until the owner says otherwise.
+
+### Restore drill
+
+| Date       | What                                                                                                      | Result                                                                                                                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-20 | Real dump of this database (`pg_dump -Fc`, 857 MB) into a lab Postgres 18.6 with pgvector                 | Exit code 0, no error line, 500 migrations, then release 166 migrated it in 10 s. Restore 969 s with four parallel jobs. The eight drills before it (releases 159-165, December) took 130-377 s |
+| 2026-12-22 | The whole way back with a restore, release 166 to 162, made-up databases of 370 MB and 1.6 GB (AEON-2903) | Same migrations, row counts in all 480 tables, owners, policies and indexes. Restore 25-34 s and 101-375 s, ANALYZE 3 s and 6-11 s, old release ready after 1-4 s. A second upgrade worked      |
+
+Repeat the first drill before every release with migrations, on a lab machine, never on a fleet host. The migrations must run as in production: as `aeon`, which is no superuser and owns the tables. So keep the owners from the dump; with `--no-owner` everything belongs to the superuser and the migration proves nothing. `B` is the directory of the Postgres 18 programs with pgvector. The server has no password, so it opens no port, only a socket in a directory that nobody else can enter:
+
+```bash
+umask 077; s=$(mktemp -d); p=(-h "$s" -U postgres)                                      # s: mode 700
+ssh -p 2222 mba@cs1.barta.cm 'docker exec --user postgres aeon-db pg_dump -U postgres -d aeon -Fc' >aeon.dump
+"$B/initdb" -D lab -U postgres -A trust -E UTF8 >/dev/null
+"$B/pg_ctl" -D lab -l lab.log -w -o "-c listen_addresses= -c unix_socket_directories=$s -c max_locks_per_transaction=128" start
+"$B/psql" "${p[@]}" -c 'CREATE ROLE aeon LOGIN' -c 'CREATE ROLE cc_maintenance' -c 'CREATE DATABASE aeon OWNER aeon'
+"$B/pg_restore" "${p[@]}" -d aeon --exit-on-error -j 4 aeon.dump; echo "rc=$?"          # 0
+"$B/psql" "${p[@]}" -d aeon -Atc "select tableowner,count(*) from pg_tables where schemaname='public' group by 1"   # only aeon
+```
+
+Then run the migrations of the release with the database address `postgres://aeon@/aeon?host=<s>`. The dump is real data: afterwards stop the server, then delete `aeon.dump`, `lab` and `lab.log`:
+
+```bash
+"$B/pg_ctl" -D lab -w -m fast stop                                                        # server stopped
+```
+
+The drill does not prove the single transaction of step 4 nor the limits of the csb1 container (64 MB shared memory, number of locks).
+
+The rehearsals so far (`ops-qa/rehearsal/r<seq>-migrate.sh`) used `--no-owner` and then handed everything to a role without superuser rights. That is valid too, only longer.
+
+### Not proven
+
+- Nothing in "Go back" that changes something has run on csb1. Checked there on 2026-12-22, read only: step 1 with the log of release 166 (before `RUN`, `ETC`, the two results about them and the last line were added), the comparison in step 6, the unit names, the owners and roles in the database.
+- All of it ran in this order on a small made-up Postgres 18 database with stand-ins for Docker, systemd and Nix, also with a failed restore, a name already taken, and a shell lost before the switch in step 6. Of the rule for a shell lost after step 5 only the database part ran. The hold itself (a drop-in under `/run` for a unit in `/etc`) follows the systemd manual; step 2 shows whether systemd read it.
+- Step 4 with this database's real size. Expect clearly more than 10 minutes without the app: the drills above used four parallel jobs, which `--single-transaction` does not allow.
+- The restore in the drill with the owners kept: tried on the small database, not yet on a real dump.
 
 ---
 
@@ -1605,7 +1870,7 @@ Intentional baseline advisories go into `SUPPRESSED_HEALTH` in the shared
 `modules/shared/fleet-alerts/tailnet-watch-checks.py` (also used by hsb1,
 OPS-185) with a comment and a pinned test; the baseline on 2026-08-21 was empty.
 
-### Aeon API Watch (aeon-watch, OPS-307)
+### Aeon API Watch (aeon-watch, OPS-307, OPS-316)
 
 `aeon-watch.timer` checks every 30 seconds, starting 120 seconds after boot.
 Each run captures its start time once, then reads
@@ -1615,7 +1880,7 @@ as the timer. Probe duration cannot shift these windows and count one short burs
 in two checks. It pages after two consecutive bad checks and clears after two clean
 checks: at least 3 API 5xx in a 30-second window, at least 10 total API requests
 and at least a 10% error rate. These thresholds apply to each window separately.
-Exclude `POST /api/github/webhook`, `GET /api/health` (all statuses), and
+Exclude `POST /api/github/webhook` (checked separately, below), `GET /api/health` (all statuses), and
 `GET /api/me` with status 401 from both counts so probes cannot supply the floor
 or dilute the rate. **The public probes are the primary signal; the 5xx-rate
 check arms only with real API traffic meeting the 10-request floor.** A stopped
@@ -1641,6 +1906,36 @@ from the previous observation timestamp, conservatively excluding any that
 could be older than the window. A stopped
 container is a problem on that run. Longer maintenance requires stopping the timer.
 
+**GitHub webhook deliveries (OPS-316)** have their own check, because GitHub does
+not retry them by itself. It reads the same 30-second log windows, keeps only
+counts for 60 minutes in `/var/lib/aeon-watch/webhook.json`, and pages with the
+same two-run confirmation, naming the route, the failing steps and the release:
+
+- **Failed answers:** at least 10 deliveries answered 5xx in 10 minutes, spread over
+  at least three 30-second windows, and at least 25% of the 2xx and 5xx answers. 4xx answers do not count.
+- **Exhausted retries:** at least 200 `GitHub webhook delivery gave up` lines in 60
+  minutes. Smaller bursts happen without an outage (694 lines in the week to
+  2026-12-22, at most 172 in one hour) and do not page. This also covers deliveries GitHub saw as accepted (release 130, as far
+  as known). After an internal error the 12 attempts take about 6 hours, so this page
+  comes late.
+
+Why these numbers: release 131 failed about 600 deliveries per hour (100 per 10
+minutes, about 90%) all night; that pages about 4 minutes after it starts. A
+release restart takes about 21 seconds (release 132). That is 4 deliveries at the
+same rate, below the 10. At the busiest rate measured (2,400 per hour, AEON-1781)
+it is 14, but only 4% of the window. At a steady rate, all deliveries must fail for
+2.5 minutes to page.
+Not paged: a smaller share that keeps failing (AEON-1774: 13–15%), and a total failure below about 60 deliveries per hour.
+
+The alert ends only after 10 minutes with successful and without failed deliveries
+(exhausted retries: when none occurred for 60 minutes); a quiet night or unreadable
+logs are not reported as recovery. GitHub keeps
+deliveries for redelivery for about 3 days. For the failed steps:
+
+```bash
+ssh csb1 "docker logs --since 15m aeon 2>&1 | grep -E 'POST /api/github/webhook|delivery gave up' | grep -E '\"step\"'"
+```
+
 The watcher's requests guarantee regular request lines. If the container is
 running and `/api/health` returns HTTP 200 with `db = "ok"`, but no request line
 parses for 10 consecutive reachable minutes, report
@@ -1652,7 +1947,7 @@ window resets this observation period; probe outages are reported by the probe
 check. At least one successful health probe is required to consider a window
 reachable. A new container resets the observation period; stopped time and
 unreadable-log windows do not count toward blindness. Corrupt or unreadable
-request-log, container or alert state resets that file and logs one value-free
+request-log, container, webhook or alert state resets that file and logs one value-free
 diagnostic; raw state and exception messages are never printed. Decode
 Docker output as UTF-8 with replacement so isolated invalid bytes do not blind
 the entire window.
@@ -1759,6 +2054,23 @@ only after two runs and keep any announced polling alarm open until readable
 evidence returns. The OPS-107 engine delivers each transition durably to the
 same `csb1-watchtower-env` target as the other pollers; credentials stay in memory.
 
+The watched token comes from `csb1-garage-bot-token` (one line, OPS-916) as soon as the
+pinned nixcfg-secrets carries that file; until then it is read out of the alert target,
+because both are the same bot. A missing or unusable file pages as
+`garage-bot:unreadable`. `/etc/garage-bot-watch/token-file` names the file in use; it is
+empty as long as the token comes from the alert target.
+
+Make the file once, before csb1's alerts get their own bot, otherwise this watch follows
+the alert bot (needs `--new-from-telegram` in the ops repository, ops #81):
+
+```bash
+# from a checkout of ops; same value as today, only ciphertext leaves csb1; refuses an existing file
+scripts/pq-rotate.sh --host csb1 --secret csb1-garage-bot-token.age --new-from-telegram csb1-watchtower-env.age --apply
+```
+
+A new token for the gate bot later on is another task: it goes into this file and into
+`nodered-env` (csb0) in the same pin. The command above is not for that.
+
 ```bash
 systemctl status garage-bot-watch.timer --no-pager
 sudo systemctl start garage-bot-watch.service
@@ -1792,9 +2104,10 @@ restart `csb0-nodered-1` by hand before the queue reads 0.** (The OPS-1099
 installer may, it checks the guards itself.) The watcher only observes the queue;
 it never consumes or drops updates.
 
-On csb1, run this Python heredoc as root to discard the stale updates. It reads
-`WATCHTOWER_NOTIFICATION_URL` from `/run/agenix/csb1-watchtower-env` in place,
-keeps the credential in memory, calls `deleteWebhook?drop_pending_updates=true`,
+On csb1, run this Python heredoc as root to discard the stale updates. It takes the
+token from the place the watcher uses: the file that `/etc/garage-bot-watch/token-file`
+names, or `WATCHTOWER_NOTIFICATION_URL` in `/run/agenix/csb1-watchtower-env` if it is
+empty. It keeps the credential in memory, calls `deleteWebhook?drop_pending_updates=true`,
 then verifies `getWebhookInfo` reports an integer `pending_update_count` of 0.
 It prints only `ok` after both checks succeed, or `failure` with exit status 1;
 it never prints the token, URL, response body or exception. Do not put the token
@@ -1810,7 +2123,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-try:
+def alert_token():
     target = ""
     for raw in Path("/run/agenix/csb1-watchtower-env").read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -1831,8 +2144,18 @@ try:
         and parsed.netloc.endswith("@telegram")
         and parsed.path in ("", "/")
         and not parsed.fragment
-        and re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token)
     ):
+        raise ValueError
+    return token
+
+
+try:
+    # A file that is named but unusable is a failure: the alert bot's queue is another one.
+    own = Path("/etc/garage-bot-watch/token-file").read_text(encoding="utf-8").strip()
+    # Encoding and lengths as in garage-bot-watch-checks.py: what the watcher refuses is refused here.
+    text = Path(own).read_text(encoding="ascii") if own else alert_token()
+    token = text.strip() if own else text  # only a file has a line end
+    if len(text) > 130 or len(token) > 128 or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
         raise ValueError
 
     def call(method):

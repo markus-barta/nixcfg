@@ -106,8 +106,8 @@ assert checker, "bundle checker invocation"
 copy = re.search(r'^\s*cp bundle\.js "\$out"$', packaging, re.M)
 assert copy and copy.start() > checker.end(), "publish scene after bundle check"
 assert 'cp ${lightycon}/service/farbspiel-scene.js scene.js' in packaging, "production scene source"
-assert 'rev = "dd52865345318893819ae37e29063895ab2862d4";' in packaging, "producer revision"
-assert 'hash = "sha256-fINUrgQ7Tsb4+SgvBGR6O2F6XA1yNYoqk37w0EhdzHs=";' in packaging, "producer hash"
+assert 'rev = "b7105871327b39a6a489e91a19b59dfb33b720e5";' in packaging, "producer revision"
+assert 'hash = "sha256-OEIV7V2Duqnghfpz17juypBCsMsON6WRCpSiT0T5UcA=";' in packaging, "producer hash"
 assert 'install -Dm444 ${lightycon}/service/farbspiel.py "$out/service/farbspiel.py"' in packaging
 assert 'install -m444 ${lightycon}/service/library.py "$out/service/library.py"' in packaging
 v3_files = {
@@ -147,7 +147,7 @@ assert 'assert "service.nanoleaf_panel_readout" not in sys.modules' in packaging
 assert 'makeWrapper ${pythonEnv}/bin/python3 "$out/bin/lightycon-nanoleaf-panel-readout"' in packaging
 assert '--add-flags "$out/scripts/nanoleaf-panel-readout.py"' in packaging
 assert 'importlib.import_module(' in packaging and 'reviewed_profile("nanoleaf") is not None' in packaging, "package build checks imports and profile data"
-assert '${inputs.nixcfg-secrets}/lightycon-v3-devices.json' in packaging, "private device bindings"
+assert 'v3DevicesFile = secretPath "lightycon-v3-devices.json";' in packaging, "private device bindings, staged by content"
 for guard in ('set(hue) <= {"mac", "direct_endpoint", "binding"}',
               'HueBinding(binding["area"], tuple(HueElement(**element)',
               'hue_row["options"]["binding"] = binding',
@@ -1293,14 +1293,40 @@ with tempfile.TemporaryDirectory(prefix="ops967-pure-") as temporary:
     assert evaluate(["--option", "pure-eval", "true", "path:" + str(fixture) + "#contract"]) == dict(absent=False, present=True)
 print("T134: pure flake declaration contract passed for both closed source trees (no NixOS/build)")
 
+# OPS-991: evaluate the module with the flake's real secretPath over three synthetic
+# secrets revisions. Only a changed devices file may change the generated v3 config
+# (and so restart farbspiel). Evaluation only; the real devices file is not involved.
+with tempfile.TemporaryDirectory(prefix="ops991-pins-") as temporary:
+    pinned = os.environ.get("FARBSPIEL_TEST_NIXPKGS")
+    nixpkgs = ('builtins.toPath ' + json.dumps(pinned) if pinned
+               else '(builtins.getFlake ' + json.dumps(str(repo)) + ').inputs.nixpkgs.outPath')
+    module = '''args: (import (builtins.toPath %s) rec {
+      pkgs = import (%s) { system = "x86_64-linux"; };
+      inherit (pkgs) lib;
+      inherit (args) secretPath secretsDir;
+      inputs.nixcfg-secrets = args.secretsDir;
+      config = { };
+    }).system.build.farbspielV3Config.drvPath''' % (json.dumps(str(repo / "hosts/hsb1/farbspiel.nix")), nixpkgs)
+    configs = {}
+    for name, devices, other in (("base", "{}", "1"), ("other-secret", "{}", "2"), ("devices", "[]", "1")):
+        tree = Path(temporary) / name
+        tree.mkdir()
+        (tree / "lightycon-v3-devices.json").write_text(devices)
+        (tree / "unrelated.age").write_text(other)
+        configs[name] = evaluate(["--impure", "--override-input", "nixcfg-secrets", "path:" + str(tree.resolve()),
+                                  str(repo) + "#commonArgs", "--apply", module])
+assert configs["other-secret"] == configs["base"], "an unrelated secret must not change the v3 config"
+assert configs["devices"] != configs["base"], "a changed devices file must change the v3 config"
+print("T134: only a changed devices file changes the v3 config across secrets revisions (no build)")
+
 def verify(result, *, v3_enabled, sky_present):
     service = result["service"]
     unit = service["serviceConfig"]
     assert result["unitName"] == "farbspiel.service"
     assert unit["ExecStart"].endswith("-farbspiel-start"), "conditional v2/v3 launcher"
     assert result["source"] == {
-        "rev": "dd52865345318893819ae37e29063895ab2862d4",
-        "outputHash": "sha256-fINUrgQ7Tsb4+SgvBGR6O2F6XA1yNYoqk37w0EhdzHs=",
+        "rev": "b7105871327b39a6a489e91a19b59dfb33b720e5",
+        "outputHash": "sha256-OEIV7V2Duqnghfpz17juypBCsMsON6WRCpSiT0T5UcA=",
     }
     assert unit["LoadCredential"] == (["mqtt:/run/agenix/hsb1-mqtt-client-env"] +
                                       (["hsb1-lightycon-ha-token"] if v3_enabled else []) +

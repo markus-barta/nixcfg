@@ -33,6 +33,7 @@ TARGETS = json.loads(r"""@TARGETS_JSON@""")
 PEERS = json.loads(r"""@PEERS_JSON@""")
 SMARTHOME_LINKS = json.loads(r"""@SMARTHOME_LINKS_JSON@""")
 EMERGENCY_LOGINS = json.loads(r"""@EMERGENCY_LOGINS_JSON@""")
+DISK_HOSTS = json.loads(r"""@DISK_HOSTS_JSON@""")
 
 # OPS-1090. Console tests are due every quarter.
 EMERGENCY_CONSOLE_MAX_AGE = 100 * 86400
@@ -230,6 +231,42 @@ def check_emergency_login(host: dict) -> list[Problem]:
     return found
 
 
+def check_disk_warnings(host: dict) -> list[Problem]:
+    """What has smartd on this host warned about? (OPS-485)
+
+    One line "record<TAB>text" per disk and kind of problem, then "ok". Without the
+    "ok" the answer is cut or smartd is not running. See modules/shared/smartd.nix.
+    """
+    name = host["name"]
+    key = f"disk:{name}"
+    try:
+        raw = b""
+        with socket.create_connection((host["address"], host["port"]), timeout=TIMEOUT) as sock:
+            while len(raw) < 65536 and (chunk := sock.recv(4096)):
+                raw += chunk
+        *lines, end = raw.decode().splitlines()
+        if end != "ok":
+            raise ValueError("incomplete answer")
+        records = [line.split("\t", 1) for line in lines]
+        return [Problem(f"{key}:{record}", f"{name}: disk warning from smartd: {text}") for record, text in records]
+    except Exception as error:  # noqa: BLE001
+        # No answer is no recovery, and a disk may die right after its first warning:
+        # keep all that is known about this host, confirmed or not.
+        seen = engine.load_state(STATE_PATH)["seen"]
+        kept = [
+            Problem(known, str(entry.get("text") or known))
+            for known, entry in seen.items()
+            if known.startswith(f"{key}:") and known != f"{key}:unread"
+        ]
+        return kept + [
+            Problem(
+                f"{key}:unread",
+                f"{name}: disk warnings not readable ({type(error).__name__}). "
+                f"smartd there or the host may be down.",
+            )
+        ]
+
+
 def read_retained(host: str, port: int, user: str, password: str, topic: str, timeout: int):
     """Return the retained payload on `topic`, or None if none is set.
 
@@ -343,6 +380,8 @@ def collect() -> list[Problem]:
         found.extend(check_smarthome_link(link))
     for host in EMERGENCY_LOGINS:
         found.extend(check_emergency_login(host))
+    for host in DISK_HOSTS:
+        found.extend(check_disk_warnings(host))
     return found
 
 

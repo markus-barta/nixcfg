@@ -264,9 +264,11 @@ The upstream store template contains no users. After upstream preStart and the
 existing static-leases hook, the injector runs as DynamicUser, reads the private
 systemd credential and atomically replaces runtime YAML (0600, same ownership).
 No root merge or sandbox relaxation is used. `LoadCredential` and agenix are
-only declared when the ciphertext exists. An empty `SetCredential` fallback
-lets a missing runtime source reach the injector instead of failing in systemd.
-Missing or malformed users cause a fresh random bcrypt user and loopback-only
+only declared when the ciphertext exists. There is no fallback for a missing
+runtime source (OPS-812): without `/run/agenix/<host>-adguard-users` systemd does
+not start AdGuard (`status=243/CREDENTIALS`) and DNS/DHCP are down; roll back as
+above. systemd retries every 10 seconds and starts AdGuard once the file is back.
+Malformed users cause a fresh random bcrypt user and loopback-only
 HTTP binding, preserving DNS/DHCP settings. The unknown password is discarded;
 the runtime marker causes the minute health check to fail visibly. Restoring a
 valid secret and restarting recopies the template, restores the configured HTTP
@@ -298,19 +300,20 @@ reconciled by `compose-hsb0.service`. Nginx config changes trigger its
 sudo systemctl status compose-hsb0.service
 ```
 
-### CI access to Paimos inputs (OPS-480)
+### CI access to the Paimos input (OPS-480)
 
-`.github/actions/paimos-private-inputs` reads the root mappings for `aeon`
-and `paimos` in `flake.lock` (node names may differ), validates the locked
+`.github/actions/paimos-private-inputs` reads the root mapping for `aeon`
+in `flake.lock` (the node name may differ), validates the locked
 owner/repository/revision and NAR hash, and prefetches over pinned-host-key
-SSH. Separate read-only `PAIMOS_DEPLOY_KEY` and `PAIMOS_LEGACY_DEPLOY_KEY`
-repository secrets grant access to the current and legacy repositories.
-No host key is discovered at runtime. SSH overrides apply only to each
-prefetch; files are 0600 in a 0700 temporary directory and are deleted both
-on failure and immediately after the prefetch loop. An offline canary then
-checks reuse through the original `github` fetcher with auth and network
-fallback denied, on the Nix version installed by that job. The legacy input
-may be absent after NIX-584; a present but invalid mapping fails closed.
+SSH. The read-only `PAIMOS_DEPLOY_KEY` repository secret grants access to
+`inspr-at/paimos`. No host key is discovered at runtime. The SSH override
+applies only to the prefetch; files are 0600 in a 0700 temporary directory
+and are deleted both on failure and immediately after the prefetch. An
+offline canary then checks reuse through the original `github` fetcher with
+auth and network fallback denied, on the Nix version installed by that job.
+A missing or invalid mapping fails closed. NIX-585 removed the classic Paimos
+CLI, its flake input and the use of its second deploy key; T56 and T113 fail
+if any of them returns.
 
 The action precedes flake consumers in these workflows/jobs:
 
@@ -319,15 +322,14 @@ The action precedes flake consumers in these workflows/jobs:
   Nix installation. The matrix has no Nix cache. Exact image-only pin
   replacements still skip the four contract shards.
 - `pharos-system-update.yml` / `propose`: host discovery, update and fleet
-  evaluation; `pharos-host-settings.yml` / `update-and-merge`: hsb8 manifest and target
   evaluation; `pharos-release-rollout.yml` / `propose`: release contracts.
 - `update-flake-lock.yml` / `update-and-merge`: selected lock updates.
-  Both this weekly updater and the Pharos system updater exclude `hausnetz`,
-  `aeon` and `paimos`; these pins advance only through explicit review.
+  Both this weekly updater and the Pharos system updater exclude `hausnetz`
+  and `aeon`; these pins advance only through explicit review.
   Prefetching the old NAR does not authorize resolving new private tags.
 
-Trusted runs require the corresponding keys even while the sources remain
-public, so provisioning errors surface before a visibility change. Fork and
+Trusted runs require the key even while the source remains public, so
+provisioning errors surface before a visibility change. Fork and
 Dependabot PRs have `require-keys` disabled: they skip SSH only when an
 anonymous probe of the exact archive succeeds, even on a warm store. A
 private source or probe outage fails with the missing secret's name. Such
@@ -353,7 +355,7 @@ explicit exceptions, and exercises failure/cleanup fixtures and the pin
 verifier's real local Git transport. With Nix installed it also runs the
 actual composite against local Git and an isolated store/cache with network
 fallback denied. In CI the action runs the source-reuse canary against the
-real locked inputs after authenticated prefetch, on each installed Nix pin.
+real locked input after authenticated prefetch, on each installed Nix pin.
 
 ### hausnetz (OPS-207)
 
@@ -404,7 +406,7 @@ preserving the remaining escaped path and query; other methods return 404.
 A HostDash root hint is optional follow-up
 for P-OPS. HostDash assets and
 `/status/status.json` now live at `/`, with `/inflight/`, `/videos/` and
-`/pharosfleet/` retaining their aliases and policies. OPS-780: `curl -I http://hsb0.lan/hostdash/`
+`/fleet/` retaining their aliases and policies. OPS-780: `curl -I http://hsb0.lan/hostdash/`
 and `curl -I http://hsb0.lan/hostdash` must return 301 with `Location: /`;
 queries are dropped, other methods and deeper paths return 404 on HostDash only.
 The local HostDash package override sets the hausnetz card to
@@ -506,7 +508,7 @@ curl --noproxy '*' -sI -H 'Host: hsb0' http://192.168.1.99/ops
 # HEAD: 301, Location: http://hausnetz.lan/
 curl --noproxy '*' -sS -D - -o /dev/null -X POST -H 'Host: hsb0' http://192.168.1.99/ops/
 # POST on the default site: 404, no Location header.
-for path in /config.js /status/status.json /inflight/ /videos/ /pharosfleet/; do
+for path in /config.js /status/status.json /inflight/ /videos/ /fleet/; do
   curl --noproxy '*' -fsS -H 'Host: hsb0' "http://192.168.1.99$path"
 done
 # In a LAN browser, open http://hausnetz.lan/ and perform an audited action.
@@ -603,8 +605,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `d905c18a6807d7c38f0039ff738f1692e009acb0`
-(`v261220133935.0.0`, HNET pin 135, release sequence 206; OPS-1124).
+The private flake input is pinned to `3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd`
+(`v261222201225.0.0`, HNET pin 137, release sequence 210; OPS-1139).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
@@ -711,7 +713,7 @@ Repeat the same root-build-before-switch sequence. Retain `/var/lib/private/haus
 download a state backup from `GET /api/export` (legacy `GET /ops/api/export` redirects) on the LAN before activation;
 reverting a source pin does not undo imported data. The nginx snippets
 (`hsb0-home-hausnetz.conf`, `hsb0-home-hausnetz-redirect.conf`,
-`hsb0-home-inflight.conf`, `hsb0-home-videos.conf`, `hsb0-home-pharosfleet.conf`
+`hsb0-home-inflight.conf`, `hsb0-home-videos.conf`, `hsb0-home-fleet.conf`
 and the shared `modules/files/hostdash-nginx.conf`) are compose restart
 triggers, so a normal switch recreates `hsb0-home` when any of them changes.
 
@@ -744,14 +746,8 @@ Expect the hausnetz deploy-key greeting (`Hi markus-barta/hausnetz!`); GitHub
 returns status 1 even on successful authentication because it offers no shell.
 Check resolved identities because root's personal SSH config is read first.
 
-hsb8 has no hausnetz access. Guarded system updates declare hsb0 in
-`inspr.pharosGuardedDeploy.privateInputHosts` and log
-`hsb0 skipped: private input, covered by CI` during the on-host fleet check.
-Every other host is still evaluated. Skips remain in stdout and the detail log;
-the published plan keeps Pharos's accepted keys. `all_host_eval_passed` means
-every host evaluated on that machine passed. A credentialed
-evaluator sets `canEvaluatePrivateInputs`; the deployment target itself is never skipped.
-CI's full fleet evaluation remains mandatory and includes hsb0.
+hsb8 has no hausnetz access either: seed the source before a build there
+(hsb8 RUNBOOK, "hausnetz"). CI's full fleet evaluation remains mandatory and includes hsb0.
 
 `ncps-warmer` runs as `mba`, which has **no hausnetz access**. Warming hsb0 can
 work only while the pinned private source is already available to that user;
@@ -832,7 +828,10 @@ The gates compare with the **running** `source_revision` from
   unchanged modes. An unchanged running hausnetz pin is silently ignored.
   If source fetches or running evidence are unavailable before the pair is
   known, the tick writes only a local diagnostic and retries next time: no
-  ticket comment, attempted reservation or failed-target tombstone. After six
+  ticket comment, attempted reservation or failed-target tombstone. The log line
+  `tick skipped; source or running evidence unavailable at=<UTC time> phase=<phase> reason=<word>`
+  names `fetch` (nixcfg source), `evidence` or `generation` (reads from hsb0)
+  and the closed reason word, never command output. After six
   continuous hours it raises one preflight alarm through the mac-lead mailbox and
   csb1, including in dry-run mode. A successful preflight resets that episode.
   After a fully evaluated tick, the controller caches the nixcfg main revision
@@ -863,7 +862,9 @@ The gates compare with the **running** `source_revision` from
   Unchanged main/running pairs use
   the evaluated cache; running evidence is checked each tick so an attended
   switch triggers re-evaluation immediately. The controller computes no
-  catch-up target.
+  catch-up target. After recording the pause it fetches the running and the
+  expected hausnetz revision into its clone, so an acceptance by hand finds its
+  checker; a failed fetch is only logged and leaves the pause as it is.
   The executor's own baseline/G1 recheck still writes attempted/failed
   tombstones on refusal; the controller's retryable behavior does not apply there.
 
@@ -951,7 +952,9 @@ The gates compare with the **running** `source_revision` from
   passing. It is reported once per pair and retried on a later tick without a
   failed-target tombstone. Actual gate failures keep the no-automatic-retry rule.
 - G4 requires byte-identical hausnetz `nix/`, `flake.nix` and `flake.lock`
-  between those revisions. A module change always needs a human. G4 runs before
+  between those revisions. A module change always needs a human; its reason is
+  `G4_nix_changed`, while `command_failed` is a git error. The release ticket says
+  `G4:manual (nix files changed)` or `G4:manual (git command failed)`. G4 runs before
   cd-prepare. The controller passes the validated version/manifest digest to
   the executor alongside the gated running nixcfg revision. A changed baseline
   makes the run manual. G2 and G4 are labelled `controller_evidence` in executor
@@ -1024,6 +1027,8 @@ on hsb0 only, including the entire cleanup/GC body. They wait up to 900 seconds
 and fail closed if busy or if the hostname cannot be determined. Before the module has
 created the lock file, they print `no hsb0 deploy lock yet` and proceed.
 The root-owned lock is 0644 so mba can open it; the executor preserves its mode.
+While the lock is held, the weekly `compose-hsb0-update.service` ends without a
+change (`compose update skipped`, exit 0, OPS-789).
 The weekly `nh clean` GC runs without the deploy lock. This is safe because the
 executor's old-system indirect GC root and new-system build output root protect
 both systems throughout the transaction and remain after completion.
@@ -1069,15 +1074,19 @@ The Mac's state is `~/.local/share/ops-qa/state/hsb0-hausnetz-cd.json`;
 exports are `~/.local/share/ops-qa/hsb0-hausnetz-exports/` (newest 20).
 `failed`, `attempted` and `reports` retain the newest 200 entries. Durable
 `hausnetz-cd-ledger/` tombstones beside the state prevent retries after pruning:
-attempts are keyed by running→new hausnetz rev and are main-scoped for refusals
-and ack timeouts, pair-wide otherwise. Failed target revs stay blocked even if
-another nixcfg commit pins them again.
+attempts are keyed by running→new hausnetz rev. Only an ack timeout and the
+`revision_already_attempted` refusal after a stop are scoped to that nixcfg main.
+Everything else is pair-wide, including G2, G4 and executor gate refusals and
+`deploy_lock_missing_or_unreadable`; these also mark the target rev as failed.
+Failed target revs stay blocked even if another nixcfg commit pins them again.
 
 `attempt history malformed or unreadable; pair blocked` means the controller
 cannot safely interpret the pair's attempt history and blocks it without sending
-an alarm. Check the ledger file and the `failed` list first. After inspection,
-`--clear-failed` also removes a valid attempt ledger for that pair and its
-target-wide failed tombstone, so it would reopen a genuinely failed release.
+an alarm. Check the ledger file and the `failed` list first. `--clear-failed`
+removes the attempts of **every** running→target pair with that target, `trial-`
+keys included, and the target's failed tombstone: in the state file and in
+`hausnetz-cd-ledger/attempted/` and `hausnetz-cd-ledger/failed/`. It would
+therefore also reopen a genuinely failed release.
 
 Every completed acceptance adapter invocation keeps sanitised JSON at
 `<cache_dir>/acceptance-evidence/<run-id>.json` (the Mac's configured cache),
@@ -1350,16 +1359,28 @@ does not stop CD.
 Only a completed, healthy **and acceptance-green** live release decrements the
 counter. Dry-run, rehearsal, timeout, failed switch and rollback do not.
 
-After an operator stop is explicitly cleared (OPS-748), if the executor had
-already started when the stop landed, the controller makes one attempt at that
-same main through all gates. In attended mode it requests an ack before starting
-the executor, which then refuses the already-attempted revision. The controller
-reports that refusal once; further ticks at that main repeat neither gates nor
-an attended ack request. A later main with the same hausnetz pair can request a
-fresh ack and proceed. If the stop landed while awaiting ack or while idle,
-the same main can still deploy after clearing: after an ack in attended mode,
-without one in unattended mode. After an ack timeout on that main, there is no
-new attempt at all.
+After an operator stop is explicitly cleared (OPS-748), the executor's
+reservation of that nixcfg main on hsb0
+(`/var/lib/hausnetz-cd/attempted/<nixcfg-rev>.json`) decides:
+
+- **It still exists** (usual once the executor had started): the controller makes
+  one attempt at that same main through all gates. In attended mode it requests
+  an ack before starting the executor, which then refuses the already-attempted
+  revision. The controller reports that refusal once; further ticks at that main
+  repeat neither gates nor an attended ack request. A second stop during the ack
+  wait of that attempt does not change this: no deploy at that main. A later main
+  with the same hausnetz pair can proceed, in attended mode after a fresh ack.
+  None of this applies if the stopped run ended in a real failure: then the pair
+  stays blocked until `--clear-failed`.
+- **There is none**: the stop landed while idle, during the gates or the startup
+  preflight, or while awaiting ack; or it met an executor that ended with
+  `lock_busy`, `preflight_refused`, `live_disabled` or a recovery after
+  `infra_unavailable`. The same main can still deploy after clearing: after an
+  ack in attended mode, without one in unattended mode.
+
+After an ack timeout on that main, there is no new attempt at all. A stop always
+ends a run that awaits its ack as `operator_disabled`, also if the Mac slept past
+the poll budget: no executor exists, so nothing is unknown and no latch is set.
 
 The persistent latch and attended operator-ack policy are **controller-only**.
 The executor requires a controller-provided run ack, but a direct root invocation
@@ -1557,7 +1578,9 @@ Colima SSH stdin to `ci-hausnetz` with HOME `/var/lib/ci-runners/hausnetz`.
 The guest clones into a fresh `cd-acceptance/run-<token>/checkout`, detaches at
 the trusted revision, verifies HEAD and an empty `git status --porcelain`, then runs
 `nix develop -c just acceptance <url> <version> <caps_sha256>` with
-PATH `/nix/var/nix/profiles/default/bin:/usr/bin:/bin`. Its checker timeout is
+PATH `/nix/var/nix/profiles/default/bin:/usr/bin:/bin`. If that revision's
+`scripts/qa-acceptance-schemas` lists `hausnetz.acceptance.v2`, the recipe also gets
+`--schema hausnetz.acceptance.v2` (OPS-811); otherwise v1 runs as before. Its checker timeout is
 below the controller's acceptance timeout. Git ignores global/system config,
 hooks and fsmonitor. A flushed checker-start transport marker distinguishes
 setup expiry (infra 75) from post-start expiry (FAIL 1). The transport uses the
@@ -1571,24 +1594,34 @@ file-based cancellation requires an integer PGID greater than 1 with a
 matching Linux `/proc` leader, session and start time, otherwise sending no signal
 and emitting a closed reason.
 
-The last checker JSON object with `schema=hausnetz.acceptance.v1` is the sole
-stdout result; checker chatter and preceding objects go to stderr. Exit 0 plus
-`ok=true` is PASS; a checker FAIL retains its JSON and returns 1. Checker exits
-other than 0/1 normalize to FAIL 1; cleanup errors only reach stderr.
+The last checker JSON object with a `schema` decides and is the sole stdout
+result; checker chatter and preceding objects go to stderr. If its schema is not the
+requested one, or a later JSON object cannot be read, the acceptance is a FAIL
+(`checker_json_missing`), whatever came before it. Exit 0 plus
+`ok=true` is PASS, in v2 only with `outcome=pass`; a checker FAIL retains its JSON
+and returns 1. Other checker exits normalize to FAIL 1, with one exception: v2 exit
+69 with `ok=false` and `outcome=not-reached` means that nothing accepted a connection
+on the instance. It becomes infrastructure unavailability (exit 75,
+`instance_not_reached`) and keeps the checker's JSON under `result`. A bare 69, any
+other combination and any other schema stay FAIL. Cleanup errors only reach stderr.
 The guest carries its result and status in an internal zero-exit transport
 envelope because Colima normalizes nonzero guest exits to 1; the Mac unwraps it
 before emitting the public result. A failed SSH transport remains infrastructure
 unavailability, independently of the checker's status.
 Infrastructure failures emit exit 75 and
 `{"schema":"hausnetz-cd.acceptance-adapter.v1","ok":false,"infra":"unavailable","reason":"<closed word>"}`.
+`checker_commit_missing` also carries `checker_rev` (short): the controller's
+hausnetz clone does not hold the trusted revision yet; `bundle_failed` is any
+other git error there.
 After a switch, exit 75 still forces rollback: a candidate cannot be kept without
-PASS. The first successful infrastructure rollback for a (main, running→candidate)
+PASS. The first successful infrastructure rollback for a running→candidate
 pair is retryable with no tombstone or latch; its alarm says rollback succeeded.
 The durable per-pair counter makes the second such outcome tombstone the target
 as failed and alarm once: `acceptance infrastructure failed after switch twice;
-manual`. It does not latch; use the existing manual recovery route. A new
-candidate resets the counter. Real checker FAILs retain failure tombstones,
-while failed/unknown rollback retains the safety latch. Both sides also retire reservations for a proven pre-switch `live_disabled`
+manual`. It does not latch; use the existing manual recovery route. The count
+belongs to the running→candidate pair: neither another candidate in between nor a
+restart resets it, only `--clear-failed` does. The newest 200 pairs are kept.
+Real checker FAILs retain failure tombstones, while failed/unknown rollback retains the safety latch. Both sides also retire reservations for a proven pre-switch `live_disabled`
 refusal. Otherwise the executor retires its reservation only for proven infrastructure recovery; the controller retires its
 reservation only while that pair remains retryable. `checker_verdict` remains
 separate from forced FAIL.
@@ -1689,7 +1722,7 @@ the Chromium acceptance invocation.
 Check `GET /ops/api/meta?check=a%2Fb&check=two` returns a 301 Location of
 `/api/meta?check=a%2Fb&check=two`, and `/ops/?check=1#/devices` reaches
 `/?check=1#/devices` on hausnetz. On `http://hsb0/`, verify `/`, `/config.js`,
-`/status/status.json`, `/inflight/`, `/videos/` and `/pharosfleet/`, plus both
+`/status/status.json`, `/inflight/`, `/videos/` and `/fleet/`, plus both
 `/hausnetz` redirect entrypoints.
 Confirm both root and old-prefix app requests are refused off-LAN and direct
 LAN connections to port 8377 still fail. POST an invalid `application/zip`
@@ -1728,13 +1761,14 @@ dotfiles return 404. Push atomically:
 scp -q index.html mba@100.64.0.6:/var/lib/videos/.index.html.tmp && ssh mba@100.64.0.6 'mv -f /var/lib/videos/.index.html.tmp /var/lib/videos/index.html'
 ```
 
-### Pharos fleet overview page (OPS-508)
+### Fleet overview page (OPS-508, OPS-509)
 
-**URL**: http://100.64.0.6/pharosfleet/ (tailnet) or http://hsb0.lan/pharosfleet/ (home). Never public: hsb0 has no port forward.
+**URL**: http://100.64.0.6/fleet/ (tailnet) or http://hsb0.lan/fleet/ (home). Never public: hsb0 has no port forward.
+The address before OPS-509, `/pharosfleet` and everything below it, answers 301 to `/fleet/` with the rest of the path and the query.
 
-The Pharos fleet overview: one self-contained `index.html`, regenerated from `fleet.json` in the ops repo.
+The fleet overview: one self-contained `index.html`, regenerated from `fleet.json` in the ops repo.
 Same pattern as the Video overview page: `/var/lib/pharosfleet` (mba, 0755, tmpfiles), mounted
-read-only at `/srv/pharosfleet`, location from `docker/hsb0-home-pharosfleet.conf` through the
+read-only at `/srv/fleet`, location from `docker/hsb0-home-fleet.conf` through the
 HostDash include point, same headers, dotfiles return 404. From mbp2607, mba publishes atomically
 (scp to `.index.html.tmp`, then mv) by running this in the ops repo:
 
@@ -1742,14 +1776,17 @@ HostDash include point, same headers, dotfiles return 404. From mbp2607, mba pub
 scripts/pharosfleet/publish.sh --apply
 ```
 
+The data directory keeps the old name on purpose (OPS-509): the page stays up across the switch, a rollback
+finds the same files, and the publisher needs no change at the same moment.
+
 **Rollback**: re-run `scripts/pharosfleet/publish.sh --apply` from an earlier ops commit;
 the page is regenerated from that commit's `fleet.json`.
 
 ---
 
-## IB Gateway (paper) — enabled
+## IB Gateway (paper)
 
-**Status (2026-09-09)**: Compose service `ib-gateway` is **enabled** (paper) on default compose. Credentials via agenix. Full notes: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
+**Status (OPS-1127)**: planned off from 22:55 Vienna to 02:00 New York and at weekends; only `ib-gateway-session` starts it, once per day. 🔴 A generation from before OPS-1127 logs in by itself, also from the boot menu: read "Rollback" in the file below first. Credentials via agenix. After a daytime reboot of hsb0 or a switch that restarts Docker it stays off until it is started by hand. Schedule, manual start, clear and rollback: **[IB-GATEWAY.md](./IB-GATEWAY.md)**.
 
 **Container**: `ib-gateway` | **API**: `100.64.0.6:4002` (Tailscale only) | **Data**: `/var/lib/ib-gateway/tws_settings` (uid/gid 1000)
 
@@ -1757,7 +1794,7 @@ Mac must **not** run Gateway or an SSH `-L` tunnel. Desks connect directly over 
 
 Alerts on this host are enabled with transport `email-agent-bus`: email uses the managed house relay, while chat stays skipped until the Aeon notifier key is enrolled. When `destinations.json` loads, a null key path or absent key file logs exactly one `grok notification not enrolled: Aeon notifier key absent, chat channel skipped` line per run, even if the private chat section is missing or unusable. If the destination file cannot load, both channels report `notification unavailable: configuration or receiver missing` when delivery is attempted. On confirmed recovery, skipped chat's pending state retires with a value-free record without claiming delivery; email still completes its own delivery and recovery sequence.
 
-A healthy `api_ready` run exits 0 once email succeeds. Expected startup and authentication waits also exit 0 until both the outage and any restart recovery have lasted at least ten minutes. Halts and restarts exit 3 immediately; otherwise a known unhealthy session exits 3 once that alert threshold is reached. An enrolled but unusable chat configuration, an unreadable enrolled key, or failed email delivery retains the configured channel's retries and exits 2 while its event is undelivered, including when a session problem occurs in the same run. A nonzero mail relay result logs only `email notification failed: relay exit status N`. This unit accepts only exit 0, so an uncaught Python crash (exit 1) is red. Other fleet units retain their own exit conventions. Intentionally disabled adapters still log one `warning: alert adapter disabled; reason=...` line and retire stale alerts only on confirmed recovery.
+A healthy `api_ready` run exits 0 once email succeeds; the planned off time and a normal startup exit 0 and send nothing. A `halted` gateway or an outage also exits 0 once its page is delivered (hausnetz deploys refuse a host with failed units), so read the state in `/run/ib-gateway-session/status.json`, not `systemctl --failed`. Errors of the supervisor, a gateway that does not stop and a refused request exit 3. An enrolled but unusable chat configuration, an unreadable enrolled key, or failed email delivery retains the configured channel's retries and exits 2 while its event is undelivered, including when a session problem occurs in the same run. A nonzero mail relay result logs only `email notification failed: relay exit status N`. This unit accepts only exit 0, so an uncaught Python crash (exit 1) is red. Other fleet units retain their own exit conventions. Intentionally disabled adapters still log one `warning: alert adapter disabled; reason=...` line and retire stale alerts only on confirmed recovery.
 
 ## Paper desk executor admission (OPS-384)
 
@@ -2687,8 +2724,7 @@ For the historical r22 promotion, rollback activated the
 asserted pre-switch generation with its retained r21 image through the
 [OPS-557 rollback procedure](../docker/joe-board-pusher/README.md#ops-557-rollback-to-the-pre-change-image)
 (archive/move-aside; moving only the pointer cannot recover). Earlier
-promotions rolled back to r19a; that is historical. Do not use the separate
-r16d/v1 variant B rollback below.
+promotions rolled back to r19a; that is historical.
 
 In v2 mode, only the `current.json` committed pair is eligible. The existing
 stager reader validates it and returns the exact snapshot bytes for POST.
@@ -2747,7 +2783,10 @@ recovered only when the next published snapshot shows desk J's
 once SOD proof exists) with all-desk aggregates no longer withheld; transport
 recovery alone is not desk-money recovery. r21 also rejects a live j3/j4 intent without a saved proof.
 
-The r17 rollback image is `household-v2-switch-set-r16d-202610201800`.
+**History, do not use:** since the v2 activation there is no way back to r16d and
+the v1 board (OPS-410); r16d posts v1, which the v2 board refuses.
+
+The r17 rollback image was `household-v2-switch-set-r16d-202610201800`.
 **Before activation, r17 → r16d needs no move-aside. After activation, it does:**
 r16d's receipt validator rejects `not_posted_v2_active`, including in the
 append-only stager log. The new sibling posting-state file and its `.tmp` are
@@ -2938,8 +2977,7 @@ truncate either journal or reset sequence state to clear a delivery failure.
 Rollback, producer only: `git revert -m 1 <#1059 merge>` through a reviewed PR
 and the separately approved hsb0 switch. A JoeDesk v2 rollback (release set
 `active` away from `v2`) turns the producer off in the same switch, because
-`enable` follows `joeRelease.active == "v2"`; a variant B rollback also restores
-hsb0's configuration.nix to the pre-cutover bytes (T100). Retain
+`enable` follows `joeRelease.active == "v2"`. Retain
 `/var/lib/joe-results-producer/results.jsonl` and
 `/var/lib/paper-desk-executor/results-input.jsonl`; executor capture remains
 explicitly enabled. Keep the prior generation and compatible pins for recovery.
@@ -3334,10 +3372,10 @@ saved locally at `/var/lib/joe-results-producer/equity-close-diagnostics.json`
 including dropped ones. Writes start only after outcomes evaluation, including
 failed publication attempts after evaluation; an evaluated empty list clears
 old warnings. Unchanged content is not rewritten. Startup removes only matching
-`<filename>.*.tmp` regular files in that directory, ignoring cleanup errors.
-A lost or corrupt diagnostics file is replaced by the next evaluated content;
-the writer does not read or preserve the previous copy. Preserve any corrupt
-copy manually before replacement if needed for investigation. Write failures
+`<filename>.<uuid>.tmp` regular files in that directory, ignoring cleanup errors.
+A missing diagnostics file is written again after the next evaluation. The
+writer never reads the file, so a corrupt one stays until the content changes
+or the service restarts; copy it first if an investigation needs it. Write failures
 log at most once per 15 minutes and do not stop Results publication.
 Private observations still fsync each tick.
 The side file contains only closes and clock evidence, no ledger or credentials.

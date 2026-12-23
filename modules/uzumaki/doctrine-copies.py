@@ -27,7 +27,8 @@ def personal_payload(current, payload, marker):
         raise Refused("kernel-markers", "refusing missing, duplicated or malformed kernel markers")
     prefix = b"".join(lines[:ends[0] + 1])
     suffix = b"".join(lines[ends[0] + 1:])
-    generated = suffix.lstrip(b"\r\n").startswith(marker + b"\n")
+    # On a first adoption the upstream writer has just created the file: nothing follows END.
+    generated = not suffix.strip() or suffix.lstrip(b"\r\n").startswith(marker + b"\n")
     separator = b"\n" if prefix.endswith(b"\n") else b"\n\n"
     return prefix + separator + payload, generated
 

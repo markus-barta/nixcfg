@@ -420,6 +420,7 @@ elif command == "acceptance":
         time.sleep(12)
     if scenario.get("acceptance_hang"):
         time.sleep(10)
+    time.sleep(scenario.get("acceptance_delay", 0))
     if scenario.get("acceptance_missing"):
         raise SystemExit(127)
     print(scenario.get("acceptance_output", '{"schema":"hausnetz.acceptance.v1","ok":true}'))
