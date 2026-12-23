@@ -104,6 +104,7 @@ def open_root_shell(marker):
     type_line("sudo sh")
     type_line(f"sleep {marker}")
     server.succeed(f"pgrep -u root -f 'sleep {marker}'")
+    server.succeed("systemctl is-active user@$(id -u sostest).service")  # so its end is really tested
 
 
 def self_test(passes):
