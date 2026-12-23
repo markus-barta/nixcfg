@@ -77,17 +77,17 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=52d8b17c2d2a0ccfe5c8b1c0b5164162c9335bba";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c50d3d99410032db08feee4539e260461c9bcb1b";
       flake = false;
     };
-    # HNET pin 136: v261222095901.0.0 (sequence 208; hausnetz main 0d7e3ed5). Since 135: HNET PRs #711, #713 to #715.
-    # internal/server and scripts/publish-sheet.sh change; no new option, listener, outbound host, right or data format
-    # (capability review by MAC-LEAD: ok). Manual switch by MAC-OPS under standing approval (Desk 45df1430; OPS-1136).
-    # Rollback: previous generation (pin 135; r135 reads r136 data).
+    # HNET pin 137: v261222201225.0.0 (sequence 210; hausnetz main 3f8be16b). Since 136: no change is lost while
+    # saving (HNET-779), and more. No new option, listener, outbound host, credential, right or data format (capability
+    # review by MAC-LEAD: ok). Manual switch by MAC-OPS under standing approval (Desk 45df1430; OPS-1139).
+    # Rollback: previous generation (pin 136; r136 reads r137 data).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0d7e3ed5abdb153cee30abdc5b00620b078f752f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, one accepted release behind hsb0, so a bump of

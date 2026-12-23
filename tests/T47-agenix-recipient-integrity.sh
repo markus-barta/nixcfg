@@ -26,7 +26,9 @@
 # Known limit (accepted on the Desk 2026-12-03, b448b3d7): age-inspect checks the
 # framing, not each hybrid stanza's argument count or decoded sizes. A real
 # decrypt on the consumer host and on the recovery host csb1 (hash compare,
-# nothing printed) is therefore required before a new hybrid file is committed.
+# nothing printed) is therefore required before a new hybrid file of a server is
+# committed. The Macs' hybrid files (agents/, aeon/) don't name csb1:
+# scripts/mac-pq-rewrap.py in the ops repository proves them on the Macs (OPS-905).
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

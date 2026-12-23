@@ -14,6 +14,11 @@ export const STREAM_LIMIT = 4;
 export const HEARTBEAT_MS = 15000;
 export const STREAM_LIFETIME_MS = HOUR_MS;
 export const LOCAL_SENDER = "paper-desk-executor";
+// JOED-149: the hsb0 JoeDesk watcher connects from hsb0's own tailnet address.
+// The host firewall admits only the joedesk-watcher UID to that loopback path.
+export const SELF_SENDER = "joedesk-watcher";
+export const SELF_TICKET = "JOED-149";
+export const SELF_RECIPIENT = "amy";
 
 function send(response, status, body) {
   const payload = JSON.stringify(body);
@@ -71,7 +76,9 @@ export function createServer(options = {}) {
   const localSocketPath = options.localSocketPath === undefined
     ? configuredLocalSocketPath(process.env.AGENT_MAILBOX_LOCAL_SOCKET)
     : assertLocalSocketPath(options.localSocketPath, options.testSocketDir);
-  const identities = [...new Set([...(options.identities ?? [...staticPeers.values(), "amy"]), LOCAL_SENDER])];
+  const selfSender = options.selfSender ?? process.env.AGENT_MAILBOX_SELF_SENDER === SELF_SENDER;
+  if (staticPeers.has(listen.host)) throw new Error("the hsb0 self address is never a configured peer");
+  const identities = [...new Set([...(options.identities ?? [...staticPeers.values(), "amy"]), LOCAL_SENDER, ...(selfSender ? [SELF_SENDER] : [])])];
   const peersFile = options.peersFile ?? process.env.AGENT_MAILBOX_PEERS_FILE ?? SNAPSHOT_PATH;
   const dynamicIdentities = options.dynamicIdentities ?? ["amy"];
   const peers = () => readPeers(peersFile, Object.fromEntries(staticPeers), dynamicIdentities);
@@ -199,8 +206,10 @@ export function createServer(options = {}) {
 
   async function handle(request, response, local = false) {
     const peer = normalizePeer(request.socket?.remoteAddress);
-    const claimed = local ? null : peers().get(peer) ?? null;
-    const identity = local ? LOCAL_SENDER : claimed === LOCAL_SENDER ? null : claimed;
+    // The self address never resolves through peer tables, even dynamic ones.
+    const self = !local && peer === listen.host;
+    const claimed = local ? null : self ? (selfSender ? SELF_SENDER : null) : peers().get(peer) ?? null;
+    const identity = local ? LOCAL_SENDER : [LOCAL_SENDER, ...(self ? [] : [SELF_SENDER])].includes(claimed) ? null : claimed;
     const method = request.method;
     // Log only canonical routes, excluding arbitrary paths and query strings
     // that could contain message text. JSON encoding keeps each event one line.
@@ -216,6 +225,7 @@ export function createServer(options = {}) {
       if (!identity) { reply(403, { error: "source is not allowed" }); return; }
       if (local && (method !== "POST" || request.url !== "/v1/messages")) throw failure(403, "local sender is send-only");
       if (local && request.headers?.["x-ticket"] !== "JOED-43") throw failure(403, "local sender requires JOED-43");
+      if (self && (method !== "POST" || route !== "/v1/messages" || request.url !== route)) throw failure(403, "self sender is send-only");
       if (method === "POST") mailbox.admitPost(identity);
       if (request.headers?.expect) throw failure(417, "Expect is not supported");
       if (Number(request.headers?.["content-length"]) > BODY_LIMIT) throw failure(413, "request body is too large");
@@ -250,8 +260,11 @@ export function createServer(options = {}) {
           const value = jsonBody(raw);
           if (local && (value?.to !== "amy" || value?.ticket !== "JOED-43")) throw failure(403, "local sender may only send JOED-43 to amy");
           const message = parseMessage(value, identity, identities);
-          if (!local && message.to === LOCAL_SENDER) throw failure(400, "recipient is invalid");
-          reply(201, mailbox.send(identity, message, local ? request.headers?.["idempotency-key"] : undefined));
+          if (self && (value?.to !== SELF_RECIPIENT || value?.ticket !== SELF_TICKET)) throw failure(403, "self sender may only send JOED-149 to amy");
+          if (!local && [LOCAL_SENDER, SELF_SENDER].includes(message.to)) throw failure(400, "recipient is invalid");
+          const key = request.headers?.["idempotency-key"];
+          if (self && key === undefined) throw failure(400, "self sender requires Idempotency-Key");
+          reply(201, mailbox.send(identity, message, local || self ? key : undefined));
         } else {
           const value = raw.length ? jsonBody(raw) : {};
           if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length) throw failure(400, "ack body must be empty or an empty object");

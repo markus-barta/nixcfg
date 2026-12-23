@@ -17,8 +17,8 @@
 #
 # The folder is left out of Time Machine: a backup must not carry the key that opens the
 # secrets (OPS-1100). Without that exclusion no key is made. A Mac restored from a backup makes a
-# new identity; its files are then re-encrypted from the recovery host csb1
-# (scripts/mac-pq-rewrap.py in the ops repository).
+# new identity; its files are then opened with the spare key mac-recovery from 1Password and
+# sealed again (docs/SECRETS.md). No server can open them.
 {
   config,
   lib,
