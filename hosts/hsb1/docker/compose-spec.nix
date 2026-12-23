@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 2b29295 (PIXD-218 battery record of the photo frames, PIXD-217 extreme power prices);
-  # rollback: sha-672a9da, keeping the current store; multi-arch image built by CI;
+  # pixdcon main 5e7bc50 (PIXD-219 new page for one photo frame, with its battery);
+  # rollback: sha-2b29295, keeping the current store; multi-arch image built by CI;
   # updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-2b29295@sha256:79004b561185d819ea29108babadea7b50be60fdf2ed50e6933f54c3343c2fe7";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-5e7bc50@sha256:bca0d9f93a798799795800a42852b3efa64842c16c19db71443cb6f7607a357d";
 in
 {
   services = {
