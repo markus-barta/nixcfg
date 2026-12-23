@@ -105,12 +105,15 @@ else
   exit 1
 fi
 
-# Test 7: Password authentication disabled
-echo -n "Test 7: Password auth disabled... "
-if run 'sudo grep -q "^PasswordAuthentication no" /etc/ssh/sshd_config'; then
+# Test 7: Password authentication only from tailnet and LAN (OPS-1090: sos and mba use it there;
+# tests/T140-emergency-login.sh checks the whole rule). sshd's own answer for a public and a LAN source.
+echo -n "Test 7: Password auth only from tailnet/LAN... "
+if run 'sudo sshd -T -C user=mba,addr=203.0.113.5,laddr=192.168.1.99,lport=22 | grep -qix "passwordauthentication no"' &&
+  run 'sudo sshd -T -C user=mba,addr=192.168.1.50,laddr=192.168.1.99,lport=22 | grep -qix "passwordauthentication yes"'; then
   echo -e "${GREEN}✅ PASS${NC}"
 else
-  echo -e "${YELLOW}⚠️  NOT HARDENED${NC}"
+  echo -e "${RED}❌ FAIL${NC} (password from outside tailnet/LAN, or not from the LAN)"
+  exit 1
 fi
 
 # Test 8: Root login disabled

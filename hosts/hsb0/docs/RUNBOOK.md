@@ -2237,22 +2237,20 @@ sudo systemctl restart adguardhome
 
 ### The Markus-Only Rule
 
-As a personal infrastructure server, `hsb0` allows SSH access **ONLY** for the `mba` user using Markus' authorized keys.
+As a personal infrastructure server, `hsb0` accepts SSH **keys** only from Markus' keyring (user `mba`). Passwords work only for
+`sos` and `mba`, and only from the tailnet and 192.168.1.0/24 (see [Emergency login `sos`](#emergency-login-sos-ops-1090)).
+`sos` has no key; its login every day at 09:00 from hsb0's own tailnet address is the self-test, not an intrusion.
 
 **Hokage Override:**
-The `hokage` module (role `server-home`) automatically injects external developer keys (omega@\*). To prevent this, we use `lib.mkForce` in the NixOS configuration:
-
-```nix
-users.users.mba.openssh.authorizedKeys.keys = lib.mkForce [
-  "ssh-rsa AAAAB3..." # mba@markus
-];
-```
+The `hokage` module (role `server-home`) automatically injects external developer keys (omega@\*). To keep them out,
+`configuration.nix` declares the keys of `mba` through `inspr.ssh.authorized` with the `personalHosts` trust preset and
+`force = true`, which replaces everything else.
 
 **Verification:**
 
 ```bash
-ssh mba@192.168.1.99 'cat ~/.ssh/authorized_keys'
-# Should show ONLY mba@markus
+ssh mba@192.168.1.99 'cat /etc/ssh/authorized_keys.d/mba'
+# Only keys of the personalHosts preset; no omega@* key
 ```
 
 ---
@@ -2262,7 +2260,7 @@ ssh mba@192.168.1.99 'cat ~/.ssh/authorized_keys'
 ### Emergency login `sos` (OPS-1090)
 
 User `sos` gets in with a password and becomes root with `sudo`. It needs no SSH key, no fish, no Home
-Manager and no `/home`. Active once `nixcfg.emergencyLogin.enable = true` is switched on this host.
+Manager and no `/home`. Enabled with the hsb0 rollout step (OPS-1090).
 The password is in 1Password, item **`sos hsb0`**, and on this host only. SSH accepts it from the
 tailnet and this house's LAN, never from the internet.
 
@@ -2288,13 +2286,13 @@ No such item, or `sos` refused: `mba` with its old password, 1Password **`hsb0 -
 
 **Upkeep**
 
-| What                       | How                                                                                                                                                                                                                                                                                         |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`)                                                                                                                                                                       |
-| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.6 9108`, the first number is the last success (`date -d @NUMBER`) |
-| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                            |
-| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                 |
-| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                    |
+| What                       | How                                                                                                                                                                                                                                                                                                                    |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Test now                   | `sudo systemctl start emergency-login-test` (no output means it works; reasons: `journalctl -u emergency-login-test`). A failed run leaves a failed unit, and hausnetz-cd refuses every deploy while any unit has failed: fix the cause, then `sudo systemctl reset-failed emergency-login-test emergency-login-daily` |
+| Scheduled test             | every day 09:00, `emergency-login-daily`. csb0 sends a Telegram message if a run failed or is missing, but only from the day the login is on there as well, as the last host. Until then read it once a day: `nc 100.64.0.6 9108`, the first number is the last success (`date -d @NUMBER`)                            |
+| Save the copy in 1Password | `scripts/emergency-login-1password.sh hsb0` in the private `ops` repo. The host counts as done only after it printed `identical`                                                                                                                                                                                       |
+| New password               | `sudo emergency-login new-password`, then save the copy again. Also after a clean reinstall                                                                                                                                                                                                                            |
+| Rollback                   | an older generation removes `sos`; the next switch brings it back with the same password                                                                                                                                                                                                                               |
 
 Read `/var/emergency-login` only through these commands; never print it.
 
@@ -2308,12 +2306,12 @@ If hsb0 is completely down:
 
 ### Recovery Scenarios
 
-| Scenario               | Impact                     | Action                                                                                                            |
-| ---------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| **AdGuard Home Stops** | CRITICAL - No DNS/DHCP     | `sudo flock -w 900 /run/hsb0-deploy.lock nixos-rebuild switch --rollback` or `sudo systemctl restart adguardhome` |
-| **DNS Broken**         | HIGH - No internet by name | `nslookup google.com 127.0.0.1`. If fails, check upstream DNS in AdGuard Web UI.                                  |
-| **DHCP Broken**        | MEDIUM - New devices fail  | Verify `/run/agenix/static-leases-hsb0` exists and is valid JSON.                                                 |
-| **SSH Lockout**        | MEDIUM - No remote access  | Connect monitor/keyboard, login as `mba`, and rollback. Check for `omega@*` keys in config.                       |
+| Scenario               | Impact                     | Action                                                                                                                                                    |
+| ---------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **AdGuard Home Stops** | CRITICAL - No DNS/DHCP     | `sudo flock -w 900 /run/hsb0-deploy.lock nixos-rebuild switch --rollback` or `sudo systemctl restart adguardhome`                                         |
+| **DNS Broken**         | HIGH - No internet by name | `nslookup google.com 127.0.0.1`. If fails, check upstream DNS in AdGuard Web UI.                                                                          |
+| **DHCP Broken**        | MEDIUM - New devices fail  | Verify `/run/agenix/static-leases-hsb0` exists and is valid JSON.                                                                                         |
+| **SSH Lockout**        | MEDIUM - No remote access  | `sos` with its password from tailnet or LAN ([Emergency login `sos`](#emergency-login-sos-ops-1090)); else monitor/keyboard, `sos` or `mba`, and rollback |
 
 ### Restore from Generation
 

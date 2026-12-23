@@ -281,7 +281,9 @@ for location in (app, archive):
 # OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
 pin = '3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd'  # HNET pin 137 (v261222201225.0.0); repo in inspr-at
-assert f'git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}' in Path('flake.nix').read_text()
+# hsb8's input may name the same release, so only the hausnetz block counts.
+block = Path('flake.nix').read_text().split('\n    hausnetz = {\n', 1)[1].split('\n    };\n', 1)[0]
+assert f'      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}";' in block.split('\n'), block
 lock = json.loads(Path('flake.lock').read_text())
 assert lock['nodes'][lock['root']]['inputs']['hausnetz'] == 'hausnetz'
 node = lock['nodes']['hausnetz']
