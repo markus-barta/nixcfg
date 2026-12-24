@@ -364,6 +364,12 @@ reseal_host() {
 
   echo -e "${BLUE}Resealing: $host${NC}"
   require_secrets_repo
+  # A resealed file is newer than the .md, so encrypt would then skip edits made there.
+  local md_file="$HOSTS_DIR/$host/secrets/runbook-secrets.md"
+  if [[ "$md_file" -nt "$age_file" ]] && ! age -d -i "$AGE_KEY" "$age_file" | cmp -s - "$md_file"; then
+    echo -e "${RED}Error: $md_file is newer and differs; use encrypt, it follows the present rule too${NC}" >&2
+    exit 1
+  fi
   recipients="$(recipients_of "$host")" || exit 1
   fresh="$(mktemp "$RUNBOOK_DIR/.reseal.XXXXXX")"
   if age -d -i "$AGE_KEY" "$age_file" | age -R <(printf '%s\n' "$recipients") >"$fresh" &&
