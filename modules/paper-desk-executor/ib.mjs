@@ -460,17 +460,26 @@ function ownershipEvidence(session, history, options) {
   const assignments = new Map(stateExecutions.filter((row) => ["admin", "external"].includes(row.attribution?.method)).map((row) => [row.execution.execId, row.attribution]));
   const rows = mergeExecutions(history, session.state.executions.filter((row) => executionDay(row.execution.time) === today)).map((row) => ({ ...row, attribution: assignments.get(row.execution.execId) }));
   const taggedDesk = (execution) => DESKS.find((name) => belongsToDesk(execution, name, [], clientId, attribution));
+  // IB reuses order numbers (OPS-1142): the same number on two New York days is
+  // two orders. A permId belongs to one order for all time, whatever its number.
+  // Evidence without a readable day counts for every day, so it still conflicts.
   const refsByOrder = new Map();
-  const key = (execution, identity) => `${Number(execution.orderId)}:${identity}`;
-  const addRef = (orderKey, orderRef) => {
-    const refs = refsByOrder.get(orderKey) || new Set();
-    refs.add(normalizeOrderRef(orderRef)); refsByOrder.set(orderKey, refs);
+  const timeCache = new Map();
+  const permOwners = new Map();
+  // Without a valid order number there is no numbered evidence.
+  const key = ({ orderId }, identity) => Number.isSafeInteger(Number(orderId)) && Number(orderId) > 0 ? `${Number(orderId)}:${identity}` : null;
+  const addRef = (orderKey, orderRef, day = null, permId = 0) => {
+    if (!orderKey) return;
+    const refs = refsByOrder.get(orderKey) || [];
+    refs.push({ orderRef: normalizeOrderRef(orderRef), day, permId: Number(permId) || 0 }); refsByOrder.set(orderKey, refs);
   };
   for (const known of [...stateExecutions, ...rows]) {
-    if (known.execution.acctNumber === ACCOUNT && Number(known.execution.clientId) === clientId && taggedDesk(known.execution)) addRef(key(known.execution, `conId:${Number(known.contract.conId)}`), known.execution.orderRef);
+    if (known.execution.acctNumber !== ACCOUNT || Number(known.execution.clientId) !== clientId || !taggedDesk(known.execution)) continue;
+    addRef(key(known.execution, `conId:${Number(known.contract.conId)}`), known.execution.orderRef, newYorkExecutionDay(known.execution.time, timeCache), known.execution.permId);
+    if (Number(known.execution.permId)) addRef(`permId:${Number(known.execution.permId)}`, known.execution.orderRef);
   }
   for (const placement of statePlacements) {
-    if (taggedDesk({ clientId, orderRef: placement.orderRef })) for (const orderId of placement.orderIds || []) addRef(`${orderId}:symbol:${placement.symbol}`, placement.orderRef);
+    if (taggedDesk({ clientId, orderRef: placement.orderRef })) for (const orderId of placement.orderIds || []) addRef(key({ orderId }, `symbol:${placement.symbol}`), placement.orderRef, newYorkExecutionDay(placement.reservedAt, timeCache) || placement.day);
   }
   // Pusher history rows carry no orderId/orderRef (OPS-266, 2026-10-07): an
   // earlier-day executor fill is attributed only through the executor's own
@@ -484,10 +493,26 @@ function ownershipEvidence(session, history, options) {
     const execution = row.execution;
     if (["admin", "external"].includes(row.attribution?.method)) return row;
     if (Number(execution.clientId) !== clientId || execution.acctNumber !== ACCOUNT || KEEP.includes(String(row.contract.symbol).toUpperCase())) return row;
-    const refs = new Set([...(refsByOrder.get(key(execution, `conId:${Number(row.contract.conId)}`)) || []), ...(refsByOrder.get(key(execution, `symbol:${row.contract.symbol}`)) || []), ...(refsByOrder.get(execKey(execution)) || [])]);
-    if (refs.size > 1 || execution.orderRef && !taggedDesk(execution)) throw new Error("executor execution ownership attribution is unknown or conflicting");
+    const day = newYorkExecutionDay(execution.time, timeCache);
+    const permId = Number(execution.permId) || 0;
+    const distinct = (known) => Boolean(permId && known.permId && known.permId !== permId);
+    const numbered = [...(refsByOrder.get(key(execution, `conId:${Number(row.contract.conId)}`)) || []), ...(refsByOrder.get(key(execution, `symbol:${row.contract.symbol}`)) || [])];
+    const sameDay = numbered.filter((known) => !day || !known.day || known.day === day);
+    const named = [...(execution.orderRef ? [{ orderRef: normalizeOrderRef(execution.orderRef) }] : []), ...(refsByOrder.get(execKey(execution)) || []), ...(refsByOrder.get(`permId:${permId}`) || [])];
+    // The fill's own orderRef, its execId or its permId names the owner on any day,
+    // also when an order fills after its placement day. Without them only the order
+    // number is left: the day of the fill decides, or all earlier days if no order is
+    // dated on that day. Undated evidence counts in both. Then every reference must
+    // agree, and a different permId proves that the number was reused, so it
+    // refuses instead of being skipped.
+    const evidence = named.length ? [...named, ...sameDay.filter((known) => !distinct(known))] : sameDay.some((known) => !day || known.day) ? sameDay : numbered.filter((known) => !known.day || known.day < day);
+    const refs = new Set(evidence.map((known) => known.orderRef));
+    if (refs.size > 1 || !named.length && evidence.some(distinct) || execution.orderRef && !taggedDesk(execution)) throw new Error("executor execution ownership attribution is unknown or conflicting");
     const orderRef = execution.orderRef || [...refs][0];
     if (!taggedDesk({ clientId, orderRef })) throw new Error("executor execution ownership attribution is missing");
+    // Two inferred owners of one permId contradict each other as well.
+    if (permId && (permOwners.get(permId) ?? normalizeOrderRef(orderRef)) !== normalizeOrderRef(orderRef)) throw new Error("executor execution ownership attribution is unknown or conflicting");
+    permOwners.set(permId, normalizeOrderRef(orderRef));
     return orderRef === execution.orderRef ? row : { ...row, execution: { ...execution, orderRef } };
   });
   const start = Date.parse(history.coverage?.target?.fromInclusive);
@@ -838,7 +863,7 @@ async function cancelDeskOrders(options) {
       reconcileDeskPositions(ownershipExecutions, evidence.state, ownership, clientId, { conId: intent.symbol ? selected[0].conId : undefined, attribution });
     } finally { evidence.close(); }
   }
-  onPlan({ clientId, orderRef: intent.orderRef || null, closing: [], cancellationTargets: selected.map((row) => ({ orderId: row.orderId, clientId: row.clientId, orderRef: row.orderRef, quantity: row.quantity })) });
+  onPlan({ clientId, orderRef: intent.orderRef || null, closing: [], cancellationTargets: selected.map((row) => ({ orderId: row.orderId, clientId: row.clientId, orderRef: row.orderRef, quantity: row.quantity, ...(row.permId ? { permId: row.permId } : {}) })) });
   const cancelled = await cancelOwnedOrders(selected, { desk, ownershipClientIds, executorClientId: clientId, intent, guard, connect, history, attribution });
   return { desk, cancelled, flattened: [], executions, ownershipExecutions, ownershipSnapshot };
 }
@@ -882,7 +907,7 @@ export async function flattenOwned(options) {
     }
   } finally { recon.close(); }
   const selected = orders.filter((row) => !KEEP.includes(row.symbol));
-  onPlan({ clientId, orderRef: intent.orderRef || null, closing: owned.map((row) => ({ conId: row.conId, symbol: row.symbol, quantity: Math.abs(row.quantity), side: row.quantity > 0 ? "SELL" : "BUY" })), cancellationTargets: selected.filter((row) => belongsToDesk(row, desk, ownershipClientIds, clientId, attribution) && working(row)).map((row) => ({ orderId: row.orderId, clientId: row.clientId, orderRef: row.orderRef, quantity: row.quantity })) });
+  onPlan({ clientId, orderRef: intent.orderRef || null, closing: owned.map((row) => ({ conId: row.conId, symbol: row.symbol, quantity: Math.abs(row.quantity), side: row.quantity > 0 ? "SELL" : "BUY" })), cancellationTargets: selected.filter((row) => belongsToDesk(row, desk, ownershipClientIds, clientId, attribution) && working(row)).map((row) => ({ orderId: row.orderId, clientId: row.clientId, orderRef: row.orderRef, quantity: row.quantity, ...(row.permId ? { permId: row.permId } : {}) })) });
   const cancelled = await cancelOwnedOrders(selected, { desk, ownershipClientIds, executorClientId: clientId, intent, guard, connect, history: historyError ? undefined : history, attribution });
   let sideEffects = cancelled.length > 0;
   let closingSaveError;
