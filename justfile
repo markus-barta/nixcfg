@@ -703,6 +703,13 @@ encrypt-runbook-secrets host='':
 decrypt-runbook-secrets host='':
     nix-shell -p age --run "./scripts/runbook-secrets.sh decrypt {{ host }}"
 
+# Seal runbook secrets again after their rule in nixcfg-secrets changed
+
+# Usage: just reseal-runbook-secrets [host]
+[group('runbook-secrets')]
+reseal-runbook-secrets host='':
+    nix-shell -p age --run "./scripts/runbook-secrets.sh reseal {{ host }}"
+
 # List hosts with runbook secrets
 [group('runbook-secrets')]
 list-runbook-secrets:

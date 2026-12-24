@@ -78,15 +78,10 @@ def recipient_tag(public_key: str) -> str | None:
     return base64.b64encode(hashlib.sha256(blob).digest()[:4]).decode().rstrip("=")
 
 
-# OPS-846: runbook-secrets/<host>.age are the per-host operator runbooks (plain age to the
-# operator's SSH key, scripts/runbook-secrets.sh), not agenix files: never declared in secrets.nix.
+# Every file counts, also those in runbook-secrets/ that no machine reads (OPS-908).
 files = sorted(
-    rel
-    for rel in (
-        os.path.relpath(p, secrets_dir)
-        for p in glob.glob(os.path.join(secrets_dir, "**", "*.age"), recursive=True)
-    )
-    if not rel.startswith("runbook-secrets/")
+    os.path.relpath(p, secrets_dir)
+    for p in glob.glob(os.path.join(secrets_dir, "**", "*.age"), recursive=True)
 )
 
 # 1. declaration <-> file
