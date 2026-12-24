@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/baf669f3c8b53b057792848eec0a6aad47854ccf";
+      url = "github:markus-barta/joedesk/f1c868ef7693c9e0fd84bcbdf26b8a2ac4720cc6";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
