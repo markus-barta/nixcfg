@@ -1086,6 +1086,10 @@ assert joeSet.pusher != null && joeSet.executor != null;
         cache_ttl_min = 0;
         cache_ttl_max = 0;
         cache_optimistic = true;
+        # AdGuard's default is 20 lookups per second counted per /24, so for the
+        # whole house together; everything above gets no answer. Count per device.
+        ratelimit = 100;
+        ratelimit_subnet_len_ipv4 = 32;
       };
 
       rewrites = [ ];
