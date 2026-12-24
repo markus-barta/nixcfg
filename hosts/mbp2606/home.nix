@@ -286,6 +286,9 @@ in
       ".DS_Store"
     ];
 
+    # OPS-1146: large files of the Unreal project (SPELD-579); installs git-lfs and its filter
+    lfs.enable = true;
+
     settings.credential = {
       # Generic fallback (osxkeychain stores user/password for any HTTPS host)
       helper = "osxkeychain";
@@ -351,6 +354,7 @@ in
     pkgs.docker-compose # Compose v2 standalone binary; linked above as Docker CLI plugin
     pkgs.colima # Lightweight Docker engine VM for macOS, no Docker Desktop
     pkgs.lima # Colima's VM substrate; useful for limactl diagnostics
+    pkgs.git-lfs-transfer # OPS-1146: large files over ssh into a bare repository on this Mac
     # (speedtest-go promoted to commonPackages 2026-05-12)
   ];
 
