@@ -454,16 +454,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797971374,
-        "narHash": "sha256-WZJWs+YH50HrS/HtfpVlTN8Mx/DlKkKOZzlJngGcTEQ=",
+        "lastModified": 1798028581,
+        "narHash": "sha256-elaM5xmgLahtdwd/YE0BSWgPVGfd2mEAKrUjc+Kr+Vs=",
         "ref": "refs/heads/main",
-        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
-        "revCount": 3340,
+        "rev": "ae084479d44d3b9fa7804186b235919d2cb13f47",
+        "revCount": 3394,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
+        "rev": "ae084479d44d3b9fa7804186b235919d2cb13f47",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
@@ -475,16 +475,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797971374,
-        "narHash": "sha256-WZJWs+YH50HrS/HtfpVlTN8Mx/DlKkKOZzlJngGcTEQ=",
+        "lastModified": 1798028581,
+        "narHash": "sha256-elaM5xmgLahtdwd/YE0BSWgPVGfd2mEAKrUjc+Kr+Vs=",
         "ref": "refs/heads/main",
-        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
-        "revCount": 3340,
+        "rev": "ae084479d44d3b9fa7804186b235919d2cb13f47",
+        "revCount": 3394,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "3f8be16b2703d3bd68ac49d10acd3ed4ec71f4fd",
+        "rev": "ae084479d44d3b9fa7804186b235919d2cb13f47",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
@@ -642,17 +642,17 @@
     "joedesk": {
       "flake": false,
       "locked": {
-        "lastModified": 1798024285,
-        "narHash": "sha256-adn7wzyiSXc8NChW7uwXVmry6xV6Ahsf9h/3UNjYO0M=",
+        "lastModified": 1798075428,
+        "narHash": "sha256-G5fM+Z3gd36ppGdLOGvJSUOFEE6d0uX6YMJZ+MYMrxk=",
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "d5a9af750d3702a654a05677e43370053c349804",
+        "rev": "f1c868ef7693c9e0fd84bcbdf26b8a2ac4720cc6",
         "type": "github"
       },
       "original": {
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "d5a9af750d3702a654a05677e43370053c349804",
+        "rev": "f1c868ef7693c9e0fd84bcbdf26b8a2ac4720cc6",
         "type": "github"
       }
     },
