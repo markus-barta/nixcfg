@@ -79,7 +79,7 @@ let
     "mbp2607" = {
       personal = {
         keyName = "mbp2607-personal-userkey";
-        pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDSreCb3wozn5fCvBkwDD9XHcwz0+ktpFhEQJixOA3zw mbp2607-personal-userkey 2026-07-03";
+        pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINyjt4cgTC577S148cTR5/WufGei+SiOkAjjFPynoTeu mbp2607-personal-userkey-2612";
       };
     };
   };

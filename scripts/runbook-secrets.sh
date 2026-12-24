@@ -344,7 +344,17 @@ encrypt_host() {
   local recipients
   recipients="$(recipients_of "$host")" || exit 1
   mkdir -p "$RUNBOOK_DIR"
-  age -R <(printf '%s\n' "$recipients") -o "$age_file" "$md_file"
+  local fresh
+  fresh="$(mktemp "$RUNBOOK_DIR/.encrypt.XXXXXX")"
+  if age -R <(printf '%s\n' "$recipients") <"$md_file" >"$fresh" &&
+    age -d -i "$AGE_KEY" "$fresh" | cmp -s - "$md_file"; then
+    chmod 644 "$fresh"
+    mv "$fresh" "$age_file"
+  else
+    unlink "$fresh"
+    echo -e "${RED}Error: $host was not encrypted; an older file is unchanged. Is this Mac in the rule?${NC}" >&2
+    exit 1
+  fi
 
   echo -e "${GREEN}✓ Created: $age_file${NC}"
   publish_hint "$host"
