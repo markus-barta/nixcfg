@@ -489,6 +489,9 @@ in
       ".DS_Store"
     ];
 
+    # OPS-1146: large files of the Unreal project (SPELD-579); installs git-lfs and its filter
+    lfs.enable = true;
+
     settings.credential = {
       # Generic fallback (osxkeychain stores user/password for any HTTPS host)
       helper = "osxkeychain";
