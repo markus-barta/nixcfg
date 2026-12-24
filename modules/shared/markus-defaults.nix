@@ -74,17 +74,12 @@ let
   # To add a new host: generate a keypair, paste pubkey here, encrypt
   # privkey to agents/host/<hostname>/<keyName>.age in nixcfg-secrets.
   hostKeys = {
-    "mbp0" = {
-      personal = {
-        keyName = "m5-personal-userkey";
-        pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM4sg88Rp+eGESk20Wo+1KNbKkluZFsGiZ+u6vnd9Whb m5-personal-userkey 2026-05-12";
-      };
-    };
-    # mbp2607: personal only. (mbp0's former work push key removed post-exit — INSPR-241.)
+    # mbp2607: personal only. (mbp0's former work push key removed post-exit — INSPR-241;
+    # its personal key and the sealed file removed in OPS-926, retired since NIX-216.)
     "mbp2607" = {
       personal = {
         keyName = "mbp2607-personal-userkey";
-        pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDSreCb3wozn5fCvBkwDD9XHcwz0+ktpFhEQJixOA3zw mbp2607-personal-userkey 2026-07-03";
+        pubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINyjt4cgTC577S148cTR5/WufGei+SiOkAjjFPynoTeu mbp2607-personal-userkey-2612";
       };
     };
   };

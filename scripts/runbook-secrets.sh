@@ -6,6 +6,7 @@
 # Usage:
 #   ./scripts/runbook-secrets.sh encrypt [host]   # Encrypt one or all hosts
 #   ./scripts/runbook-secrets.sh decrypt [host]   # Decrypt one or all hosts
+#   ./scripts/runbook-secrets.sh reseal [host]    # Seal again after a rule changed; no plain text on disk
 #   ./scripts/runbook-secrets.sh list             # List hosts with secrets
 #
 # Files:
@@ -14,6 +15,7 @@
 #
 # OPS-846: the encrypted copies live in the private repo markus-barta/nixcfg-secrets
 # (checkout: $NIXCFG_SECRETS, default ../nixcfg-secrets), never in public nixcfg.
+# Their rules are in secrets-pq.nix there: two Macs and the recovery key (OPS-908).
 # Nothing in Nix consumes them, so no `just secrets-pin` is needed after a change:
 # commit + push in nixcfg-secrets is enough.
 
@@ -132,7 +134,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HOSTS_DIR="$REPO_ROOT/hosts"
 SECRETS_REPO="${NIXCFG_SECRETS:-$REPO_ROOT/../nixcfg-secrets}"
 RUNBOOK_DIR="$SECRETS_REPO/runbook-secrets"
-AGE_KEY="${AGE_KEY:-$HOME/.ssh/id_rsa}"
+AGE_KEY="${AGE_KEY:-$HOME/.inspr/age/pq-identity.txt}"
 THEME_PALETTES="$REPO_ROOT/modules/uzumaki/theme/theme-palettes.nix"
 
 # Initialize host colors from Nix config
@@ -182,7 +184,7 @@ find_hosts() {
     fi
   done
 
-  printf '%s\n' "${hosts[@]}"
+  [[ ${#hosts[@]} -eq 0 ]] || printf '%s\n' "${hosts[@]}"
 }
 
 # Get file modification time as epoch seconds
@@ -299,6 +301,22 @@ cmd_list() {
   echo ""
 }
 
+# The recipients of a note's rule in secrets-pq.nix, one per line (OPS-908)
+recipients_of() {
+  local recipients
+  if ! recipients="$(nix eval --raw --file "$SECRETS_REPO/secrets-pq.nix" \
+    --apply "rules: builtins.concatStringsSep \"\n\" rules.\"runbook-secrets/$1.age\".publicKeys" 2>/dev/null)" ||
+    [[ -z "$recipients" ]]; then
+    echo -e "${RED}Error: no rule for runbook-secrets/$1.age in $SECRETS_REPO/secrets-pq.nix; add one first${NC}" >&2
+    return 1
+  fi
+  printf '%s\n' "$recipients"
+}
+
+publish_hint() {
+  echo -e "${DIM}  Publish: (cd \"$SECRETS_REPO\" && git add runbook-secrets/$1.age && git commit && git push)${NC}"
+}
+
 # Encrypt a single host's secrets
 encrypt_host() {
   local host="$1"
@@ -314,20 +332,70 @@ encrypt_host() {
   # Check if age file exists and is newer
   if [[ -f "$age_file" ]]; then
     if [[ "$age_file" -nt "$md_file" ]]; then
-      echo -e "${YELLOW}Skip: $host - .age is newer than .md${NC}"
+      echo -e "${YELLOW}Skip: $host - .age is newer than .md (if its rule changed: reseal $host)${NC}"
       return 0
     fi
   fi
 
   echo -e "${BLUE}Encrypting: $host${NC}"
 
-  # Convert SSH key to age format and encrypt (into the private nixcfg-secrets checkout)
+  # Seal for exactly the recipients of the file's rule (OPS-908), into the private nixcfg-secrets checkout
   require_secrets_repo
+  local recipients
+  recipients="$(recipients_of "$host")" || exit 1
   mkdir -p "$RUNBOOK_DIR"
-  age -R "$AGE_KEY.pub" -o "$age_file" "$md_file"
+  local fresh
+  fresh="$(mktemp "$RUNBOOK_DIR/.encrypt.XXXXXX")"
+  if age -R <(printf '%s\n' "$recipients") <"$md_file" >"$fresh" &&
+    age -d -i "$AGE_KEY" "$fresh" | cmp -s - "$md_file"; then
+    chmod 644 "$fresh"
+    mv "$fresh" "$age_file"
+  else
+    unlink "$fresh"
+    echo -e "${RED}Error: $host was not encrypted; an older file is unchanged. Is this Mac in the rule?${NC}" >&2
+    exit 1
+  fi
 
   echo -e "${GREEN}✓ Created: $age_file${NC}"
-  echo -e "${DIM}  Publish: (cd \"$SECRETS_REPO\" && git add runbook-secrets/$host.age && git commit && git push)${NC}"
+  publish_hint "$host"
+}
+
+# Seal a note again for its present rule. The plain text stays in pipes, and the new
+# file replaces the old one only after this Mac opened it to the same content.
+reseal_host() {
+  local host="$1"
+  local age_file recipients fresh before after
+  age_file="$(age_path "$host")"
+
+  if [[ ! -f "$age_file" ]]; then
+    echo -e "${YELLOW}Skip: $host - no encrypted file${NC}"
+    return 0
+  fi
+
+  echo -e "${BLUE}Resealing: $host${NC}"
+  require_secrets_repo
+  # A resealed file is newer than the .md, so encrypt would then skip edits made there.
+  local md_file="$HOSTS_DIR/$host/secrets/runbook-secrets.md"
+  if [[ "$md_file" -nt "$age_file" ]] && ! age -d -i "$AGE_KEY" "$age_file" | cmp -s - "$md_file"; then
+    echo -e "${RED}Error: $md_file is newer and differs; use encrypt, it follows the present rule too${NC}" >&2
+    exit 1
+  fi
+  recipients="$(recipients_of "$host")" || exit 1
+  fresh="$(mktemp "$RUNBOOK_DIR/.reseal.XXXXXX")"
+  if age -d -i "$AGE_KEY" "$age_file" | age -R <(printf '%s\n' "$recipients") >"$fresh" &&
+    before="$(age -d -i "$AGE_KEY" "$age_file" | shasum -a 256)" &&
+    after="$(age -d -i "$AGE_KEY" "$fresh" | shasum -a 256)" &&
+    [[ "$before" == "$after" ]]; then
+    chmod 644 "$fresh"
+    mv "$fresh" "$age_file"
+  else
+    unlink "$fresh"
+    echo -e "${RED}Error: $host was not resealed; the old file is unchanged. Is this Mac in the old file and in the rule?${NC}" >&2
+    exit 1
+  fi
+
+  echo -e "${GREEN}✓ Resealed: $age_file${NC}"
+  publish_hint "$host"
 }
 
 # Decrypt a single host's secrets
@@ -358,7 +426,7 @@ decrypt_host() {
   # Ensure secrets directory exists
   mkdir -p "$HOSTS_DIR/$host/secrets"
 
-  # Decrypt using SSH key
+  # Decrypt with this Mac's hybrid identity
   age -d -i "$AGE_KEY" -o "$md_file" "$age_file"
 
   echo -e "${GREEN}✓ Created: $md_file${NC}"
@@ -382,8 +450,8 @@ cmd_encrypt() {
     echo -e "${BLUE}Encrypting all hosts...${NC}"
     echo ""
 
-    local hosts
-    mapfile -t hosts < <(find_hosts)
+    local hosts=()
+    while IFS= read -r host; do [[ -n "$host" ]] && hosts+=("$host"); done < <(find_hosts) # no mapfile in macOS' own bash
 
     if [[ ${#hosts[@]} -eq 0 ]]; then
       echo -e "${YELLOW}No hosts with runbook secrets found${NC}"
@@ -397,6 +465,26 @@ cmd_encrypt() {
 
   echo ""
   echo -e "${GREEN}Done!${NC}"
+}
+
+# Reseal command
+cmd_reseal() {
+  local host="${1:-}"
+  local hosts=()
+
+  check_age
+  if [[ -n "$host" ]]; then
+    hosts=("$host")
+  else
+    while IFS= read -r host; do [[ -n "$host" ]] && hosts+=("$host"); done < <(find_hosts) # no mapfile in macOS' own bash
+  fi
+  if [[ ${#hosts[@]} -eq 0 ]]; then
+    echo -e "${YELLOW}No hosts with runbook secrets found${NC}"
+    return 0
+  fi
+  for host in "${hosts[@]}"; do
+    reseal_host "$host"
+  done
 }
 
 # Decrypt command
@@ -417,8 +505,8 @@ cmd_decrypt() {
     echo -e "${BLUE}Decrypting all hosts...${NC}"
     echo ""
 
-    local hosts
-    mapfile -t hosts < <(find_hosts)
+    local hosts=()
+    while IFS= read -r host; do [[ -n "$host" ]] && hosts+=("$host"); done < <(find_hosts) # no mapfile in macOS' own bash
 
     if [[ ${#hosts[@]} -eq 0 ]]; then
       echo -e "${YELLOW}No hosts with runbook secrets found${NC}"
@@ -441,11 +529,12 @@ cmd_help() {
   echo "Usage:"
   echo "  $0 encrypt [host]   Encrypt plain text to .age"
   echo "  $0 decrypt [host]   Decrypt .age to plain text"
+  echo "  $0 reseal [host]    Seal .age again after its rule changed"
   echo "  $0 list             List hosts with secrets"
   echo "  $0 help             Show this help"
   echo ""
   echo "Environment:"
-  echo "  AGE_KEY             Path to SSH private key (default: ~/.ssh/id_rsa)"
+  echo "  AGE_KEY             Path to the age identity (default: ~/.inspr/age/pq-identity.txt)"
   echo ""
   echo "Files:"
   echo "  hosts/<host>/secrets/runbook-secrets.md  - Plain text (gitignored)"
@@ -459,6 +548,9 @@ encrypt)
   ;;
 decrypt)
   cmd_decrypt "${2:-}"
+  ;;
+reseal)
+  cmd_reseal "${2:-}"
   ;;
 list)
   cmd_list

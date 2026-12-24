@@ -57,7 +57,7 @@ material, and rewriting it would force a pointless rekey.
 ## Notes
 
 - `inspr.git.atelier.personal` is **disabled** since NIX-216 (m5 userkey
-  retired 2026-07; remotes rewritten to HTTPS).
+  retired 2026-07, sealed file removed in OPS-926; remotes rewritten to HTTPS).
 - `inspr.git.atelier.bytepoets` (former work context) is disabled for this
   private machine.
 - The `m5-*` key names are retained because the material was deliberately
