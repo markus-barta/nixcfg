@@ -53,6 +53,8 @@ in
     # One address per line in the file `emails`, written by an operator and read by oauth2-proxy
     # (65532), which notices a change by itself. No address belongs in this public repository.
     "d ${dockerRoot}/stichfest-auth 0750 root 65532 -"
+    # Only if the file exists: one that was created again by hand must stay readable for the proxy.
+    "z ${dockerRoot}/stichfest-auth/emails 0640 root 65532 -"
   ];
 
   nixcfg.composeStack = {
@@ -82,25 +84,37 @@ in
       Type = "oneshot";
       RuntimeDirectory = "stichfest-update";
       RuntimeDirectoryMode = "0700";
-      TimeoutStartSec = "600";
+      TimeoutStartSec = "900";
     };
+    # The app's build gives an image the tag `live` only after it has started it read-only, as the same user
+    # and without capabilities, and /health has answered. So any `live` may run, whoever starts it.
     script = ''
       set -euo pipefail
       # Only look at the switch's lock, never take it: a switch gives up when anyone else holds it.
-      lock=/run/nixos/switch-to-configuration.lock
-      if [ -e "$lock" ]; then
+      skip_during_switch() {
+        local lock=/run/nixos/switch-to-configuration.lock major minor inode id
+        [ -e "$lock" ] || return 0
         read -r major minor inode <<<"$(stat -L -c '%Hd %Ld %i' -- "$lock")"
         printf -v id '%02x:%02x:%d' "$major" "$minor" "$inode"
         case "$(</proc/locks)" in
           *" $id "*) echo "a switch is running, next time"; exit 0 ;;
         esac
-      fi
-      compose=(docker-compose -p ${project} -f ${composeFile} --project-directory ${lib.escapeShellArg projectDirectory})
-      docker login ghcr.io --username markus-barta --password-stdin \
+      }
+      file=$(readlink -e ${composeFile})
+      compose=(docker-compose -p ${project} -f "$file" --project-directory ${lib.escapeShellArg projectDirectory})
+      skip_during_switch
+      # A failure while a switch runs must not count as a failed unit of that switch; the timer tries again.
+      trap skip_during_switch ERR
+      timeout -k 10 60 docker login ghcr.io --username markus-barta --password-stdin \
         < ${lib.escapeShellArg config.age.secrets.csb1-inspr-site-ghcr-pull.path} >/dev/null 2>&1
-      "''${compose[@]}" pull -q stichfest
+      timeout -k 10 240 "''${compose[@]}" pull -q stichfest
+      exec 9>/run/lock/compose-csb1.lock
+      flock -w 300 9
+      # A switch may have begun, or ended, during the pull or the wait.
+      skip_during_switch
+      [ "$(readlink -e ${composeFile})" = "$file" ] || { echo "a newer compose file is active, next time"; exit 0; }
       # Compose recreates the container only when its image or its definition changed.
-      flock -w 300 /run/lock/compose-csb1.lock "''${compose[@]}" up -d --no-deps --pull never stichfest
+      timeout -k 10 120 "''${compose[@]}" up -d --no-deps --pull never stichfest 9>&-
     '';
   };
   systemd.timers.stichfest-update = {

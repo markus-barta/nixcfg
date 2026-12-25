@@ -36,6 +36,15 @@ REQUIRED = {
 LISTED = {
     "hosts/csb1/docker/compose-spec.nix:stichfest-auth": "--authenticated-emails-file=/etc/stichfest-auth/emails",
 }
+# STICH-2: exactly these two are open without a sign-in: the health check and the secret links.
+OPEN_ROUTES = {
+    "hosts/csb1/docker/compose-spec.nix:stichfest-auth": [
+        "--skip-auth-route=GET=^/health$",
+        "--skip-auth-route=GET=^/d/[A-Za-z0-9_-]{22}[A-Za-z0-9_-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$",
+    ],
+}
+# Every option of oauth2-proxy that lets a request pass without a sign-in.
+OPENING = {"skip-auth-route", "skip-auth-regex", "skip-auth-preflight", "trusted-ip"}
 UNVERIFIED = "--insecure-oidc-allow-unverified-email"
 SCOPE = "--scope=openid email profile"
 SCOPES = {"openid", "email", "profile"}
@@ -114,10 +123,12 @@ def check_services(services: dict) -> int:
             flags = [arg.split("=", 1)[0].lstrip("-") for arg in args]
             require("config" not in flags, f"{name}: opaque config file is forbidden")
             require("reverse-proxy" not in flags, f"{name}: X-Forwarded-Uri must not choose the open paths")
-            routes = [arg.split("=", 1)[1] for arg in args if arg.startswith("--skip-auth-route=")]
+            routes = [arg for arg in args if arg.lstrip("-").split("=", 1)[0] in OPENING]
+            require(routes == OPEN_ROUTES[name], f"{name}: open routes must be exactly the approved ones")
+            keys = [str(item).split("=", 1)[0] for item in service.get("environment", [])]
             require(
-                bool(routes) and all(r.startswith("GET=^/") and r.endswith("$") and "," not in r for r in routes),
-                f"{name}: open routes must be anchored GET rules without a comma",
+                not any(key.startswith("OAUTH2_PROXY_") for key in keys),
+                f"{name}: settings belong in the command, where this test reads them",
             )
             continue
         domains = []
@@ -164,6 +175,7 @@ def check_services(services: dict) -> int:
             require(scopes == [SCOPE], f"{name}: scope must be exactly '{SCOPE}'")
             require(set(SCOPE.split("=", 1)[1].split()) == SCOPES, "scope anchor drift")
     require(REQUIRED <= seen, "required HostDash oauth2-proxy service missing")
+    require(set(LISTED) == set(OPEN_ROUTES), "open routes are pinned for every listed proxy")
     require(set(LISTED) <= seen, "a proxy with an address list is missing")
     return proxies
 
@@ -326,6 +338,52 @@ def mutations(services: dict) -> int:
                 count += 1
             else:
                 raise AssertionError(f"{name}: unsafe admission accepted")
+        health, links = OPEN_ROUTES[name]
+        for route, replacement in (
+            # changed
+            (health, ["--skip-auth-route=GET=^/health"]),
+            (health, ["--skip-auth-route=^/health$"]),
+            (health, ["--skip-auth-route=GET=^/healthz$"]),
+            (health, ["--skip-auth-route", "GET=^/health$"]),
+            (links, [links.replace("{22}", "{2}")]),
+            (links, [links.replace("[A-Za-z0-9_-][A-Za-z0-9._-]*", "[A-Za-z0-9._-]+")]),
+            (links, [links.removesuffix("$")]),
+            (links, [links.replace("GET=", "")]),
+            # missing
+            (health, []),
+            (links, []),
+            # additional
+            (health, [health, health]),
+            (links, [links, "--skip-auth-route=GET=^/kosten$"]),
+            (links, [links, "-skip-auth-route=GET=^/kosten$"]),
+            (links, [links, "--skip-auth-route", "GET=^/kosten$"]),
+            (links, [links, "--skip-auth-regex=^/kosten$"]),
+            (links, [links, "--skip-auth-preflight=true"]),
+            (links, [links, "--trusted-ip=0.0.0.0/0"]),
+        ):
+            require(replacement != [route], f"{name}: mutation without a change")
+            candidate = copy.deepcopy(services)
+            args = candidate[name]["command"]
+            index = args.index(route)
+            args[index : index + 1] = replacement
+            try:
+                check_services(candidate)
+            except AssertionError:
+                count += 1
+            else:
+                raise AssertionError(f"{name}: changed open routes accepted")
+        for environment in (
+            ["OAUTH2_PROXY_SKIP_AUTH_ROUTES=GET=^/kosten$"],
+            {"OAUTH2_PROXY_SKIP_AUTH_ROUTES": "GET=^/kosten$"},
+        ):
+            candidate = copy.deepcopy(services)
+            candidate[name]["environment"] = environment
+            try:
+                check_services(candidate)
+            except AssertionError:
+                count += 1
+            else:
+                raise AssertionError(f"{name}: open routes in the environment accepted")
     # A proxy on a newly discovered host must also satisfy the generic rule.
     for args in ([], ["--email-domain=*"], ["--email-domain=barta.com", UNVERIFIED]):
         candidate = copy.deepcopy(services)

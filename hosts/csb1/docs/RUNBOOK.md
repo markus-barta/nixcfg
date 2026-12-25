@@ -176,6 +176,7 @@ Open without sign-in: `GET /health` and `GET /d/<at least 22 characters>/...` (l
 
 - **New version:** a push to `main` there builds the image with the tag `live`; `stichfest-update.timer` looks every
   two minutes and recreates only this container. At once: `sudo systemctl start stichfest-update`.
+  The build first starts the image read-only and without root, and sets `live` only when `/health` answers.
 - **Go back:** revert the commit in the app's repository; the next image follows the same way.
 - **Another person:** a grant with the role `stichfest:user` in the Zitadel project Stichfest, and the address as one
   more line in `/var/lib/csb1-docker/stichfest-auth/emails` (root:65532 0640, edited in place). No restart, no switch.
@@ -186,9 +187,26 @@ Open without sign-in: `GET /health` and `GET /d/<at least 22 characters>/...` (l
 - **Test the drawing step with the server's key:** `stichfest-probe NAME --upload < picture` runs only
   `python -m app.probe /data/probe/NAME` in the container. It never shows the key.
 - **Data:** `/var/lib/csb1-docker/stichfest` (uid 10060), in the nightly restic backup.
+- **Recovery:** the address list `stichfest-auth/emails` must exist before the proxy starts; after creating it again, run
+  `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/stichfest-auth` (sets root:65532 0640, as does every boot).
 - **Secrets:** `csb1-stichfest-env` (OPENROUTER_API_KEY, the same key as funkeykid on hsb1: rotate both together) and
   `csb1-stichfest-auth-env` (client id, client secret, cookie secret).
 - **DNS** is not behind the Cloudflare proxy: an answer may take five minutes, Cloudflare ends one after about 100 s.
+
+Rollback to a generation without Stichfest: earlier generations do not know the two containers and csb1 keeps orphan
+containers, so the app and its public route would stay up. Stop both timers, let a running update end, remove exactly
+these two containers, then switch. Never stop the whole compose stack. Keep the data directories `/var/lib/csb1-docker/stichfest` and
+`/var/lib/csb1-docker/stichfest-auth`.
+
+```bash
+grep -c stichfest /nix/var/nix/profiles/system-<N>-link/etc/compose/csb1/docker-compose.yml   # must print 0, else <N> has it too
+sudo systemctl stop stichfest-update.timer compose-csb1-update.timer
+systemctl list-units --all 'compose-csb1*.service' stichfest-update.service   # wait until none is "activating" (a start or a retry)
+sudo flock -w 300 /run/lock/compose-csb1.lock docker rm -f csb1-stichfest-auth-1 stichfest
+# now switch to <N>; then:
+docker ps -a --filter name=stichfest                 # empty
+sudo systemctl start compose-csb1-update.timer
+```
 
 ### Private pages under barta.cm (OPS-1152)
 
