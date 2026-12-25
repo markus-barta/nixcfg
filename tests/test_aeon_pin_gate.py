@@ -24,8 +24,9 @@ OLD = "260929232203.0.0"
 NEW = "260930075300.0.0"
 OLD_DIGEST = "sha256:" + "a" * 64
 NEW_DIGEST = "sha256:" + "b" * 64
-PIN = {"tag": NEW, "version": NEW, "digest": NEW_DIGEST}
-CLI_PIN = {"tag": NEW + "-cli", "version": NEW, "digest": NEW_DIGEST}
+PIN = {"image": "aeon", "tag": NEW, "version": NEW, "digest": NEW_DIGEST}
+CLI_PIN = {**PIN, "tag": NEW + "-cli"}
+PRIVATE_PIN = {**CLI_PIN, "image": "aeon-server"}
 TAG_SHA = "c" * 40
 MAIN_SHA = "d" * 40
 T125_MODES = [*(f"transactions-{n}" for n in range(1, 5)), "mutants", "coverage"]
@@ -243,7 +244,7 @@ class DiffFixtures(unittest.TestCase):
         self.host.write_text(HOST.replace("            labels = map", '            image = "other";\n            labels = map'))
         self.base = self.commit()
         self.host.write_text(HOST)
-        self.assertEqual(self.changed_pin(), {"tag": OLD, "version": OLD, "digest": OLD_DIGEST})
+        self.assertEqual(self.changed_pin(), {**PIN, "tag": OLD, "version": OLD, "digest": OLD_DIGEST})
 
     def test_another_source_of_the_spec_fails(self):
         source, call = "spec = hostdashPharos.spec;", "hostdashPharos = import ../../lib/hostdash-pharos.nix {"
@@ -325,6 +326,39 @@ class DiffFixtures(unittest.TestCase):
                 gate.main()
         registry.assert_called_once_with(CLI_PIN)
 
+    def test_only_public_to_public_gets_the_fast_lane(self):
+        # AEON-2640: the digest of the private package cannot be read here.
+        for before, after, pin in (("aeon", "aeon", CLI_PIN), ("aeon", "aeon-server", PRIVATE_PIN),
+                                   ("aeon-server", "aeon-server", PRIVATE_PIN), ("aeon-server", "aeon", CLI_PIN)):
+            with self.subTest(before=before, after=after):
+                self.path.write_text(compose(OLD + "-cli", image=before))
+                self.base = self.commit()
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST, image=after))
+                head = self.commit()
+                note = io.StringIO()
+                with contextlib.redirect_stderr(note):
+                    fast = gate.classify(self.repo, self.base, head)
+                self.assertEqual(fast, pin if before == after == "aeon" else None)
+                self.assertEqual("private Aeon package" in note.getvalue(), fast is None)
+                self.assertEqual(gate.changed_pin(self.repo, self.base, head), pin)
+
+    def test_same_release_under_the_other_name_is_a_new_pin(self):
+        self.path.write_text(compose(NEW + "-cli", NEW_DIGEST))
+        base = self.commit()
+        for after in ("aeon-server", "aeon"):
+            with self.subTest(after=after):
+                self.path.write_text(compose(NEW + "-cli", NEW_DIGEST, image=after))
+                head = self.commit()
+                self.assertIsNone(gate.classify(self.repo, base, head))
+                self.assertEqual(gate.changed_pin(self.repo, base, head), {**CLI_PIN, "image": after})
+                base = head
+
+    def test_a_private_pin_that_stays_is_not_applicable(self):
+        self.path.write_text(compose(NEW + "-cli", NEW_DIGEST, image="aeon-server"))
+        self.base = self.commit()
+        (self.repo / "other.txt").write_text("unrelated fixture")
+        self.assertIsNone(self.changed_pin())
+
     def test_unknown_pin_form_fails(self):
         good = compose(NEW + "-cli", NEW_DIGEST)
         image = f'"ghcr.io/inspr-at/aeon:{NEW}-cli@{NEW_DIGEST}"'
@@ -332,6 +366,7 @@ class DiffFixtures(unittest.TestCase):
             compose("latest", NEW_DIGEST), compose(NEW + "-arm64", NEW_DIGEST), compose(NEW + "-cli-cli", NEW_DIGEST),
             compose(NEW + "-cli", "sha256:" + "b" * 63), good.replace("@" + NEW_DIGEST, ""),
             good.replace("ghcr.io", "ghcr.example"), good.replace("inspr-at/aeon", "inspr-at/other"),
+            good.replace("inspr-at/aeon", "inspr-at/aeon-server2"), good.replace("inspr-at/aeon", "inspr-at/aeon-server/x"),
             good.replace(image, "aeonImage"), good.replace(image, image + ' + "x"'),
             good.replace("      image =", "      # image ="), good.replace("    aeon = {", "    app = {"),
         ):
@@ -709,6 +744,22 @@ class JobFixtures(unittest.TestCase):
             output = self.run_mode("verify", PIN)
         self.assertEqual(output, f"aeon_pin_gate=verified digest={NEW_DIGEST} tag_commit={TAG_SHA}\n"
                          "attestation_verification=deferred dependency=AEON-407\n")
+
+    def test_private_pin_checks_the_release_tag_but_never_says_verified(self):
+        with patch.object(gate, "registry_get", side_effect=AssertionError("network")), \
+                patch.object(gate, "verify_tag", return_value=TAG_SHA) as tag:
+            output = self.run_mode("verify", PRIVATE_PIN)
+        tag.assert_called_once_with(PRIVATE_PIN)
+        self.assertNotIn("verified", output)
+        warning, result = output.splitlines()
+        self.assertTrue(warning.startswith("::warning::"))
+        self.assertEqual(result, "aeon_pin_gate=digest_not_checked reason=private_package "
+                         f"image=ghcr.io/inspr-at/aeon-server digest={NEW_DIGEST} tag_commit={TAG_SHA}")
+
+    def test_private_pin_with_a_wrong_release_tag_fails(self):
+        with patch.object(gate, "verify_tag", side_effect=gate.GateError("not on paimos main")), \
+                self.assertRaisesRegex(gate.GateError, "not on paimos main"):
+            self.run_mode("verify", PRIVATE_PIN)
 
     def test_pin_classifier_logs_zero_tests(self):
         output = self.run_mode("classify", PIN)

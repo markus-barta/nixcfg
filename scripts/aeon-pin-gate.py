@@ -36,9 +36,12 @@ SPEC_DIRECT = (b"spec = let spec %s ;" % SPEC_FILE).split()
 SPEC_HOSTDASH = b"spec = let spec = hostdashPharos . spec ;".split()
 HOSTDASH_CALL = b"hostdashPharos = import . . / . . / lib / hostdash-pharos . nix".split()
 AEON_SERVICE = b"    aeon = {\n"
+# AEON-2640: the image moves from the public package `aeon` to the private `aeon-server`.
+# This job has no registry credential, so it can check a digest only in the public one.
+PUBLIC_IMAGE = "aeon"
 # Two published images per release: `<version>` and, with the CLI, `<version>-cli`.
 PIN = (
-    rb'"ghcr\.io/inspr-at/aeon:'
+    rb'"ghcr\.io/inspr-at/(?P<image>aeon(?:-server)?):'
     rb'(?P<tag>(?P<version>[0-9]{12}\.0\.0)(?:-cli)?)@(?P<digest>sha256:[0-9a-f]{64})"'
 )
 PIN_LINE = re.compile(rb"      image = " + PIN + rb";(?: #[^\r\n]*)?\n")
@@ -269,6 +272,10 @@ def classify(repo, base, head):
     before, after = PIN_LINE.fullmatch(old[index]), PIN_LINE.fullmatch(new[index])
     if not before or not after or before.groups() == after.groups():
         return None
+    if any(line["image"].decode("ascii") != PUBLIC_IMAGE for line in (before, after)):
+        print("aeon-pin-gate: this pin change involves the private Aeon package, whose digest "
+              "cannot be checked here: full suite", file=sys.stderr)
+        return None
     return {key: value.decode("ascii") for key, value in after.groupdict().items()}
 
 
@@ -454,8 +461,16 @@ def main():
     if not pin:
         print("aeon_pin_gate=not_applicable reason=no_aeon_pin_change")
         return
-    verify_registry(pin)
+    public = pin["image"] == PUBLIC_IMAGE
+    if public:
+        verify_registry(pin)
     tagged_sha = verify_tag(pin)
+    if not public:
+        print("::warning::The Aeon pin names a private package. Its digest was not checked here: "
+              "compare it with the published release by hand.")
+        print(f"aeon_pin_gate=digest_not_checked reason=private_package image=ghcr.io/inspr-at/{pin['image']} "
+              f"digest={pin['digest']} tag_commit={tagged_sha}")
+        return
     # TODO(AEON-407): require gh attestation verify for the pinned digest with
     # inspr-at/paimos/.github/workflows/release.yml@refs/tags/v<version> identity.
     # Phase 0 explicitly defers this until the producer publishes attestations.

@@ -716,6 +716,9 @@ There is no `aeon-rollout` unit and no automatic lane. Both were planned (NIX-59
 
 1. **Rehearse the migrations** on a lab machine with a fresh dump of this database (see "Restore drill" below).
 2. **Pin PR:** change only the `aeon` image line to `ghcr.io/inspr-at/aeon:<version>-cli@sha256:<digest>`. The check `aeon-pin-gate` must say `verified` and name this digest. ⚠️ `not_applicable` means it compared nothing, as it did for every `-cli` tag from release 155 until NIX-614: then compare the digest with the published release by hand.
+
+   **Two package names (AEON-2640):** the image moves from the public `ghcr.io/inspr-at/aeon` to the private `ghcr.io/inspr-at/aeon-server`; a pin and a role file may name either, and the image clean-up knows both. The check cannot read the private package: for a pin to it `aeon-pin-gate` checks only the release tag, says `digest_not_checked` and stays green, so compare the digest with the published release by hand. Every pin change from or to the private name runs the full suite.
+
 3. **Release kit:** `csb1-switch-<seq>.sh` from the OPS tooling (`ops-qa/csb1/`), copied from the previous release's kit. Only labels, run-file names and the two expectations change: `EXPECT_MAX` (newest migration) and `EXPECT_NEW` (exactly the new ones). Another model family reviews it. Start it detached, so a dropped connection cannot interrupt the switch:
 
    ```bash
@@ -892,7 +895,7 @@ Role files: live becomes the old release, previous the one before it. The block 
 ```bash
 sudo flock -w 300 /run/lock/compose-csb1.lock bash -ec "
   test -s $K/aeon-previous.pre-$V
-  if grep -qF ':$V' $K/aeon-live.refs; then
+  if grep -qF ':$V' $K/aeon-live.refs && ! grep -qF '$OLD' $K/aeon-live.refs; then
     grep -qF '$OLD' $K/aeon-previous.refs
     cp $K/aeon-previous.refs $K/.aeon-live.tmp; mv $K/.aeon-live.tmp $K/aeon-live.refs
   fi
