@@ -642,17 +642,17 @@
     "joedesk": {
       "flake": false,
       "locked": {
-        "lastModified": 1798165551,
-        "narHash": "sha256-/02rmWXIBPC010l5Io2Ayox2llmFJoPxatzEQFpcjEA=",
+        "lastModified": 1798178078,
+        "narHash": "sha256-K3xzFcwrWSo3BCgrDiHYNGachejIvpJtKjGCloGGPxk=",
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "36a7e87f2a1d8ec6fec9e5235a2bf6022ed365f3",
+        "rev": "d8affb783109a2ffb9fc4dedd7abdc02ff3e8db7",
         "type": "github"
       },
       "original": {
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "36a7e87f2a1d8ec6fec9e5235a2bf6022ed365f3",
+        "rev": "d8affb783109a2ffb9fc4dedd7abdc02ff3e8db7",
         "type": "github"
       }
     },
