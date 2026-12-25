@@ -170,16 +170,30 @@ restored separately from the runbook backup.
 
 ### Private pages under barta.cm (OPS-1152)
 
-`barta-pages` serves single HTML files as `https://barta.cm/<word>-<random>`. The files live only on the
-host, in `/var/lib/csb1-docker/barta-pages/<word>-<random>.html` (owned by mba). Never write such a name
-into a repo, ticket or log. The content must be encrypted in the file; the address alone protects nothing.
+`barta-pages` serves single private pages as `https://barta.cm/<word>-<name>`. The files live only on the
+host, in `/var/lib/csb1-docker/barta-pages` (owned by mba). Never write a page's name into a repo or log:
+
+```text
+<word>-<name>.html             # the page, served without .html
+<word>-<name>/<file>           # its other files (js, css, images, fonts, bin); link them with the full path
+<word>-<name>/k/<32 hex>.bin   # key file, its name is derived from the page's PIN
+.staging/                      # uploads; names that start with a dot are never served
+```
+
+The content must be encrypted in the files; every file can be downloaded by anyone who has its address.
 Search engines are kept out (`X-Robots-Tag`), there is no directory listing, and `Cache-Control: no-cache`
 shows a new version at once. Every other path on `barta.cm` still goes to `barta-public`.
 
-Deploy or replace: copy to a name that ends in `.partial` in that directory, check its sha256 on the host,
-`chmod 644`, then `mv -T` it to the final name. Remove: move the file to the trash. Neither needs a
-restart or a switch. Rollback of the service: stop and remove `csb1-barta-pages-1` explicitly, then switch
-to the previous generation.
+**PIN guessing** is limited under `k/`: 10 tries at once and then 1 per minute for each visitor (IPv6 per
+/64), and 30 at once and then 30 per minute over all visitors; more gets a 429. Key files are never cached
+and never logged. The counters live in memory: `docker restart csb1-barta-pages-1` clears them. Someone who
+keeps guessing from several addresses can use up the limit for all visitors; that locks people out for a
+while but reveals nothing.
+
+Deploy or replace: copy to `.staging/`, check the sha256 on the host, `chmod 644`, then `mv -T` to the
+final name, the page itself last. Remove: move the files to the trash. Neither needs a restart or a switch.
+Rollback of the service: stop and remove `csb1-barta-pages-1` explicitly, then switch to the previous
+generation.
 
 ### jhw22-wp.hausv.org WEG heat-pump page (OPS-340)
 
