@@ -84,7 +84,7 @@ in
       Type = "oneshot";
       RuntimeDirectory = "stichfest-update";
       RuntimeDirectoryMode = "0700";
-      TimeoutStartSec = "600";
+      TimeoutStartSec = "900";
     };
     # The app's build gives an image the tag `live` only after it has started it read-only, as the same user
     # and without capabilities, and /health has answered. So any `live` may run, whoever starts it.
@@ -103,9 +103,11 @@ in
       file=$(readlink -e ${composeFile})
       compose=(docker-compose -p ${project} -f "$file" --project-directory ${lib.escapeShellArg projectDirectory})
       skip_during_switch
+      # A failure while a switch runs must not count as a failed unit of that switch; the timer tries again.
+      trap skip_during_switch ERR
       docker login ghcr.io --username markus-barta --password-stdin \
         < ${lib.escapeShellArg config.age.secrets.csb1-inspr-site-ghcr-pull.path} >/dev/null 2>&1
-      "''${compose[@]}" pull -q stichfest
+      timeout -k 10 240 "''${compose[@]}" pull -q stichfest
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9
       # A switch may have begun, or ended, during the pull or the wait.

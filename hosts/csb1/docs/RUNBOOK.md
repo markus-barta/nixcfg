@@ -194,13 +194,14 @@ Open without sign-in: `GET /health` and `GET /d/<at least 22 characters>/...` (l
 - **DNS** is not behind the Cloudflare proxy: an answer may take five minutes, Cloudflare ends one after about 100 s.
 
 Rollback to a generation without Stichfest: earlier generations do not know the two containers and csb1 keeps orphan
-containers, so the app and its public route would stay up. Stop both updaters and remove exactly these two containers,
-then switch. Never stop the whole compose stack. Keep the data directories `/var/lib/csb1-docker/stichfest` and
+containers, so the app and its public route would stay up. Stop both timers, let a running update end, remove exactly
+these two containers, then switch. Never stop the whole compose stack. Keep the data directories `/var/lib/csb1-docker/stichfest` and
 `/var/lib/csb1-docker/stichfest-auth`.
 
 ```bash
 grep -c stichfest /nix/var/nix/profiles/system-<N>-link/etc/compose/csb1/docker-compose.yml   # must print 0, else <N> has it too
-sudo systemctl stop stichfest-update.timer stichfest-update.service compose-csb1-update.timer compose-csb1-update.service
+sudo systemctl stop stichfest-update.timer compose-csb1-update.timer
+systemctl list-units --all 'compose-csb1*.service' stichfest-update.service   # wait until none is "activating" (a start or a retry)
 sudo flock -w 300 /run/lock/compose-csb1.lock docker rm -f csb1-stichfest-auth-1 stichfest
 # now switch to <N>; then:
 docker ps -a --filter name=stichfest                 # empty
