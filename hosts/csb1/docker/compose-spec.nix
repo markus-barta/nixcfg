@@ -128,6 +128,34 @@ in
         "traefik.http.middlewares.barta-public-https.redirectscheme.scheme=https"
       ];
     };
+    # OPS-1152: single private pages under barta.cm/<word>-<random>. The files live on the host in
+    # /var/lib/csb1-docker/barta-pages (copy + atomic rename, RUNBOOK); no name appears in this public repo.
+    # The longer rule wins over barta-public, which keeps every other path (OAuth pages).
+    barta-pages = {
+      image = "nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce";
+      restart = "unless-stopped";
+      read_only = true;
+      tmpfs = [
+        "/var/cache/nginx"
+        "/run"
+        "/tmp"
+      ];
+      volumes = [
+        "/var/lib/csb1-docker/barta-pages:/srv/barta-pages:ro"
+        "${../web/barta-pages-nginx.conf}:/etc/nginx/conf.d/default.conf:ro"
+      ];
+      networks = [ "traefik" ];
+      labels = [
+        "com.centurylinklabs.watchtower.enable=false"
+        "traefik.enable=true"
+        "traefik.docker.network=traefik"
+        "traefik.http.routers.barta-pages.rule=Host(`barta.cm`) && PathRegexp(`^/[a-z]+-[a-z0-9]{4,32}$`)"
+        "traefik.http.routers.barta-pages.entrypoints=web-secure"
+        "traefik.http.routers.barta-pages.tls=true"
+        "traefik.http.routers.barta-pages.tls.certresolver=default"
+        "traefik.http.services.barta-pages.loadbalancer.server.port=80"
+      ];
+    };
     # OPS-337: bytepoets.com memorial page (BYTEPOETS 2011–2026); DNS in
     # the private repo markus-barta/barta-iac (cloudflare/<zone>/).
     # Every path serves the page.

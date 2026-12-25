@@ -946,6 +946,8 @@ in
       # OPS-343: WEG page content (copy deploys; nginx in jhw22-wp reads it read-only).
       "d ${dockerRoot}/jhw22-wp 0755 mba users -"
       "d ${dockerRoot}/jhw22-wp/releases 0755 mba users -"
+      # OPS-1152: single private pages (copy deploys; nginx in barta-pages reads them read-only).
+      "d ${dockerRoot}/barta-pages 0755 mba users -"
       "d ${dockerRoot}/hausv-org-backup-snapshot 0700 root root -"
       "d ${dockerRoot}/hausv-postgres-backup-snapshot 0700 root root -"
 
