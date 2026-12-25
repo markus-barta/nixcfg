@@ -105,7 +105,7 @@ in
       skip_during_switch
       # A failure while a switch runs must not count as a failed unit of that switch; the timer tries again.
       trap skip_during_switch ERR
-      docker login ghcr.io --username markus-barta --password-stdin \
+      timeout -k 10 60 docker login ghcr.io --username markus-barta --password-stdin \
         < ${lib.escapeShellArg config.age.secrets.csb1-inspr-site-ghcr-pull.path} >/dev/null 2>&1
       timeout -k 10 240 "''${compose[@]}" pull -q stichfest
       exec 9>/run/lock/compose-csb1.lock
