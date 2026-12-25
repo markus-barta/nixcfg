@@ -1001,9 +1001,10 @@ in
         "--pass-authorization-header=false"
         "--skip-provider-button=true"
         # Without sign-in: the health check, and the secret links for the embroidery shop. No segment
-        # may start with a dot, so the open part cannot lead back to another path.
+        # may start with a dot, so the open part cannot lead back to another path. The proxy splits this
+        # option at commas: never write a range like {22,} here.
         "--skip-auth-route=GET=^/health$"
-        "--skip-auth-route=GET=^/d/[A-Za-z0-9_-]{22,128}(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$"
+        "--skip-auth-route=GET=^/d/[A-Za-z0-9_-]{22}[A-Za-z0-9_-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$"
         # The request log would keep the secret links.
         "--request-logging=false"
         "--silence-ping-logging=true"
