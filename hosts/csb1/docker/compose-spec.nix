@@ -128,7 +128,7 @@ in
         "traefik.http.middlewares.barta-public-https.redirectscheme.scheme=https"
       ];
     };
-    # OPS-1152: single private pages under barta.cm/<word>-<random>. The files live on the host in
+    # OPS-1152: single private pages under barta.cm/<word>-<name> and their files. They live on the host in
     # /var/lib/csb1-docker/barta-pages (copy + atomic rename, RUNBOOK); no name appears in this public repo.
     # The longer rule wins over barta-public, which keeps every other path (OAuth pages).
     barta-pages = {
@@ -149,7 +149,7 @@ in
         "com.centurylinklabs.watchtower.enable=false"
         "traefik.enable=true"
         "traefik.docker.network=traefik"
-        "traefik.http.routers.barta-pages.rule=Host(`barta.cm`) && PathRegexp(`^/[a-z]+-[a-z0-9]{4,32}$`)"
+        "traefik.http.routers.barta-pages.rule=Host(`barta.cm`) && PathRegexp(`^/[a-z]+-[a-z0-9]{4,32}(/.*)?$`)"
         "traefik.http.routers.barta-pages.entrypoints=web-secure"
         "traefik.http.routers.barta-pages.tls=true"
         "traefik.http.routers.barta-pages.tls.certresolver=default"
