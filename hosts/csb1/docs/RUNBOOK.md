@@ -845,7 +845,7 @@ Role files: live becomes the old release, previous the one before it. The block 
 ```bash
 sudo flock -w 300 /run/lock/compose-csb1.lock bash -ec "
   test -s $K/aeon-previous.pre-$V
-  if grep -qF ':$V' $K/aeon-live.refs; then
+  if grep -qF ':$V' $K/aeon-live.refs && ! grep -qF '$OLD' $K/aeon-live.refs; then
     grep -qF '$OLD' $K/aeon-previous.refs
     cp $K/aeon-previous.refs $K/.aeon-live.tmp; mv $K/.aeon-live.tmp $K/aeon-live.refs
   fi
