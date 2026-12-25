@@ -35,7 +35,9 @@ PROTECTED_REPOS = frozenset(
         "ghcr.io/inspr-at/janus/janus-envelope",
     }
 )
-AEON_REPO = "ghcr.io/inspr-at/aeon"
+# AEON-2640: the public package and its private successor. During the move the live
+# image has one name and the previous one the other, so both are AEON.
+AEON_REPOS = frozenset({"ghcr.io/inspr-at/aeon", "ghcr.io/inspr-at/aeon-server"})
 KEEP_DIR = "/var/lib/docker-image-gc/keep.d"
 LIVE_REFS = "aeon-live.refs"
 PREVIOUS_REFS = "aeon-previous.refs"
@@ -684,11 +686,11 @@ class Index:
 
 
 def is_aeon(container: dict, names: dict[str, list[Ref]]) -> bool:
-    if any(ref.name == AEON_REPO for ref in names.get(container["ImageID"], [])):
+    if any(ref.name in AEON_REPOS for ref in names.get(container["ImageID"], [])):
         return True
     named = container.get("Image")
     ref = as_name(named) if isinstance(named, str) else None
-    return ref is not None and ref.name == AEON_REPO
+    return ref is not None and ref.name in AEON_REPOS
 
 
 def baseline_error(snap: Snapshot, index: Index, names: dict[str, list[Ref]]) -> str | None:

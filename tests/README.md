@@ -332,14 +332,18 @@ also omits expensive shard steps when the complete merge-base-to-head diff repla
 exactly the Aeon `image` line in `hosts/csb1/docker/compose-spec.nix`. Both lines
 must contain an Aeon calendar version, with or without `-cli` (the image with the
 matching CLI), and immutable SHA256 digest. Any additional line, file, service change, or mode
-change runs the full suite. Pin automation must leave the separate release header
-comment unchanged to qualify.
+change runs the full suite, and so does a pin from or to the private package
+`ghcr.io/inspr-at/aeon-server` (AEON-2640). Pin automation must leave the separate
+release header comment unchanged to qualify.
 
-The independent `aeon-pin-gate` job reports on every run. Every new Aeon pin, alone
-or among other changes, must resolve on public GHCR by both tag and digest, with
-matching manifest bytes and digest headers, and its release tag's commit must be
-reachable from paimos `main`. A pin in a form the gate does not know fails; only a
-diff that leaves the pin alone reports `not_applicable` (NIX-614).
+The independent `aeon-pin-gate` job reports on every run. For every new Aeon pin,
+alone or among other changes, the release tag's commit must be reachable from paimos
+`main`. A pin to the public package must also resolve on GHCR by both tag and digest,
+with matching manifest bytes and digest headers. The job has no registry credential:
+for a pin to the private package it checks only the release tag, reports
+`digest_not_checked` and warns to compare the digest by hand. A pin in a form the gate
+does not know fails; only a diff that leaves the pin alone reports `not_applicable`
+(NIX-614).
 
 The gate reads text and evaluates no Nix. So on every run it first makes sure that
 the image of the `aeon` service is one plain string in `compose-spec.nix`, and that

@@ -45,6 +45,7 @@ _harness_spec.loader.exec_module(HARNESS)
 NOW = 1_800_000_000
 DAY = 86400
 AEON = "ghcr.io/inspr-at/aeon"
+AEON_PRIVATE = "ghcr.io/inspr-at/aeon-server"
 
 # MutantTests sets this to ("text", source -> source), always on a source copy.
 OVERRIDE = None
@@ -107,8 +108,8 @@ def img(n: int, age_days: float, tags=(), digests=(), size=1_000_000_000):
     }
 
 
-def aeon(n: int, age_days: float, release: str):
-    return img(n, age_days, tags=[f"{AEON}:{release}"], digests=[f"{AEON}@{dg(n)}"])
+def aeon(n: int, age_days: float, release: str, repo: str = AEON):
+    return img(n, age_days, tags=[f"{repo}:{release}"], digests=[f"{repo}@{dg(n)}"])
 
 
 def pin(image) -> str:
@@ -803,6 +804,35 @@ class BaselineTests(Base):
         ghost = aeon(70, 5, "r3")
         self.containers.append({**ctr(ghost), "Image": f"{AEON}:r3"})
         self.assert_nothing_deleted(self.api(), "running AEON container")
+
+    def renamed(self, live_repo, previous_repo):
+        """AEON-2640: live and previous in these repositories; only keep.d protects previous."""
+        self.world()
+        self.L, self.P = aeon(1, 30, "r2", live_repo), aeon(2, 40, "r1", previous_repo)
+        newer = [aeon(71 + k, 15, f"r9{k}", previous_repo) for k in range(3)]
+        self.images[:2] = [self.L, self.P, *newer]
+        self.containers[:] = [ctr(self.L)]
+        generations(self.tmp, [{"aeon": pin(self.L)}])
+        roles(self.tmp, [pin(self.L)], [pin(self.P)])
+        budget = self.gc.Budget(1e6)
+        p = self.gc.plan(self.gc.snapshot(self.api(), budget), NOW, budget)
+        self.assertEqual(p.reasons.get(self.P["Id"]), "listed in keep.d")
+        api = self.api()
+        rc, out, err = run(self.gc, api)
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(api.deleted(), self.candidates())
+        # A running image that live.refs does not name still stops everything.
+        self.containers.append(ctr(newer[0]))
+        self.assert_nothing_deleted(self.api(), "running AEON container")
+
+    def test_live_private_and_previous_public(self):
+        self.renamed(AEON_PRIVATE, AEON)
+
+    def test_live_and_previous_private(self):
+        self.renamed(AEON_PRIVATE, AEON_PRIVATE)
+
+    def test_rollback_to_the_public_name(self):
+        self.renamed(AEON, AEON_PRIVATE)
 
     def test_no_running_aeon_container_deletes_nothing(self):
         self.world()
@@ -2082,7 +2112,7 @@ MUTANTS = {
         swap(
             (
                 "        self.deletable = [] if baseline else candidates\n",
-                "        self.deletable = [i for i in candidates if not any(n.startswith(AEON_REPO) for n in names_of(i))] if baseline else candidates\n",
+                "        self.deletable = [i for i in candidates if not any(n.startswith(tuple(AEON_REPOS)) for n in names_of(i))] if baseline else candidates\n",
             ),
             (
                 '            if p.baseline:\n                say(run, f"docker-image-gc: release baseline not met ({p.baseline}); nothing deleted")\n                return BASELINE\n',
@@ -2433,8 +2463,16 @@ MUTANTS = {
         swap(("    if not need_digest and isinstance(raw, str) and ID_FORM.fullmatch(raw):\n", "    if isinstance(raw, str) and ID_FORM.fullmatch(raw):\n")),
         ["SnapshotTests.test_keep_d_missing_or_broken_refuses"],
     ),
+    "forget the public AEON name": (
+        swap(('frozenset({"ghcr.io/inspr-at/aeon", ', "frozenset({")),
+        ["BaselineTests.test_rollback_to_the_public_name"],
+    ),
+    "forget the private AEON name": (
+        swap((', "ghcr.io/inspr-at/aeon-server"})', "})")),
+        ["BaselineTests.test_live_private_and_previous_public", "BaselineTests.test_live_and_previous_private"],
+    ),
     "AEON by listing names only": (
-        swap(("    return ref is not None and ref.name == AEON_REPO\n", "    return False\n")),
+        swap(("    return ref is not None and ref.name in AEON_REPOS\n", "    return False\n")),
         ["BaselineTests.test_aeon_container_known_only_by_its_image_field"],
     ),
 }
