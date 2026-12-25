@@ -9,17 +9,9 @@
 }:
 let
   dockerRoot = "/var/lib/csb1-docker";
-  update = pkgs.writeShellApplication {
-    name = "stichfest-update";
-    runtimeInputs = [
-      config.virtualisation.docker.package
-      pkgs.coreutils
-      pkgs.curl
-      pkgs.docker-compose
-      pkgs.util-linux
-    ];
-    text = builtins.readFile ./stichfest-update.sh;
-  };
+  composeFile = "/etc/compose/csb1/docker-compose.yml";
+  project = "csb1";
+  projectDirectory = config.nixcfg.composeStack.projectDirectory;
   # One fixed command in the container, as the app's user: try the drawing step with the server's key.
   probe = pkgs.writeShellApplication {
     name = "stichfest-probe";
@@ -81,28 +73,46 @@ in
       "compose-csb1.service"
     ];
     requires = [ "docker.service" ];
+    path = [
+      config.virtualisation.docker.package
+      pkgs.docker-compose
+      pkgs.util-linux
+      pkgs.coreutils
+    ];
     environment.DOCKER_CONFIG = "/run/stichfest-update";
     serviceConfig = {
       Type = "oneshot";
       RuntimeDirectory = "stichfest-update";
       RuntimeDirectoryMode = "0700";
-      # Remembers the image that was rejected.
-      StateDirectory = "stichfest-update";
-      StateDirectoryMode = "0700";
-      # Wait for the lock and pull up to 300 s each, then twice a start and 90 s for /health.
-      TimeoutStartSec = "1200";
+      TimeoutStartSec = "600";
     };
+    # The app's build gives an image the tag `live` only after it has started it read-only, as the same user
+    # and without capabilities, and /health has answered. So any `live` may run, whoever starts it.
     script = ''
-      exec ${lib.getExe update} ${
-        lib.escapeShellArgs [
-          "/etc/compose/csb1/docker-compose.yml"
-          "/run/lock/compose-csb1.lock"
-          "csb1"
-          config.nixcfg.composeStack.projectDirectory
-          config.nixcfg.composeStack.spec.services.stichfest.image
-          config.age.secrets.csb1-inspr-site-ghcr-pull.path
-        ]
+      set -euo pipefail
+      # Only look at the switch's lock, never take it: a switch gives up when anyone else holds it.
+      skip_during_switch() {
+        local lock=/run/nixos/switch-to-configuration.lock major minor inode id
+        [ -e "$lock" ] || return 0
+        read -r major minor inode <<<"$(stat -L -c '%Hd %Ld %i' -- "$lock")"
+        printf -v id '%02x:%02x:%d' "$major" "$minor" "$inode"
+        case "$(</proc/locks)" in
+          *" $id "*) echo "a switch is running, next time"; exit 0 ;;
+        esac
       }
+      file=$(readlink -e ${composeFile})
+      compose=(docker-compose -p ${project} -f "$file" --project-directory ${lib.escapeShellArg projectDirectory})
+      skip_during_switch
+      docker login ghcr.io --username markus-barta --password-stdin \
+        < ${lib.escapeShellArg config.age.secrets.csb1-inspr-site-ghcr-pull.path} >/dev/null 2>&1
+      "''${compose[@]}" pull -q stichfest
+      exec 9>/run/lock/compose-csb1.lock
+      flock -w 300 9
+      # A switch may have begun, or ended, during the pull or the wait.
+      skip_during_switch
+      [ "$(readlink -e ${composeFile})" = "$file" ] || { echo "a newer compose file is active, next time"; exit 0; }
+      # Compose recreates the container only when its image or its definition changed.
+      timeout -k 10 120 "''${compose[@]}" up -d --no-deps --pull never stichfest 9>&-
     '';
   };
   systemd.timers.stichfest-update = {

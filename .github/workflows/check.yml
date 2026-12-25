@@ -1117,10 +1117,6 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T59-compose-update-generation.sh
 
-      - name: Verify the Stichfest updater and its way back (STICH-2)
-        if: steps.pin.outputs.pin_only != 'true'
-        run: tests/T150-stichfest-update.sh
-
       - name: Verify every macOS common export has a host consumer (NIX-89)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T63-macos-common-exports.sh
