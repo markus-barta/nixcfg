@@ -939,7 +939,8 @@ in
     };
     # ============================================
     # Stichfest (STICH-2): turns a picture into an embroidery file. Secrets, folders and the update
-    # timer: ../stichfest.nix. The app has no route of its own: only stichfest-auth reaches it.
+    # timer: ../stichfest.nix. From outside only stichfest-auth
+    # reaches the app; it has no route of its own.
     # ============================================
     stichfest = {
       image = "ghcr.io/markus-barta/stichfest:live";
@@ -964,6 +965,9 @@ in
       ];
       volumes = [
         "/var/lib/csb1-docker/stichfest:/data"
+      ];
+      ports = [
+        "127.0.0.1:8786:8080" # tests past the sign-in through ssh -L (RUNBOOK); never on another address
       ];
       networks = [ "stichfest" ];
       labels = [

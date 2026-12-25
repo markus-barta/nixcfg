@@ -12,6 +12,29 @@ let
   composeFile = "/etc/compose/csb1/docker-compose.yml";
   project = "csb1";
   projectDirectory = config.nixcfg.composeStack.projectDirectory;
+  # One fixed command in the container, as the app's user: try the drawing step with the server's key.
+  probe = pkgs.writeShellApplication {
+    name = "stichfest-probe";
+    runtimeInputs = [
+      config.virtualisation.docker.package
+      pkgs.coreutils
+    ];
+    text = ''
+      # stichfest-probe NAME            runs the probe on /data/probe/NAME
+      # stichfest-probe NAME --upload   stores stdin there first
+      name="''${1:-}"
+      [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ ]] || { echo "usage: stichfest-probe NAME [--upload]" >&2; exit 64; }
+      if [ "''${2:-}" = --upload ]; then
+        docker exec -i stichfest python -c '
+      import pathlib, sys
+      p = pathlib.Path("/data/probe"); p.mkdir(exist_ok=True)
+      b = sys.stdin.buffer.read(25 * 1024 * 1024 + 1)
+      sys.exit("larger than 25 MB") if len(b) > 25 * 1024 * 1024 else (p / sys.argv[1]).write_bytes(b)
+      ' "$name"
+      fi
+      exec timeout 330 docker exec stichfest python -m app.probe "/data/probe/$name"
+    '';
+  };
 in
 {
   age.secrets = lib.genAttrs [ "csb1-stichfest-env" "csb1-stichfest-auth-env" ] (name: {
@@ -21,6 +44,8 @@ in
     group = "root";
     mode = "0400";
   });
+
+  environment.systemPackages = [ probe ];
 
   systemd.tmpfiles.rules = [
     # Pictures and results; restic already walks ${dockerRoot}.
