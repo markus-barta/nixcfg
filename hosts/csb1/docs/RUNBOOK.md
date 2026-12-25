@@ -176,6 +176,7 @@ host, in `/var/lib/csb1-docker/barta-pages` (owned by mba). Never write a page's
 ```text
 <word>-<name>.html             # the page, served without .html
 <word>-<name>/<file>           # its other files (js, css, images, fonts, bin); link them with the full path
+<word>-<name>/f/<random>.bin   # large files; browsers keep them for a week, so new content needs a new name
 <word>-<name>/k/<32 hex>.bin   # key file, its name is derived from the page's PIN
 .staging/                      # uploads; names that start with a dot are never served
 ```
