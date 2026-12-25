@@ -168,6 +168,24 @@ csb1 keeps orphan containers, so first stop and remove it explicitly
 switch to the previous generation. Never stop the whole compose stack. DNS is
 restored separately from the runbook backup.
 
+### Stichfest (STICH-2)
+
+`https://stichfest.barta.cm`: the app `stichfest` (code in the private repository markus-barta/stichfest) behind
+its own oauth2-proxy `stichfest-auth`. The app has no Traefik route and shares a network only with that proxy.
+Open without sign-in: `GET /health` and `GET /d/<at least 22 characters>/...` (links for the embroidery shop).
+
+- **New version:** a push to `main` there builds the image with the tag `live`; `stichfest-update.timer` looks every
+  two minutes and recreates only this container. At once: `sudo systemctl start stichfest-update`.
+- **Go back:** revert the commit in the app's repository; the next image follows the same way.
+- **Another person:** a grant with the role `stichfest:user` in the Zitadel project Stichfest, and the address as one
+  more line in `/var/lib/csb1-docker/stichfest-auth/emails` (root:65532 0640, edited in place). No restart, no switch.
+  Never write an address into this public repository.
+- **Take access away:** remove the line; the proxy checks it on every request. Then remove the grant.
+- **Data:** `/var/lib/csb1-docker/stichfest` (uid 10060), in the nightly restic backup.
+- **Secrets:** `csb1-stichfest-env` (OPENROUTER_API_KEY, the same key as funkeykid on hsb1: rotate both together) and
+  `csb1-stichfest-auth-env` (client id, client secret, cookie secret).
+- **DNS** is not behind the Cloudflare proxy: an answer may take five minutes, Cloudflare ends one after about 100 s.
+
 ### Private pages under barta.cm (OPS-1152)
 
 `barta-pages` serves single private pages as `https://barta.cm/<word>-<name>`. The files live only on the

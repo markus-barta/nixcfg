@@ -938,6 +938,99 @@ in
       ];
     };
     # ============================================
+    # Stichfest (STICH-2): turns a picture into an embroidery file. Secrets, folders and the update
+    # timer: ../stichfest.nix. The app has no route of its own: only stichfest-auth reaches it.
+    # ============================================
+    stichfest = {
+      image = "ghcr.io/markus-barta/stichfest:live";
+      container_name = "stichfest";
+      restart = "unless-stopped";
+      user = "10060:10060";
+      read_only = true;
+      cap_drop = [ "ALL" ];
+      security_opt = [ "no-new-privileges:true" ];
+      pids_limit = 256;
+      mem_limit = "2g";
+      cpus = "2";
+      tmpfs = [ "/tmp:size=512m,mode=1777" ];
+      environment = [
+        "TZ=Europe/Vienna"
+        "HOME=/tmp"
+        "STICHFEST_BASE_URL=https://stichfest.barta.cm"
+        "STICHFEST_DAILY_USD=5"
+      ];
+      env_file = [
+        "/run/agenix/csb1-stichfest-env" # OPENROUTER_API_KEY
+      ];
+      volumes = [
+        "/var/lib/csb1-docker/stichfest:/data"
+      ];
+      networks = [ "stichfest" ];
+      labels = [
+        "com.centurylinklabs.watchtower.enable=false"
+        "traefik.enable=false"
+      ];
+    };
+    # Every request goes through this proxy. It sets X-Forwarded-Email for a signed-in person and drops
+    # these headers from outside. Admission: the Zitadel project role stichfest:user AND the address list.
+    # No --reverse-proxy: X-Forwarded-Uri must never decide which path is open.
+    stichfest-auth = {
+      image = "quay.io/oauth2-proxy/oauth2-proxy:v7.15.3";
+      restart = "unless-stopped";
+      env_file = [
+        "/run/agenix/csb1-stichfest-auth-env"
+      ];
+      command = [
+        "--http-address=0.0.0.0:4180"
+        "--provider=oidc"
+        "--oidc-issuer-url=https://auth.inspr.at"
+        "--scope=openid email profile"
+        "--code-challenge-method=S256"
+        "--redirect-url=https://stichfest.barta.cm/oauth2/callback"
+        "--authenticated-emails-file=/etc/stichfest-auth/emails"
+        "--cookie-name=__Host-stichfest"
+        "--cookie-secure=true"
+        "--cookie-samesite=lax"
+        "--cookie-expire=720h"
+        "--upstream=http://stichfest:8080/"
+        "--upstream-timeout=330s"
+        "--pass-user-headers=true"
+        "--skip-auth-strip-headers=true"
+        "--pass-basic-auth=false"
+        "--pass-access-token=false"
+        "--pass-authorization-header=false"
+        "--skip-provider-button=true"
+        # Without sign-in: the health check, and the secret links for the embroidery shop. No segment
+        # may start with a dot, so the open part cannot lead back to another path.
+        "--skip-auth-route=GET=^/health$"
+        "--skip-auth-route=GET=^/d/[A-Za-z0-9_-]{22,128}(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$"
+        # The request log would keep the secret links.
+        "--request-logging=false"
+        "--silence-ping-logging=true"
+      ];
+      volumes = [
+        "/var/lib/csb1-docker/stichfest-auth:/etc/stichfest-auth:ro"
+      ];
+      networks = [
+        "traefik"
+        "stichfest"
+      ];
+      labels = [
+        "com.centurylinklabs.watchtower.enable=false"
+        "traefik.enable=true"
+        "traefik.docker.network=csb1_traefik"
+        "traefik.http.routers.stichfest.rule=Host(`stichfest.barta.cm`)"
+        "traefik.http.routers.stichfest.entrypoints=web-secure"
+        "traefik.http.routers.stichfest.tls=true"
+        "traefik.http.routers.stichfest.tls.certresolver=default"
+        "traefik.http.routers.stichfest.middlewares=stichfest-headers@docker"
+        "traefik.http.middlewares.stichfest-headers.headers.stsSeconds=31536000"
+        "traefik.http.middlewares.stichfest-headers.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow"
+        "traefik.http.middlewares.stichfest-headers.headers.referrerPolicy=no-referrer"
+        "traefik.http.services.stichfest.loadbalancer.server.port=4180"
+      ];
+    };
+    # ============================================
     # Classic PPM retired (NIX-584 / AEON-261). pm.barta.cm and
     # flow.inspr.at/paimos redirect to Aeon via ppm-aeon-redirect-routing.nix.
     # The named volume `ppm_data` is kept below so compose does not delete it.
@@ -1520,6 +1613,7 @@ in
       };
     };
     hausv-egress = null;
+    stichfest = null; # the app and its sign-in proxy only
     docker-sock-traefik = {
       internal = true;
     };
