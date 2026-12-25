@@ -1090,6 +1090,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
         # whole house together; everything above gets no answer. Count per device.
         ratelimit = 100;
         ratelimit_subnet_len_ipv4 = 32;
+        # hsb1 asks for the names of all 254 home addresses once an hour, within
+        # two seconds. At the limit its other lookups got no answer meanwhile.
+        ratelimit_whitelist = [ "192.168.1.101" ];
       };
 
       rewrites = [ ];
