@@ -958,7 +958,6 @@ in
         "TZ=Europe/Vienna"
         "HOME=/tmp"
         "STICHFEST_BASE_URL=https://stichfest.barta.cm"
-        "STICHFEST_DAILY_USD=5"
       ];
       env_file = [
         "/run/agenix/csb1-stichfest-env" # OPENROUTER_API_KEY

@@ -9,9 +9,17 @@
 }:
 let
   dockerRoot = "/var/lib/csb1-docker";
-  composeFile = "/etc/compose/csb1/docker-compose.yml";
-  project = "csb1";
-  projectDirectory = config.nixcfg.composeStack.projectDirectory;
+  update = pkgs.writeShellApplication {
+    name = "stichfest-update";
+    runtimeInputs = [
+      config.virtualisation.docker.package
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.docker-compose
+      pkgs.util-linux
+    ];
+    text = builtins.readFile ./stichfest-update.sh;
+  };
   # One fixed command in the container, as the app's user: try the drawing step with the server's key.
   probe = pkgs.writeShellApplication {
     name = "stichfest-probe";
@@ -53,6 +61,8 @@ in
     # One address per line in the file `emails`, written by an operator and read by oauth2-proxy
     # (65532), which notices a change by itself. No address belongs in this public repository.
     "d ${dockerRoot}/stichfest-auth 0750 root 65532 -"
+    # Only if the file exists: one that was created again by hand must stay readable for the proxy.
+    "z ${dockerRoot}/stichfest-auth/emails 0640 root 65532 -"
   ];
 
   nixcfg.composeStack = {
@@ -71,36 +81,28 @@ in
       "compose-csb1.service"
     ];
     requires = [ "docker.service" ];
-    path = [
-      config.virtualisation.docker.package
-      pkgs.docker-compose
-      pkgs.util-linux
-      pkgs.coreutils
-    ];
     environment.DOCKER_CONFIG = "/run/stichfest-update";
     serviceConfig = {
       Type = "oneshot";
       RuntimeDirectory = "stichfest-update";
       RuntimeDirectoryMode = "0700";
-      TimeoutStartSec = "600";
+      # Remembers the image that was rejected.
+      StateDirectory = "stichfest-update";
+      StateDirectoryMode = "0700";
+      # Wait for the lock and pull up to 300 s each, then twice a start and 90 s for /health.
+      TimeoutStartSec = "1200";
     };
     script = ''
-      set -euo pipefail
-      # Only look at the switch's lock, never take it: a switch gives up when anyone else holds it.
-      lock=/run/nixos/switch-to-configuration.lock
-      if [ -e "$lock" ]; then
-        read -r major minor inode <<<"$(stat -L -c '%Hd %Ld %i' -- "$lock")"
-        printf -v id '%02x:%02x:%d' "$major" "$minor" "$inode"
-        case "$(</proc/locks)" in
-          *" $id "*) echo "a switch is running, next time"; exit 0 ;;
-        esac
-      fi
-      compose=(docker-compose -p ${project} -f ${composeFile} --project-directory ${lib.escapeShellArg projectDirectory})
-      docker login ghcr.io --username markus-barta --password-stdin \
-        < ${lib.escapeShellArg config.age.secrets.csb1-inspr-site-ghcr-pull.path} >/dev/null 2>&1
-      "''${compose[@]}" pull -q stichfest
-      # Compose recreates the container only when its image or its definition changed.
-      flock -w 300 /run/lock/compose-csb1.lock "''${compose[@]}" up -d --no-deps --pull never stichfest
+      exec ${lib.getExe update} ${
+        lib.escapeShellArgs [
+          "/etc/compose/csb1/docker-compose.yml"
+          "/run/lock/compose-csb1.lock"
+          "csb1"
+          config.nixcfg.composeStack.projectDirectory
+          config.nixcfg.composeStack.spec.services.stichfest.image
+          config.age.secrets.csb1-inspr-site-ghcr-pull.path
+        ]
+      }
     '';
   };
   systemd.timers.stichfest-update = {

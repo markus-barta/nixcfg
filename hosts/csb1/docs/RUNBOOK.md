@@ -176,6 +176,9 @@ Open without sign-in: `GET /health` and `GET /d/<at least 22 characters>/...` (l
 
 - **New version:** a push to `main` there builds the image with the tag `live`; `stichfest-update.timer` looks every
   two minutes and recreates only this container. At once: `sudo systemctl start stichfest-update`.
+- **New version does not answer:** the timer waits up to 90 s for `/health`, puts the image before it back (kept as the
+  local tag `stichfest:rollback`) and fails once. The next runs succeed and wait for a different image; until then
+  `/var/lib/stichfest-update/rejected` holds the rejected id. To try that image again, remove this file.
 - **Go back:** revert the commit in the app's repository; the next image follows the same way.
 - **Another person:** a grant with the role `stichfest:user` in the Zitadel project Stichfest, and the address as one
   more line in `/var/lib/csb1-docker/stichfest-auth/emails` (root:65532 0640, edited in place). No restart, no switch.
@@ -186,9 +189,21 @@ Open without sign-in: `GET /health` and `GET /d/<at least 22 characters>/...` (l
 - **Test the drawing step with the server's key:** `stichfest-probe NAME --upload < picture` runs only
   `python -m app.probe /data/probe/NAME` in the container. It never shows the key.
 - **Data:** `/var/lib/csb1-docker/stichfest` (uid 10060), in the nightly restic backup.
+- **Recovery:** the address list `stichfest-auth/emails` must exist before the proxy starts; after creating it again, run
+  `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/stichfest-auth` (sets root:65532 0640, as does every boot).
 - **Secrets:** `csb1-stichfest-env` (OPENROUTER_API_KEY, the same key as funkeykid on hsb1: rotate both together) and
   `csb1-stichfest-auth-env` (client id, client secret, cookie secret).
 - **DNS** is not behind the Cloudflare proxy: an answer may take five minutes, Cloudflare ends one after about 100 s.
+
+Rollback to a generation without Stichfest: earlier generations do not know the two containers and csb1 keeps orphan
+containers, so the app and its public route would stay up. First stop the update timer and service, so that nothing
+starts the app again, and remove exactly these two containers; then switch to the previous generation. Never stop the
+whole compose stack. Keep the data directories `/var/lib/csb1-docker/stichfest` and `/var/lib/csb1-docker/stichfest-auth`.
+
+```bash
+sudo systemctl stop stichfest-update.timer stichfest-update.service
+docker stop csb1-stichfest-auth-1 stichfest && docker rm csb1-stichfest-auth-1 stichfest
+```
 
 ### Private pages under barta.cm (OPS-1152)
 
