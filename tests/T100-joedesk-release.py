@@ -20,8 +20,8 @@ HSB0_BASELINE = "67e15fad20c946975e9ce9012ee3d103af0fd18d"
 HSB0_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r16d-202610201800'
 CANDIDATE_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230'
 LEGACY = 'db621bf7f00a4c609b0930ef7d5020f3c8935ee9'
-PUBLISHED = 'd8affb783109a2ffb9fc4dedd7abdc02ff3e8db7'
-PUBLISHED_TREE = 'd7ae8ca70e8ab30d6c5ddf8045cfcbae0367ad06'
+PUBLISHED = 'f902f2f6d139f38146eb4ed6afee2343219f487a'
+PUBLISHED_TREE = 'e7e8b3316927d6fabb7e0a13e73ef370f3d09cf0'
 DEPLOYED_CONTRACT_SET_SHA256 = 'c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b'
 DEPLOYED_CONTRACTS_CANONICAL_SHA256 = '654bda444458362836f659ab73380af409beaa226b07eb317a44f0e0beff6930'
 DEPLOYED_CONTRACT_MANIFEST_REVISION = 11
@@ -99,7 +99,7 @@ def check(source=None):
         else:
             require(board['data_schema'] == 'v2', 'unknown board data schema')
             require(board['rev'] == PUBLISHED, 'published v2 revision mismatch')
-            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261225052729.0.0' and board['release_sequence'] == 89, 'published canonical CalVer3 metadata mismatch')
+            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261225074838.0.0' and board['release_sequence'] == 90, 'published canonical CalVer3 metadata mismatch')
             contracts = item['contracts']
             canonical = json.dumps(contracts, sort_keys=True, separators=(',', ':')).encode()
             require(hashlib.sha256(canonical).hexdigest() == DEPLOYED_CONTRACTS_CANONICAL_SHA256,
@@ -126,7 +126,7 @@ def check(source=None):
         require(expected['contract_set_sha256'] == PUBLISHED_CONTRACT_SET_SHA256, 'published contract-set digest mismatch')
         require(expected['manifest_revision'] == PUBLISHED_CONTRACT_MANIFEST_REVISION, 'published contract manifest revision mismatch')
         # This board-only pin keeps the deployed release-49 declaration. The published revision-12 file is
-        # unchanged from releases 56 through 88; downstream runtime pins do not move.
+        # unchanged from releases 56 through 89; downstream runtime pins do not move.
         deployed_contracts = release['sets']['v2']['contracts']
         normalized = copy.deepcopy(expected)
         normalized['contract_set_sha256'] = DEPLOYED_CONTRACT_SET_SHA256
