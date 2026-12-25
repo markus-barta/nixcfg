@@ -642,17 +642,17 @@
     "joedesk": {
       "flake": false,
       "locked": {
-        "lastModified": 1798097132,
-        "narHash": "sha256-O+q+7wRvhq9Sgib3iUk1NKfHVLYz4f0s5TDWCqki6eM=",
+        "lastModified": 1798190802,
+        "narHash": "sha256-onajlJW+OhsgatqhRCXGUCCDl5TAkRgwDG8GShMUEn0=",
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "9310fa65f89de70c253bbf351c30034337492a13",
+        "rev": "7150d262c8b14f567d2a29ae01ce83921ee7f244",
         "type": "github"
       },
       "original": {
         "owner": "markus-barta",
         "repo": "joedesk",
-        "rev": "9310fa65f89de70c253bbf351c30034337492a13",
+        "rev": "7150d262c8b14f567d2a29ae01ce83921ee7f244",
         "type": "github"
       }
     },
@@ -803,16 +803,16 @@
     "nixcfg-secrets": {
       "flake": false,
       "locked": {
-        "lastModified": 1798101399,
-        "narHash": "sha256-EBLEbiePIXEgPlNcsANbPinho+e7XK5Ozh9TwDug/OQ=",
+        "lastModified": 1798219550,
+        "narHash": "sha256-LFN3h542ENPzk2dYCajWCDeuciFNhl5ihsQRZTGhCrw=",
         "ref": "refs/heads/main",
-        "rev": "1fe9725685230866f93c51023d20a1e42b00d132",
-        "revCount": 190,
+        "rev": "c014c965a3e49ff840cf142834cc8ac1510d0558",
+        "revCount": 192,
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       },
       "original": {
-        "rev": "1fe9725685230866f93c51023d20a1e42b00d132",
+        "rev": "c014c965a3e49ff840cf142834cc8ac1510d0558",
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       }

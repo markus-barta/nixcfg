@@ -89,6 +89,8 @@ hosts/csb1/
 | ------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | barta-public       | barta.cm / www.barta.cm                 | Personal mailbridge homepage and privacy                                                                           |
 | bytepoets-memorial | bytepoets.com / www.bytepoets.com       | Memorial page: BYTEPOETS logo, 2011–2026 (OPS-337)                                                                 |
+| barta-pages        | barta.cm/&lt;word&gt;-&lt;name&gt;      | Single private pages (files in /var/lib/csb1-docker/barta-pages), encrypted, noindex (OPS-1152)                    |
+| stichfest          | stichfest.barta.cm                      | Turns a picture into an embroidery file; behind Zitadel (role and address list), own update timer (STICH-2)        |
 | jhw22-wp           | jhw22-wp.hausv.org                      | Public WEG heat-pump page (content in /var/lib/csb1-docker/jhw22-wp), PIN only, noindex (OPS-343)                  |
 | hausv-pause        | hausv-legacy.barta.cm / jhw22.hausv.org | Approved static retirement page, immutable Nix content, priority-1 fallback behind hausv-org (HAUSV-918 / OPS-675) |
 | PAIMOS (ppm)       | pm.barta.cm                             | Project management (paimos v1.x)                                                                                   |

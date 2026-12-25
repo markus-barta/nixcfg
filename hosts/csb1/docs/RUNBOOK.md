@@ -168,6 +168,56 @@ csb1 keeps orphan containers, so first stop and remove it explicitly
 switch to the previous generation. Never stop the whole compose stack. DNS is
 restored separately from the runbook backup.
 
+### Stichfest (STICH-2)
+
+`https://stichfest.barta.cm`: the app `stichfest` (code in the private repository markus-barta/stichfest) behind
+its own oauth2-proxy `stichfest-auth`. The app has no Traefik route; from outside only that proxy reaches it.
+Open without sign-in: `GET /health` and `GET /d/<at least 22 characters>/...` (links for the embroidery shop).
+
+- **New version:** a push to `main` there builds the image with the tag `live`; `stichfest-update.timer` looks every
+  two minutes and recreates only this container. At once: `sudo systemctl start stichfest-update`.
+- **Go back:** revert the commit in the app's repository; the next image follows the same way.
+- **Another person:** a grant with the role `stichfest:user` in the Zitadel project Stichfest, and the address as one
+  more line in `/var/lib/csb1-docker/stichfest-auth/emails` (root:65532 0640, edited in place). No restart, no switch.
+  Never write an address into this public repository.
+- **Take access away:** remove the line; the proxy checks it on every request. Then remove the grant.
+- **Test past the sign-in:** `ssh -L 8786:127.0.0.1:8786` to csb1, then `http://127.0.0.1:8786` with the header
+  `X-Forwarded-Email: test@stichfest.invalid`. That entry listens on csb1's loopback only.
+- **Test the drawing step with the server's key:** `stichfest-probe NAME --upload < picture` runs only
+  `python -m app.probe /data/probe/NAME` in the container. It never shows the key.
+- **Data:** `/var/lib/csb1-docker/stichfest` (uid 10060), in the nightly restic backup.
+- **Secrets:** `csb1-stichfest-env` (OPENROUTER_API_KEY, the same key as funkeykid on hsb1: rotate both together) and
+  `csb1-stichfest-auth-env` (client id, client secret, cookie secret).
+- **DNS** is not behind the Cloudflare proxy: an answer may take five minutes, Cloudflare ends one after about 100 s.
+
+### Private pages under barta.cm (OPS-1152)
+
+`barta-pages` serves single private pages as `https://barta.cm/<word>-<name>`. The files live only on the
+host, in `/var/lib/csb1-docker/barta-pages` (owned by mba). Never write a page's name into a repo or log:
+
+```text
+<word>-<name>.html             # the page, served without .html
+<word>-<name>/<file>           # its other files (js, css, images, fonts, bin); link them with the full path
+<word>-<name>/f/<random>.bin   # large files; browsers keep them for a week, so new content needs a new name
+<word>-<name>/k/<32 hex>.bin   # key file, its name is derived from the page's PIN
+.staging/                      # uploads; names that start with a dot are never served
+```
+
+The content must be encrypted in the files; every file can be downloaded by anyone who has its address.
+Search engines are kept out (`X-Robots-Tag`), there is no directory listing, and `Cache-Control: no-cache`
+shows a new version at once. Every other path on `barta.cm` still goes to `barta-public`.
+
+**PIN guessing** is limited under `k/`: 10 tries at once and then 1 per minute for each visitor (IPv6 per
+/64), and 30 at once and then 30 per minute over all visitors; more gets a 429. Key files are never cached
+and never logged. The counters live in memory: `docker restart csb1-barta-pages-1` clears them. Someone who
+keeps guessing from several addresses can use up the limit for all visitors; that locks people out for a
+while but reveals nothing.
+
+Deploy or replace: copy to `.staging/`, check the sha256 on the host, `chmod 644`, then `mv -T` to the
+final name, the page itself last. Remove: move the files to the trash. Neither needs a restart or a switch.
+Rollback of the service: stop and remove `csb1-barta-pages-1` explicitly, then switch to the previous
+generation.
+
 ### jhw22-wp.hausv.org WEG heat-pump page (OPS-340)
 
 `jhw22-wp` serves `https://jhw22-wp.hausv.org/`: one static page (index.html plus local illustrations in `img/`) about a heat-pump plan

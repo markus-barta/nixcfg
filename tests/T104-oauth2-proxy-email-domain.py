@@ -31,6 +31,11 @@ REQUIRED = {
     "hosts/csb0/docker/compose-spec.nix:hostdash-auth",
     "hosts/csb1/docker/compose-spec.nix:hostdash-auth",
 }
+# STICH-2: admission by an address list on the host instead of a domain. oauth2-proxy admits an address
+# that matches EITHER, so a domain beside the list would only widen it.
+LISTED = {
+    "hosts/csb1/docker/compose-spec.nix:stichfest-auth": "--authenticated-emails-file=/etc/stichfest-auth/emails",
+}
 UNVERIFIED = "--insecure-oidc-allow-unverified-email"
 SCOPE = "--scope=openid email profile"
 SCOPES = {"openid", "email", "profile"}
@@ -100,6 +105,21 @@ def check_services(services: dict) -> int:
             not any(arg.split("=", 1)[0] == UNVERIFIED for arg in args),
             f"{name}: unverified-email flag is forbidden",
         )
+        if name in LISTED:
+            admission = [
+                arg for arg in args
+                if arg.lstrip("-").split("=", 1)[0] in ("email-domain", "authenticated-emails-file")
+            ]
+            require(admission == [LISTED[name]], f"{name}: admission must be exactly the address list")
+            flags = [arg.split("=", 1)[0].lstrip("-") for arg in args]
+            require("config" not in flags, f"{name}: opaque config file is forbidden")
+            require("reverse-proxy" not in flags, f"{name}: X-Forwarded-Uri must not choose the open paths")
+            routes = [arg.split("=", 1)[1] for arg in args if arg.startswith("--skip-auth-route=")]
+            require(
+                bool(routes) and all(r.startswith("GET=^/") and r.endswith("$") and "," not in r for r in routes),
+                f"{name}: open routes must be anchored GET rules without a comma",
+            )
+            continue
         domains = []
         for index, arg in enumerate(args):
             if arg == "--email-domain":
@@ -144,6 +164,7 @@ def check_services(services: dict) -> int:
             require(scopes == [SCOPE], f"{name}: scope must be exactly '{SCOPE}'")
             require(set(SCOPE.split("=", 1)[1].split()) == SCOPES, "scope anchor drift")
     require(REQUIRED <= seen, "required HostDash oauth2-proxy service missing")
+    require(set(LISTED) <= seen, "a proxy with an address list is missing")
     return proxies
 
 
@@ -279,6 +300,32 @@ def mutations(services: dict) -> int:
                     count += 1
                 else:
                     raise AssertionError(f"{name}: session environment override accepted")
+    # STICH-2: the address list is the only admission, and the open routes stay narrow.
+    for name, listed in sorted(LISTED.items()):
+        for replacement in (
+            [],
+            ["--authenticated-emails-file="],
+            ["--email-domain=*"],
+            ["--email-domain=barta.com"],
+            [listed, "--email-domain=*"],
+            [listed, "--email-domain", "barta.com"],
+            [listed, UNVERIFIED],
+            [listed, "--config=/opaque/oauth2-proxy.cfg"],
+            [listed, "--reverse-proxy=true"],
+            [listed, "--skip-auth-route=GET=^/"],
+            [listed, "--skip-auth-route=^/api/$"],
+            [listed, "--skip-auth-route=GET=^/d/[a-z]{22,128}$"],
+        ):
+            candidate = copy.deepcopy(services)
+            args = candidate[name]["command"]
+            index = args.index(listed)
+            args[index : index + 1] = replacement
+            try:
+                check_services(candidate)
+            except AssertionError:
+                count += 1
+            else:
+                raise AssertionError(f"{name}: unsafe admission accepted")
     # A proxy on a newly discovered host must also satisfy the generic rule.
     for args in ([], ["--email-domain=*"], ["--email-domain=barta.com", UNVERIFIED]):
         candidate = copy.deepcopy(services)

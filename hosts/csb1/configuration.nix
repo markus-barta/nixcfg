@@ -229,6 +229,7 @@ in
     ./hausnetz-cd-alert.nix # OPS-705: independent one-shot Telegram alarm, existing credential
     ./garage-bot-watch.nix # OPS-604: page when the garage Telegram bot (Node-RED on csb0) stops polling
     ./hausvogt-health-watch.nix # OPS-675: read-only public health witness for the new Hausvogt
+    ./stichfest.nix # STICH-2: secrets, folders and update timer of stichfest.barta.cm
     ./docker-image-gc.nix # OPS-327: daily GC of unused release images + old build cache (never prune -a)
     ../../modules/shared/fleet-alerts/heartbeat.nix # OPS-107: let csb0 see this poller is alive
     ./hardware-configuration.nix
@@ -311,6 +312,7 @@ in
       "jobs-at"
       "minio"
       "paimos-www"
+      "stichfest-auth"
     ];
     # OPS-297: MinIO withdrew its community images from Docker Hub and quay.io,
     # so `pull minio` is denied and aborted the whole weekly update (failing
@@ -946,6 +948,8 @@ in
       # OPS-343: WEG page content (copy deploys; nginx in jhw22-wp reads it read-only).
       "d ${dockerRoot}/jhw22-wp 0755 mba users -"
       "d ${dockerRoot}/jhw22-wp/releases 0755 mba users -"
+      # OPS-1152: single private pages (copy deploys; nginx in barta-pages reads them read-only).
+      "d ${dockerRoot}/barta-pages 0755 mba users -"
       "d ${dockerRoot}/hausv-org-backup-snapshot 0700 root root -"
       "d ${dockerRoot}/hausv-postgres-backup-snapshot 0700 root root -"
 
