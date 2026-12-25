@@ -168,6 +168,19 @@ csb1 keeps orphan containers, so first stop and remove it explicitly
 switch to the previous generation. Never stop the whole compose stack. DNS is
 restored separately from the runbook backup.
 
+### Private pages under barta.cm (OPS-1152)
+
+`barta-pages` serves single HTML files as `https://barta.cm/<word>-<random>`. The files live only on the
+host, in `/var/lib/csb1-docker/barta-pages/<word>-<random>.html` (owned by mba). Never write such a name
+into a repo, ticket or log. The content must be encrypted in the file; the address alone protects nothing.
+Search engines are kept out (`X-Robots-Tag`), there is no directory listing, and `Cache-Control: no-cache`
+shows a new version at once. Every other path on `barta.cm` still goes to `barta-public`.
+
+Deploy or replace: copy to a name that ends in `.partial` in that directory, check its sha256 on the host,
+`chmod 644`, then `mv -T` it to the final name. Remove: move the file to the trash. Neither needs a
+restart or a switch. Rollback of the service: stop and remove `csb1-barta-pages-1` explicitly, then switch
+to the previous generation.
+
 ### jhw22-wp.hausv.org WEG heat-pump page (OPS-340)
 
 `jhw22-wp` serves `https://jhw22-wp.hausv.org/`: one static page (index.html plus local illustrations in `img/`) about a heat-pump plan
