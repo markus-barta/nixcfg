@@ -133,6 +133,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ../../modules/joe-results-producer # JOED-39 — paper-only Results producer
     ../../modules/joedesk-watcher # JOED-149 — unauthenticated JoeDesk/nixcfg state watcher
     ../../modules/agent-mailbox # OPS-272 — Amy/OPS tailnet text mailbox
+    ../../modules/joedesk-driver # JoeDesk delivery driver (user service) — DRAFT, disabled
     ./hardware-configuration.nix
     ./disk-config.zfs.nix
     ../../modules/hostdash-status.nix # NIX-280 — same-origin runtime status artifact for HostDash
@@ -1926,4 +1927,31 @@ assert joeSet.pusher != null && joeSet.executor != null;
     group = "users";
     mode = "0400";
   };
+
+  # JoeDesk delivery driver (draft, disabled; modules/joedesk-driver/README.md).
+  # Enabling needs Markus's go plus two agenix secrets, shown here as placeholders
+  # (the encrypted files live in the private nixcfg-secrets input, not in this repo):
+  #
+  #   age.secrets.hsb0-jd-driver-env = {   # one line: GH_TOKEN=<fine-grained PAT>
+  #     file = secretPath "hsb0-jd-driver-env.age";
+  #     owner = "mba";
+  #     group = "users";
+  #     mode = "0400";
+  #   };
+  #   age.secrets.hsb0-jd-csb0-switch-key = {   # ssh private key, csb0 forced command only
+  #     file = secretPath "hsb0-jd-csb0-switch-key.age";
+  #     owner = "mba";
+  #     group = "users";
+  #     mode = "0400";
+  #   };
+  #   nixcfg.joedeskDriver = {
+  #     enable = true;
+  #     autoStart = false;
+  #     environmentFile = config.age.secrets.hsb0-jd-driver-env.path;
+  #     csb0SwitchHook = {
+  #       identityFile = config.age.secrets.hsb0-jd-csb0-switch-key.path;
+  #       knownHostsEntry = "<csb0 tailnet address> ssh-ed25519 <csb0 host public key>";
+  #     };
+  #   };
+  nixcfg.joedeskDriver.enable = false;
 }
