@@ -8,6 +8,7 @@ alert). This file owns only WHAT is checked and HOW it reads to a human.
 from __future__ import annotations
 
 import datetime
+import errno
 import json
 import os
 import re
@@ -237,6 +238,10 @@ def check_emergency_login(host: dict) -> list[Problem]:
     return found
 
 
+class Asleep(Exception):
+    """A Mac cannot be reached: it sleeps or is away. On an awake one at least the connection works."""
+
+
 def read_report(host: dict) -> list[str]:
     """The lines a server answers with. It ends with "ok"; without it the answer is cut.
 
@@ -244,7 +249,14 @@ def read_report(host: dict) -> list[str]:
     """
     raw = b""
     end_of_time = time.monotonic() + TIMEOUT
-    with socket.create_connection((host["address"], host["port"]), timeout=TIMEOUT) as sock:
+    try:
+        sock = socket.create_connection((host["address"], host["port"]), timeout=TIMEOUT)
+    except OSError as error:
+        unreachable = isinstance(error, TimeoutError) or error.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH)
+        if host.get("sleeps") and unreachable:
+            raise Asleep from error
+        raise
+    with sock:
         while len(raw) < 65536:
             left = end_of_time - time.monotonic()
             if left <= 0:
@@ -259,16 +271,19 @@ def read_report(host: dict) -> list[str]:
     return lines
 
 
-def last_known(key: str, *, alerted: bool) -> list[Problem]:
+def last_known(key: str, *, alerted: bool, unread: bool = False) -> list[Problem]:
     """What the last run knew about this server. No answer is no recovery.
 
     `alerted`: only what was already sent; then a single reading stays a single reading.
+    `unread`: also that it was not readable, for a run that could not find out anything new.
     """
     seen = engine.load_state(STATE_PATH)["seen"]
     return [
         Problem(known, str(entry.get("text") or known))
         for known, entry in seen.items()
-        if known.startswith(f"{key}:") and known != f"{key}:unread" and (entry.get("alerted") or not alerted)
+        if known.startswith(f"{key}:")
+        and (unread or known != f"{key}:unread")
+        and (entry.get("alerted") or not alerted)
     ]
 
 
@@ -312,11 +327,9 @@ def check_free_space(host: dict) -> list[Problem]:
             disks[disk] = (int(free), int(total))
             if not 0 <= int(free) <= int(total) or not int(total):
                 raise ValueError("impossible numbers")
+    except Asleep:
+        return last_known(key, alerted=True, unread=True)
     except Exception as error:  # noqa: BLE001
-        # A Mac that sleeps or is away gives no answer at all. An awake one without the service
-        # refuses the connection, and that is a problem as on any other host.
-        if host.get("sleeps") and isinstance(error, OSError) and not isinstance(error, ConnectionError):
-            return last_known(key, alerted=True)
         return last_known(key, alerted=True) + [
             Problem(
                 f"{key}:unread",

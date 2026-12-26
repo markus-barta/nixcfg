@@ -39,6 +39,7 @@ def load_checks():
 
 
 checks = load_checks()
+CONNECT = checks.socket.create_connection
 
 
 class Alerts(unittest.TestCase):
@@ -200,44 +201,58 @@ class Alerts(unittest.TestCase):
         self.assertEqual([p.key for p in checks.collect()], ["space:hsb1:unread"])
         self.assertLess(time.monotonic() - start, 1.5)
 
+    def connecting(self, error: OSError | None) -> None:
+        """What the next connections end with; None: they work."""
+
+        def fail(*_, **__):
+            raise error
+
+        checks.socket.create_connection = fail if error else CONNECT
+        self.addCleanup(setattr, checks.socket, "create_connection", CONNECT)
+
     def test_a_sleeping_mac_is_no_problem_and_no_recovery(self):
         self.host["sleeps"] = True
-        connect = checks.socket.create_connection
-        self.addCleanup(setattr, checks.socket, "create_connection", connect)
+        asleep = (
+            TimeoutError("timed out"),
+            OSError(errno.EHOSTUNREACH, "No route to host"),
+            OSError(errno.ENETUNREACH, "Network is unreachable"),
+        )
 
-        def asleep(error):
-            def fail(*_, **__):
-                raise error
+        def sleep():
+            for error in asleep:
+                self.connecting(error)
+                self.assertEqual(self.poll(3), [], error)
+            self.connecting(None)
 
-            checks.socket.create_connection = fail
-
-        silent = (TimeoutError("timed out"), OSError(errno.EHOSTUNREACH, "No route to host"))
-        for error in silent:
-            asleep(error)
-            self.assertEqual(self.poll(3), [], error)
-        checks.socket.create_connection = connect
+        sleep()
         self.free(zroot=5)
         self.assertIn("zroot is getting full", self.one(self.poll(2)))
-        for error in silent:
-            asleep(error)
-            self.assertEqual(self.poll(3), [], error)
-        checks.socket.create_connection = connect
+        sleep()
         self.free()
         self.assertIn("Cleared", self.one(self.poll(2)))
-        # Awake, but nobody answers or the answer is cut.
-        self.answer = b""
-        self.assertIn("free space not readable (ValueError)", self.one(self.poll(2)))
+        # Awake, but the service is not there. That it sleeps then is no recovery either.
+        self.connecting(ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"))
+        self.assertIn("free space not readable (ConnectionRefusedError)", self.one(self.poll(3)))
+        sleep()
+        self.assertIn("Cleared", self.one(self.poll(2)))
+
+    def test_an_awake_mac_that_does_not_answer_is_a_problem(self):
+        self.host["sleeps"] = True
+        checks.TIMEOUT = 0.3
+        self.addCleanup(setattr, checks, "TIMEOUT", 5)
         self.free()
-        self.poll(2)
-        asleep(ConnectionRefusedError())
-        self.assertIn("free space not readable (ConnectionRefusedError)", self.one(self.poll(2)))
+        for answer, drop, error in ((b"", 0, "ValueError"), (b"zroot\t1", 0, "ValueError"), (self.answer, 0.1, "TimeoutError")):
+            with self.subTest(error, drop=drop):
+                self.answer, self.drop = answer, drop
+                self.assertIn(f"free space not readable ({error})", self.one(self.poll(3)))
+                self.free()
+                self.drop = 0
+                self.assertIn("Cleared", self.one(self.poll(2)))
+        self.connecting(PermissionError(errno.EACCES, "Permission denied"))
+        self.assertIn("free space not readable (PermissionError)", self.one(self.poll(2)))
 
     def test_a_server_does_not_sleep(self):
-        def fail(*_, **__):
-            raise TimeoutError("timed out")
-
-        self.addCleanup(setattr, checks.socket, "create_connection", checks.socket.create_connection)
-        checks.socket.create_connection = fail
+        self.connecting(TimeoutError("timed out"))
         self.assertIn("free space not readable (TimeoutError)", self.one(self.poll(2)))
 
     def test_wiring(self):
