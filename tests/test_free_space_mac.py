@@ -76,6 +76,9 @@ class FreeSpaceMac(unittest.TestCase):
             if "freeSpace.enable = true;" in path.read_text()
         )
         self.assertEqual(having, ["hosts/mbp2606/home-ci.nix", "hosts/mbp2607/home.nix"])
+        # home-ci.nix imports single modules, the other one gets them all.
+        for path in ("hosts/mbp2606/home-ci.nix", "modules/uzumaki/home-manager.nix"):
+            self.assertRegex((REPO / path).read_text(), r"(?m)^ *\S*/free-space\.nix\b")
 
 
 if __name__ == "__main__":
