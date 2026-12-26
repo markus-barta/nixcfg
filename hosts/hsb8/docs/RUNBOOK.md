@@ -651,13 +651,14 @@ same hours and with the same choice of snapshot:
 ```bash
 ssh mba@192.168.1.100 'sudo bash -euo pipefail -s' <<'EOF'
 umask 077
+now=/var/lib/pixdcon/config.json
 new=$(mktemp -d /var/lib/pixdcon-restore.XXXXXX)
-docker exec restic-cron-hetzner restic dump latest /backup/var/lib/pixdcon/config.json > "$new/config.json"
+docker exec restic-cron-hetzner restic dump latest /backup$now > "$new/config.json"
 jq -e '.devices and .scenes' "$new/config.json" >/dev/null
+trap 'test -e "$now" || mv "$new/config.json.before" "$now" || true; docker start pixdcon' EXIT
 docker stop pixdcon
-if [ -e /var/lib/pixdcon/config.json ]; then cp -p /var/lib/pixdcon/config.json "$new/config.json.before"; fi
-install -m 0600 -o root -g root "$new/config.json" /var/lib/pixdcon/config.json
-docker start pixdcon
+if [ -e "$now" ]; then mv "$now" "$new/config.json.before"; fi
+mv "$new/config.json" "$now"
 echo "previous state: $new"
 EOF
 ```
