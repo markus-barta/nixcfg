@@ -21,18 +21,19 @@ p6=${p6:-GREEN}
 lvl_for() {
   local L="$1" last="$2" hn="$3"
   local swf="$HOME/.local/share/ops-qa/state/swapred-$hn"
-  case "$L" in *cores=*) ;; *)
-    { echo 0 >"$swf"; } 2>/dev/null # a failed probe breaks the row of the swap rule below
+  local df mf sw l1 th gl=14
+  df=$(echo "$L" | sed -nE 's/.*data_free_gb=([0-9]+).*/\1/p')
+  mf=$(echo "$L" | sed -nE 's/.*mem_free_pct=([0-9]+).*/\1/p')
+  sw=$(echo "$L" | sed -nE 's/.*swap_used_mb=([0-9]+).*/\1/p')
+  l1=$(echo "$L" | sed -nE 's/.*load="([0-9]+[0-9.]*).*/\1/p')
+  th=$(echo "$L" | sed -nE 's/.*cpu_speed_limit=([0-9]+).*/\1/p')
+  # A failed probe or one with a missing value says nothing about the Mac: RED, and it breaks the row of the swap rule below.
+  # Before 2026-12-26 a single missing value could read GREEN.
+  if [ -z "$df" ] || [ -z "$mf" ] || [ -z "$sw" ] || [ -z "$l1" ] || [ -z "$th" ]; then
+    { echo 0 >"$swf"; } 2>/dev/null
     echo RED
     return
-    ;;
-  esac
-  local df mf sw l1 th gl=14
-  df=$(echo "$L" | sed -E 's/.*data_free_gb=([0-9]+).*/\1/')
-  mf=$(echo "$L" | sed -E 's/.*mem_free_pct=([0-9]+).*/\1/')
-  sw=$(echo "$L" | sed -E 's/.*swap_used_mb=([0-9]+).*/\1/')
-  l1=$(echo "$L" | sed -E 's/.*load="([0-9.]+).*/\1/')
-  th=$(echo "$L" | sed -E 's/.*cpu_speed_limit=([0-9]+).*/\1/')
+  fi
   [ "$last" != GREEN ] && gl=12
   local bp bs
   bp=$(echo "$L" | sed -nE 's/.*batt_pct=(-?[0-9]+).*/\1/p')
