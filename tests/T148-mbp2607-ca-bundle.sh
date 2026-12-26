@@ -2,7 +2,7 @@
 # mbp2607's Home Manager configuration. Eval-only: nothing is built.
 # OPS-424: Nix programs use the root certificates of the pinned nixpkgs, not the old bundle of the
 #   default profile.
-# OPS-305: package caches, agent worktrees and Codex's state are left out of Time Machine. The
+# OPS-305, OPS-539: package caches, agent worktrees and Codex's state are left out of Time Machine. The
 #   activation step runs here on a stand-in home with a stand-in for tmutil.
 set -euo pipefail
 
@@ -26,7 +26,10 @@ fi
 
 home=$(mktemp -d)
 trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$home"' EXIT
-mkdir -p "$home"/{.aeon,.codex,.npm,go} "$home"/Code/{.worktrees,aeon-worktrees,nixcfg} # nixcfg-worktrees is missing
+history=.local/share/inspr/codex/admin/thread_history_1.sqlite                                        # a file, not a folder
+mkdir -p "$home"/{.aeon,.codex,.mtplx/models,.npm,go} "$home"/Code/{.worktrees,aeon-worktrees,nixcfg} # nixcfg-worktrees is missing
+mkdir -p "$home/${history%/*}/sessions"                                                               # sessions stay in the backup
+: >"$home/$history"
 exclusions=${exclusions//\/Users\/markus\//$home/}
 exclusions=${exclusions//\/usr\/bin\/tmutil/tmutil}
 # $1: exit code of the stand-in tmutil. Prints its calls and what a switch would show.
@@ -44,7 +47,7 @@ exclude() {
     echo 'switch goes on'
   )
 }
-calls=$(printf 'tmutil addexclusion %s\n' "$home"/{.codex,.npm,Code/.worktrees,Code/aeon-worktrees,go})
+calls=$(printf 'tmutil addexclusion %s\n' "$home"/{.codex,"$history",.mtplx/models,.npm,Code/.worktrees,Code/aeon-worktrees,go})
 if [ "$(exclude 0)" != "$calls"$'\nswitch goes on' ]; then
   printf 'T148 failed: Time Machine exclusions on mbp2607\n  expected: %s\n  actual:   %s\n' "$calls" "$(exclude 0)" >&2
   exit 1
@@ -54,8 +57,8 @@ if [ -e "$home/Code/nixcfg-worktrees" ]; then
   exit 1
 fi
 refused=$(exclude 80) || true
-if [ "$(grep -c '^time-machine: could not leave out' <<<"$refused")" != 5 ] || [ "${refused##*$'\n'}" != 'switch goes on' ]; then
+if [ "$(grep -c '^time-machine: could not leave out' <<<"$refused")" != 7 ] || [ "${refused##*$'\n'}" != 'switch goes on' ]; then
   printf 'T148 failed: a refusal by tmutil must be named and must not stop the switch\n%s\n' "$refused" >&2
   exit 1
 fi
-printf 'T148 ok: %s; 5 of 5 existing folders left out of Time Machine\n' "$actual"
+printf 'T148 ok: %s; 7 of 7 existing paths left out of Time Machine\n' "$actual"
