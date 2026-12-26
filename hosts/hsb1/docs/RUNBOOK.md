@@ -4104,6 +4104,21 @@ ssh mba@192.168.1.101 "journalctl -f"
 | Scrypted       | <http://192.168.1.101:10443> |
 | Apprise        | <http://192.168.1.101:8001>  |
 
+### Node-RED: login of the editor (OPS-561)
+
+- The editor and the admin API (read, deploy, press an inject) need a login. User `markus`, password in 1Password; the host only has its bcrypt hash.
+- Flow endpoints need none: `/webserver/...` (sounds), `/ruf` (doorbell page).
+- Scripts on hsb1 use the token, without showing it:
+
+  ```bash
+  ( set -a; . /run/agenix/hsb1-nodered-admin-env; set +a
+    curl -s -H @<(printf 'Authorization: Bearer %s' "$NODERED_API_TOKEN") http://localhost:1880/flows -o flows.json )
+  ```
+
+- Where it is set: `hosts/hsb1/docker/nodered-settings.js` adds the login to `/data/settings.js`; the values come from `hsb1-nodered-admin-env.age`.
+- New password: write a new `hsb1-nodered-admin-env.age` (this also makes a new token), pin it and switch; the switch recreates the container.
+- Locked out: the flows run on. Way back is the previous generation; it starts Node-RED without a login.
+
 ---
 
 ## Smarthome Stack

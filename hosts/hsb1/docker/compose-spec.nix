@@ -387,6 +387,7 @@ in
         "/home/mba/docker/mounts/nodered/pixoo-venv:/pixoo-venv"
         "/home/mba/docker/mounts/nodered/webserver:/webserver"
         "/home/mba/docker/mounts/nodered/pixoo-media:/pixoo-media"
+        "${./nodered-settings.js}:/opt/nixcfg/nodered-settings.js:ro" # login for editor and admin API (OPS-561)
       ];
       # NIX-158 P4: blanket /home/mba/secrets:/secrets mount removed — it exposed
       # the ENTIRE plaintext secrets dir to nodered but had NO live consumer (the
@@ -394,6 +395,7 @@ in
       # arrive via env_file (agenix hsb1-smarthome-env) only.
       env_file = [
         "/run/agenix/hsb1-smarthome-env"
+        "/run/agenix/hsb1-nodered-admin-env" # password hash and script token (OPS-561)
       ];
       entrypoint = [
         "/bin/bash"
@@ -405,6 +407,8 @@ in
         "--"
         "--userDir"
         "/data"
+        "--settings"
+        "/opt/nixcfg/nodered-settings.js"
       ];
       logging = {
         driver = "json-file";

@@ -1157,6 +1157,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: python3 tests/T119-nodered-startup.py
 
+      - name: Verify the login of the hsb1 Node-RED editor and admin API (OPS-561)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: node tests/T150-nodered-login.mjs
+
       - name: Verify Higgsfield CLI Home Manager contract
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 --run tests/T67-higgsfield-cli-home-manager.sh
