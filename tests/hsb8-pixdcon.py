@@ -18,8 +18,11 @@ DEVICES = ["100.64.0.14", "100.64.0.2"]
 # Docker must not create the source: without the guard's directory the container does not start.
 GUARD_MOUNT = {"type": "bind", "source": "/run/pixdcon-tailnet-guard", "target": "/run/tailnet-guard",
                "read_only": True, "bind": {"create_host_path": False}}
-# OPS-1159: the broker has no login, so pixdcon only reads values there and takes no command. All three or none.
+# OPS-1159: the broker has no login, so pixdcon only reads values there and takes no command.
 MQTT = {"MOSQUITTO_HOST": "mosquitto", "PIXDCON2_MQTT_ANONYMOUS": "1", "PIXDCON2_MQTT_CONTROL": "0"}
+# The last images on hsb8 that do not know PIXDCON2_MQTT_CONTROL and would take commands (sha-9e0d79b, sha-1246fd7).
+TOO_OLD = {"69648c0c1ce05cfa2799892ce68287f752db7c211c697157401121e8992c243f",
+           "752370b947342b2dd89eb15151b27f52fee667e9c9e5f18a1e12bd2e257b84bb"}
 
 
 def servers():
@@ -54,6 +57,7 @@ def problems(host):
     require(tag.startswith("ghcr.io/markus-barta/pixdcon2:") and "@" not in tag
             and len(digest) == 64 and set(digest) <= set("0123456789abcdef") and set(digest) != {"0"},
             "the image must be pinned by a real digest, or the weekly update replaces it")
+    require(digest not in TOO_OLD, "this image takes commands over MQTT: go back by generation, not by the image")
 
     require(host["lan"] and service.get("ports") == [f"{ip}:8080:8080" for ip in [*host["lan"], TAILNET]],
             "8080 must be published on the LAN and the tailnet address of the host and nowhere else")
@@ -120,6 +124,8 @@ def mutants(host):
     yield "tag without digest", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest"))
     yield "digest of zeros", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest@sha256:" + "0" * 64))
     yield "short digest", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest@sha256:0123abcd"))
+    for digest in sorted(TOO_OLD):
+        yield f"older image {digest[:8]}", mutant(service(image="ghcr.io/markus-barta/pixdcon2:old@sha256:" + digest))
     yield "another image", mutant(service(image="ghcr.io/someone/pixdcon2:latest@sha256:" + "1" * 64))
     yield "devices in the start configuration", mutant(lambda h: h.update(start=['{"devices": [1], "scenes": {}}']))
     for port in ("8080:8080", "0.0.0.0:8080:8080", "[::]:8080:8080", "100.64.0.3:8080:8080", "192.168.1.101:8080:8080"):
