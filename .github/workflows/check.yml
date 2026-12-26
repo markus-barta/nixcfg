@@ -737,6 +737,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T90-nix-gc-home-manager.sh
 
+      - name: Verify what a Mac answers when csb0 asks for its free space (OPS-284)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: python3 tests/test_free_space_mac.py
+
       - name: Verify root certificates and Time Machine exclusions on mbp2607 (OPS-424, OPS-305)
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T148-mbp2607-ca-bundle.sh
