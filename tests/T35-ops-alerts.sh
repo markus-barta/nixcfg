@@ -27,6 +27,9 @@ grep -Fq 'EMERGENCY_LOGINS_JSON' "${csb0mod}"
 # OPS-485: smartd's warnings of the four physical servers, from the hook to the message.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_ops_alerts_disk_warnings.py' -v
+# OPS-284: the free space of all six servers, what they answer and what csb0 makes of it.
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
+  discover -s "${repo}/tests" -p 'test_free_space.py' -v
 for module in "${heartbeat}" "${fleetlib}" "${csb0mod}" "${csb1mod}"; do
   nix-instantiate --parse "${module}" >/dev/null
 done
