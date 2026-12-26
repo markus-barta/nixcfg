@@ -181,7 +181,7 @@
     pixdcon = {
       # The pin; newer than hsb1's since PIXD-225. The weekly update can only fetch this digest again; a new
       # image needs a PR. Way back: the previous generation, never an older image with the MQTT lines below.
-      image = "ghcr.io/markus-barta/pixdcon2:sha-565e36f@sha256:7d1f5b106de3d3ac47082bc6c9d5876957421d99c23073995ca22e605b32f86f";
+      image = "ghcr.io/markus-barta/pixdcon2:sha-80e227e@sha256:d002fc7426a801ac4b252d9cf5772d607d3085f1aaa73e44845a67cbb2159546";
       container_name = "pixdcon";
       restart = "unless-stopped";
       read_only = true;
