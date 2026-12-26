@@ -7,17 +7,22 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const file = join(root, "hosts/hsb1/docker/nodered-settings.js");
 const require = createRequire(import.meta.url);
-const base = join(mkdtempSync(join(tmpdir(), "t150-")), "settings.js");
+// The file under test, with a stand-in for the settings that live on hsb1.
+const dir = mkdtempSync(join(tmpdir(), "t150-"));
+const base = join(dir, "settings.js");
 writeFileSync(base, 'module.exports = { uiPort: 1880, flowFile: "flows.json", adminAuth: "old" };');
+const source = readFileSync(join(root, "hosts/hsb1/docker/nodered-settings.js"), "utf8").split('"/data/settings.js"');
+assert.equal(source.length, 2, "exactly one require of the settings on hsb1");
+const file = join(dir, "nodered-settings.js");
+writeFileSync(file, source.join(JSON.stringify(base)));
 
 const hash = "$2y$10$" + "a".repeat(53); // the shape htpasswd -B -C 10 writes, no real hash
 const b64 = (text) => Buffer.from(text).toString("base64");
 const token = "t".repeat(40);
 const load = (env) => {
   for (const key of ["NODERED_ADMIN_HASH_B64", "NODERED_API_TOKEN"]) delete process.env[key];
-  Object.assign(process.env, { NODERED_BASE_SETTINGS: base }, env);
+  Object.assign(process.env, env);
   delete require.cache[require.resolve(file)];
   return require(file);
 };
@@ -30,7 +35,7 @@ assert.equal(full.adminAuth.type, "credentials");
 assert.equal(full.adminAuth.default, undefined, "no rights without login");
 assert.deepEqual(full.adminAuth.users, [{ username: "markus", password: hash, permissions: "*" }]);
 assert.equal((await full.adminAuth.tokens(token)).permissions, "*");
-for (const wrong of ["", undefined, null, token + "x", token.slice(1), [token, token], [token], {}, Object.create(null)])
+for (const wrong of ["", undefined, null, token + "x", token.slice(1), "x" + token.slice(1), [token, token], [token], {}, Object.create(null)])
   assert.equal(await full.adminAuth.tokens(wrong), null, `token ${JSON.stringify(wrong)}`);
 for (const kind of ["$2a$10$", "$2b$12$"]) {
   const other = kind + "b".repeat(53);

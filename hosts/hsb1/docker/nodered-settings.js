@@ -8,7 +8,10 @@
 // A missing or broken value closes that way in; the flows run on.
 const crypto = require("crypto");
 
-const digest = (value) => crypto.createHash("sha256").update(value).digest();
+const same = (given, expected) => {
+  const [a, b] = [Buffer.from(given), Buffer.from(expected)];
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
 
 const adminAuth = (env) => {
   const hash = Buffer.from(env.NODERED_ADMIN_HASH_B64 || "", "base64").toString(
@@ -22,15 +25,13 @@ const adminAuth = (env) => {
       ? [{ username: "markus", password: hash, permissions: "*" }]
       : [],
     tokens: async (given) =>
-      typeof given === "string" &&
-      token.length >= 32 &&
-      crypto.timingSafeEqual(digest(given), digest(token))
+      typeof given === "string" && token.length >= 32 && same(given, token)
         ? { username: "host-script", permissions: "*" }
         : null,
   };
 };
 
 module.exports = {
-  ...require(process.env.NODERED_BASE_SETTINGS || "/data/settings.js"),
+  ...require("/data/settings.js"),
   adminAuth: adminAuth(process.env),
 };
