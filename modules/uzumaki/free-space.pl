@@ -1,16 +1,15 @@
 #!/usr/bin/perl
 # OPS-284, see free-space.nix. launchd starts this once per connection, with the connection as
-# standard input and output. The answer: "Data<TAB>free bytes<TAB>total bytes", then "ok".
-# Arguments: the volume, and the only network that gets an answer (address and prefix length).
+# standard input, output and error. The answer: "Data<TAB>free bytes<TAB>total bytes", then "ok".
+# Arguments: the volume, and the address of the only one who gets an answer.
 use strict;
 use warnings;
-use Socket qw(inet_aton sockaddr_in);
+use Socket qw(inet_ntoa sockaddr_in);
 
-my ($volume, $network, $length) = @ARGV;
-my $number = sub { unpack("N", shift) };
-my $mask = (0xffffffff << (32 - $length)) & 0xffffffff;
+open(STDERR, ">", "/dev/null") or exit 0;
+my ($volume, $asker) = @ARGV;
 my (undef, $peer) = sockaddr_in(getpeername(STDIN) // exit 0);
-exit 0 if ($number->($peer) & $mask) != ($number->(inet_aton($network)) & $mask);
+exit 0 unless inet_ntoa($peer) eq $asker;
 
 alarm 10;
 open(my $df, "-|", "/bin/df", "-P", "-k", $volume) or exit 0;

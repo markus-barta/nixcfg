@@ -6,9 +6,10 @@
 # and that is no problem; one that is awake and refuses is.
 #
 # launchd listens itself and starts the script only for a question. The tailnet address does not exist
-# yet at login, so it listens on every network, and the script answers nobody but the tailnet.
+# yet at login, so it listens on every network, and the script answers nobody but csb0. In a foreign
+# Wi-Fi a stranger can at most start this short script and gets nothing.
 #
-# By hand, from a server: `nc 100.64.0.14 9110 </dev/null`
+# By hand, from csb0: `nc 100.64.0.14 9110 </dev/null`
 {
   config,
   lib,
@@ -35,8 +36,7 @@
           "/usr/bin/perl"
           "${./free-space.pl}"
           "/System/Volumes/Data" # shares its free space with every other volume of the disk
-          "100.64.0.0"
-          "10"
+          "100.64.0.8" # csb0
         ];
         inetdCompatibility.Wait = false;
         Sockets.Listeners = {
