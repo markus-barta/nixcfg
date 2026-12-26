@@ -5,10 +5,13 @@ The script is the real one. Stand-ins: `zfs` and `df` (their documented output).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -80,6 +83,39 @@ class FreeSpace(unittest.TestCase):
         self.assertNotIn("ok", self.report("/", POOLS="zroot\t10\t90\n", ZFS_STATUS="1"))
         self.assertNotIn("ok", self.report("/", "/gone"))
 
+    def test_no_ok_after_a_measurement_that_is_no_number(self):
+        for pools in ("zroot\t-\t90\n", "zroot\t10\t-\n", "zroot\t10\n", "zroot\t10\tused\nmedia\t1\t1\n"):
+            self.assertEqual(self.report("/", POOLS=pools), [], pools)
+
+    def test_a_hanging_measurement_is_not_joined_by_more(self):
+        hanging = self.root / "hanging"
+        zfs = (self.root / "zfs").read_text()
+        (self.root / "zfs").write_text(f"#!/usr/bin/env bash\necho x >>'{hanging}'\nexec sleep 30\n")
+        first = subprocess.Popen(
+            ["bash", str(SCRIPT)],
+            env={"PATH": f"{self.root}:{os.environ['PATH']}", "FREE_SPACE_ZFS_DEVICE": str(self.device)},
+            stdout=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        def end() -> None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(first.pid, signal.SIGKILL)
+            first.wait()
+
+        self.addCleanup(end)
+        for _ in range(200):
+            if hanging.exists():
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the measurement did not start")
+        first.kill()  # systemd ends the script, but `zfs` stays
+        self.assertEqual(self.report("/"), [])
+        self.assertEqual(hanging.read_text(), "x\n")
+        end()
+        (self.root / "zfs").write_text(zfs)
+        self.assertEqual(self.report("/"), ["/\t300\t400", "ok"])
+
     def test_service(self):
         """The service measures the local disks and pools of its server and answers only the tailnet."""
         expression = """
@@ -94,7 +130,7 @@ let
   };
   m = import ./modules/shared/free-space.nix {
     inherit lib;
-    pkgs = { coreutils = "coreutils"; writeShellApplication = a: "/" + toString a.runtimeInputs; };
+    pkgs = { coreutils = "coreutils"; util-linux = "util-linux"; writeShellApplication = a: "/" + toString a.runtimeInputs; };
     config = {
       nixcfg.emergencyLogin.tailnetAddress = "100.64.0.99";
       boot.zfs = { enabled = zfs; package = "zfs"; };
@@ -113,8 +149,8 @@ in {
 }
 """
         for zfs, start, devices in (
-            ("true", "/coreutils zfs/bin/free-space /boot", ["/dev/zfs rw"]),
-            ("false", "/coreutils/bin/free-space / /boot", []),
+            ("true", "/coreutils util-linux zfs/bin/free-space /boot", ["/dev/zfs rw"]),
+            ("false", "/coreutils util-linux/bin/free-space / /boot", []),
         ):
             module = json.loads(
                 subprocess.check_output(

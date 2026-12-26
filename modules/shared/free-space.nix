@@ -31,12 +31,15 @@ let
     name = "free-space";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.util-linux # flock
     ]
     ++ lib.optional config.boot.zfs.enabled config.boot.zfs.package;
     text = builtins.readFile ./free-space.sh;
   };
 in
 {
+  # A switch does not restart a socket whose settings changed. After a new address or port:
+  # `sudo systemctl restart free-space.socket`. Until then csb0 reports "not readable".
   systemd.sockets.free-space = {
     description = "Free space of this server, tailnet only (OPS-284)";
     wantedBy = [ "sockets.target" ];
@@ -57,6 +60,8 @@ in
   };
   systemd.services."free-space@" = {
     description = "Report the free space of this server (OPS-284)";
+    # One instance per question: a failed one must not stay in the list of failed units.
+    unitConfig.CollectMode = "inactive-or-failed";
     serviceConfig = {
       StandardOutput = "socket";
       ExecStart = lib.escapeShellArgs ([ "${report}/bin/free-space" ] ++ mounts);
