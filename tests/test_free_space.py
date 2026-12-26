@@ -5,10 +5,8 @@ The script is the real one. Stand-ins: `zfs` and `df` (their documented output).
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
-import signal
 import subprocess
 import tempfile
 import time
@@ -88,31 +86,28 @@ class FreeSpace(unittest.TestCase):
             self.assertEqual(self.report("/", POOLS=pools), [], pools)
 
     def test_a_hanging_measurement_is_not_joined_by_more(self):
-        hanging = self.root / "hanging"
+        started, end = self.root / "started", self.root / "end"
+        self.addCleanup(end.touch)
         zfs = (self.root / "zfs").read_text()
-        (self.root / "zfs").write_text(f"#!/usr/bin/env bash\necho x >>'{hanging}'\nexec sleep 30\n")
+        (self.root / "zfs").write_text(
+            f"#!/usr/bin/env bash\necho x >>'{started}'\nwhile [ ! -e '{end}' ]; do sleep 0.1; done\n"
+        )
         first = subprocess.Popen(
             ["bash", str(SCRIPT)],
             env={"PATH": f"{self.root}:{os.environ['PATH']}", "FREE_SPACE_ZFS_DEVICE": str(self.device)},
             stdout=subprocess.DEVNULL,
-            start_new_session=True,
         )
-        def end() -> None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(first.pid, signal.SIGKILL)
-            first.wait()
-
-        self.addCleanup(end)
         for _ in range(200):
-            if hanging.exists():
+            if started.exists():
                 break
             time.sleep(0.05)
         else:
             self.fail("the measurement did not start")
         first.kill()  # systemd ends the script, but `zfs` stays
+        first.wait()
         self.assertEqual(self.report("/"), [])
-        self.assertEqual(hanging.read_text(), "x\n")
-        end()
+        self.assertEqual(started.read_text(), "x\n")
+        end.touch()
         (self.root / "zfs").write_text(zfs)
         self.assertEqual(self.report("/"), ["/\t300\t400", "ok"])
 
