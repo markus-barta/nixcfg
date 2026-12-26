@@ -5,6 +5,7 @@ What the server answers is tested in test_free_space.py. Stand-ins here: systemd
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import re
@@ -44,10 +45,16 @@ class Alerts(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.answer = b""
+        self.drop = 0.0  # seconds between two bytes
 
         class Handler(socketserver.BaseRequestHandler):
             def handle(handler):  # noqa: N805
-                handler.request.sendall(self.answer)
+                if not self.drop:
+                    return handler.request.sendall(self.answer)
+                with contextlib.suppress(OSError):  # the poller has hung up
+                    for byte in self.answer:
+                        handler.request.sendall(bytes([byte]))
+                        time.sleep(self.drop)
 
         server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
         self.addCleanup(server.server_close)
@@ -168,13 +175,58 @@ class Alerts(unittest.TestCase):
             self.answer = answer
             self.assertEqual([p.key for p in checks.collect()], ["space:hsb1:unread"], answer)
 
+    def test_one_reading_and_then_no_answer_is_not_a_full_disk(self):
+        good = {"zroot": 60, "tm": 25}
+        for name, first, second in (
+            ("full, then no answer", {**good, "zroot": 5}, None),
+            ("full, then gone", {**good, "zroot": 5}, {**good, "zroot": None}),
+            ("gone, then no answer", {**good, "zroot": None}, None),
+        ):
+            with self.subTest(name):
+                self.free(**first)
+                self.assertEqual(self.poll(), [])
+                self.free(**second) if second else setattr(self, "answer", b"")
+                self.assertEqual(self.poll(), [])
+                self.free()
+                self.assertEqual(self.poll(2), [])
+
+    def test_slow_drops_do_not_use_up_the_time_of_a_run(self):
+        self.free()
+        self.drop = 0.1
+        checks.TIMEOUT = 0.5
+        self.addCleanup(setattr, checks, "TIMEOUT", 5)
+        start = time.monotonic()
+        self.assertEqual([p.key for p in checks.collect()], ["space:hsb1:unread"])
+        self.assertLess(time.monotonic() - start, 1.5)
+
     def test_wiring(self):
-        """csb0 asks every server, at its own address and on the port of the module."""
-        poller = (REPO / "hosts/csb0/ops-alerts.nix").read_text()
-        block = re.search(r"spaceHosts = (map \(host: host // \{ port = \d+; \}\) \[.*?\n  \]);", poller, re.S)
-        hosts = json.loads(
-            subprocess.check_output(["nix-instantiate", "--eval", "--strict", "--json", "--expr", block[1]], text=True)
+        """What the built poller asks: every server, at its address, on the module's port, for every disk."""
+        built = json.loads(
+            subprocess.check_output(
+                [
+                    "nix-instantiate", "--eval", "--strict", "--json", "--expr",
+                    """
+(import ./hosts/csb0/ops-alerts.nix {
+  # The rendered script itself in place of its store path.
+  pkgs = { python3.withPackages = _: ""; writeText = _: text: text; runCommand = _: _: text: text; };
+  lib = {
+    optionals = yes: list: if yes then list else [ ];
+    assertMsg = yes: _: yes;
+    hasInfix = part: text: builtins.length (builtins.split part text) > 1;
+  };
+  config = {
+    nixcfg.emergencyLogin.enable = true;
+    age.secrets = { csb0-ops-alerts-env.path = ""; mqtt-csb0.path = ""; };
+  };
+}).systemd.services.ops-alerts.serviceConfig.ExecStart
+""",
+                ],
+                cwd=REPO,
+                text=True,
+            )
         )
+        hosts = json.loads(re.search(r'^SPACE_HOSTS = json\.loads\(r"""(.*)"""\)$', built, re.M)[1])
+        self.assertIn("def check_free_space", built)
         port = int(re.search(r"^  port = (\d+);", (REPO / "modules/shared/free-space.nix").read_text(), re.M)[1])
         self.assertEqual({host["port"] for host in hosts}, {port})
         self.assertIn("./shared/free-space.nix", (REPO / "modules/common.nix").read_text())
@@ -184,10 +236,18 @@ class Alerts(unittest.TestCase):
             if (address := re.search(r'tailnetAddress = "([\d.]+)";', path.read_text()))
         }
         self.assertEqual({host["name"]: host["address"] for host in hosts}, having)
-        self.assertEqual(len(having), 6)
-        for host in hosts:
-            self.assertTrue(host["floors"], host["name"])
-            self.assertTrue(all(0 < floor <= 15 for floor in host["floors"].values()))
+        usual = {"zroot": 15, "/boot": 15}
+        self.assertEqual(
+            {host["name"]: host["floors"] for host in hosts},
+            {
+                "hsb0": usual,
+                "hsb1": {**usual, "media": 5, "tm": 3},
+                "hsb8": usual,
+                "hsb9": {"/": 15},
+                "csb0": usual,
+                "csb1": usual,
+            },
+        )
 
 
 if __name__ == "__main__":

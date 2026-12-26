@@ -180,13 +180,17 @@ let
     {
       name = "hsb0";
       address = "100.64.0.6";
-      floors.zroot = 15;
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
     }
     {
       name = "hsb1";
       address = "100.64.0.7";
       floors = {
         zroot = 15;
+        "/boot" = 15;
         media = 5;
         # Full by design: tm-watch keeps the two Time Machine budgets, which leave 5 % (tm-caps.nix).
         tm = 3;
@@ -195,7 +199,10 @@ let
     {
       name = "hsb8";
       address = "100.64.0.3";
-      floors.zroot = 15;
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
     }
     {
       name = "hsb9";
@@ -205,12 +212,18 @@ let
     {
       name = "csb0";
       address = "100.64.0.8";
-      floors.zroot = 15;
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
     }
     {
       name = "csb1";
       address = "100.64.0.4";
-      floors.zroot = 15;
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
     }
   ];
 

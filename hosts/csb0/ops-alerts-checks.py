@@ -238,10 +238,20 @@ def check_emergency_login(host: dict) -> list[Problem]:
 
 
 def read_report(host: dict) -> list[str]:
-    """The lines a server answers with. It ends with "ok"; without it the answer is cut."""
+    """The lines a server answers with. It ends with "ok"; without it the answer is cut.
+
+    TIMEOUT counts for the whole answer, so that slow servers cannot use up the time of a run.
+    """
     raw = b""
+    end_of_time = time.monotonic() + TIMEOUT
     with socket.create_connection((host["address"], host["port"]), timeout=TIMEOUT) as sock:
-        while len(raw) < 65536 and (chunk := sock.recv(4096)):
+        while len(raw) < 65536:
+            left = end_of_time - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            sock.settimeout(left)
+            if not (chunk := sock.recv(4096)):
+                break
             raw += chunk
     *lines, end = raw.decode().splitlines()
     if end != "ok":
@@ -249,13 +259,16 @@ def read_report(host: dict) -> list[str]:
     return lines
 
 
-def last_known(key: str) -> list[Problem]:
-    """What the last run knew about this server. No answer is no recovery."""
+def last_known(key: str, *, alerted: bool) -> list[Problem]:
+    """What the last run knew about this server. No answer is no recovery.
+
+    `alerted`: only what was already sent; then a single reading stays a single reading.
+    """
     seen = engine.load_state(STATE_PATH)["seen"]
     return [
         Problem(known, str(entry.get("text") or known))
         for known, entry in seen.items()
-        if known.startswith(f"{key}:") and known != f"{key}:unread"
+        if known.startswith(f"{key}:") and known != f"{key}:unread" and (entry.get("alerted") or not alerted)
     ]
 
 
@@ -272,7 +285,7 @@ def check_disk_warnings(host: dict) -> list[Problem]:
         return [Problem(f"{key}:{record}", f"{name}: disk warning from smartd: {text}") for record, text in records]
     except Exception as error:  # noqa: BLE001
         # A disk may die right after its first warning: keep all that is known, confirmed or not.
-        return last_known(key) + [
+        return last_known(key, alerted=False) + [
             Problem(
                 f"{key}:unread",
                 f"{name}: disk warnings not readable ({type(error).__name__}). "
@@ -299,7 +312,7 @@ def check_free_space(host: dict) -> list[Problem]:
             if not 0 <= int(free) <= int(total) or not int(total):
                 raise ValueError("impossible numbers")
     except Exception as error:  # noqa: BLE001
-        return last_known(key) + [
+        return last_known(key, alerted=True) + [
             Problem(
                 f"{key}:unread",
                 f"{name}: free space not readable ({type(error).__name__}). "
@@ -311,7 +324,7 @@ def check_free_space(host: dict) -> list[Problem]:
     for disk in floors:
         if disk not in disks:
             found.append(Problem(f"{key}:{disk}:missing", f"{name}: {disk} is not there, its free space is unknown."))
-            if entry := seen.get(f"{key}:{disk}"):
+            if (entry := seen.get(f"{key}:{disk}", {})).get("alerted"):
                 found.append(Problem(f"{key}:{disk}", entry["text"]))  # gone is not emptied
     for disk, (free, total) in disks.items():
         floor = floors.get(disk, SPACE_FLOOR)
