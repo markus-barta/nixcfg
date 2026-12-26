@@ -552,8 +552,8 @@ The solar values come from Home Assistant, automation `pixdcon_solar_status` in
 - The roof: tilt and direction are in the address under `rest:`, the kWp are the `6`
   in its two formulas. The result is multiplied by measured kWh / calculated kWh of
   the last 11 days, limited to 0.6 to 1.3. With fewer than 5 such days, or at most
-  5 kWh calculated for them, the factor is 1.1; only then does the `6` matter. Right
-  after a restart it can also be 1.1, until the next refresh within 30 minutes.
+  5 kWh calculated for them, the factor is 1.1. Right after a restart it can also be
+  1.1, until the next refresh within 30 minutes.
 - `automations.yaml`, `pixdcon_solar_plan`: sends the three values for the clock scene
   in pixdcon to `home/hsb8/solar/plan`, retained. A missing value is `null`.
 - REST sensors work only from a block named exactly `rest:`. `rest something:` is
