@@ -568,20 +568,38 @@ in
   # agent worktrees and Codex's own state (Markus, 2026-10-11) change all day. The commits of a
   # worktree are in its main checkout, which stays in the backup; changes not yet committed in a
   # worktree are not saved. ~/.aeon stays in the backup.
+  # OPS-539 (Markus, 2026-12-26: no temporary agent data in the backup): also container VMs, local AI
+  # models with their session cache (MTPLX) and runtime (LM Studio), which can be loaded again, chats
+  # of review runs, and Codex's search databases and caches. The Codex
+  # sessions of the account folders stay in the backup. A mark is lost when its folder or file is made
+  # new; each switch sets it again.
   home.activation.timeMachineExclusions = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     for dir in ${
       lib.escapeShellArgs (
         map (dir: "${config.home.homeDirectory}/${dir}") [
           ".codex"
+          ".config/colima"
+          ".config/cursor/chats"
+          ".grok/sessions"
+          ".lmstudio/extensions"
+          ".local/share/inspr/codex/admin/cache"
+          ".local/share/inspr/codex/admin/thread_history_1.sqlite"
+          ".local/share/inspr/codex/agentone/cache"
+          ".local/share/inspr/codex/agentone/thread_history_1.sqlite"
+          ".local/share/inspr/codex/markus/cache"
+          ".local/share/inspr/codex/markus/thread_history_1.sqlite"
+          ".mtplx/models"
+          ".mtplx/session-bank"
           ".npm"
           "Code/.worktrees"
           "Code/aeon-worktrees"
           "Code/nixcfg-worktrees"
+          "Code/yue2-comfyui/ComfyUI/models"
           "go"
         ]
       )
     }; do
-      [ -d "$dir" ] || continue
+      [ -e "$dir" ] || continue
       run /usr/bin/tmutil addexclusion "$dir" \
         || echo "time-machine: could not leave out $dir (continuing)"
     done
