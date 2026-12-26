@@ -85,4 +85,5 @@
   # agents need; mba has none, so the agents cannot live there. One account per
   # Mac only.
   uzumaki.nixGc.enable = true;
+  uzumaki.freeSpace.enable = true; # OPS-284, for the same reason here
 }
