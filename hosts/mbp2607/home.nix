@@ -569,7 +569,8 @@ in
   # worktree are in its main checkout, which stays in the backup; changes not yet committed in a
   # worktree are not saved. ~/.aeon stays in the backup.
   # OPS-539 (Markus, 2026-12-26: no temporary agent data in the backup): also container VMs, local AI
-  # models and their cache, chats of review runs, and Codex's search databases and caches. The Codex
+  # models with their session cache (MTPLX) and runtime (LM Studio), which can be loaded again, chats
+  # of review runs, and Codex's search databases and caches. The Codex
   # sessions of the account folders stay in the backup. A mark is lost when its folder or file is made
   # new; each switch sets it again.
   home.activation.timeMachineExclusions = lib.hm.dag.entryAfter [ "writeBoundary" ] ''

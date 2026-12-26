@@ -26,10 +26,24 @@ fi
 
 home=$(mktemp -d)
 trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$home"' EXIT
-history=.local/share/inspr/codex/admin/thread_history_1.sqlite                                        # a file, not a folder
-mkdir -p "$home"/{.aeon,.codex,.mtplx/models,.npm,go} "$home"/Code/{.worktrees,aeon-worktrees,nixcfg} # nixcfg-worktrees is missing
-mkdir -p "$home/${history%/*}/sessions"                                                               # sessions stay in the backup
-: >"$home/$history"
+codex=.local/share/inspr/codex
+# In the order of the configuration. Every one of them must be handed to tmutil.
+left_out=(
+  .codex .config/colima .config/cursor/chats .grok/sessions .lmstudio/extensions
+  "$codex"/admin/{cache,thread_history_1.sqlite}
+  "$codex"/agentone/{cache,thread_history_1.sqlite}
+  "$codex"/markus/{cache,thread_history_1.sqlite}
+  .mtplx/{models,session-bank} .npm
+  Code/{.worktrees,aeon-worktrees,yue2-comfyui/ComfyUI/models} go
+)
+# These stay in the backup: the exact list of calls below fails when one of them is handed to tmutil.
+stays=(.aeon .claude/projects "$codex"/{admin,agentone,markus}/sessions Code/nixcfg Code/yue2-comfyui/workflows)
+for path in "${left_out[@]}" "${stays[@]}"; do # Code/nixcfg-worktrees is missing
+  case $path in
+  *.sqlite) mkdir -p "$home/${path%/*}" && : >"$home/$path" ;; # a file, not a folder
+  *) mkdir -p "$home/$path" ;;
+  esac
+done
 exclusions=${exclusions//\/Users\/markus\//$home/}
 exclusions=${exclusions//\/usr\/bin\/tmutil/tmutil}
 # $1: exit code of the stand-in tmutil. Prints its calls and what a switch would show.
@@ -47,7 +61,7 @@ exclude() {
     echo 'switch goes on'
   )
 }
-calls=$(printf 'tmutil addexclusion %s\n' "$home"/{.codex,"$history",.mtplx/models,.npm,Code/.worktrees,Code/aeon-worktrees,go})
+calls=$(printf 'tmutil addexclusion %s\n' "${left_out[@]/#/$home/}")
 if [ "$(exclude 0)" != "$calls"$'\nswitch goes on' ]; then
   printf 'T148 failed: Time Machine exclusions on mbp2607\n  expected: %s\n  actual:   %s\n' "$calls" "$(exclude 0)" >&2
   exit 1
@@ -57,8 +71,8 @@ if [ -e "$home/Code/nixcfg-worktrees" ]; then
   exit 1
 fi
 refused=$(exclude 80) || true
-if [ "$(grep -c '^time-machine: could not leave out' <<<"$refused")" != 7 ] || [ "${refused##*$'\n'}" != 'switch goes on' ]; then
+if [ "$(grep -c '^time-machine: could not leave out' <<<"$refused")" != "${#left_out[@]}" ] || [ "${refused##*$'\n'}" != 'switch goes on' ]; then
   printf 'T148 failed: a refusal by tmutil must be named and must not stop the switch\n%s\n' "$refused" >&2
   exit 1
 fi
-printf 'T148 ok: %s; 7 of 7 existing paths left out of Time Machine\n' "$actual"
+printf 'T148 ok: %s; %s paths left out of Time Machine\n' "$actual" "${#left_out[@]}"
