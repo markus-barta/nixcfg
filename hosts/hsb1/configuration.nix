@@ -324,6 +324,7 @@ in
     ];
     # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
     serviceRestartTriggers.smtp = [ config.age.secrets.hsb1-mailrelay-env.file ];
+    serviceRestartTriggers.nodered = [ config.age.secrets.hsb1-nodered-admin-env.file ]; # OPS-561
     # All project-docker services are declared here. PIXD-117: also removes
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;
@@ -1053,6 +1054,14 @@ in
     path = "/run/agenix/hsb1-smarthome-env";
     mode = "0400";
     owner = "mba";
+  };
+
+  # OPS-561 — login of the Node-RED editor and admin API; read client-side by the root compose unit.
+  age.secrets.hsb1-nodered-admin-env = {
+    file = secretPath "hsb1-nodered-admin-env.age";
+    path = "/run/agenix/hsb1-nodered-admin-env";
+    mode = "0400";
+    owner = "mba"; # host scripts read the token here
   };
 
   # NIX-158 phase 3 P3b — the kiosk secret pair.
