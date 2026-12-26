@@ -179,8 +179,9 @@
     # OPS-1126: picture page for an e-paper frame in this LAN. No pixel displays and no MQTT
     # (no password, so it stays off), hence no env file. RUNBOOK § pixdcon.
     pixdcon = {
-      # The pin, same build as hsb1. The weekly update can only fetch this digest again; a new image needs a PR.
-      image = "ghcr.io/markus-barta/pixdcon2:sha-9e0d79b@sha256:69648c0c1ce05cfa2799892ce68287f752db7c211c697157401121e8992c243f";
+      # The pin; newer than hsb1's since PIXD-225. The weekly update can only fetch this digest again; a new
+      # image needs a PR. Rollback: sha-9e0d79b, keeping the store.
+      image = "ghcr.io/markus-barta/pixdcon2:sha-1246fd7@sha256:752370b947342b2dd89eb15151b27f52fee667e9c9e5f18a1e12bd2e257b84bb";
       container_name = "pixdcon";
       restart = "unless-stopped";
       read_only = true;
