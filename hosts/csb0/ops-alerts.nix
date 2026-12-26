@@ -174,7 +174,7 @@ let
   ];
 
   # OPS-284. Every server answers with the free space of its pools and disks
-  # (modules/shared/free-space.nix). `floors`: percent that must stay free. A disk named here must
+  # (modules/shared/free-space.nix), and the two Macs as well (modules/uzumaki/free-space.nix). `floors`: percent that must stay free. A disk named here must
   # be there; one that is not named has the usual limit of 15 %.
   spaceHosts = map (host: host // { port = 9110; }) [
     {
@@ -224,6 +224,19 @@ let
         zroot = 15;
         "/boot" = 15;
       };
+    }
+    # 5 % of these disks are 93 GiB. From 100 GiB down the Mac collects its Nix store by itself.
+    {
+      name = "mbp2606";
+      address = "100.64.0.13";
+      sleeps = true;
+      floors.Data = 5;
+    }
+    {
+      name = "mbp2607";
+      address = "100.64.0.14";
+      sleeps = true;
+      floors.Data = 5;
     }
   ];
 

@@ -6,6 +6,7 @@ What the server answers is tested in test_free_space.py. Stand-ins here: systemd
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib.util
 import json
 import re
@@ -199,6 +200,46 @@ class Alerts(unittest.TestCase):
         self.assertEqual([p.key for p in checks.collect()], ["space:hsb1:unread"])
         self.assertLess(time.monotonic() - start, 1.5)
 
+    def test_a_sleeping_mac_is_no_problem_and_no_recovery(self):
+        self.host["sleeps"] = True
+        connect = checks.socket.create_connection
+        self.addCleanup(setattr, checks.socket, "create_connection", connect)
+
+        def asleep(error):
+            def fail(*_, **__):
+                raise error
+
+            checks.socket.create_connection = fail
+
+        silent = (TimeoutError("timed out"), OSError(errno.EHOSTUNREACH, "No route to host"))
+        for error in silent:
+            asleep(error)
+            self.assertEqual(self.poll(3), [], error)
+        checks.socket.create_connection = connect
+        self.free(zroot=5)
+        self.assertIn("zroot is getting full", self.one(self.poll(2)))
+        for error in silent:
+            asleep(error)
+            self.assertEqual(self.poll(3), [], error)
+        checks.socket.create_connection = connect
+        self.free()
+        self.assertIn("Cleared", self.one(self.poll(2)))
+        # Awake, but nobody answers or the answer is cut.
+        self.answer = b""
+        self.assertIn("free space not readable (ValueError)", self.one(self.poll(2)))
+        self.free()
+        self.poll(2)
+        asleep(ConnectionRefusedError())
+        self.assertIn("free space not readable (ConnectionRefusedError)", self.one(self.poll(2)))
+
+    def test_a_server_does_not_sleep(self):
+        def fail(*_, **__):
+            raise TimeoutError("timed out")
+
+        self.addCleanup(setattr, checks.socket, "create_connection", checks.socket.create_connection)
+        checks.socket.create_connection = fail
+        self.assertIn("free space not readable (TimeoutError)", self.one(self.poll(2)))
+
     def test_wiring(self):
         """What the built poller asks: every server, at its address, on the module's port, for every disk."""
         built = json.loads(
@@ -235,7 +276,9 @@ class Alerts(unittest.TestCase):
             for path in (REPO / "hosts").glob("*/configuration.nix")
             if (address := re.search(r'tailnetAddress = "([\d.]+)";', path.read_text()))
         }
-        self.assertEqual({host["name"]: host["address"] for host in hosts}, having)
+        macs = {"mbp2606": "100.64.0.13", "mbp2607": "100.64.0.14"}
+        self.assertEqual({host["name"]: host["address"] for host in hosts}, {**having, **macs})
+        self.assertEqual({host["name"] for host in hosts if host.get("sleeps")}, set(macs))
         usual = {"zroot": 15, "/boot": 15}
         self.assertEqual(
             {host["name"]: host["floors"] for host in hosts},
@@ -246,6 +289,8 @@ class Alerts(unittest.TestCase):
                 "hsb9": {"/": 15},
                 "csb0": usual,
                 "csb1": usual,
+                "mbp2606": {"Data": 5},
+                "mbp2607": {"Data": 5},
             },
         )
 

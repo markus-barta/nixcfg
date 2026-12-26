@@ -299,7 +299,8 @@ def check_free_space(host: dict) -> list[Problem]:
     """Has every pool and disk of this server enough room? (OPS-284)
 
     One line "name<TAB>free bytes<TAB>total bytes" each. The disks named in "floors" must be
-    there; one that is not named has the usual limit. See modules/shared/free-space.nix.
+    there; one that is not named has the usual limit. See modules/shared/free-space.nix, for the
+    Macs modules/uzumaki/free-space.nix.
     """
     name = host["name"]
     key = f"space:{name}"
@@ -312,6 +313,10 @@ def check_free_space(host: dict) -> list[Problem]:
             if not 0 <= int(free) <= int(total) or not int(total):
                 raise ValueError("impossible numbers")
     except Exception as error:  # noqa: BLE001
+        # A Mac that sleeps or is away gives no answer at all. An awake one without the service
+        # refuses the connection, and that is a problem as on any other host.
+        if host.get("sleeps") and isinstance(error, OSError) and not isinstance(error, ConnectionError):
+            return last_known(key, alerted=True)
         return last_known(key, alerted=True) + [
             Problem(
                 f"{key}:unread",
