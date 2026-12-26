@@ -58,6 +58,7 @@ class FreeSpace(unittest.TestCase):
             stderr=subprocess.DEVNULL,
             text=True,
             check=False,
+            timeout=20,  # without the lock a second hanging `zfs` would hold up the test
         )
         return run.stdout.splitlines()
 
@@ -90,7 +91,7 @@ class FreeSpace(unittest.TestCase):
         self.addCleanup(end.touch)
         zfs = (self.root / "zfs").read_text()
         (self.root / "zfs").write_text(
-            f"#!/usr/bin/env bash\necho x >>'{started}'\nwhile [ ! -e '{end}' ]; do sleep 0.1; done\n"
+            f"#!/usr/bin/env bash\necho x >>'{started}'\nwhile [ -e '{started}' ] && [ ! -e '{end}' ]; do sleep 0.1; done\n"
         )
         first = subprocess.Popen(
             ["bash", str(SCRIPT)],

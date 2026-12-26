@@ -173,6 +173,73 @@ let
     }
   ];
 
+  # OPS-284. Every server answers with the free space of its pools and disks
+  # (modules/shared/free-space.nix), and the two Macs as well (modules/uzumaki/free-space.nix). `floors`: percent that must stay free. A disk named here must
+  # be there; one that is not named has the usual limit of 15 %.
+  spaceHosts = map (host: host // { port = 9110; }) [
+    {
+      name = "hsb0";
+      address = "100.64.0.6";
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
+    }
+    {
+      name = "hsb1";
+      address = "100.64.0.7";
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+        media = 5;
+        # Full by design: tm-watch keeps the two Time Machine budgets, which leave 5 % (tm-caps.nix).
+        tm = 3;
+      };
+    }
+    {
+      name = "hsb8";
+      address = "100.64.0.3";
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
+    }
+    {
+      name = "hsb9";
+      address = "100.64.0.12";
+      floors."/" = 15;
+    }
+    {
+      name = "csb0";
+      address = "100.64.0.8";
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
+    }
+    {
+      name = "csb1";
+      address = "100.64.0.4";
+      floors = {
+        zroot = 15;
+        "/boot" = 15;
+      };
+    }
+    # 5 % of these disks are 93 GiB. From 100 GiB down the Mac collects its Nix store by itself.
+    {
+      name = "mbp2606";
+      address = "100.64.0.13";
+      sleeps = true;
+      floors.Data = 5;
+    }
+    {
+      name = "mbp2607";
+      address = "100.64.0.14";
+      sleeps = true;
+      floors.Data = 5;
+    }
+  ];
+
   # paho-mqtt only for the OPS-115 probe. Everything else here is stdlib on
   # purpose; a protocol implementation is the one place where hand-rolling the
   # bytes would be worse than the dependency.
@@ -187,6 +254,7 @@ let
       SMARTHOME_LINKS_JSON = builtins.toJSON smarthomeLinks;
       EMERGENCY_LOGINS_JSON = builtins.toJSON emergencyLogins;
       DISK_HOSTS_JSON = builtins.toJSON diskHosts;
+      SPACE_HOSTS_JSON = builtins.toJSON spaceHosts;
     };
   };
 in
@@ -227,7 +295,7 @@ in
       ProtectSystem = "strict";
       NoNewPrivileges = true;
       # Above the sum of all probe timeouts, so that a run in which nothing answers still reports.
-      TimeoutStartSec = "300";
+      TimeoutStartSec = "480";
     };
   };
 
