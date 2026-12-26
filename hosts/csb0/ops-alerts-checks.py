@@ -34,6 +34,12 @@ PEERS = json.loads(r"""@PEERS_JSON@""")
 SMARTHOME_LINKS = json.loads(r"""@SMARTHOME_LINKS_JSON@""")
 EMERGENCY_LOGINS = json.loads(r"""@EMERGENCY_LOGINS_JSON@""")
 DISK_HOSTS = json.loads(r"""@DISK_HOSTS_JSON@""")
+SPACE_HOSTS = json.loads(r"""@SPACE_HOSTS_JSON@""")
+
+# OPS-284. Free space in percent. A reported problem ends only this much above its limit,
+# so that a disk at the limit does not send a message every hour.
+SPACE_FLOOR = 15
+SPACE_MARGIN = 2
 
 # OPS-1090. Console tests are due every quarter.
 EMERGENCY_CONSOLE_MAX_AGE = 100 * 86400
@@ -231,6 +237,28 @@ def check_emergency_login(host: dict) -> list[Problem]:
     return found
 
 
+def read_report(host: dict) -> list[str]:
+    """The lines a server answers with. It ends with "ok"; without it the answer is cut."""
+    raw = b""
+    with socket.create_connection((host["address"], host["port"]), timeout=TIMEOUT) as sock:
+        while len(raw) < 65536 and (chunk := sock.recv(4096)):
+            raw += chunk
+    *lines, end = raw.decode().splitlines()
+    if end != "ok":
+        raise ValueError("incomplete answer")
+    return lines
+
+
+def last_known(key: str) -> list[Problem]:
+    """What the last run knew about this server. No answer is no recovery."""
+    seen = engine.load_state(STATE_PATH)["seen"]
+    return [
+        Problem(known, str(entry.get("text") or known))
+        for known, entry in seen.items()
+        if known.startswith(f"{key}:") and known != f"{key}:unread"
+    ]
+
+
 def check_disk_warnings(host: dict) -> list[Problem]:
     """What has smartd on this host warned about? (OPS-485)
 
@@ -240,25 +268,11 @@ def check_disk_warnings(host: dict) -> list[Problem]:
     name = host["name"]
     key = f"disk:{name}"
     try:
-        raw = b""
-        with socket.create_connection((host["address"], host["port"]), timeout=TIMEOUT) as sock:
-            while len(raw) < 65536 and (chunk := sock.recv(4096)):
-                raw += chunk
-        *lines, end = raw.decode().splitlines()
-        if end != "ok":
-            raise ValueError("incomplete answer")
-        records = [line.split("\t", 1) for line in lines]
+        records = [line.split("\t", 1) for line in read_report(host)]
         return [Problem(f"{key}:{record}", f"{name}: disk warning from smartd: {text}") for record, text in records]
     except Exception as error:  # noqa: BLE001
-        # No answer is no recovery, and a disk may die right after its first warning:
-        # keep all that is known about this host, confirmed or not.
-        seen = engine.load_state(STATE_PATH)["seen"]
-        kept = [
-            Problem(known, str(entry.get("text") or known))
-            for known, entry in seen.items()
-            if known.startswith(f"{key}:") and known != f"{key}:unread"
-        ]
-        return kept + [
+        # A disk may die right after its first warning: keep all that is known, confirmed or not.
+        return last_known(key) + [
             Problem(
                 f"{key}:unread",
                 f"{name}: disk warnings not readable ({type(error).__name__}). "
@@ -266,6 +280,52 @@ def check_disk_warnings(host: dict) -> list[Problem]:
             )
         ]
 
+
+
+def check_free_space(host: dict) -> list[Problem]:
+    """Has every pool and disk of this server enough room? (OPS-284)
+
+    One line "name<TAB>free bytes<TAB>total bytes" each. The disks named in "floors" must be
+    there; one that is not named has the usual limit. See modules/shared/free-space.nix.
+    """
+    name = host["name"]
+    key = f"space:{name}"
+    floors = host["floors"]
+    try:
+        disks = {}
+        for line in read_report(host):
+            disk, free, total = line.split("\t")
+            disks[disk] = (int(free), int(total))
+            if not 0 <= int(free) <= int(total) or not int(total):
+                raise ValueError("impossible numbers")
+    except Exception as error:  # noqa: BLE001
+        return last_known(key) + [
+            Problem(
+                f"{key}:unread",
+                f"{name}: free space not readable ({type(error).__name__}). "
+                f"A disk there may hang or the host may be down.",
+            )
+        ]
+    seen = engine.load_state(STATE_PATH)["seen"]
+    found = []
+    for disk in floors:
+        if disk not in disks:
+            found.append(Problem(f"{key}:{disk}:missing", f"{name}: {disk} is not there, its free space is unknown."))
+            if entry := seen.get(f"{key}:{disk}"):
+                found.append(Problem(f"{key}:{disk}", entry["text"]))  # gone is not emptied
+    for disk, (free, total) in disks.items():
+        floor = floors.get(disk, SPACE_FLOOR)
+        reported = seen.get(f"{key}:{disk}", {}).get("alerted")
+        if free * 100 < total * (floor + SPACE_MARGIN if reported else floor):
+            unit, size = ("GiB", 1 << 30) if total >= 10 << 30 else ("MiB", 1 << 20)
+            found.append(
+                Problem(
+                    f"{key}:{disk}",
+                    f"{name}: {disk} is getting full, {free * 100 // total} % free "
+                    f"({free // size} of {total // size} {unit}, limit {floor} %).",
+                )
+            )
+    return found
 
 def read_retained(host: str, port: int, user: str, password: str, topic: str, timeout: int):
     """Return the retained payload on `topic`, or None if none is set.
@@ -382,6 +442,8 @@ def collect() -> list[Problem]:
         found.extend(check_emergency_login(host))
     for host in DISK_HOSTS:
         found.extend(check_disk_warnings(host))
+    for host in SPACE_HOSTS:
+        found.extend(check_free_space(host))
     return found
 
 

@@ -1,0 +1,194 @@
+"""OPS-284: a disk gets full, from the server's answer to the message csb0 sends.
+
+What the server answers is tested in test_free_space.py. Stand-ins here: systemd's socket and Telegram.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+GIB = 1 << 30
+
+
+def load_checks():
+    source = (REPO / "hosts/csb0/ops-alerts-checks.py").read_text()
+    for name in ("TARGETS", "PEERS", "SMARTHOME_LINKS", "EMERGENCY_LOGINS", "DISK_HOSTS", "SPACE_HOSTS"):
+        source = source.replace(f"@{name}_JSON@", json.dumps([]))
+    sys.path.insert(0, str(REPO / "modules/shared/fleet-alerts"))
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "checks.py"
+        path.write_text(source)
+        spec = importlib.util.spec_from_file_location("space_checks", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    module.TIMEOUT = 5
+    return module
+
+
+checks = load_checks()
+
+
+class Alerts(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.answer = b""
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(handler):  # noqa: N805
+                handler.request.sendall(self.answer)
+
+        server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        self.host = {
+            "name": "hsb1",
+            "address": "127.0.0.1",
+            "port": server.server_address[1],
+            "floors": {"zroot": 15, "tm": 3},
+        }
+        checks.SPACE_HOSTS = [self.host]
+        checks.STATE_PATH = f"{temporary.name}/state.json"
+        self.sent: list[str] = []
+
+    def free(self, **percent: float) -> None:
+        """What the server answers: per disk of 200 GiB the free part in percent."""
+        disks = {"zroot": 60, "tm": 25, **percent}
+        self.answer = b"".join(
+            f"{name}\t{int(value * 2 * GIB)}\t{200 * GIB}\n".encode() for name, value in disks.items() if value is not None
+        ) + b"ok\n"
+
+    def poll(self, runs: int = 1) -> list[str]:
+        """Runs of ops-alerts on csb0; returns what they sent to Telegram."""
+        before = len(self.sent)
+        for _ in range(runs):
+            checks.engine.run_cycle(
+                checks.STATE_PATH, time.time(), checks.collect, checks.render, lambda text, _: self.sent.append(text) or True
+            )
+        return self.sent[before:]
+
+    def one(self, sent: list[str]) -> str:
+        self.assertEqual(len(sent), 1, sent)
+        return sent[0]
+
+    def test_one_message_when_a_disk_gets_full_and_one_when_it_has_room_again(self):
+        self.free()
+        self.assertEqual(self.poll(3), [])
+        self.free(zroot=14.9)
+        text = self.one(self.poll(5))
+        self.assertIn("hsb1: zroot is getting full, 14 % free (29 of 200 GiB, limit 15 %).", text)
+        self.free(zroot=8)
+        self.assertEqual(self.poll(3), [])
+        self.free(zroot=40)
+        text = self.one(self.poll(3))
+        self.assertIn("Cleared", text)
+        self.assertIn("zroot", text)
+
+    def test_the_limit_itself_is_enough(self):
+        self.free(zroot=15, tm=3)
+        self.assertEqual(self.poll(3), [])
+
+    def test_each_disk_has_its_own_limit(self):
+        self.free(tm=3.5)
+        self.assertEqual(self.poll(3), [])
+        self.free(tm=2.5)
+        self.assertIn("hsb1: tm is getting full, 2 % free (5 of 200 GiB, limit 3 %).", self.one(self.poll(3)))
+
+    def test_a_disk_nobody_named_has_the_usual_limit(self):
+        self.free(**{"/boot": 14})
+        self.assertIn("hsb1: /boot is getting full, 14 % free", self.one(self.poll(3)))
+
+    def test_a_small_disk_in_mib(self):
+        self.free()
+        self.answer = self.answer[:-3] + f"/boot\t{50 << 20}\t{500 << 20}\nok\n".encode()
+        self.assertIn("/boot is getting full, 10 % free (50 of 500 MiB, limit 15 %).", self.one(self.poll(3)))
+
+    def test_no_message_every_hour_at_the_limit(self):
+        self.free(zroot=14.9)
+        self.assertEqual(len(self.poll(2)), 1)
+        for percent in (15.1, 14.9, 16.9, 14.8):
+            self.free(zroot=percent)
+            self.assertEqual(self.poll(2), [], percent)
+        self.free(zroot=17)
+        self.assertIn("Cleared", self.one(self.poll(2)))
+        # Seen once and not yet reported: the limit counts, not the margin.
+        self.free(zroot=14.9)
+        self.assertEqual(self.poll(1), [])
+        self.free(zroot=16)
+        self.assertEqual(self.poll(3), [])
+
+    def test_a_missing_disk_is_reported_and_is_not_emptied(self):
+        self.free(tm=2)
+        self.poll(2)
+        self.free(tm=None)
+        text = self.one(self.poll(3))
+        self.assertIn("hsb1: tm is not there", text)
+        self.assertNotIn("Cleared", text)
+        self.free(tm=2)
+        text = self.one(self.poll(3))
+        self.assertIn("Cleared", text)
+        self.assertNotIn("getting full", text)
+        self.free()
+        self.assertIn("tm is getting full", self.one(self.poll(3)))
+
+    def test_no_answer_is_no_recovery(self):
+        self.free(zroot=5)
+        self.poll(2)
+        self.answer = b""
+        text = self.one(self.poll(3))
+        self.assertIn("hsb1: free space not readable", text)
+        self.assertNotIn("Cleared", text)
+        self.free(zroot=5)
+        text = self.one(self.poll(3))
+        self.assertIn("Cleared", text)
+        self.assertNotIn("getting full", text)
+
+    def test_the_host_is_down(self):
+        self.host["port"] = 1
+        self.assertIn("hsb1: free space not readable (ConnectionRefusedError)", self.one(self.poll(3)))
+
+    def test_a_strange_answer_is_not_healthy(self):
+        good = f"zroot\t{GIB}\t{GIB}\ntm\t{GIB}\t{GIB}\n".encode()
+        self.answer = good + b"ok\n"
+        self.assertEqual(checks.collect(), [])
+        for answer in (b"", b"\n", good, good + b"x\nok\n", good + b"x\t1\nok\n", good + b"x\ta\t1\nok\n",
+                       good + b"x\t2\t1\nok\n", good + b"x\t-1\t1\nok\n", good + b"x\t0\t0\nok\n", b"\xff\nok\n"):
+            self.answer = answer
+            self.assertEqual([p.key for p in checks.collect()], ["space:hsb1:unread"], answer)
+
+    def test_wiring(self):
+        """csb0 asks every server, at its own address and on the port of the module."""
+        poller = (REPO / "hosts/csb0/ops-alerts.nix").read_text()
+        block = re.search(r"spaceHosts = (map \(host: host // \{ port = \d+; \}\) \[.*?\n  \]);", poller, re.S)
+        hosts = json.loads(
+            subprocess.check_output(["nix-instantiate", "--eval", "--strict", "--json", "--expr", block[1]], text=True)
+        )
+        port = int(re.search(r"^  port = (\d+);", (REPO / "modules/shared/free-space.nix").read_text(), re.M)[1])
+        self.assertEqual({host["port"] for host in hosts}, {port})
+        self.assertIn("./shared/free-space.nix", (REPO / "modules/common.nix").read_text())
+        having = {
+            path.parent.name: address[1]
+            for path in (REPO / "hosts").glob("*/configuration.nix")
+            if (address := re.search(r'tailnetAddress = "([\d.]+)";', path.read_text()))
+        }
+        self.assertEqual({host["name"]: host["address"] for host in hosts}, having)
+        self.assertEqual(len(having), 6)
+        for host in hosts:
+            self.assertTrue(host["floors"], host["name"])
+            self.assertTrue(all(0 < floor <= 15 for floor in host["floors"].values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

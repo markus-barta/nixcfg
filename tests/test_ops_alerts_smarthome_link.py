@@ -57,6 +57,7 @@ def load_checks():
     source = source.replace("@SMARTHOME_LINKS_JSON@", json.dumps([LINK]))
     source = source.replace("@EMERGENCY_LOGINS_JSON@", json.dumps([]))
     source = source.replace("@DISK_HOSTS_JSON@", json.dumps([]))
+    source = source.replace("@SPACE_HOSTS_JSON@", json.dumps([]))
     assert "@" not in source.split("json.loads(r")[1][:40], "a placeholder survived"
 
     engine_stub = types.ModuleType("engine")
