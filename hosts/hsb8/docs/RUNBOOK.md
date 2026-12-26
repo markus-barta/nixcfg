@@ -544,17 +544,24 @@ The solar values come from Home Assistant, automation `pixdcon_solar_status` in
 
 **Solar goal and forecast (PIXD-231).** They are in Home Assistant, not in Git:
 
-- `configuration.yaml`, last block: `sensor.solar_tagesziel` is the best day of the
-  last 30. `sensor.solar_prognose_heute` and `sensor.solar_prognose_morgen` ask
-  api.open-meteo.com every 30 minutes, without an account, with the position rounded
-  to about 1 km. The data of the roof are in that address. A factor from the last
-  11 measured days corrects the calculation, so nothing has to be set by hand.
-- `automations.yaml`, `pixdcon_solar_plan`: sends the three values to
-  `home/hsb8/solar/plan`, retained. A missing value is `null`.
-- Home Assistant reads REST sensors only from a block named exactly `rest:`. It
-  ignores `rest something:`, and its config check does not complain.
-- Way back: `configuration.yaml.bak.20261226211436` and
-  `automations.yaml.bak.20261226211436`, then the config check and a restart.
+- `configuration.yaml`, the last two blocks. `template solar_goal:` makes
+  `sensor.solar_tagesziel`, the best day of the last 30. `rest:` makes
+  `sensor.solar_prognose_heute` and `sensor.solar_prognose_morgen` from
+  api.open-meteo.com, every 30 minutes, without an account, with the position
+  rounded to about 1 km.
+- The roof: tilt and direction are in the address under `rest:`, the kWp are the `6`
+  in its two formulas. A factor from the last 11 measured days (0.6 to 1.3, without
+  enough days 1.1) corrects the calculation, so no season has to be set by hand.
+- `automations.yaml`, `pixdcon_solar_plan`: sends the three values for the clock scene
+  in pixdcon to `home/hsb8/solar/plan`, retained. A missing value is `null`.
+- REST sensors work only from a block named exactly `rest:`. `rest something:` is
+  ignored and the config check does not report it (tried in 2026.12.3), while
+  `template something:` works.
+- Way back, in `/srv/hsb8/mounts/homeassistant/`: copy
+  `configuration.yaml.bak.20261226211436` and `automations.yaml.bak.20261226211436`
+  over the two files, run the config check, restart Home Assistant. Then clear the
+  retained message, or the clock keeps the last values:
+  `sudo docker exec mosquitto mosquitto_pub -h localhost -t home/hsb8/solar/plan -r -n`
 
 After every restart of Home Assistant the Tesla shows open covers and unknown locks
 until its next scheduled poll. That is not a fault.
