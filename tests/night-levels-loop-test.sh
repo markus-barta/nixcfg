@@ -180,20 +180,22 @@ case "$name $last" in
 "sysctl vm.swapusage") echo 'total = 10240.00M  used = 9000.50M  free = 1239.50M  (encrypted)' ;;
 "sysctl vm.loadavg") echo '{ 2.50 3.00 4.00 }' ;;
 "df "*) printf 'Filesystem 1024-blocks Used Available Capacity\n/dev/x 2000000000 1000000000 524288000 66%%\n' ;;
+"pmset therm") [ -z "${NL_TEST_LIMIT:-}" ] || printf '\tCPU_Speed_Limit \t= %s\n' "$NL_TEST_LIMIT" ;;
 "memory_pressure "*) printf 'Swapouts: 42 \nSystem-wide memory free percentage: 36%%\n' ;;
 esac
 STUB
 chmod +x "$hbin/stub"
 for tool in hostname sysctl df memory_pressure pmset; do cp "$hbin/stub" "$hbin/$tool"; done
-measure() { env -i PATH="$hbin:/usr/bin:/bin${NL_TEST_EXTRA_PATH:+:$NL_TEST_EXTRA_PATH}" NL_TEST_BROKEN="$1" bash "$health" 2>/dev/null; }
+measure() { env -i PATH="$hbin:/usr/bin:/bin${NL_TEST_EXTRA_PATH:+:$NL_TEST_EXTRA_PATH}" NL_TEST_BROKEN="$1" NL_TEST_LIMIT="${NL_TEST_LIMIT:-}" bash "$health" 2>/dev/null; }
 good=$(measure "")
 for value in data_free_gb=500 mem_free_pct=36 swap_used_mb=9000 'load="2.50 3.00 4.00"' cpu_speed_limit=100 batt_pct=-1 swapouts=42; do
   [[ " $good " == *" $value "* ]] || fail "health: '$value' missing in '$good'"
 done
 fresh
 expect YELLOW "measured reading" "$good"
+[[ "$(NL_TEST_LIMIT=80 measure "")" == *" cpu_speed_limit=80 "* ]] || fail "health: a reported CPU limit is lost"
 for broken in 'df /System/Volumes/Data|data_free_gb= ' 'memory_pressure none|mem_free_pct= ' \
-  'sysctl vm.swapusage|swap_used_mb= ' 'sysctl vm.loadavg|load="" '; do
+  'sysctl vm.swapusage|swap_used_mb= ' 'sysctl vm.loadavg|load="" ' 'pmset therm|cpu_speed_limit= '; do
   out=$(measure "${broken%%|*}")
   [[ "$out" == *" ${broken#*|}"* ]] || fail "health: ${broken%%|*} failed, expected '${broken#*|}' in '$out'"
   fresh
