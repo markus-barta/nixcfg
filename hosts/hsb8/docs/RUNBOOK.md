@@ -514,7 +514,8 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 ### pixdcon (OPS-1126)
 
 Picture page for an e-paper frame in this LAN: it mirrors one shared photo album
-and renders the pictures that the frame fetches. No pixel displays, no MQTT.
+and renders the pictures that the frame fetches. It also drives the pixel displays
+in this LAN.
 
 | Item             | Value                                                                            |
 | ---------------- | -------------------------------------------------------------------------------- |
@@ -522,15 +523,24 @@ and renders the pictures that the frame fetches. No pixel displays, no MQTT.
 | **On Tailscale** | <http://100.64.0.3:8080/>, only for the devices listed in `pixdcon-tailnet.nix`  |
 | **Data**         | `/var/lib/pixdcon`, `/data` in the container, root only                          |
 | **Outgoing**     | HTTPS to Apple, every 15 minutes                                                 |
+| **MQTT**         | `mosquitto` on this host, no login; reads values, takes no commands (OPS-1159)   |
 | **Memory**       | limit 1 GB; it uses about 40 MB when idle                                        |
 | **Pin**          | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it |
 
 `frames/` under the data directory holds everything entered on the page: the
 album link (`album/source.json`), paired frames with their token hashes
 (`clients.json`) and the mirrored photos. Whoever has the link sees the album, so
-nothing from there goes into Git, a ticket or a chat. `config.json` is for pixel
-displays and stays empty. The system creates it when it is missing and never
-overwrites it.
+nothing from there goes into Git, a ticket or a chat. `config.json` holds the pixel
+displays, their scenes and the MQTT names. The system creates it when it is missing
+and never overwrites it.
+
+**MQTT (OPS-1159).** The broker has no login, so pixdcon must not take commands from
+it: `PIXDCON2_MQTT_CONTROL=0` belongs to the two lines that switch MQTT on, and
+`tests/hsb8-pixdcon.py` wants all three. An image from before PIXD-228 does not know
+that line and would take commands: go back by generation, never by the image alone.
+The solar values come from Home Assistant, automation `pixdcon_solar_status` in
+`/srv/hsb8/mounts/homeassistant/automations.yaml` (not in Git): every 30 seconds to
+`home/hsb8/solar/status`. Nothing else reads that topic.
 
 Do not open 8080 in the NixOS firewall: Docker forwards both addresses past it.
 After a switch, check from all sides:
@@ -608,13 +618,13 @@ with the previous state once the page is right; Restic would keep saving it.
 
 ### Home Assistant (Deployed 2025-12-21)
 
-| Item                    | Value                                  |
-| ----------------------- | -------------------------------------- |
-| **Web UI**              | http://192.168.1.100:8123              |
-| **User**                | gb (primary operator)                  |
-| **MQTT Broker**         | External: 192.168.1.11:1883 (z2m host) |
-| **Zigbee2MQTT**         | External: http://192.168.1.11:8085     |
-| **Custom Integrations** | HACS, Kostal Piko, Tesla Custom        |
+| Item                    | Value                                |
+| ----------------------- | ------------------------------------ |
+| **Web UI**              | http://192.168.1.100:8123            |
+| **User**                | gb (primary operator)                |
+| **MQTT Broker**         | `mosquitto` here: 192.168.1.100:1883 |
+| **Zigbee2MQTT**         | External: http://192.168.1.11:8085   |
+| **Custom Integrations** | HACS, Kostal Piko, Tesla Custom      |
 
 #### Docker Containers
 
@@ -624,7 +634,7 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 
 # Expected containers:
 # - homeassistant (HA core)
-# - mosquitto (local MQTT, may be unused)
+# - mosquitto (the MQTT broker of this house, no login)
 # - hsb8-home (nginx: HostDash on 80, hausnetz on 8378)
 # - pharos-beacon (fleet reporting, outbound only)
 # - restic-cron-hetzner (backups)
@@ -637,13 +647,13 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 
 #### Integrations Configured
 
-| Integration  | Purpose                       | Config Method             |
-| ------------ | ----------------------------- | ------------------------- |
-| MQTT         | Zigbee devices via z2m        | UI (broker: 192.168.1.11) |
-| Zigbee2MQTT  | z2m UI integration            | HACS + UI                 |
-| Kostal Piko  | Solar inverter (192.168.1.20) | YAML                      |
-| Tesla Custom | Tesla vehicle                 | HACS + UI                 |
-| Tasmota      | Smart plugs/switches          | Auto-discovered via MQTT  |
+| Integration  | Purpose                       | Config Method              |
+| ------------ | ----------------------------- | -------------------------- |
+| MQTT         | Zigbee devices via z2m        | UI (broker: 192.168.1.100) |
+| Zigbee2MQTT  | z2m UI integration            | HACS + UI                  |
+| Kostal Piko  | Solar inverter (192.168.1.20) | YAML                       |
+| Tesla Custom | Tesla vehicle                 | HACS + UI                  |
+| Tasmota      | Smart plugs/switches          | Auto-discovered via MQTT   |
 
 #### HA Logs
 

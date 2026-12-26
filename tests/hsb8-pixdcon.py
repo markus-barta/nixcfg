@@ -18,6 +18,8 @@ DEVICES = ["100.64.0.14", "100.64.0.2"]
 # Docker must not create the source: without the guard's directory the container does not start.
 GUARD_MOUNT = {"type": "bind", "source": "/run/pixdcon-tailnet-guard", "target": "/run/tailnet-guard",
                "read_only": True, "bind": {"create_host_path": False}}
+# OPS-1159: the broker has no login, so pixdcon only reads values there and takes no command. All three or none.
+MQTT = {"MOSQUITTO_HOST": "mosquitto", "PIXDCON2_MQTT_ANONYMOUS": "1", "PIXDCON2_MQTT_CONTROL": "0"}
 
 
 def servers():
@@ -88,7 +90,9 @@ def problems(host):
     require(service.get("mem_limit") == "1g", "memory limit")
     env = dict(item.split("=", 1) for item in service["environment"])
     require(env.get("PIXDCON_CONFIG_PATH") == "/data/config.json" and env.get("WEB_PORT") == "8080", "environment")
-    require("env_file" not in service and not any(key.startswith("MOSQUITTO") for key in env), "MQTT must stay off")
+    require("env_file" not in service and len(env) == len(service["environment"])
+            and {key: value for key, value in env.items() if "MQTT" in key or "MOSQUITTO" in key} == MQTT,
+            "MQTT only with these three settings: this host's broker, no login, no commands")
 
     # Without the directory Docker creates one with open permissions; without config.json the page cannot save.
     require(service["volumes"] == ["/var/lib/pixdcon:/data", GUARD_MOUNT],
@@ -155,6 +159,12 @@ def mutants(host):
     yield "no bind before Tailscale is up", mutant(lambda h: h.update(nonlocalBind=0))
     yield "writable root", mutant(service(read_only=False))
     yield "env file", mutant(service(env_file=["/run/agenix/x"]))
+    for key, value in MQTT.items():
+        yield f"without {key}", mutant(lambda h: h["service"]["environment"].remove(f"{key}={value}"))
+    for line in ("PIXDCON2_MQTT_CONTROL=1", "MOSQUITTO_HOST=192.168.1.100", "MOSQUITTO_USER=x", "PIXDCON2_MQTT_BASE=x"):
+        yield f"also {line}", mutant(lambda h: h["service"]["environment"].append(line))
+    yield "commands over MQTT", mutant(service(environment=[
+        "PIXDCON2_MQTT_CONTROL=1" if item.startswith("PIXDCON2_MQTT_CONTROL") else item for item in host["service"]["environment"]]))
     yield "single-file mount", mutant(service(volumes=["/var/lib/pixdcon/config.json:/data/config.json", GUARD_MOUNT]))
     yield "data outside the backup", mutant(service(volumes=["/srv/pixdcon:/data", GUARD_MOUNT]))
     yield "no data directory", mutant(lambda h: h["tmpfiles"].remove("d /var/lib/pixdcon 0700 root root - -"))
