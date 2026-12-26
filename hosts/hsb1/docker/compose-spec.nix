@@ -395,7 +395,12 @@ in
       # arrive via env_file (agenix hsb1-smarthome-env) only.
       env_file = [
         "/run/agenix/hsb1-smarthome-env"
-        "/run/agenix/hsb1-nodered-admin-env" # password hash and script token (OPS-561)
+        {
+          # Password hash and script token (OPS-561). Not required: without the file the new container still
+          # starts, with every login refused, instead of the old one running on without a login.
+          path = "/run/agenix/hsb1-nodered-admin-env";
+          required = false;
+        }
       ];
       entrypoint = [
         "/bin/bash"

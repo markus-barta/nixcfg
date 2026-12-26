@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const base = join(mkdtempSync(join(tmpdir(), "t150-")), "settings.js");
 writeFileSync(base, 'module.exports = { uiPort: 1880, flowFile: "flows.json", adminAuth: "old" };');
 
-const hash = "$2b$08$" + "a".repeat(53); // the shape of a bcrypt hash, no real one
+const hash = "$2y$10$" + "a".repeat(53); // the shape htpasswd -B -C 10 writes, no real hash
 const b64 = (text) => Buffer.from(text).toString("base64");
 const token = "t".repeat(40);
 const load = (env) => {
@@ -30,8 +30,12 @@ assert.equal(full.adminAuth.type, "credentials");
 assert.equal(full.adminAuth.default, undefined, "no rights without login");
 assert.deepEqual(full.adminAuth.users, [{ username: "markus", password: hash, permissions: "*" }]);
 assert.equal((await full.adminAuth.tokens(token)).permissions, "*");
-for (const wrong of ["", undefined, null, token + "x", token.slice(1), [token, token]])
+for (const wrong of ["", undefined, null, token + "x", token.slice(1), [token, token], [token], {}, Object.create(null)])
   assert.equal(await full.adminAuth.tokens(wrong), null, `token ${JSON.stringify(wrong)}`);
+for (const kind of ["$2a$10$", "$2b$12$"]) {
+  const other = kind + "b".repeat(53);
+  assert.equal(load({ NODERED_ADMIN_HASH_B64: b64(other) }).adminAuth.users[0]?.password, other, kind);
+}
 
 for (const broken of [undefined, "", b64("plain text"), b64(hash.slice(0, -1)), hash]) {
   const env = broken === undefined ? {} : { NODERED_ADMIN_HASH_B64: broken };
@@ -47,5 +51,5 @@ const spec = readFileSync(join(root, "hosts/hsb1/docker/compose-spec.nix"), "utf
 const nodered = spec.slice(spec.indexOf("    nodered = {"), spec.indexOf("com.centurylinklabs", spec.indexOf("    nodered = {")));
 assert.match(nodered, /\$\{\.\/nodered-settings\.js\}:\/opt\/nixcfg\/nodered-settings\.js:ro"/);
 assert.match(nodered, /"--settings"\s+"\/opt\/nixcfg\/nodered-settings\.js"/);
-assert.match(nodered, /"\/run\/agenix\/hsb1-nodered-admin-env"/);
+assert.match(nodered, /path = "\/run\/agenix\/hsb1-nodered-admin-env";\s+required = false;/);
 console.log("T150 nodered login: PASS");
