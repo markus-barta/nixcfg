@@ -180,8 +180,8 @@
     # (OPS-1159, below), without a login, hence no env file. RUNBOOK § pixdcon.
     pixdcon = {
       # The pin; newer than hsb1's since PIXD-225. The weekly update can only fetch this digest again; a new
-      # image needs a PR. Rollback: sha-9e0d79b, keeping the store.
-      image = "ghcr.io/markus-barta/pixdcon2:sha-1246fd7@sha256:752370b947342b2dd89eb15151b27f52fee667e9c9e5f18a1e12bd2e257b84bb";
+      # image needs a PR. Way back: the previous generation, never an older image with the MQTT lines below.
+      image = "ghcr.io/markus-barta/pixdcon2:sha-565e36f@sha256:7d1f5b106de3d3ac47082bc6c9d5876957421d99c23073995ca22e605b32f86f";
       container_name = "pixdcon";
       restart = "unless-stopped";
       read_only = true;
