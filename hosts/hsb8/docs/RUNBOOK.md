@@ -527,12 +527,12 @@ in this LAN.
 | **Memory**       | limit 1 GB; it uses about 40 MB when idle                                        |
 | **Pin**          | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it |
 
-`frames/` under the data directory holds everything entered on the page: the
-album link (`album/source.json`), paired frames with their token hashes
+What is entered on the page is in two places under the data directory. `frames/`
+holds the album link (`album/source.json`), paired frames with their token hashes
 (`clients.json`) and the mirrored photos. Whoever has the link sees the album, so
 nothing from there goes into Git, a ticket or a chat. `config.json` holds the pixel
 displays, their scenes and the MQTT names. The system creates it when it is missing
-and never overwrites it.
+and never overwrites it. A complete restore needs both.
 
 **MQTT (OPS-1159).** The broker has no login, so pixdcon must not take commands from
 it: `PIXDCON2_MQTT_CONTROL=0` belongs to the two lines that switch MQTT on, and
@@ -559,10 +559,12 @@ The solar values come from Home Assistant, automation `pixdcon_solar_status` in
 - REST sensors work only from a block named exactly `rest:`. `rest something:` is
   ignored and the config check does not report it (tried in 2026.12.3), while
   `template something:` works.
-- Way back, in `/srv/hsb8/mounts/homeassistant/`: copy
-  `configuration.yaml.bak.20261226211436` and `automations.yaml.bak.20261226211436`
-  over the two files, run the config check, restart Home Assistant. Then clear the
-  retained message, or the clock keeps the last values:
+- Way back, in `/srv/hsb8/mounts/homeassistant/`: keep a copy of the present
+  `configuration.yaml` and `automations.yaml`, then take out the two blocks and the
+  automation `pixdcon_solar_plan`. The copies from before, `*.bak.20261226211436`,
+  show the old state; put one back as a whole only if `diff` shows no other change
+  since then, or that change is lost. Run the config check, restart Home Assistant.
+  Then clear the retained message, or the clock keeps the last values:
   `sudo docker exec mosquitto mosquitto_pub -h localhost -t home/hsb8/solar/plan -r -n`
 
 After every restart of Home Assistant the Tesla shows open covers and unknown locks
@@ -606,9 +608,9 @@ sudo systemctl restart pixdcon-tailnet-guard && sudo systemctl restart compose-h
 
 **Tailnet address off again.** Remove `"100.64.0.3:8080:8080"` and the guard's
 mount from `docker/compose-spec.nix`, and `pixdcon-tailnet.nix` with its import
-and tests; or roll back to the previous generation. Both recreate the container
-and leave its data alone. The rules for 8080 stay until the next boot and do no
-harm.
+and tests, then switch. That recreates the container and leaves its data alone.
+The rules for 8080 stay until the next boot and do no harm. The previous generation
+is no way to do this: the address has been there since 2026-12-22 (d1704f0d1).
 
 **Stop for now.** `docker stop pixdcon`, and `docker start pixdcon` to bring it
 back. A boot, the weekly update or a switch that changes the compose stack also
@@ -620,7 +622,8 @@ and import, and its test (`tests/hsb8-pixdcon.py`, called in T37), then switch:
 `removeOrphans` removes the container. The data stays in `/var/lib/pixdcon` until
 someone deletes it, and in the backups for as long as they are kept.
 
-**Restore `frames/`.** Paired frames and the album link come back with it. Not
+**Restore `frames/`.** Paired frames and the album link come back with it, the pixel
+displays, scenes and MQTT names do not: those are in `config.json` (below). Not
 between 02:30 and 04:00, when backup and cleanup run. `latest` is last night's
 state; `docker exec restic-cron-hetzner restic snapshots` lists older ones. In
 bash or zsh on a workstation:
@@ -641,6 +644,24 @@ EOF
 
 If a step before `docker stop` fails, nothing has changed. Remove the directory
 with the previous state once the page is right; Restic would keep saving it.
+
+**Restore `config.json`**, for the pixel displays, scenes and MQTT names, at the
+same hours and with the same choice of snapshot:
+
+```bash
+ssh mba@192.168.1.100 'sudo bash -euo pipefail -s' <<'EOF'
+umask 077
+now=/var/lib/pixdcon/config.json
+new=$(mktemp -d /var/lib/pixdcon-restore.XXXXXX)
+docker exec restic-cron-hetzner restic dump latest /backup$now > "$new/config.json"
+jq -e '.devices and .scenes' "$new/config.json" >/dev/null
+trap 'test -e "$now" || mv "$new/config.json.before" "$now" || true; docker start pixdcon' EXIT
+docker stop pixdcon
+if [ -e "$now" ]; then mv "$now" "$new/config.json.before"; fi
+mv "$new/config.json" "$now"
+echo "previous state: $new"
+EOF
+```
 
 ### Home Assistant (Deployed 2025-12-21)
 
