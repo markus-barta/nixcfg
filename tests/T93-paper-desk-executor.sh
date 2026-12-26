@@ -55,21 +55,24 @@ print("OPS-331 retention module evaluation passed: default, 4 valid overrides, 5
 active = {"newPerDay": 25, "concurrent": 10, "dailyRiskEur": 300}
 raised = evaluate("""{
   brakes = {
-    fleetConcurrent = 40;
-    fleetDailyRiskEur = 1350;
+    fleetConcurrent = 70;
+    fleetDailyRiskEur = 2400;
     desks.j = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
     desks.j2 = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
     desks.j5 = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
     desks.joe = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
+    desks.j3 = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
+    desks.j4 = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
+    desks.joel = { newPerDay = 25; concurrent = 10; dailyRiskEur = 300; };
   };
 }""")
 assert raised.returncode == 0, raised.stderr
 raised_env = json.loads(raised.stdout)["brakesEnvironment"]
 assert len(raised_env) == 1
 assert json.loads(raised_env[0].split("=", 1)[1]) == {
-    "fleetConcurrent": 40,
-    "fleetDailyRiskEur": 1350,
-    "desks": {desk: active for desk in ("j", "j2", "j5", "joe")},
+    "fleetConcurrent": 70,
+    "fleetDailyRiskEur": 2400,
+    "desks": {desk: active for desk in ("j", "j2", "j3", "j4", "j5", "joe", "joel")},
 }
 for options, needle in [
     ("{ brakes.desks.j.dailyRiskEur = 300; }", "fleetDailyRiskEur must be at least every desk"),
@@ -86,8 +89,8 @@ print("paper desk brake overrides: hsb0 caps publish, quiet defaults stay, unsaf
 PY
 
 grep -Fq 'nixcfg.paperDeskExecutor.enable = true' "$host"
-grep -Fq 'fleetConcurrent = 40' "$host"
-grep -Fq 'fleetDailyRiskEur = 1350' "$host"
+grep -Fq 'fleetConcurrent = 70' "$host"
+grep -Fq 'fleetDailyRiskEur = 2400' "$host"
 grep -Fq 'dailyRiskEur = 300' "$host"
 grep -Fq '../../modules/paper-desk-executor' "$host"
 # The ${} is Nix interpolation in the module source, not a shell expansion.
