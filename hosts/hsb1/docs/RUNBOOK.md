@@ -4104,6 +4104,31 @@ ssh mba@192.168.1.101 "journalctl -f"
 | Scrypted       | <http://192.168.1.101:10443> |
 | Apprise        | <http://192.168.1.101:8001>  |
 
+### Node-RED: login of the editor (OPS-561)
+
+- The editor and the admin API (read, deploy, press an inject) need a login. User `markus`, password in 1Password; the host only has its bcrypt hash.
+- Flow endpoints need none: `/webserver/...` (sounds), `/ruf` (doorbell page).
+- Scripts on hsb1 use the token, without showing it. The path of the export is printed only if the login worked:
+
+  ```bash
+  ( . /run/agenix/hsb1-nodered-admin-env
+    d=$(mktemp -d) && curl -fsS -H @<(printf 'Authorization: Bearer %s' "$NODERED_API_TOKEN") \
+      http://localhost:1880/flows -o "$d/flows.json" && echo "$d/flows.json" )
+  ```
+
+- Where it is set: `hosts/hsb1/docker/nodered-settings.js` adds the login to `/data/settings.js`; the values come from `hsb1-nodered-admin-env.age`.
+- New password: write a new `hsb1-nodered-admin-env.age` (this also makes a new token), pin it and switch; the switch recreates the container.
+- `/run/agenix/hsb1-nodered-admin-env` was missing and is back: `sudo systemctl restart compose-hsb1-nodered.service`. Until then every login is refused; `docker restart` is not enough.
+- Browsers that are signed in stay so for up to 30 days, also after a new password. To end these sessions:
+
+  ```bash
+  docker stop nodered
+  mv ~/docker/mounts/nodered/data/.sessions.json ~/docker/mounts/nodered/data/.sessions.json.old
+  docker start nodered
+  ```
+
+- Locked out: the flows run on. Fix it forward with a new password as above. Only a generation from before OPS-561 starts Node-RED without a login; its number is on the ticket.
+
 ---
 
 ## Smarthome Stack
