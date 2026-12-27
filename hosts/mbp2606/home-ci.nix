@@ -53,10 +53,10 @@
     pkgs.watch
   ];
 
-  # OPS-1168: `ssh ci@mbp2606 <command>` starts a non-interactive fish without
-  # the profile in PATH, so node and friends would not be found.
-  home.file.".config/fish/conf.d/nix-profile-path.fish".text = ''
-    fish_add_path --global --prepend --move $HOME/.nix-profile/bin $HOME/.local/bin
+  # OPS-1168: the login shell of ci is zsh. `ssh ci@mbp2606 <command>` reads only
+  # .zshenv, without it the profile is not in PATH and node would not be found.
+  home.file.".zshenv".text = ''
+    export PATH="$HOME/.nix-profile/bin:$HOME/.local/bin:$PATH"
   '';
 
   # OPS-1168: same limits as in home.nix (reasons there). Leases are counted per
