@@ -1,4 +1,5 @@
-# OPS-341 — fast memory guard for mbp2606 (user mba).
+# OPS-341 — fast memory guard for mbp2606 (users mba and, since OPS-1168, ci: one guard per account, each only
+# stops test browsers of its own account).
 #
 # On 2026-10-15 the Mac ran out of application memory during an aithema browser-test burst (tests run as mba over
 # ssh under ~/ci.noindex/aithema-runs/). The guard samples memory every 10 s and stops the newest test Chrome below
@@ -21,7 +22,7 @@ in
     executable = true;
   };
 
-  # Keep exactly one marked line in mba's crontab; other non-empty lines are preserved as they are. The crontab is
+  # Keep exactly one marked line in the account's crontab; other non-empty lines are preserved as they are. The crontab is
   # only written when it was read successfully (or confirmed absent) and filtered successfully; any other failure
   # leaves it untouched and says so, so existing jobs can never be lost.
   home.activation.memGuardCron = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
