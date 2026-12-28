@@ -80,15 +80,15 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=7202be0a5097bf498dc511292ba0b0634c662107";
       flake = false;
     };
-    # HNET pin 139: v261226125509.0.0 (sequence 212; hausnetz main d0f1b17d). Since 138: internet checks can be set on the
-    # computer, faults no longer push the drawing down, calmer Activity, scans that only miss some names no longer count
-    # as errors. No new or changed option, no changed data format, way back without a restore. Manual switch by MAC-OPS
-    # on Markus's word (HNET-928). nginx already waits 1 h.
-    # Rollback: previous generation (pin 138).
+    # HNET pin 140: v261227122823.0.0 (sequence 213; hausnetz main 9c7ebf8e). Since 139: Topology brings a faulty device
+    # into view, Settings has a section Pictures for the standard picture of each type, calmer Settings while loading.
+    # No new or changed option, listener or right, no changed data format, way back without a restore. Manual switch by
+    # MAC-OPS under standing approval (Desk 45df1430; HNET-874). nginx already waits 1 h.
+    # Rollback: previous generation (pin 139).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d0f1b17dd6c7aa9f02b6bba66744bb443699f011";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9c7ebf8ea8361f87247746cbe992094a70246079";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
