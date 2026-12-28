@@ -1,9 +1,11 @@
 # ╔══════════════════════════════════════════════════════════════════════════════╗
-# ║       mbp2606 — `ci` user: paimos pool / hausnetz Linux CI runner          ║
+# ║   mbp2606 — `ci` user: all CI, agent and test work on this Mac             ║
 # ╚══════════════════════════════════════════════════════════════════════════════╝
 #
-# Third account on this host (NIX-600, OPS-871). It runs either the Lima job pool
-# or the always-on hausnetz Colima runner. No personal git identity, agent
+# Third account on this host (NIX-600, OPS-871). Since 2026-12-27 it is the one
+# account for all CI, agent and test work here (OPS-1168, Markus); mba is only
+# Markus's spare and admin account. It also runs either the Lima job pool or the
+# always-on hausnetz Colima runner. No personal git identity, agent
 # secrets, GH_TOKEN or fleet ssh config. Its paimos credential is the
 # inspr-mbp2606-runner GitHub App
 # key in ~/.config/aeon-builder (1Password: "GitHub App inspr-mbp2606-runner
@@ -23,6 +25,8 @@
   imports = [
     ../../modules/ci-vm # OPS-871: token-free always-on hausnetz Linux runner
     ../../modules/aeon-builder
+    ../../modules/aeon-remote-guard # OPS-1168: admission for test and game runs, as mba has it
+    ./mem-guard.nix # OPS-1168: memory guard for the test browsers of this account
     ../../modules/uzumaki/free-space.nix
     ../../modules/uzumaki/nix-gc.nix # NIX-603: weekly Nix GC for this Mac's shared store
   ];
@@ -36,7 +40,36 @@
   home.packages = [
     pkgs.just
     pkgs.jq
+    # OPS-1168: what the agents' scripts call by name, the same versions as in mba
+    pkgs.nodejs
+    pkgs.python3
+    pkgs.git
+    pkgs.git-lfs
+    pkgs.ripgrep
+    pkgs.fd
+    pkgs.rsync
+    pkgs.tree
+    pkgs.wget
+    pkgs.watch
   ];
+
+  # OPS-1168: the login shell of ci is zsh. `ssh ci@mbp2606 <command>` reads only
+  # .zshenv, without it the profile is not in PATH and node would not be found.
+  home.file.".zshenv".text = ''
+    export PATH="$HOME/.nix-profile/bin:$HOME/.local/bin:$PATH"
+  '';
+
+  # OPS-1168: same limits as in home.nix (reasons there). Leases are counted per
+  # account, so while both accounts still run something the limits apply twice;
+  # mba's guard goes when its last run has moved.
+  services.aeonRemoteGuard = {
+    enable = true;
+    browserMax = 2;
+    aitNewMax = 6;
+    opsNewMax = 3;
+    unitsNewMax = 6;
+    unitsTotal = 7;
+  };
 
   services.ciVm = {
     enable = true;
