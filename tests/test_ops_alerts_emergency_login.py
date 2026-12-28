@@ -27,7 +27,7 @@ time.tzset()
 
 def load_checks():
     source = (REPO / "hosts/csb0/ops-alerts-checks.py").read_text()
-    for name in ("TARGETS", "PEERS", "SMARTHOME_LINKS", "EMERGENCY_LOGINS", "DISK_HOSTS"):
+    for name in ("TARGETS", "PEERS", "SMARTHOME_LINKS", "EMERGENCY_LOGINS", "DISK_HOSTS", "SPACE_HOSTS"):
         source = source.replace(f"@{name}_JSON@", json.dumps([]))
     sys.path.insert(0, str(REPO / "modules/shared/fleet-alerts"))
     with tempfile.TemporaryDirectory() as directory:
