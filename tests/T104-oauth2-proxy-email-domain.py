@@ -66,6 +66,9 @@ WORKSHOP_AUTH_VOLUMES = [
 ]
 WORKSHOP_AUTH_FILE = REPO / "hosts/csb1/docker/workshop/auth.yaml"
 WORKSHOP_AUTH_SHA256 = "ff0c5ae401b1feef1aa0781922f8d1218da4ec472154be980aff1098a630bc8c"
+# The one place that puts this file on the host, under the name that the container mounts.
+WORKSHOP_NIX = REPO / "hosts/csb1/workshop.nix"
+WORKSHOP_AUTH_INSTALLED = 'environment.etc."workshop-auth.yaml".source = ./docker/workshop/auth.yaml;'
 # The app is reachable past the sign-in for exactly these four requests, and never with the proxy's own headers.
 WORKSHOP = "hosts/csb1/docker/compose-spec.nix:workshop"
 WORKSHOP_RULES = {
@@ -164,6 +167,17 @@ def workshop_shape(services: dict) -> str:
         for name in (WORKSHOP, WORKSHOP_AUTH)
     }
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+
+
+def check_workshop_file(sources: dict[str, str]) -> None:
+    lines = [line.strip() for text in sources.values() for line in text.splitlines() if "workshop-auth.yaml" in line]
+    mount = f'"{WORKSHOP_AUTH_VOLUMES[0]}"'
+    require(sorted(lines) == sorted([WORKSHOP_AUTH_INSTALLED, mount]), "another file could be the proxy's settings")
+
+
+def nix_sources() -> dict[str, str]:
+    paths = [path for folder in ("hosts/csb1", "modules") for path in sorted((REPO / folder).rglob("*.nix"))]
+    return {path.relative_to(REPO).as_posix(): path.read_text() for path in paths}
 
 
 def check_workshop(services: dict) -> None:
@@ -268,6 +282,7 @@ def check_services(services: dict) -> int:
     require(set(LISTED) <= seen, "a proxy with an address list is missing")
     require(WORKSHOP_AUTH in seen, "the workshop's proxy is missing")
     check_workshop(services)
+    check_workshop_file(nix_sources())
     return proxies
 
 
@@ -476,6 +491,19 @@ def mutations(services: dict) -> int:
             else:
                 raise AssertionError(f"{name}: open routes in the environment accepted")
     # NIX-615: nothing about the workshop's two ways in changes without this test.
+    key, sources = WORKSHOP_NIX.relative_to(REPO).as_posix(), nix_sources()
+    for text in (
+        sources[key].replace("./docker/workshop/auth.yaml", "./docker/workshop/other.yaml"),
+        sources[key].replace(WORKSHOP_AUTH_INSTALLED, ""),
+        sources[key] + '\nenvironment.etc."workshop-auth.yaml".text = lib.mkForce "";\n',
+    ):
+        require(text != sources[key], "mutation without a change")
+        try:
+            check_workshop_file({**sources, key: text})
+        except AssertionError:
+            count += 1
+        else:
+            raise AssertionError("another settings file for the workshop's proxy accepted")
     open_rule = "traefik.http.routers.workshop-open.rule=Host(`sd.barta.cm`)"
     for name, field, change in (
         (WORKSHOP_AUTH, "command", lambda v: v + ["--email-domain=*"]),

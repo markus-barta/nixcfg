@@ -219,8 +219,8 @@ Two ways in, and no published port:
   app's own list `SD_OWNERS`. All three hold the same one subject id, never an address. The proxy sets the headers
   `X-Workshop-Key` and `X-Workshop-User` and drops them from outside; without that key the app answers 401.
 - **Two programs,** each with a bearer key of its own: `GET /api/game/set` and `POST /api/game/nights` (at most 8 KiB), and
-  `POST /api/helpers/status` and `POST /api/helpers/version` (at most 16 KiB). For each pair 60 requests a
-  minute on average with a burst of 30, together at most 8 in flight. Traefik also drops the two headers there. Like
+  `POST /api/helpers/status` and `POST /api/helpers/version` (at most 16 KiB). For each pair and
+  each caller 60 requests a minute on average with a burst of 30, and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
 - **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag
@@ -239,10 +239,11 @@ Two ways in, and no published port:
 - **Data:** `/var/lib/csb1-docker/workshop/workshop.sqlite` (uid 10061). `workshop-backup.timer` writes a complete, checked
   copy to `backup/` at 01:10, restic takes the folder at 01:30; the copies stay about 14 days. By hand:
   `sudo systemctl start workshop-backup`.
-- **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/<copy>`, or a copy out of restic. It checks the copy,
-  keeps the state from before in `workshop/before-restore-<time>-…` and starts the app again; if a step fails, the state from
-  before runs again. Never copy only
-  `workshop.sqlite` by hand: the files `-wal` and `-shm` belong to it.
+- **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>.sqlite`, or such a copy out of
+  restic. It never takes the live `workshop.sqlite`: its last changes can be in the `-wal` file beside it. The command checks the
+  copy and keeps the state from before in `workshop/before-restore-<time>-…`. If a step fails before the copy is in place, the
+  state from before runs again. If the app doesn't get healthy afterwards, go back with
+  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.

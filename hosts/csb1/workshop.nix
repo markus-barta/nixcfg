@@ -29,6 +29,12 @@ let
       if [ "$(id -u)" != 0 ] || [ $# != 1 ]; then echo "usage: sudo workshop-restore /path/to/copy.sqlite" >&2; exit 2; fi
       copy=$(realpath -e "$1")
       [[ $copy =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "please use a plain path" >&2; exit 2; }
+      # A live file may keep its last changes in the "-wal" file beside it: only complete copies, and what this command itself
+      # put aside after a clean stop.
+      if [ -s "$copy-wal" ] || { [ "''${copy##*/}" = workshop.sqlite ] && [[ $copy != */before-restore-*/workshop.sqlite ]]; }; then
+        echo "this is a live file, not a complete copy; take one of backup/workshop-<time>.sqlite" >&2
+        exit 2
+      fi
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9 || { echo "a switch or an update holds the lock, nothing changed" >&2; exit 1; }
       new=${data}/.restore.new
@@ -109,7 +115,7 @@ in
     startLimitBurst = 4;
     serviceConfig = {
       Type = "oneshot";
-      TimeoutStartSec = "300";
+      TimeoutStartSec = "240"; # four times this and three pauses fit in before restic
       Restart = "on-failure";
       RestartSec = "60";
     };
