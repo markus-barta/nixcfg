@@ -218,25 +218,27 @@ Two ways in, and no published port:
 - **The person:** Zitadel project Workshop with the role `workshop:user`, then the list of subject ids on the host, then the
   app's own list `SD_OWNERS`. All three hold the same one subject id, never an address. The proxy sets the headers
   `X-Workshop-Key` and `X-Workshop-User` and drops them from outside; without that key the app answers 401.
-- **A program:** only `GET /api/game/set` and `POST /api/game/nights`, with a bearer key of its own, at most 8 KB and
-  60 requests a minute. Traefik also drops the two headers there.
+- **A program:** only `GET /api/game/set` and `POST /api/game/nights`, with a bearer key of its own, at most 8 KB,
+  on average 60 requests a minute and 30 at once. Traefik also drops the two headers there.
 
-- **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag, then
-  `docker save workshop:<tag> | gzip | ssh -p 2222 mba@<csb1> 'cat > image-backups/workshop-<tag>.tar.gz'`, compare the SHA-256 on
-  both sides, `gunzip -c ~/image-backups/workshop-<tag>.tar.gz | docker load`, and only then switch to the new tag in
-  `docker/compose-spec.nix`. With the image missing, `docker compose up` fails for the whole stack: load before the switch.
-- **Data:** `/var/lib/csb1-docker/workshop/workshop.sqlite` (uid 10061). `workshop-backup.timer` writes a complete copy to
-  `backup/` at 01:10, restic takes both at 01:30; the copies stay 14 days. By hand: `sudo systemctl start workshop-backup`.
-- **Restore:** the files `-wal` and `-shm` belong to the old database and must go with it.
+- **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag, then:
 
   ```bash
-  cd /var/lib/csb1-docker && docker stop workshop
-  sudo install -d -m 700 -o 10061 -g 10061 workshop/before-restore
-  sudo bash -c 'mv workshop/workshop.sqlite* workshop/before-restore/'
-  sudo install -m 600 -o 10061 -g 10061 workshop/backup/<copy> workshop/workshop.sqlite   # or the copy out of restic
-  docker start workshop
+  docker save workshop:<tag> | gzip > workshop-<tag>.tar.gz && sha256sum workshop-<tag>.tar.gz
+  scp -P 2222 workshop-<tag>.tar.gz mba@<csb1>:image-backups/     # stays there: it is the only copy for a recovery
+  sha256sum ~/image-backups/workshop-<tag>.tar.gz                 # on csb1, must be the same
+  gunzip -c ~/image-backups/workshop-<tag>.tar.gz | docker load   # on csb1
   ```
 
+  Only then switch to the new tag in `docker/compose-spec.nix`. With the image missing, `docker compose up` fails for the
+  whole stack.
+
+- **Data:** `/var/lib/csb1-docker/workshop/workshop.sqlite` (uid 10061). `workshop-backup.timer` writes a complete, checked
+  copy to `backup/` at 01:10, restic takes the folder at 01:30; the copies stay about 14 days. By hand:
+  `sudo systemctl start workshop-backup`.
+- **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/<copy>`, or a copy out of restic. It checks the copy,
+  keeps the state from before in `workshop/before-restore-<time>-…` and starts the app again. Never copy only
+  `workshop.sqlite` by hand: the files `-wal` and `-shm` belong to it.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
