@@ -3407,7 +3407,7 @@ space than ZFS grants:
 8. Measure one full backup of each Mac from its own log, without mounting the
    backup: `/usr/bin/log show --last 6h --info --predicate 'process == "backupd"' | grep 'Total Items in Backup'`.
    The value after `p:` (used on disk, in GB of 10^9 bytes) must stay under half the Samba cap (mbp2607 1625G, mbp2606 650G); if not,
-   raise that cap or exclude more. (2026-12-28: 960G and 355G.)
+   raise that cap or exclude more. (2026-12-28: 1.03 TB and 381 GB.)
 
 **Every backup of a Mac fails within a second, `BACKUP_FAILED_DISCONNECTED_NETWORK (26)`, "no volume mounted at this path"** — first rule out hsb1: the other Mac backs up, `systemctl is-active samba-smbd` says active, and the Mac reaches hsb1. Then the Mac's own `backupd` hangs on a mount that is gone (OPS-1166, 2026-12-28, mbp2606: no backup from 03:54 to 11:26). Suspected trigger: `tmutil listbackups` mounted the backup for browsing, and a minute later the running backup was stopped. `tmutil startbackup` did not help, and `backupd` stayed alive after a plain `killall`. With `Running = 0` in `tmutil status`: `sudo killall -9 backupd` on the Mac; macOS starts it again by itself. Then `tmutil startbackup`, check that `tmutil status` reaches `Copying`, and later that the backup finished. Scripts that stop backups must not call `tmutil listbackups` or `tmutil latestbackup`; the dates of the finished backups are also in the settings: `defaults read /Library/Preferences/com.apple.TimeMachine Destinations`, block `SnapshotDates`.
 
