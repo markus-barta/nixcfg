@@ -52,7 +52,16 @@ script = step['run']
 assert 'flake.lock' in script and '.nodes[.root].inputs.aeon' in script
 assert '.owner' in script and '.repo' in script and '.rev' in script and '.narHash' in script
 assert '[ "$hash" != "$nar_hash" ]' in script
-assert 'GIT_SSH_COMMAND="$ssh_command" nix flake prefetch --json' in script
+assert 'GIT_SSH_COMMAND="$ssh_command" timeout --kill-after=10 240 nix flake prefetch --json' in script
+# OPS-1176: every action with a private key ends a silent connection by itself. hausnetz-input
+# downloads nothing, it hands its command to other steps: those carry their own time limit.
+users = [s for j in yaml('.github/workflows/check.yml')['jobs'].values() for s in j.get('steps', [])
+         if 'steps.hausnetz-input.outputs' in str(s.get('env', ''))]
+assert users and all(s.get('timeout-minutes') == 10 for s in users), users
+for name in ('paimos-private-inputs', 'nixcfg-secrets-input', 'hausnetz-input'):
+    text = Path(f'.github/actions/{name}/action.yml').read_text()
+    assert text.count('-o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 ') == 1, name
+    assert text.count('timeout --kill-after=10 240 nix flake prefetch') == text.count('nix flake prefetch') == (name != 'hausnetz-input'), name
 assert 'GITHUB_ENV' not in script and 'GITHUB_OUTPUT' not in script
 assert '$RUNNER_TEMP/paimos-inputs-ssh.' in script
 assert 'ssh-keyscan ' not in script and not re.search(r'\b[0-9a-f]{40}\b', script)
@@ -284,6 +293,19 @@ command = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 lock = json.loads(pathlib.Path('flake.lock').read_text())
 locked = lock['nodes'][lock['nodes'][lock['root']]['inputs']['aeon']]['locked']
+if command == 'timeout':
+    assert args[:3] == ['--kill-after=10', '240', 'nix'], args
+    log = pathlib.Path(os.environ['FIXTURE_LOG'])
+    over = log.read_text().count('limit') if log.exists() else 0
+    if over < {'slow once': 1, 'slow': 9}.get(os.environ['FIXTURE_FAULT'], 0):
+        with log.open('a') as output:
+            output.write('limit\n')
+        sys.exit(124)
+    if os.environ['FIXTURE_FAULT'] == 'killed':
+        with log.open('a') as output:
+            output.write('killed\n')
+        sys.exit(137)
+    os.execvp(args[2], args[2:])
 if command == 'curl':
     assert '--head' in args and '--fail' in args and '--location' in args
     assert '--max-time' in args and '--output' in args
@@ -341,7 +363,7 @@ def exercise(label, expected_calls, key=True, public=False, changed=None, fault=
     with tempfile.TemporaryDirectory(prefix='ops480-contract-') as tmp:
         root = Path(tmp)
         (root / 'bin').mkdir()
-        for command in ('nix', 'curl'):
+        for command in ('nix', 'curl', 'timeout'):
             path = root / 'bin' / command
             path.write_text(f'#!{sys.executable}\n' + mock)
             path.chmod(0o700)
@@ -387,6 +409,9 @@ exercise('hash mismatch fails closed', ['nix'], fault='hash', error='hash does n
 exercise('malformed prefetch JSON fails closed', ['nix'], fault='json', error='hash does not match')
 exercise('SSH failure names its secret and redacts diagnostics', ['nix'], fault='ssh',
          error='(authentication_denied); check PAIMOS_DEPLOY_KEY')
+exercise('a silent download is tried once more', ['limit', 'nix', 'canary'], fault='slow once')
+exercise('a killed download is not tried again', ['killed'], fault='killed', error='(fetch_failed)')
+exercise('two silent downloads fail closed', ['limit', 'limit'], fault='slow', error='(time_limit)')
 exercise('offline github reuse fails closed', ['nix', 'canary'], fault='canary',
          error='Offline github source reuse failed')
 for field, value in (('rev', 'main'), ('owner', 'unexpected-owner'), ('repo', 'unexpected-repo'),

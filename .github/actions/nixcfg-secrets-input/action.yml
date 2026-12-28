@@ -66,14 +66,28 @@ runs:
           exit 1
         fi
         IFS=$'\t' read -r rev nar_hash <<<"$locked"
-        ssh_command="ssh -F /dev/null -i '$ssh_dir/key' -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o UserKnownHostsFile='$ssh_dir/known_hosts' -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
-        if ! result=$(GIT_SSH_COMMAND="$ssh_command" nix flake prefetch --json \
-          "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=$rev" 2>"$ssh_dir/prefetch.log"); then
+        ssh_command="ssh -F /dev/null -i '$ssh_dir/key' -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o UserKnownHostsFile='$ssh_dir/known_hosts' -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
+        # OPS-1176: a silent connection once held a check for 45 minutes. One more
+        # try, but only after the time limit (124 is timeout's own code, Nix has none
+        # like it); every other failure ends at once, a kill (137) too.
+        fetch_source() {
+          GIT_SSH_COMMAND="$ssh_command" timeout --kill-after=10 240 nix flake prefetch --json \
+            "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=$rev" 2>"$ssh_dir/prefetch.log"
+        }
+        rc=0
+        result=$(fetch_source) || rc=$?
+        if [ "$rc" = 124 ]; then
+          echo "::warning::SSH prefetch gave no result within 240 seconds; trying once more"
+          rc=0
+          result=$(fetch_source) || rc=$?
+        fi
+        if [ "$rc" != 0 ]; then
           # Classify diagnostics without printing raw subprocess output.
           reason=fetch_failed
           if grep -q 'Permission denied' "$ssh_dir/prefetch.log"; then reason=authentication_denied; fi
           if grep -q 'Cannot find Git revision' "$ssh_dir/prefetch.log"; then reason=locked_revision_unavailable; fi
           if grep -qi 'timed out' "$ssh_dir/prefetch.log"; then reason=connection_timeout; fi
+          if [ "$rc" = 124 ]; then reason=time_limit; fi
           echo "::error::SSH prefetch failed for markus-barta/nixcfg-secrets ($reason); check NIXCFG_SECRETS_DEPLOY_KEY and the locked revision" >&2
           exit 1
         fi

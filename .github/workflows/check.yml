@@ -412,6 +412,7 @@ jobs:
 
       - name: Verify Pharos deployment evidence wiring (NIX-348 / OPS-186)
         if: steps.pin.outputs.pin_only != 'true'
+        timeout-minutes: 10
         env:
           GIT_SSH_COMMAND: ${{ steps.hausnetz-input.outputs.git-ssh-command }}
         run: tests/T38-pharos-deployment-evidence.sh
@@ -1090,6 +1091,7 @@ jobs:
 
       - name: Verify compose-stack contract and YAML equivalence (OPS-116/117)
         if: steps.pin.outputs.pin_only != 'true'
+        timeout-minutes: 10
         env:
           GIT_SSH_COMMAND: ${{ steps.hausnetz-input.outputs.git-ssh-command }}
         run: nix-shell -p yq-go --run tests/T37-compose-stack.sh
