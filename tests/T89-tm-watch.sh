@@ -60,7 +60,7 @@ python3 - "${caps_json}" <<'PY'
 import json, sys
 caps = json.loads(sys.argv[1])
 assert caps["markus"]["maxSizeG"] >= 2 * 1600, "markus: Samba cap must be >= 2x the Mac's ~1.6T"
-assert caps["mailina"]["maxSizeG"] >= 2 * 400, "mailina: Samba cap must be >= 2x the Mac's ~0.4T"
+assert caps["mailina"]["maxSizeG"] >= 2 * 650, "mailina: Samba cap must be >= 2x the Mac's data (up to 650G)"
 assert sum(c["quotaG"] for c in caps.values()) <= 5300, "quotas exceed the 5.45TiB pool minus slop"
 print("T89: caps satisfy the 2x sizing rule and fit the pool")
 PY

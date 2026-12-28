@@ -3347,7 +3347,7 @@ after "Das Backup-Volume ist voll" on 2026-09-22):
 latest backup and now and then insists on a full re-copy (interrupted session,
 periodic verification); a 1.6T Mac on a 2.2T cap then needs 1.6T free next to
 a 1.5T latest backup → "Backup-Volume ist voll" (2026-09-22 15:42, after the
-OPS-226 fix). mbp2607 ≈ 1.6T → 3250G cap; mbp2606 ≈ 0.6T → 1300G cap (OPS-1166). If a Mac's
+OPS-226 fix). mbp2607 ≈ 1.6T → 3250G cap; mbp2606 up to 0.65T → 1300G cap (OPS-1166). If a Mac's
 data grows past half its cap, resize (tm-caps.nix) or the message returns.
 
 All numbers live in `hosts/hsb1/tm-caps.nix`; `tm-pool.nix` asserts at eval
@@ -3367,7 +3367,9 @@ Both ZFS caps are **imperative**, not disko-declared — changing
 a number in `tm-caps.nix` requires the matching live command:
 
 ```bash
-ssh mba@192.168.1.101 "sudo zfs set refquota=3300G quota=3600G tm/markus && sudo zfs set refquota=1364G quota=1600G tm/mailina"
+# a cap that is RAISED: before the switch; a cap that is LOWERED: after it (order below)
+ssh mba@192.168.1.101 "sudo zfs set refquota=1364G quota=1600G tm/mailina"
+ssh mba@192.168.1.101 "sudo zfs set refquota=3300G quota=3600G tm/markus"
 ```
 
 `tm-watch.timer` (10 min, Telegram, two-run confirmation) pages when the live
@@ -3392,14 +3394,16 @@ space than ZFS grants:
    a cap you only raise needs no precondition.
 3. Quiesce: no backup running on either Mac (`tmutil status` → `Running = 0`,
    or wait), so Samba's restart does not interrupt a write.
-4. Switch hsb1 (Samba restarts with the new `max size`).
-5. `zfs set …` as above.
+4. `zfs set …` for every cap that is raised, then switch hsb1 (Samba restarts
+   with the new `max size`).
+5. `zfs set …` for every cap that is lowered, after checking step 2 again.
 6. Fresh witness run, not a stale one: `systemctl start tm-watch.service && journalctl -u tm-watch -n 5`
    → `tm-watch: 0 problem(s) after maintenance` and `ok — 0 active problem(s)`.
 7. Verify what the Macs see, over a fresh SMB session: on a Mac
    `tmutil startbackup` and wait for it to complete (`tmutil status`,
    `tmutil latestbackup`), then on hsb1 `sudo python3 -c 'import plistlib;print(plistlib.load(open("/srv/tm/markus/mbp2607.sparsebundle/com.apple.TimeMachine.SnapshotHistory.plist","rb"))["Snapshots"][-1])'`
-   shows a completion date after the switch. Both Macs.
+   shows a completion date after the switch. Both Macs; for mbp2606 the file is
+   `/srv/tm/mailina/mbp2606.sparsebundle/com.apple.TimeMachine.SnapshotHistory.plist`.
 
 **Backup aborts mid-copy, TM prefs show `RESULT = 80` and a random path in `MessageParameters`** — errno 80 is EAUTH: backupd reconnected and macOS's NetAuthSysAgent did not recognise the server (non-interactive credential lookup fails for an "unknown" address). hsb1 runs without IPv6 privacy addresses for exactly this reason (2026-09-23); check `ip -6 addr show enp3s0f0` has no `temporary` entries and `dns-sd -G v4v6 hsb1.local.` on the Mac returns 192.168.1.101 plus the one stable EUI-64 address. Do **not** switch avahi to IPv4-only: Home Assistant's own mDNS stack makes avahi's IPv4 announcements unreliable and the Macs then cannot find `_adisk`/`_smb` at all (`RESULT = 18`, `FindingBackupVol` → idle, no SMB connection). Mac-side alternative: add the address/name to `/private/var/root/Library/Group Containers/group.com.apple.NetworkAuthorization.ServerMarkers/serverMarkers.plist` (root).
 

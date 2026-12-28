@@ -27,17 +27,19 @@
 # a 2.2T cap that re-copy needs 1.6T free next to a 1.5T latest backup —
 # impossible → "Backup-Volume ist voll" on 2026-09-22 15:42 despite OPS-226.
 # mbp2607 holds ~1.6T on disk, less in its backup → 3250G cap. mbp2606 held
-# ~0.4T when it got 1000G; since agent and build work moved there it holds more
-# (all its backups together: 691G on 2026-12-28), Time Machine saw under 100G
-# free on 2026-12-27 and began to delete → 1300G (OPS-1166). The 300G come from
-# mbp2607's cap, so the sum of both quotas stays the same.
+# ~0.4T when it got 1000G; since agent and build work moved there it holds more.
+# Time Machine saw under 100G free on 2026-12-27 and began to delete → 1300G
+# (OPS-1166), which fits the rule up to 650G per full backup. All its backups
+# together took 691G on 2026-12-28; measure one after the next complete run.
+# The 300G come from mbp2607's cap, so the sum of both quotas stays the same.
 #
 # Live commands after changing a number (both caps are imperative, never
 # disko-declared — see tm-pool.nix):
 #   zfs set refquota=3300G quota=3600G tm/markus
 #   zfs set refquota=1364G quota=1600G tm/mailina
 #
-# 3600G + 1600G = 5200G ≈ 5.1T of the pool's ~5.45TiB usable; the rest is slop.
+# 3600G + 1600G = 5200G of the pool's 5456G usable (used + available, 2026-12-28);
+# the other 256G are slop.
 {
   markus = {
     dataset = "tm/markus";
@@ -49,7 +51,7 @@
   mailina = {
     dataset = "tm/mailina";
     path = "/srv/tm/mailina";
-    refquotaG = 1364; # ≥ 2× the Mac's ~0.6T of data; 1300G Samba cap + 64G margin
+    refquotaG = 1364; # 1300G Samba cap + 64G margin
     quotaG = 1600; # 236G snapshot budget → 7 dailies
     maxSizeG = 1300;
   };
