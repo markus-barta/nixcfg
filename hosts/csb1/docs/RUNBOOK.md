@@ -222,7 +222,8 @@ Two ways in, and no published port:
   `POST /api/helpers/status` and `POST /api/helpers/version` (at most 16 KiB). For each pair on average 60 requests a minute
   and 30 at once. Traefik also drops the two headers there.
 
-- **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag, then:
+- **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag
+  (`<date>.<number>`) and `--label org.opencontainers.image.revision=<commit>`, then:
 
   ```bash
   docker save workshop:<tag> | gzip > workshop-<tag>.tar.gz && sha256sum workshop-<tag>.tar.gz
