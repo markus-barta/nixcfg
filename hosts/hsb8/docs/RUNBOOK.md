@@ -552,10 +552,13 @@ The solar values come from Home Assistant, automation `pixdcon_solar_status` in
 - The roof: tilt and direction are in the address under `rest:`, the kWp are the `6`
   in its two formulas. The result is multiplied by measured kWh / calculated kWh of
   the last 11 days, limited to 0.6 to 1.3. With fewer than 5 such days, or at most
-  5 kWh calculated for them, the factor is 1.1. Right after a restart it can also be
-  1.1, until the next refresh within 30 minutes.
+  5 kWh calculated for them, the factor is 1.1. A day counts only with all 24 hourly
+  values (24 also when the clocks change). Right after a restart the factor can be 1.1
+  for about a minute.
 - `automations.yaml`, `pixdcon_solar_plan`: sends the three values for the clock scene
-  in pixdcon to `home/hsb8/solar/plan`, retained. A missing value is `null`.
+  in pixdcon to `home/hsb8/solar/plan`, retained. A missing value is `null`, and so is a
+  forecast that was fetched yesterday. Shortly after midnight, after a start and when the
+  measured days change it fetches the forecast anew.
 - REST sensors work only from a block named exactly `rest:`. `rest something:` is
   ignored and the config check does not report it (tried in 2026.12.3), while
   `template something:` works.
@@ -564,6 +567,7 @@ The solar values come from Home Assistant, automation `pixdcon_solar_status` in
   automation `pixdcon_solar_plan`. The copies from before, `*.bak.20261226211436`,
   show the old state; put one back as a whole only if `diff` shows no other change
   since then, or that change is lost. Run the config check, restart Home Assistant.
+  `*.bak.20261228080030` is the state before the correction of 2026-12-28 (OPS-1159).
   Then clear the retained message, or the clock keeps the last values:
   `sudo docker exec mosquitto mosquitto_pub -h localhost -t home/hsb8/solar/plan -r -n`
 
