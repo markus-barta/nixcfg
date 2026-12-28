@@ -939,6 +939,21 @@ in
         path = "/strom/";
       }
       {
+        # Picture page for the photo frame and the pixel displays (OPS-1126). On Tailscale it
+        # opens only for the devices in ./pixdcon-tailnet.nix.
+        wing = "home";
+        name = "pixdcon";
+        container = "pixdcon";
+        purpose = {
+          en = "Photo frames and pixel displays";
+          de = "Bilderrahmen und Pixelanzeigen";
+        };
+        icon = "logo-pixdcon";
+        url = "http://hsb8.lan:8080/";
+        sameHost = true;
+        port = ":8080";
+      }
+      {
         wing = "home";
         name = "Mosquitto";
         container = "mosquitto";
