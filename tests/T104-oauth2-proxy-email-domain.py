@@ -77,8 +77,8 @@ WORKSHOP_RULES = {
     "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && "
     "Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))",
 }
-# Labels and networks of both containers as one value: whatever changes there, someone reviews it and pins it here.
-WORKSHOP_SHAPE_SHA256 = "41d9f277d2ab37d0fb84b67ca5a5ac03f41e28d9f7b23608a9c8855b6cdaf40b"
+# Labels, networks and open settings of both containers as one value: whatever changes there, someone reviews it and pins it here.
+WORKSHOP_SHAPE_SHA256 = "efb71e0ce1bedb2abcd79a8b3cfd153215e498bf59e4e85d450e69da1e756834"
 WORKSHOP_LABELS = WORKSHOP_RULES | {
     f"traefik.http.{label}"
     for name, size in (("workshop-api", 8192), ("workshop-helpers", 16384))
@@ -163,6 +163,7 @@ def workshop_shape(services: dict) -> str:
             # The hash of the settings file is pinned by itself.
             "labels": sorted(label for label in services[name]["labels"] if not label.startswith("ops.")),
             "networks": services[name]["networks"],
+            "environment": services[name]["environment"],
         }
         for name in (WORKSHOP, WORKSHOP_AUTH)
     }
@@ -199,7 +200,7 @@ def check_workshop(services: dict) -> None:
         require(not services[name]["ports"] and not services[name]["networkMode"], f"{name}: must publish no port")
         require(services[name]["networks"] == ["traefik", "workshop"], f"{name}: another network")
     shape = workshop_shape(services)
-    require(shape == WORKSHOP_SHAPE_SHA256, f"labels or networks of the workshop changed: review, then pin {shape}")
+    require(shape == WORKSHOP_SHAPE_SHA256, f"labels, networks or settings of the workshop changed: review, then pin {shape}")
 
 
 def check_services(services: dict) -> int:
@@ -518,6 +519,8 @@ def mutations(services: dict) -> int:
         (WORKSHOP, "ports", lambda v: ["3080:3080"]),
         (WORKSHOP, "networkMode", lambda v: "host"),
         (WORKSHOP, "networks", lambda v: v + ["hausv-proxy"]),
+        (WORKSHOP, "environment", lambda v: [x for x in v if x != "SD_ONLINE=1"]),
+        (WORKSHOP, "environment", lambda v: [x.replace("https://sd.barta.cm", "https://example.org") for x in v]),
         (WORKSHOP_AUTH, "networks", lambda v: v[:1]),
         (WORKSHOP_AUTH, "labels", lambda v: v + ["traefik.http.routers.second.rule=PathPrefix(`/`)"]),
         (WORKSHOP_AUTH, "labels", lambda v: [x.replace("server.port=4180", "server.port=3080") for x in v]),
