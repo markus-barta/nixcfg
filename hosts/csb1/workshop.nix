@@ -23,6 +23,7 @@ let
     runtimeInputs = [
       config.virtualisation.docker.package
       pkgs.coreutils
+      pkgs.sqlite
       pkgs.util-linux
     ];
     text = ''
@@ -53,6 +54,10 @@ let
       }
       trap back ERR INT TERM HUP
       docker stop workshop >/dev/null
+      # The state from before as one complete file. If it is too damaged for that, its files are kept as they are.
+      if ! sqlite3 ${data}/workshop.sqlite "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null || [ -s ${data}/workshop.sqlite-wal ]; then
+        echo "the state from before is damaged; its files are kept as they are, workshop-restore won't take them back" >&2
+      fi
       for f in ${data}/workshop.sqlite*; do mv "$f" "$old/"; done
       mv "$new" ${data}/workshop.sqlite
       trap - ERR INT TERM HUP
@@ -134,12 +139,12 @@ in
     '';
   };
   systemd.timers.workshop-backup = {
-    description = "Copy the workshop's database at 01:10, twenty minutes before restic";
+    description = "Copy the workshop's database at 01:05, 25 minutes before restic";
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*-*-* 01:10:00";
+      OnCalendar = "*-*-* 01:05:00";
       Persistent = true;
-      AccuracySec = "1min";
+      AccuracySec = "1s";
     };
   };
 }

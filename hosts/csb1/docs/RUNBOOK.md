@@ -237,13 +237,14 @@ Two ways in, and no published port:
   whole stack.
 
 - **Data:** `/var/lib/csb1-docker/workshop/workshop.sqlite` (uid 10061). `workshop-backup.timer` writes a complete, checked
-  copy to `backup/` at 01:10, restic takes the folder at 01:30; the copies stay about 14 days. By hand:
+  copy to `backup/` at 01:05 (up to three more tries, normally done long before restic), restic takes the folder at 01:30; the copies stay about 14 days. By hand:
   `sudo systemctl start workshop-backup`.
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>.sqlite`, or such a copy out of
   restic. It never takes the live `workshop.sqlite`: its last changes can be in the `-wal` file beside it. The command checks the
   copy and keeps the state from before in `workshop/before-restore-<time>-…`. If a step fails before the copy is in place, the
   state from before runs again. If the app doesn't get healthy afterwards, go back with
-  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`.
+  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`. Only when the command said
+  that the state from before was damaged, take an older copy out of `backup/` instead.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
@@ -254,9 +255,11 @@ Rollback to a generation without the workshop: as for Stichfest above, csb1 keep
 
 ```bash
 grep -c 'image.*workshop:' /nix/var/nix/profiles/system-<N>-link/etc/compose/csb1/docker-compose.yml   # must print 0
-sudo systemctl start workshop-backup && sudo systemctl stop workshop-backup.timer compose-csb1-update.timer
+sudo systemctl stop workshop-backup.timer compose-csb1-update.timer
 systemctl list-units --all 'compose-csb1*.service'        # wait until none is "activating"
-sudo flock -w 300 /run/lock/compose-csb1.lock docker rm -f csb1-workshop-auth-1 workshop
+# one line: without a fresh copy nothing is removed
+sudo systemctl start workshop-backup && sudo flock -w 300 /run/lock/compose-csb1.lock docker rm -f csb1-workshop-auth-1 workshop
+# only if that worked:
 # now switch to <N>, keep /var/lib/csb1-docker/workshop and workshop-auth; then:
 docker ps -a --filter name=workshop                       # empty
 sudo systemctl start compose-csb1-update.timer
