@@ -176,11 +176,12 @@
         "com.centurylinklabs.watchtower.scope=weekly"
       ];
     };
-    # OPS-1126: picture page for an e-paper frame in this LAN. No pixel displays and no MQTT
-    # (no password, so it stays off), hence no env file. RUNBOOK § pixdcon.
+    # OPS-1126: picture page for an e-paper frame and the pixel displays in this LAN. MQTT only to read values
+    # (OPS-1159, below), without a login, hence no env file. RUNBOOK § pixdcon.
     pixdcon = {
-      # The pin, same build as hsb1. The weekly update can only fetch this digest again; a new image needs a PR.
-      image = "ghcr.io/markus-barta/pixdcon2:sha-9e0d79b@sha256:69648c0c1ce05cfa2799892ce68287f752db7c211c697157401121e8992c243f";
+      # The pin; newer than hsb1's since PIXD-225. The weekly update can only fetch this digest again; a new
+      # image needs a PR. Way back: the previous generation, never an older image with the MQTT lines below.
+      image = "ghcr.io/markus-barta/pixdcon2:sha-80e227e@sha256:d002fc7426a801ac4b252d9cf5772d607d3085f1aaa73e44845a67cbb2159546";
       container_name = "pixdcon";
       restart = "unless-stopped";
       read_only = true;
@@ -208,6 +209,12 @@
         "WEB_PORT=8080"
         "PIXDCON_CONFIG_PATH=/data/config.json"
         "PIXDCON2_INSTANCE=pixdcon-hsb8"
+        # OPS-1159: values for its scenes from this host's broker, which has no login. CONTROL=0: pixdcon takes no
+        # command over MQTT, so the page with its device list stays the only way to steer it. The three lines
+        # belong together, and an image from before PIXD-228 does not know the last one.
+        "MOSQUITTO_HOST=mosquitto"
+        "PIXDCON2_MQTT_ANONYMOUS=1"
+        "PIXDCON2_MQTT_CONTROL=0"
       ];
       volumes = [
         # The directory, not config.json: the program replaces that file. ../configuration.nix creates both.

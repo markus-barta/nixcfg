@@ -23,6 +23,7 @@
   imports = [
     ../../modules/ci-vm # OPS-871: token-free always-on hausnetz Linux runner
     ../../modules/aeon-builder
+    ../../modules/uzumaki/free-space.nix
     ../../modules/uzumaki/nix-gc.nix # NIX-603: weekly Nix GC for this Mac's shared store
   ];
 
@@ -85,4 +86,5 @@
   # agents need; mba has none, so the agents cannot live there. One account per
   # Mac only.
   uzumaki.nixGc.enable = true;
+  uzumaki.freeSpace.enable = true; # OPS-284, for the same reason here
 }

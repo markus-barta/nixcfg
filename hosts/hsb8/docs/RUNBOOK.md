@@ -514,23 +514,65 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch
 ### pixdcon (OPS-1126)
 
 Picture page for an e-paper frame in this LAN: it mirrors one shared photo album
-and renders the pictures that the frame fetches. No pixel displays, no MQTT.
+and renders the pictures that the frame fetches. It also drives the pixel displays
+in this LAN.
 
 | Item             | Value                                                                            |
 | ---------------- | -------------------------------------------------------------------------------- |
 | **At home**      | <http://192.168.1.100:8080/> for every device in this LAN, no login              |
 | **On Tailscale** | <http://100.64.0.3:8080/>, only for the devices listed in `pixdcon-tailnet.nix`  |
 | **Data**         | `/var/lib/pixdcon`, `/data` in the container, root only                          |
-| **Outgoing**     | HTTPS to Apple, every 15 minutes                                                 |
+| **Outgoing**     | HTTPS to Apple, every 15 minutes; api.awattar.at once a day (power prices)       |
+| **MQTT**         | `mosquitto` on this host, no login; reads values, takes no commands (OPS-1159)   |
 | **Memory**       | limit 1 GB; it uses about 40 MB when idle                                        |
 | **Pin**          | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it |
 
-`frames/` under the data directory holds everything entered on the page: the
-album link (`album/source.json`), paired frames with their token hashes
+What is entered on the page is in two places under the data directory. `frames/`
+holds the album link (`album/source.json`), paired frames with their token hashes
 (`clients.json`) and the mirrored photos. Whoever has the link sees the album, so
-nothing from there goes into Git, a ticket or a chat. `config.json` is for pixel
-displays and stays empty. The system creates it when it is missing and never
-overwrites it.
+nothing from there goes into Git, a ticket or a chat. `config.json` holds the pixel
+displays, their scenes and the MQTT names. The system creates it when it is missing
+and never overwrites it. A complete restore needs both.
+
+**MQTT (OPS-1159).** The broker has no login, so pixdcon must not take commands from
+it: `PIXDCON2_MQTT_CONTROL=0` belongs to the two lines that switch MQTT on, and
+`tests/hsb8-pixdcon.py` wants all three. An image from before PIXD-228 does not know
+that line and would take commands: go back by generation, never by the image alone.
+The solar values come from Home Assistant, automation `pixdcon_solar_status` in
+`/srv/hsb8/mounts/homeassistant/automations.yaml` (not in Git): every 30 seconds to
+`home/hsb8/solar/status`. Nothing else reads that topic.
+
+**Solar goal and forecast (PIXD-231).** They are in Home Assistant, not in Git:
+
+- `configuration.yaml`, the last two blocks. `template solar_goal:` makes
+  `sensor.solar_tagesziel`, the best day of the last 30. `rest:` makes
+  `sensor.solar_prognose_heute` and `sensor.solar_prognose_morgen` from
+  api.open-meteo.com, every 30 minutes, without an account, with the position
+  rounded to about 1 km.
+- The roof: tilt and direction are in the address under `rest:`, the kWp are the `6`
+  in its two formulas. The result is multiplied by measured kWh / calculated kWh of
+  the last 11 days, limited to 0.6 to 1.3. With fewer than 5 such days, or at most
+  5 kWh calculated for them, the factor is 1.1. A day counts only with all 24 hourly
+  values (24 also when the clocks change). Right after a restart the factor can be 1.1
+  for about a minute.
+- `automations.yaml`, `pixdcon_solar_plan`: sends the three values for the clock scene
+  in pixdcon to `home/hsb8/solar/plan`, retained. A missing value is `null`, and so is a
+  forecast that was fetched yesterday. Shortly after midnight, after a start and when the
+  measured days change it fetches the forecast anew.
+- REST sensors work only from a block named exactly `rest:`. `rest something:` is
+  ignored and the config check does not report it (tried in 2026.12.3), while
+  `template something:` works.
+- Way back, in `/srv/hsb8/mounts/homeassistant/`: keep a copy of the present
+  `configuration.yaml` and `automations.yaml`, then take out the two blocks and the
+  automation `pixdcon_solar_plan`. The copies from before, `*.bak.20261226211436`,
+  show the old state; put one back as a whole only if `diff` shows no other change
+  since then, or that change is lost. Run the config check, restart Home Assistant.
+  `*.bak.20261228080030` is the state before the correction of 2026-12-28 (OPS-1159).
+  Then clear the retained message, or the clock keeps the last values:
+  `sudo docker exec mosquitto mosquitto_pub -h localhost -t home/hsb8/solar/plan -r -n`
+
+After every restart of Home Assistant the Tesla shows open covers and unknown locks
+until its next scheduled poll. That is not a fault.
 
 Do not open 8080 in the NixOS firewall: Docker forwards both addresses past it.
 After a switch, check from all sides:
@@ -570,9 +612,9 @@ sudo systemctl restart pixdcon-tailnet-guard && sudo systemctl restart compose-h
 
 **Tailnet address off again.** Remove `"100.64.0.3:8080:8080"` and the guard's
 mount from `docker/compose-spec.nix`, and `pixdcon-tailnet.nix` with its import
-and tests; or roll back to the previous generation. Both recreate the container
-and leave its data alone. The rules for 8080 stay until the next boot and do no
-harm.
+and tests, then switch. That recreates the container and leaves its data alone.
+The rules for 8080 stay until the next boot and do no harm. The previous generation
+is no way to do this: the address has been there since 2026-12-22 (d1704f0d1).
 
 **Stop for now.** `docker stop pixdcon`, and `docker start pixdcon` to bring it
 back. A boot, the weekly update or a switch that changes the compose stack also
@@ -584,7 +626,8 @@ and import, and its test (`tests/hsb8-pixdcon.py`, called in T37), then switch:
 `removeOrphans` removes the container. The data stays in `/var/lib/pixdcon` until
 someone deletes it, and in the backups for as long as they are kept.
 
-**Restore `frames/`.** Paired frames and the album link come back with it. Not
+**Restore `frames/`.** Paired frames and the album link come back with it, the pixel
+displays, scenes and MQTT names do not: those are in `config.json` (below). Not
 between 02:30 and 04:00, when backup and cleanup run. `latest` is last night's
 state; `docker exec restic-cron-hetzner restic snapshots` lists older ones. In
 bash or zsh on a workstation:
@@ -606,15 +649,33 @@ EOF
 If a step before `docker stop` fails, nothing has changed. Remove the directory
 with the previous state once the page is right; Restic would keep saving it.
 
+**Restore `config.json`**, for the pixel displays, scenes and MQTT names, at the
+same hours and with the same choice of snapshot:
+
+```bash
+ssh mba@192.168.1.100 'sudo bash -euo pipefail -s' <<'EOF'
+umask 077
+now=/var/lib/pixdcon/config.json
+new=$(mktemp -d /var/lib/pixdcon-restore.XXXXXX)
+docker exec restic-cron-hetzner restic dump latest /backup$now > "$new/config.json"
+jq -e '.devices and .scenes' "$new/config.json" >/dev/null
+trap 'test -e "$now" || mv "$new/config.json.before" "$now" || true; docker start pixdcon' EXIT
+docker stop pixdcon
+if [ -e "$now" ]; then mv "$now" "$new/config.json.before"; fi
+mv "$new/config.json" "$now"
+echo "previous state: $new"
+EOF
+```
+
 ### Home Assistant (Deployed 2025-12-21)
 
-| Item                    | Value                                  |
-| ----------------------- | -------------------------------------- |
-| **Web UI**              | http://192.168.1.100:8123              |
-| **User**                | gb (primary operator)                  |
-| **MQTT Broker**         | External: 192.168.1.11:1883 (z2m host) |
-| **Zigbee2MQTT**         | External: http://192.168.1.11:8085     |
-| **Custom Integrations** | HACS, Kostal Piko, Tesla Custom        |
+| Item                    | Value                                |
+| ----------------------- | ------------------------------------ |
+| **Web UI**              | http://192.168.1.100:8123            |
+| **User**                | gb (primary operator)                |
+| **MQTT Broker**         | `mosquitto` here: 192.168.1.100:1883 |
+| **Zigbee2MQTT**         | External: http://192.168.1.11:8085   |
+| **Custom Integrations** | HACS, Kostal Piko, Tesla Custom      |
 
 #### Docker Containers
 
@@ -624,7 +685,7 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 
 # Expected containers:
 # - homeassistant (HA core)
-# - mosquitto (local MQTT, may be unused)
+# - mosquitto (the MQTT broker of this house, no login)
 # - hsb8-home (nginx: HostDash on 80, hausnetz on 8378)
 # - pharos-beacon (fleet reporting, outbound only)
 # - restic-cron-hetzner (backups)
@@ -637,13 +698,13 @@ ssh mba@192.168.1.100 "docker ps --format 'table {{.Names}}\t{{.Status}}'"
 
 #### Integrations Configured
 
-| Integration  | Purpose                       | Config Method             |
-| ------------ | ----------------------------- | ------------------------- |
-| MQTT         | Zigbee devices via z2m        | UI (broker: 192.168.1.11) |
-| Zigbee2MQTT  | z2m UI integration            | HACS + UI                 |
-| Kostal Piko  | Solar inverter (192.168.1.20) | YAML                      |
-| Tesla Custom | Tesla vehicle                 | HACS + UI                 |
-| Tasmota      | Smart plugs/switches          | Auto-discovered via MQTT  |
+| Integration  | Purpose                       | Config Method              |
+| ------------ | ----------------------------- | -------------------------- |
+| MQTT         | Zigbee devices via z2m        | UI (broker: 192.168.1.100) |
+| Zigbee2MQTT  | z2m UI integration            | HACS + UI                  |
+| Kostal Piko  | Solar inverter (192.168.1.20) | YAML                       |
+| Tesla Custom | Tesla vehicle                 | HACS + UI                  |
+| Tasmota      | Smart plugs/switches          | Auto-discovered via MQTT   |
 
 #### HA Logs
 

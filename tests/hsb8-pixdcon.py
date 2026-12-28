@@ -18,6 +18,21 @@ DEVICES = ["100.64.0.14", "100.64.0.2"]
 # Docker must not create the source: without the guard's directory the container does not start.
 GUARD_MOUNT = {"type": "bind", "source": "/run/pixdcon-tailnet-guard", "target": "/run/tailnet-guard",
                "read_only": True, "bind": {"create_host_path": False}}
+# OPS-1159: the broker has no login, so pixdcon only reads values there and takes no command.
+MQTT = {"MOSQUITTO_HOST": "mosquitto", "PIXDCON2_MQTT_ANONYMOUS": "1", "PIXDCON2_MQTT_CONTROL": "0"}
+# Every image that hsb8 had pinned before sha-565e36f. None of them knows PIXDCON2_MQTT_CONTROL, so none is kept
+# from taking commands. The list is complete and stays as it is; later images know the setting.
+TOO_OLD = {
+    "720bed1945774711d17d80da6c942e0a57ebc700a6e0d5c86f77bbcffcac80d3",  # sha-0d47fcb
+    "752370b947342b2dd89eb15151b27f52fee667e9c9e5f18a1e12bd2e257b84bb",  # sha-1246fd7
+    "79004b561185d819ea29108babadea7b50be60fdf2ed50e6933f54c3343c2fe7",  # sha-2b29295
+    "c4b06b6f7a745548f5022bf34821f874175b65740402958ff9d3923112ada515",  # sha-4ebc630
+    "bca0d9f93a798799795800a42852b3efa64842c16c19db71443cb6f7607a357d",  # sha-5e7bc50
+    "99d50a0ab8ca55c9b14fea9be43127b61a232551b9b87169ceb129354cbbe3f1",  # sha-672a9da
+    "1dda62833bdf535bd9b288a0c22fbcb3665e6d6d3f1d69e1b06c4085dc618c73",  # sha-7c7036d
+    "69648c0c1ce05cfa2799892ce68287f752db7c211c697157401121e8992c243f",  # sha-9e0d79b
+    "94a32e1c3fe0ebecf6c3dea48cb3408fc5396b49c6d346615aee3040049626d8",  # sha-c3bd2cb
+}
 
 
 def servers():
@@ -52,6 +67,7 @@ def problems(host):
     require(tag.startswith("ghcr.io/markus-barta/pixdcon2:") and "@" not in tag
             and len(digest) == 64 and set(digest) <= set("0123456789abcdef") and set(digest) != {"0"},
             "the image must be pinned by a real digest, or the weekly update replaces it")
+    require(digest not in TOO_OLD, "this image takes commands over MQTT: go back by generation, not by the image")
 
     require(host["lan"] and service.get("ports") == [f"{ip}:8080:8080" for ip in [*host["lan"], TAILNET]],
             "8080 must be published on the LAN and the tailnet address of the host and nowhere else")
@@ -88,7 +104,9 @@ def problems(host):
     require(service.get("mem_limit") == "1g", "memory limit")
     env = dict(item.split("=", 1) for item in service["environment"])
     require(env.get("PIXDCON_CONFIG_PATH") == "/data/config.json" and env.get("WEB_PORT") == "8080", "environment")
-    require("env_file" not in service and not any(key.startswith("MOSQUITTO") for key in env), "MQTT must stay off")
+    require("env_file" not in service and len(env) == len(service["environment"])
+            and {key: value for key, value in env.items() if "MQTT" in key or "MOSQUITTO" in key} == MQTT,
+            "MQTT only with these three settings: this host's broker, no login, no commands")
 
     # Without the directory Docker creates one with open permissions; without config.json the page cannot save.
     require(service["volumes"] == ["/var/lib/pixdcon:/data", GUARD_MOUNT],
@@ -116,6 +134,8 @@ def mutants(host):
     yield "tag without digest", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest"))
     yield "digest of zeros", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest@sha256:" + "0" * 64))
     yield "short digest", mutant(service(image="ghcr.io/markus-barta/pixdcon2:latest@sha256:0123abcd"))
+    for digest in sorted(TOO_OLD):
+        yield f"older image {digest[:8]}", mutant(service(image="ghcr.io/markus-barta/pixdcon2:old@sha256:" + digest))
     yield "another image", mutant(service(image="ghcr.io/someone/pixdcon2:latest@sha256:" + "1" * 64))
     yield "devices in the start configuration", mutant(lambda h: h.update(start=['{"devices": [1], "scenes": {}}']))
     for port in ("8080:8080", "0.0.0.0:8080:8080", "[::]:8080:8080", "100.64.0.3:8080:8080", "192.168.1.101:8080:8080"):
@@ -155,6 +175,12 @@ def mutants(host):
     yield "no bind before Tailscale is up", mutant(lambda h: h.update(nonlocalBind=0))
     yield "writable root", mutant(service(read_only=False))
     yield "env file", mutant(service(env_file=["/run/agenix/x"]))
+    for key, value in MQTT.items():
+        yield f"without {key}", mutant(lambda h: h["service"]["environment"].remove(f"{key}={value}"))
+    for line in ("PIXDCON2_MQTT_CONTROL=1", "MOSQUITTO_HOST=192.168.1.100", "MOSQUITTO_USER=x", "PIXDCON2_MQTT_BASE=x"):
+        yield f"also {line}", mutant(lambda h: h["service"]["environment"].append(line))
+    yield "commands over MQTT", mutant(service(environment=[
+        "PIXDCON2_MQTT_CONTROL=1" if item.startswith("PIXDCON2_MQTT_CONTROL") else item for item in host["service"]["environment"]]))
     yield "single-file mount", mutant(service(volumes=["/var/lib/pixdcon/config.json:/data/config.json", GUARD_MOUNT]))
     yield "data outside the backup", mutant(service(volumes=["/srv/pixdcon:/data", GUARD_MOUNT]))
     yield "no data directory", mutant(lambda h: h["tmpfiles"].remove("d /var/lib/pixdcon 0700 root root - -"))
