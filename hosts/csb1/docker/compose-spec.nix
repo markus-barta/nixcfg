@@ -1074,6 +1074,9 @@ in
         ];
         interval = "30s";
         timeout = "5s";
+        # Traefik opens the route only when this is healthy: ask often while it starts.
+        start_period = "30s";
+        start_interval = "2s";
       };
       networks = [
         "traefik" # for the two addresses below only

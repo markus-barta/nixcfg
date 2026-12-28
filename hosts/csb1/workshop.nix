@@ -57,10 +57,11 @@ in
       set -euo pipefail
       name="workshop-$(date +%Y%m%dT%H%M%S).sqlite"
       timeout -k 10 120 docker exec workshop node server.mjs backup "/data/backup/$name"
-      # The copy must open and be whole, or this unit fails and the older copies stay.
+      # The copy must open and be whole, or this unit fails and the older copies stay. "immutable" leaves no
+      # side files beside it.
       timeout -k 10 120 docker exec workshop node -e '
         const { DatabaseSync } = require("node:sqlite");
-        const copy = new DatabaseSync(process.argv[1], { readOnly: true });
+        const copy = new DatabaseSync(new URL("file://" + process.argv[1] + "?immutable=1"), { readOnly: true });
         const [row] = copy.prepare("PRAGMA integrity_check").all();
         if (row.integrity_check !== "ok") { console.error("the copy is damaged"); process.exit(1); }
       ' "/data/backup/$name"
