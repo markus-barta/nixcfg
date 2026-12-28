@@ -30,6 +30,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
 # OPS-284: the free space of all six servers, what they answer and what csb0 makes of it.
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
   discover -s "${repo}/tests" -p 'test_free_space.py' -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest \
+  discover -s "${repo}/tests" -p 'test_ops_alerts_free_space.py' -v
 for module in "${heartbeat}" "${fleetlib}" "${csb0mod}" "${csb1mod}"; do
   nix-instantiate --parse "${module}" >/dev/null
 done
