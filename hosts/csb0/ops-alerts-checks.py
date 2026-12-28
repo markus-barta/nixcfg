@@ -40,7 +40,7 @@ SPACE_HOSTS = json.loads(r"""@SPACE_HOSTS_JSON@""")
 # OPS-284. Free space in percent. A reported problem ends only this much above its limit,
 # so that a disk at the limit does not send a message every hour.
 SPACE_FLOOR = 15
-SPACE_MARGIN = 2
+SPACE_MARGIN = 1
 
 # OPS-1090. Console tests are due every quarter.
 EMERGENCY_CONSOLE_MAX_AGE = 100 * 86400

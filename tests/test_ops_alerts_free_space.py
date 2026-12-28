@@ -127,16 +127,21 @@ class Alerts(unittest.TestCase):
     def test_no_message_every_hour_at_the_limit(self):
         self.free(zroot=14.9)
         self.assertEqual(len(self.poll(2)), 1)
-        for percent in (15.1, 14.9, 16.9, 14.8):
+        for percent in (15.1, 14.9, 15.9, 14.8):
             self.free(zroot=percent)
             self.assertEqual(self.poll(2), [], percent)
-        self.free(zroot=17)
+        self.free(zroot=16)
         self.assertIn("Cleared", self.one(self.poll(2)))
         # Seen once and not yet reported: the limit counts, not the margin.
         self.free(zroot=14.9)
         self.assertEqual(self.poll(1), [])
-        self.free(zroot=16)
+        self.free(zroot=15.5)
         self.assertEqual(self.poll(3), [])
+        # The Time Machine budgets on hsb1 leave 4.6 %: back there, the alarm ends.
+        self.free(tm=2)
+        self.assertEqual(len(self.poll(2)), 1)
+        self.free(tm=4.6)
+        self.assertIn("Cleared", self.one(self.poll(2)))
 
     def test_a_missing_disk_is_reported_and_is_not_emptied(self):
         self.free(tm=2)
