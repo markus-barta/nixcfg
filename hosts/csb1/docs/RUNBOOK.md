@@ -218,8 +218,9 @@ Two ways in, and no published port:
 - **The person:** Zitadel project Workshop with the role `workshop:user`, then the list of subject ids on the host, then the
   app's own list `SD_OWNERS`. All three hold the same one subject id, never an address. The proxy sets the headers
   `X-Workshop-Key` and `X-Workshop-User` and drops them from outside; without that key the app answers 401.
-- **A program:** only `GET /api/game/set` and `POST /api/game/nights`, with a bearer key of its own, at most 8 KB,
-  on average 60 requests a minute and 30 at once. Traefik also drops the two headers there.
+- **Two programs,** each with a bearer key of its own: `GET /api/game/set` and `POST /api/game/nights` (at most 8 KiB), and
+  `POST /api/helpers/status` and `POST /api/helpers/version` (at most 16 KiB). For each pair on average 60 requests a minute
+  and 30 at once. Traefik also drops the two headers there.
 
 - **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag, then:
 
@@ -242,7 +243,8 @@ Two ways in, and no published port:
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
-- **Secrets:** `csb1-workshop-env` and `csb1-workshop-auth-env`. Both hold the same pages key: rotate them together.
+- **Secrets:** `csb1-workshop-env` (the three keys, the subject id) and `csb1-workshop-auth-env`. Both hold the same pages
+  key: rotate them together. Each program keeps its key in a file on its own machine.
 
 Rollback to a generation without the workshop: as for Stichfest above, csb1 keeps orphan containers.
 

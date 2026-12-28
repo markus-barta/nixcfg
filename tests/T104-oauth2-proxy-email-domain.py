@@ -66,21 +66,28 @@ WORKSHOP_AUTH_VOLUMES = [
 ]
 WORKSHOP_AUTH_FILE = REPO / "hosts/csb1/docker/workshop/auth.yaml"
 WORKSHOP_AUTH_SHA256 = "ff0c5ae401b1feef1aa0781922f8d1218da4ec472154be980aff1098a630bc8c"
-# The app is reachable past the sign-in for exactly these two requests, and never with the proxy's own headers.
+# The app is reachable past the sign-in for exactly these four requests, and never with the proxy's own headers.
 WORKSHOP = "hosts/csb1/docker/compose-spec.nix:workshop"
-WORKSHOP_RULE = (
+WORKSHOP_RULES = {
     "traefik.http.routers.workshop-api.rule=Host(`sd.barta.cm`) && "
-    "((Method(`GET`) && Path(`/api/game/set`)) || (Method(`POST`) && Path(`/api/game/nights`)))"
-)
-WORKSHOP_LABELS = {
-    WORKSHOP_RULE,
-    "traefik.http.routers.workshop-api.middlewares=workshop-api-rate@docker,workshop-api-parallel@docker,"
-    "workshop-api-size@docker,workshop-api-headers@docker",
-    "traefik.http.middlewares.workshop-api-rate.ratelimit.average=60",
-    "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m",
-    "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192",
-    "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-Key=",
-    "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-User=",
+    "((Method(`GET`) && Path(`/api/game/set`)) || (Method(`POST`) && Path(`/api/game/nights`)))",
+    "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && "
+    "Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))",
+}
+WORKSHOP_LABELS = WORKSHOP_RULES | {
+    f"traefik.http.{label}"
+    for name, size in (("workshop-api", 8192), ("workshop-helpers", 16384))
+    for label in (
+        f"routers.{name}.middlewares=workshop-api-headers@docker,{name}-rate@docker,"
+        f"workshop-api-parallel@docker,{name}-size@docker",
+        f"middlewares.{name}-rate.ratelimit.average=60",
+        f"middlewares.{name}-rate.ratelimit.period=1m",
+        f"middlewares.{name}-rate.ratelimit.burst=30",
+        f"middlewares.{name}-size.buffering.maxRequestBodyBytes={size}",
+        "middlewares.workshop-api-parallel.inflightreq.amount=8",
+        "middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-Key=",
+        "middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-User=",
+    )
 }
 # Every option of oauth2-proxy that lets a request pass without a sign-in.
 OPENING = {"skip-auth-route", "skip-auth-regex", "skip-auth-preflight", "trusted-ip"}
@@ -152,11 +159,13 @@ def check_workshop(services: dict) -> None:
     require(auth["volumes"] == WORKSHOP_AUTH_VOLUMES, f"{WORKSHOP_AUTH}: the mounts are not the approved ones")
     digest = hashlib.sha256(WORKSHOP_AUTH_FILE.read_bytes()).hexdigest()
     require(digest == WORKSHOP_AUTH_SHA256, "docker/workshop/auth.yaml changed: review it, then pin it here")
-    rules = [label for label in app["labels"] if label.startswith("traefik.") and ".rule=" in label]
-    require(rules == [WORKSHOP_RULE], f"{WORKSHOP}: open past the sign-in for more than the two requests")
-    require(WORKSHOP_LABELS <= set(app["labels"]), f"{WORKSHOP}: a limit of the open route is missing")
-    routers = {label.split(".")[3] for label in app["labels"] if label.startswith("traefik.http.routers.")}
-    require(routers == {"workshop-api"}, f"{WORKSHOP}: another router")
+    rules = [label for label in app["labels"] if label.startswith("traefik.") and ".rule=" in label.lower()]
+    require(sorted(rules) == sorted(WORKSHOP_RULES), f"{WORKSHOP}: open past the sign-in for more than the four requests")
+    require(WORKSHOP_LABELS <= set(app["labels"]), f"{WORKSHOP}: a limit of the open routes is missing")
+    keys = [label.split("=", 1)[0].lower() for label in app["labels"]]
+    require(len(keys) == len(set(keys)), f"{WORKSHOP}: a label twice, the last one would win")
+    routers = {key.split(".")[3] for key in keys if key.startswith(("traefik.http.routers.", "traefik.tcp.", "traefik.udp."))}
+    require(routers == {"workshop-api", "workshop-helpers"}, f"{WORKSHOP}: another router")
     for name in (WORKSHOP, WORKSHOP_AUTH):
         require(not services[name]["ports"] and not services[name]["networkMode"], f"{name}: must publish no port")
 
@@ -465,6 +474,9 @@ def mutations(services: dict) -> int:
         (WORKSHOP, "labels", lambda v: v + [open_rule]),
         (WORKSHOP, "labels", lambda v: [x.replace("Path(`/api/game/set`)", "PathPrefix(`/`)") for x in v]),
         (WORKSHOP, "labels", lambda v: [x.replace("(Method(`GET`) && Path(`/api/game/set`))", "Path(`/api/game/set`)") for x in v]),
+        (WORKSHOP, "labels", lambda v: [x.replace("Path(`/api/helpers/version`)", "PathPrefix(`/api/helpers`)") for x in v]),
+        (WORKSHOP, "labels", lambda v: v + ["traefik.http.middlewares.workshop-api-rate.ratelimit.average=0"]),
+        (WORKSHOP, "labels", lambda v: v + ["traefik.tcp.routers.workshop-tcp.entrypoints=web-secure"]),
         (WORKSHOP, "labels", lambda v: v + ["traefik.http.routers.second.entrypoints=web-secure"]),
         *((WORKSHOP, "labels", lambda v, gone=label: [x for x in v if x != gone]) for label in sorted(WORKSHOP_LABELS)),
     ):

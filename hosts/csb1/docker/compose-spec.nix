@@ -1036,8 +1036,8 @@ in
     };
     # ============================================
     # Workshop (NIX-615): a small tool for ONE person. Secrets, folders and the nightly copy: ../workshop.nix.
-    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly two addresses for a program
-    # with its own bearer key. Every other request without the proxy's key gets 401 from the app itself.
+    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly four addresses for two programs,
+    # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
       # Built outside and loaded with `docker load`, in no registry (RUNBOOK). A new version is a new tag.
@@ -1079,7 +1079,7 @@ in
         start_interval = "2s";
       };
       networks = [
-        "traefik" # for the two addresses below only
+        "traefik" # for the four addresses below only
         "workshop"
       ];
       labels = [
@@ -1092,12 +1092,23 @@ in
         "traefik.http.routers.workshop-api.tls.certresolver=default"
         "traefik.http.routers.workshop-api.priority=1000"
         "traefik.http.routers.workshop-api.service=workshop-api"
-        "traefik.http.routers.workshop-api.middlewares=workshop-api-rate@docker,workshop-api-parallel@docker,workshop-api-size@docker,workshop-api-headers@docker"
+        "traefik.http.routers.workshop-api.middlewares=workshop-api-headers@docker,workshop-api-rate@docker,workshop-api-parallel@docker,workshop-api-size@docker"
         "traefik.http.middlewares.workshop-api-rate.ratelimit.average=60"
         "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m"
         "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=30"
-        "traefik.http.middlewares.workshop-api-parallel.inflightreq.amount=8"
         "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192"
+        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))"
+        "traefik.http.routers.workshop-helpers.entrypoints=web-secure"
+        "traefik.http.routers.workshop-helpers.tls=true"
+        "traefik.http.routers.workshop-helpers.tls.certresolver=default"
+        "traefik.http.routers.workshop-helpers.priority=1000"
+        "traefik.http.routers.workshop-helpers.service=workshop-api"
+        "traefik.http.routers.workshop-helpers.middlewares=workshop-api-headers@docker,workshop-helpers-rate@docker,workshop-api-parallel@docker,workshop-helpers-size@docker"
+        "traefik.http.middlewares.workshop-helpers-rate.ratelimit.average=60"
+        "traefik.http.middlewares.workshop-helpers-rate.ratelimit.period=1m"
+        "traefik.http.middlewares.workshop-helpers-rate.ratelimit.burst=30"
+        "traefik.http.middlewares.workshop-helpers-size.buffering.maxRequestBodyBytes=16384"
+        "traefik.http.middlewares.workshop-api-parallel.inflightreq.amount=8"
         # An empty value takes the header off: nobody gets past the sign-in with these from outside.
         "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-Key="
         "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-User="
