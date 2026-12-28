@@ -201,7 +201,8 @@ def names_a_host(rule: str) -> bool:
     # True when the rule can match only requests for host names that it spells out: in every alternative one condition
     # that all must meet is Host(`name`), or a group for which the same holds.
     # Every other argument in quotes counts as one word, so that a sign inside it means nothing here.
-    rule = re.sub(r"(?<!Host\()`[^`]*`|\"[^\"]*\"", "x", rule)
+    quoted = r"(Host\(`[^`]*`\))|`[^`]*`|\"[^\"]*\""
+    rule = re.sub(quoted, lambda found: found[1] or "x", rule)
 
     def condition(part: str) -> bool:
         if re.fullmatch(r"Host\(`[a-z0-9.-]+`\)", part):
