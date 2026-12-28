@@ -6,8 +6,8 @@
 #   zfs set compression=zstd tm
 #   zfs create tm/markus
 #   zfs create tm/mailina
-#   zfs set refquota=3600G quota=3900G tm/markus     # numbers: ./tm-caps.nix
-#   zfs set refquota=1064G quota=1300G tm/mailina
+#   zfs set refquota=3300G quota=3600G tm/markus     # numbers: ./tm-caps.nix
+#   zfs set refquota=1364G quota=1600G tm/mailina
 #
 # TWO caps per dataset (OPS-226, after "Das Backup-Volume ist voll" on
 # 2026-09-22) — refquota is Time Machine's own cap (Samba advertises a bit

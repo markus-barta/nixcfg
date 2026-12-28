@@ -3340,14 +3340,14 @@ after "Das Backup-Volume ist voll" on 2026-09-22):
 
 | dataset      | refquota (= TM's cap, mirrored by Samba `max size`) | quota (hard, incl. snapshots) |
 | ------------ | --------------------------------------------------- | ----------------------------- |
-| `tm/markus`  | 3600G (Samba `3550G`)                               | 3900G                         |
-| `tm/mailina` | 1064G (Samba `1000G`)                               | 1300G                         |
+| `tm/markus`  | 3300G (Samba `3250G`)                               | 3600G                         |
+| `tm/mailina` | 1364G (Samba `1300G`)                               | 1600G                         |
 
 **Sizing rule (OPS-228): TM's cap ≥ 2× the Mac's data.** TM never deletes the
 latest backup and now and then insists on a full re-copy (interrupted session,
 periodic verification); a 1.6T Mac on a 2.2T cap then needs 1.6T free next to
 a 1.5T latest backup → "Backup-Volume ist voll" (2026-09-22 15:42, after the
-OPS-226 fix). mbp2607 ≈ 1.6T → 3.55T cap; mbp2606 ≈ 0.4T → 1T cap. If a Mac's
+OPS-226 fix). mbp2607 ≈ 1.6T → 3250G cap; mbp2606 ≈ 0.6T → 1300G cap (OPS-1166). If a Mac's
 data grows past half its cap, resize (tm-caps.nix) or the message returns.
 
 All numbers live in `hosts/hsb1/tm-caps.nix`; `tm-pool.nix` asserts at eval
@@ -3367,7 +3367,7 @@ Both ZFS caps are **imperative**, not disko-declared — changing
 a number in `tm-caps.nix` requires the matching live command:
 
 ```bash
-ssh mba@192.168.1.101 "sudo zfs set refquota=3600G quota=3900G tm/markus && sudo zfs set refquota=1064G quota=1300G tm/mailina"
+ssh mba@192.168.1.101 "sudo zfs set refquota=3300G quota=3600G tm/markus && sudo zfs set refquota=1364G quota=1600G tm/mailina"
 ```
 
 `tm-watch.timer` (10 min, Telegram, two-run confirmation) pages when the live
