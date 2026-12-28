@@ -227,7 +227,7 @@ Two ways in, and no published port:
   (`<date>.<number>`) and `--label org.opencontainers.image.revision=<commit>`, then:
 
   ```bash
-  docker save workshop:<tag> | gzip > workshop-<tag>.tar.gz && sha256sum workshop-<tag>.tar.gz
+  docker save -o workshop-<tag>.tar workshop:<tag> && gzip workshop-<tag>.tar && sha256sum workshop-<tag>.tar.gz
   scp -P 2222 workshop-<tag>.tar.gz mba@<csb1>:image-backups/     # stays there: it is the only copy for a recovery
   sha256sum ~/image-backups/workshop-<tag>.tar.gz                 # on csb1, must be the same
   gunzip -c ~/image-backups/workshop-<tag>.tar.gz | docker load   # on csb1

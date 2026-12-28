@@ -205,9 +205,11 @@ def split_rule(rule: str, sign: str) -> list[str]:
 def names_a_host(rule: str) -> bool:
     # True when the rule can match only requests for host names that it spells out: in every alternative one condition
     # that all must meet is Host(`name`), or a group for which the same holds.
-    # Every other argument in quotes counts as one word, so that a sign inside it means nothing here.
-    quoted = r"(Host\(`[^`]*`\))|`[^`]*`|\"[^\"]*\""
-    rule = re.sub(quoted, lambda found: found[1] or "x", rule)
+    # Every other argument in backticks counts as one word, so that a sign inside it means nothing here. Backticks know no
+    # escapes; a rule with double quotes, which do, is refused.
+    if '"' in rule or rule.count("`") % 2:
+        return False
+    rule = re.sub(r"(Host\(`[^`]*`\))|`[^`]*`", lambda found: found[1] or "x", rule)
 
     def condition(part: str) -> bool:
         if re.fullmatch(r"Host\(`[a-z0-9.-]+`\)", part):
@@ -589,6 +591,8 @@ def mutations(services: dict) -> int:
         "traefik.http.routers.x.rule=Host(`a.barta.cm`) || PathPrefix(`/`)",
         "traefik.http.routers.x.rule=(Host(`a.barta.cm`) || PathPrefix(`/`)) && Method(`GET`)",
         "traefik.http.routers.x.rule=!Host(`a.barta.cm`)",
+        'traefik.http.routers.x.rule=Host(`a.barta.cm`) && Path("/\\"") || PathPrefix("/")',
+        'traefik.http.routers.x.rule=Host("a.barta.cm")',
         "traefik.http.routers.x.rule=PathPrefix(`/`) && !(Host(`a.barta.cm`))",
         "traefik.http.middlewares.workshop-headers.headers.customrequestheaders.X-Workshop-User=x",
         "traefik.http.routers.x.service=workshop",
