@@ -15,6 +15,7 @@ from contextlib import redirect_stdout
 import http.client
 import io
 import json
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -71,10 +72,7 @@ WORKSHOP_NIX = REPO / "hosts/csb1/workshop.nix"
 WORKSHOP_AUTH_INSTALLED = 'environment.etc."workshop-auth.yaml".source = ./docker/workshop/auth.yaml;'
 # Traefik's own file: the local API on 127.0.0.1:8099, and the redirect from port 80 to https.
 TRAEFIK_FILE = REPO / "hosts/csb1/docker/traefik/dynamic.yml"
-TRAEFIK_WIDE_RULES = [
-    'rule: "PathPrefix(`/api`)"',
-    'rule: "HostRegexp(`^.+\\\\.barta\\\\.cm$`) || Host(`hausv.org`) || Host(`www.hausv.org`) || Host(`jhw22.hausv.org`)"',
-]
+TRAEFIK_FILE_SHA256 = "2654a93f47a4ddbaba4750a35c81e16ff6bfc23999f4671b3c77d15a133c7e03"
 # The app is reachable past the sign-in for exactly these four requests, and never with the proxy's own headers.
 WORKSHOP = "hosts/csb1/docker/compose-spec.nix:workshop"
 WORKSHOP_RULES = {
@@ -84,7 +82,7 @@ WORKSHOP_RULES = {
     "Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))",
 }
 # Labels, networks, open settings and names of the secret files of both containers as one value: whatever changes there, someone reviews it and pins it here.
-WORKSHOP_SHAPE_SHA256 = "f0527e26936d5d39f9e0bf0d3f3ccc235d70ef5575403c68d45b029d41dfbd72"
+WORKSHOP_SHAPE_SHA256 = "b54dce420d652d3d47f8d8d0b96ab345f370d54a1854d3181b388fce353799a7"
 WORKSHOP_LABELS = WORKSHOP_RULES | {
     f"traefik.http.{label}"
     for name, size in (("workshop-api", 8192), ("workshop-helpers", 16384))
@@ -167,11 +165,14 @@ def arguments(value: object) -> list[str]:
 def workshop_shape(services: dict) -> str:
     shape = {
         name: {
-            # The hash of the settings file is pinned by itself.
+            # The hash of the settings file is checked by itself.
             "labels": sorted(label for label in services[name]["labels"] if not label.startswith("ops.")),
             "networks": services[name]["networks"],
             "environment": services[name]["environment"],
             "envFile": services[name]["envFile"],
+            "command": services[name]["command"],
+            "entrypoint": services[name]["entrypoint"],
+            "volumes": services[name]["volumes"],
         }
         for name in (WORKSHOP, WORKSHOP_AUTH)
     }
@@ -188,6 +189,29 @@ def check_workshop_file(sources: dict[str, str]) -> None:
     require(any(line.split("#")[0].strip() == "./workshop.nix" for line in host), "csb1 does not import workshop.nix")
 
 
+def split_rule(rule: str, sign: str) -> list[str]:
+    # Only on the outermost level; "||" and "&&" never stand inside a name.
+    depth, parts = 0, [""]
+    for char in rule.replace(sign * 2, sign):
+        depth += (char == "(") - (char == ")")
+        if char == sign and depth == 0:
+            parts.append("")
+        else:
+            parts[-1] += char
+    return [part.strip() for part in parts]
+
+
+def names_a_host(rule: str) -> bool:
+    # True when the rule can match only requests for host names that it spells out: in every alternative one condition
+    # that all must meet is Host(`name`), or a group for which the same holds.
+    def condition(part: str) -> bool:
+        if re.fullmatch(r"Host\(`[a-z0-9.-]+`\)", part):
+            return True
+        return part.startswith("(") and part.endswith(")") and names_a_host(part[1:-1])
+
+    return all(any(condition(part) for part in split_rule(choice, "&")) for choice in split_rule(rule, "|"))
+
+
 def check_workshop_host(services: dict, traefik: str) -> None:
     # Nobody else on csb1 routes this name, a name pattern that covers it, or reuses the workshop's router names.
     spec = WORKSHOP.split(":")[0]
@@ -200,19 +224,9 @@ def check_workshop_host(services: dict, traefik: str) -> None:
             key, _, value = label.partition("=")
             require("sd.barta.cm" not in value and ".workshop" not in key.lower(), f"{name}: touches the workshop's routes")
             if key.lower().endswith(".rule") and key.lower().startswith("traefik.http."):
-                # Alternatives on the outermost level; each of them needs its own host name.
-                depth, parts = 0, [""]
-                for char in value.replace("||", "|"):
-                    depth += (char == "(") - (char == ")")
-                    if char == "|" and depth == 0:
-                        parts.append("")
-                    else:
-                        parts[-1] += char
-                named = all("Host(`" in part and "!Host" not in part for part in parts)
-                require(named and "HostRegexp" not in value, f"{name}: a rule without a fixed host name: {value}")
-    wide = [line.strip() for line in traefik.splitlines() if "rule:" in line and ("Host(" not in line or "HostRegexp" in line)]
-    require(wide == TRAEFIK_WIDE_RULES, "a new rule without a fixed host name in Traefik's own file")
-    require("sd.barta.cm" not in traefik and "workshop" not in traefik, "Traefik's own file touches the workshop")
+                require(names_a_host(value), f"{name}: a rule without a fixed host name: {value}")
+    digest = hashlib.sha256(traefik.encode()).hexdigest()
+    require(digest == TRAEFIK_FILE_SHA256, f"Traefik's own file changed: does it touch sd.barta.cm? If not, pin {digest}")
 
 
 def nix_sources() -> dict[str, str]:
@@ -235,6 +249,8 @@ def check_workshop(services: dict) -> None:
     require(len(keys) == len(set(keys)), f"{WORKSHOP}: a label twice, the last one would win")
     routers = {key.split(".")[3] for key in keys if key.startswith(("traefik.http.routers.", "traefik.tcp.", "traefik.udp."))}
     require(routers == {"workshop-api", "workshop-helpers"}, f"{WORKSHOP}: another router")
+    marks = [label for label in auth["labels"] if label.startswith("ops.")]
+    require(marks == [f"ops.auth-config-sha256={digest}"], f"{WORKSHOP_AUTH}: a new settings file would not recreate it")
     for name in (WORKSHOP, WORKSHOP_AUTH):
         require(not services[name]["ports"] and not services[name]["networkMode"], f"{name}: must publish no port")
         require(services[name]["networks"] == ["traefik", "workshop"], f"{name}: another network")
@@ -558,6 +574,9 @@ def mutations(services: dict) -> int:
         "traefik.http.routers.x.rule=HostRegexp(`^.+$`)",
         "traefik.http.routers.x.rule=PathPrefix(`/api/helpers`)",
         "traefik.http.routers.x.rule=Host(`a.barta.cm`) || PathPrefix(`/`)",
+        "traefik.http.routers.x.rule=(Host(`a.barta.cm`) || PathPrefix(`/`)) && Method(`GET`)",
+        "traefik.http.routers.x.rule=!Host(`a.barta.cm`)",
+        "traefik.http.routers.x.rule=PathPrefix(`/`) && !(Host(`a.barta.cm`))",
         "traefik.http.middlewares.workshop-headers.headers.customrequestheaders.X-Workshop-User=x",
     ):
         candidate = copy.deepcopy(services)
@@ -568,7 +587,7 @@ def mutations(services: dict) -> int:
             count += 1
         else:
             raise AssertionError(f"another service may take the workshop's requests: {label}")
-    for text in ('\n      rule: "PathPrefix(`/`)"\n', '\n      rule: "Host(`sd.barta.cm`)"\n'):
+    for text in ("\n", '\n      rule: "PathPrefix(`/`)"\n'):
         try:
             check_workshop_host(services, TRAEFIK_FILE.read_text() + text)
         except AssertionError:
@@ -588,6 +607,11 @@ def mutations(services: dict) -> int:
         (WORKSHOP_AUTH, "ports", lambda v: ["4180:4180"]),
         (WORKSHOP, "ports", lambda v: ["3080:3080"]),
         (WORKSHOP, "networkMode", lambda v: "host"),
+        (WORKSHOP, "command", lambda v: ["node", "other.mjs"]),
+        (WORKSHOP, "entrypoint", lambda v: ["/bin/sh"]),
+        (WORKSHOP, "volumes", lambda v: [x.replace("/csb1-docker/workshop:", "/csb1-docker/other:") for x in v]),
+        (WORKSHOP_AUTH, "labels", lambda v: [x for x in v if not x.startswith("ops.")]),
+        (WORKSHOP_AUTH, "labels", lambda v: [x.replace("ops.auth-config-sha256=", "ops.auth-config-sha256=0") for x in v]),
         (WORKSHOP, "networks", lambda v: v + ["hausv-proxy"]),
         (WORKSHOP, "environment", lambda v: [x for x in v if x != "SD_ONLINE=1"]),
         (WORKSHOP, "environment", lambda v: [x.replace("https://sd.barta.cm", "https://example.org") for x in v]),

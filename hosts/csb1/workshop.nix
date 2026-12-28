@@ -43,34 +43,42 @@ let
       ${whole} "$new" || { rm "$new"; echo "this is no undamaged copy of the workshop, nothing changed" >&2; exit 1; }
       old=$(mktemp -d ${data}/before-restore-"$(date +%Y%m%dT%H%M%S)"-XXXX)
       shopt -s nullglob
+      healthy() {
+        for _ in $(seq 60); do
+          if [ "$(docker ps --filter name='^workshop$' --filter health=healthy --format x)" = x ]; then return 0; fi
+          sleep 1
+        done
+        return 1
+      }
       # Something failed before the new file was in its place: everything as it was.
       # shellcheck disable=SC2317,SC2329 # called by the trap
       back() {
         trap - ERR INT TERM HUP
         for f in "$old"/workshop.sqlite*; do mv "$f" ${data}/; done
-        docker start workshop >/dev/null
-        echo "the restore failed, the state from before runs again" >&2
+        if docker start workshop >/dev/null && healthy; then
+          echo "the restore failed, the state from before runs again" >&2
+        else
+          echo "the restore failed; the state from before is back in its place, but the app is not healthy" >&2
+        fi
         exit 1
       }
       trap back ERR INT TERM HUP
       docker stop workshop >/dev/null
       # The state from before as one complete file. If it is too damaged for that, its files are kept as they are.
-      if ! sqlite3 ${data}/workshop.sqlite "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null || [ -s ${data}/workshop.sqlite-wal ]; then
+      if ! sqlite3 ${data}/workshop.sqlite "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null \
+        || [ -s ${data}/workshop.sqlite-wal ] || ! ${whole} ${data}/workshop.sqlite; then
         echo "the state from before is damaged; its files are kept as they are, workshop-restore won't take them back" >&2
       fi
       for f in ${data}/workshop.sqlite*; do mv "$f" "$old/"; done
       mv "$new" ${data}/workshop.sqlite
       trap - ERR INT TERM HUP
-      docker start workshop >/dev/null
-      for _ in $(seq 60); do
-        if [ "$(docker ps --filter name='^workshop$' --filter health=healthy --format x)" = x ]; then
-          echo "restored and running; before: $old"
-          exit 0
-        fi
-        sleep 1
-      done
-      echo "restored, but the app is not healthy after a minute; before: $old" >&2
-      exit 1
+      echo "the copy is in place; the state from before: $old"
+      if docker start workshop >/dev/null && healthy; then
+        echo "restored and running"
+      else
+        echo "restored, but the app is not healthy" >&2
+        exit 1
+      fi
     '';
   };
 in
@@ -131,7 +139,7 @@ in
       find . -maxdepth 1 -type f -name '.workshop-*.part' -delete
       name="workshop-$(date +%Y%m%dT%H%M%S).sqlite"
       # Not while a switch, an update or a restore works on the container.
-      flock -w 120 /run/lock/compose-csb1.lock timeout -k 10 60 docker exec workshop node server.mjs backup "/data/backup/.$name.part"
+      flock -w 120 /run/lock/compose-csb1.lock timeout -k 10 80 docker exec workshop timeout -k 5 60 node server.mjs backup "/data/backup/.$name.part"
       ${whole} "$PWD/.$name.part" || { echo "the copy is damaged" >&2; exit 1; }
       mv ".$name.part" "$name"
       echo "$name $(stat -c %s "$name") bytes"
