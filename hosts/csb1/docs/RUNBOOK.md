@@ -573,10 +573,11 @@ The read-only `pharos` CLI uses one operator token. csb1 holds only its SHA-256,
 `$PHAROS_OPERATOR_TOKEN` after `( set -a; source …; set +a; … )`, or point
 `PHAROS_OPERATOR_TOKEN_FILE` at it with a CLI that has PHAROS-353 (older CLIs need a raw
 token file). To rotate:
-re-encrypt both `.age` files together so the hash matches the token, merge, switch csb1,
-then recreate `pharosd` with the first command from `compose-csb1-start` plus
-`--force-recreate --no-deps pharosd`, because compose sees no change. Activate Home
-Manager on mbp2607 and check that the CLI authenticates and a wrong token gets 401.
+`scripts/pharos-operator-token-rotate.sh` in the ops repo makes both `.age` files together
+(`generate --apply`, `verify`). Commit both, pin, switch csb1, then recreate `pharosd` with
+the first command from `compose-csb1-start` plus `--force-recreate --no-deps pharosd`,
+because compose sees no change. Run `prove` (the new token is accepted, the old one and a
+wrong one get 401), activate Home Manager on mbp2607, then run `prove` again.
 
 `fleet-drift` pages a silent host and `fleet-backup-watch` a failed or stale backup,
 which Pharos 1 used to do. Both timers were off from csb1's switch on 2026-11-01
