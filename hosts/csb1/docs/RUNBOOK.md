@@ -240,14 +240,15 @@ Two ways in, and no published port:
   copy to `backup/` at 01:05 (up to three more tries, normally done long before restic), restic takes the folder at 01:30; the copies stay about 14 days. By hand:
   `sudo systemctl start workshop-backup`.
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>.sqlite`, or such a copy out of
-  restic. It never takes the live `workshop.sqlite`: its last changes can be in the `-wal` file beside it. The command checks the
-  copy and keeps the state from before in `workshop/before-restore-<time>-…`. If a step fails before the copy is in place, the
-  state from before runs again. If the app doesn't get healthy afterwards, go back with
+  restic, under the same name. It never takes the live `workshop.sqlite`: its last changes can be in the `-wal` file beside
+  it. The command checks the copy and keeps the state from before in `workshop/before-restore-<time>-…`. If a step fails before the copy is in place, the
+  command puts the state from before back, starts it and says whether it is healthy. If the app doesn't get healthy afterwards, go back with
   `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`. Only when the command said
   that the state from before was damaged, take an older copy out of `backup/` instead.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
+  `workshop-restore` needs the container: on a new host switch first, let it start empty, then restore.
 - **Secrets:** `csb1-workshop-env` (the three keys, the subject id) and `csb1-workshop-auth-env`. Both hold the same pages
   key: rotate them together. Each program keeps its key in a file on its own machine.
 

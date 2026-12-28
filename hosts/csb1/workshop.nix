@@ -30,10 +30,10 @@ let
       if [ "$(id -u)" != 0 ] || [ $# != 1 ]; then echo "usage: sudo workshop-restore /path/to/copy.sqlite" >&2; exit 2; fi
       copy=$(realpath -e "$1")
       [[ $copy =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "please use a plain path" >&2; exit 2; }
-      # A live file may keep its last changes in the "-wal" file beside it: only complete copies, and what this command itself
-      # put aside after a clean stop.
-      if [ -s "$copy-wal" ] || { [ "''${copy##*/}" = workshop.sqlite ] && [[ $copy != */before-restore-*/workshop.sqlite ]]; }; then
-        echo "this is a live file, not a complete copy; take one of backup/workshop-<time>.sqlite" >&2
+      # A live file may keep its last changes in the "-wal" file beside it: only the copies of workshop-backup, and what this
+      # command itself put aside. Both keep their names when they come out of restic.
+      if [ -s "$copy-wal" ] || ! [[ $copy =~ /(workshop-[0-9]{8}T[0-9]{6}\.sqlite|before-restore-[^/]+/workshop\.sqlite)$ ]]; then
+        echo "please take backup/workshop-<time>.sqlite or before-restore-<time>-…/workshop.sqlite, under that name" >&2
         exit 2
       fi
       exec 9>/run/lock/compose-csb1.lock

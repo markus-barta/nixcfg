@@ -81,8 +81,8 @@ WORKSHOP_RULES = {
     "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && "
     "Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))",
 }
-# Labels, networks, open settings and names of the secret files of both containers as one value: whatever changes there, someone reviews it and pins it here.
-WORKSHOP_SHAPE_SHA256 = "b54dce420d652d3d47f8d8d0b96ab345f370d54a1854d3181b388fce353799a7"
+# Both containers as they stand in the spec, as one value: whatever changes there, someone reviews it and pins it here.
+WORKSHOP_SHAPE_SHA256 = "70719fdde5545b2ba9c19f1a6ba2e04d1c0e52ecc77561365e9e3029738226d1"
 WORKSHOP_LABELS = WORKSHOP_RULES | {
     f"traefik.http.{label}"
     for name, size in (("workshop-api", 8192), ("workshop-helpers", 16384))
@@ -128,7 +128,7 @@ def load_services() -> tuple[dict, int]:
         relative = spec.relative_to(REPO).as_posix()
         expression = """
           let spec = import (builtins.toPath %s); in
-          builtins.mapAttrs (_: service: {
+          builtins.mapAttrs (name: service: {
             image = service.image or "";
             command = service.command or [];
             entrypoint = service.entrypoint or [];
@@ -138,9 +138,9 @@ def load_services() -> tuple[dict, int]:
             ports = service.ports or [];
             networkMode = service.network_mode or "";
             networks = service.networks or [];
-            envFile = map toString (let files = service.env_file or []; in if builtins.isList files then files else [ files ]);
+            whole = if builtins.match ".*/hosts/csb1/.*" %s != null && builtins.match "workshop.*" name != null then service else { };
           }) spec.services
-        """ % json.dumps(str(spec))
+        """ % (json.dumps(str(spec)), json.dumps(str(spec)))
         result = subprocess.run(
             ["nix-instantiate", "--eval", "--strict", "--json", "--expr", expression],
             capture_output=True,
@@ -163,34 +163,30 @@ def arguments(value: object) -> list[str]:
 
 
 def workshop_shape(services: dict) -> str:
-    shape = {
-        name: {
-            # The hash of the settings file is checked by itself.
-            "labels": sorted(label for label in services[name]["labels"] if not label.startswith("ops.")),
-            "networks": services[name]["networks"],
-            "environment": services[name]["environment"],
-            "envFile": services[name]["envFile"],
-            "command": services[name]["command"],
-            "entrypoint": services[name]["entrypoint"],
-            "volumes": services[name]["volumes"],
-        }
-        for name in (WORKSHOP, WORKSHOP_AUTH)
-    }
+    # Both services as they stand in the spec, every field, also whether one is missing or empty. Only the app's own
+    # image tag is free, it changes with each version.
+    shape = {name: dict(services[name]["whole"]) for name in (WORKSHOP, WORKSHOP_AUTH)}
+    shape[WORKSHOP]["image"] = shape[WORKSHOP]["image"].split(":")[0]
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
 
 
 def check_workshop_file(sources: dict[str, str]) -> None:
-    lines = [line.strip() for text in sources.values() for line in text.splitlines() if "workshop-auth.yaml" in line]
-    mount = f'"{WORKSHOP_AUTH_VOLUMES[0]}"'
-    require(sorted(lines) == sorted([WORKSHOP_AUTH_INSTALLED, mount]), "another file could be the proxy's settings")
+    def lines(path: str) -> list[str]:
+        text = re.sub(r"/\*.*?\*/", "", sources[path], flags=re.S)
+        return [line.split("#")[0].strip() for line in text.splitlines()]
 
-
-    host = sources["hosts/csb1/configuration.nix"].splitlines()
-    require(any(line.split("#")[0].strip() == "./workshop.nix" for line in host), "csb1 does not import workshop.nix")
+    for path in sources:
+        used = [line for line in lines(path) if "workshop-auth.yaml" in line]
+        expected = {
+            WORKSHOP_NIX.relative_to(REPO).as_posix(): [WORKSHOP_AUTH_INSTALLED],
+            WORKSHOP.split(":")[0]: [f'"{WORKSHOP_AUTH_VOLUMES[0]}"'],
+        }.get(path, [])
+        require(used == expected, f"{path}: another file could be the proxy's settings")
+    require("./workshop.nix" in lines("hosts/csb1/configuration.nix"), "csb1 does not import workshop.nix")
 
 
 def split_rule(rule: str, sign: str) -> list[str]:
-    # Only on the outermost level; "||" and "&&" never stand inside a name.
+    # Only on the outermost level. The arguments in quotes are out of the way by now, see names_a_host.
     depth, parts = 0, [""]
     for char in rule.replace(sign * 2, sign):
         depth += (char == "(") - (char == ")")
@@ -204,6 +200,9 @@ def split_rule(rule: str, sign: str) -> list[str]:
 def names_a_host(rule: str) -> bool:
     # True when the rule can match only requests for host names that it spells out: in every alternative one condition
     # that all must meet is Host(`name`), or a group for which the same holds.
+    # Every other argument in quotes counts as one word, so that a sign inside it means nothing here.
+    rule = re.sub(r"(?<!Host\()`[^`]*`|\"[^\"]*\"", "x", rule)
+
     def condition(part: str) -> bool:
         if re.fullmatch(r"Host\(`[a-z0-9.-]+`\)", part):
             return True
@@ -222,7 +221,11 @@ def check_workshop_host(services: dict, traefik: str) -> None:
         labels = [f"{key}={value}" for key, value in labels.items()] if isinstance(labels, dict) else labels
         for label in (label for label in labels if label.lower().startswith("traefik.")):
             key, _, value = label.partition("=")
-            require("sd.barta.cm" not in value and ".workshop" not in key.lower(), f"{name}: touches the workshop's routes")
+            require("sd.barta.cm" not in label and "workshop" not in label.lower(), f"{name}: touches the workshop's routes")
+            router = re.match(r"traefik\.http\.routers\.([^.]+)\.", key, re.I)
+            if router:
+                rule = f"traefik.http.routers.{router[1]}.rule=".lower()
+                require(any(other.lower().startswith(rule) for other in labels), f"{name}: a router without a rule")
             if key.lower().endswith(".rule") and key.lower().startswith("traefik.http."):
                 require(names_a_host(value), f"{name}: a rule without a fixed host name: {value}")
     digest = hashlib.sha256(traefik.encode()).hexdigest()
@@ -255,7 +258,7 @@ def check_workshop(services: dict) -> None:
         require(not services[name]["ports"] and not services[name]["networkMode"], f"{name}: must publish no port")
         require(services[name]["networks"] == ["traefik", "workshop"], f"{name}: another network")
     shape = workshop_shape(services)
-    require(shape == WORKSHOP_SHAPE_SHA256, f"labels, networks or settings of the workshop changed: review, then pin {shape}")
+    require(shape == WORKSHOP_SHAPE_SHA256, f"the workshop or its proxy changed: review, then pin {shape}")
 
 
 def check_services(services: dict) -> int:
@@ -562,12 +565,13 @@ def mutations(services: dict) -> int:
         else:
             raise AssertionError("another settings file for the workshop's proxy accepted")
     host = "hosts/csb1/configuration.nix"
-    try:
-        check_workshop_file({**sources, host: sources[host].replace("./workshop.nix", "# ./workshop.nix")})
-    except AssertionError:
-        count += 1
-    else:
-        raise AssertionError("a host without workshop.nix accepted")
+    for text in ("# ./workshop.nix", "/* \n ./workshop.nix \n */"):
+        try:
+            check_workshop_file({**sources, host: sources[host].replace("./workshop.nix", text)})
+        except AssertionError:
+            count += 1
+        else:
+            raise AssertionError("a host without workshop.nix accepted")
     other = WORKSHOP.split(":")[0] + ":stichfest"
     for label in (
         "traefik.http.routers.x.rule=Host(`sd.barta.cm`)",
@@ -578,6 +582,9 @@ def mutations(services: dict) -> int:
         "traefik.http.routers.x.rule=!Host(`a.barta.cm`)",
         "traefik.http.routers.x.rule=PathPrefix(`/`) && !(Host(`a.barta.cm`))",
         "traefik.http.middlewares.workshop-headers.headers.customrequestheaders.X-Workshop-User=x",
+        "traefik.http.routers.x.service=workshop",
+        "traefik.http.routers.x.entrypoints=web-secure",
+        "traefik.http.routers.x.rule=Host(`a.barta.cm`) && Path(`/)`) || PathPrefix(`/`)",
     ):
         candidate = copy.deepcopy(services)
         candidate[other]["labels"] = candidate[other]["labels"] + [label]
@@ -615,8 +622,14 @@ def mutations(services: dict) -> int:
         (WORKSHOP, "networks", lambda v: v + ["hausv-proxy"]),
         (WORKSHOP, "environment", lambda v: [x for x in v if x != "SD_ONLINE=1"]),
         (WORKSHOP, "environment", lambda v: [x.replace("https://sd.barta.cm", "https://example.org") for x in v]),
-        (WORKSHOP, "envFile", lambda v: ["/run/agenix/other-env"]),
-        (WORKSHOP_AUTH, "envFile", lambda v: v + ["/run/agenix/other-env"]),
+        (WORKSHOP, "whole", lambda v: v | {"env_file": ["/run/agenix/other-env"]}),
+        (WORKSHOP, "whole", lambda v: v | {"container_name": "other"}),
+        (WORKSHOP, "whole", lambda v: v | {"pull_policy": "always"}),
+        (WORKSHOP, "whole", lambda v: v | {"command": []}),
+        (WORKSHOP, "whole", lambda v: {key: value for key, value in v.items() if key != "healthcheck"}),
+        (WORKSHOP, "whole", lambda v: {key: value for key, value in v.items() if key != "read_only"}),
+        (WORKSHOP_AUTH, "whole", lambda v: v | {"image": "quay.io/oauth2-proxy/oauth2-proxy:latest"}),
+        (WORKSHOP_AUTH, "whole", lambda v: v | {"env_file": []}),
         (WORKSHOP_AUTH, "networks", lambda v: v[:1]),
         (WORKSHOP_AUTH, "labels", lambda v: v + ["traefik.http.routers.second.rule=PathPrefix(`/`)"]),
         (WORKSHOP_AUTH, "labels", lambda v: [x.replace("server.port=4180", "server.port=3080") for x in v]),
@@ -634,6 +647,8 @@ def mutations(services: dict) -> int:
     ):
         candidate = copy.deepcopy(services)
         candidate[name][field] = change(candidate[name][field])
+        if field != "whole":
+            candidate[name]["whole"][{"networkMode": "network_mode"}.get(field, field)] = candidate[name][field]
         require(candidate[name][field] != services[name][field], f"{name}: mutation without a change")
         try:
             check_services(candidate)
