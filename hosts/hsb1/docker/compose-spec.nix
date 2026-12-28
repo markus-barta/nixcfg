@@ -44,10 +44,10 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main 1320d2e (PIXD-209 leftovers of the old editor removed; PIXD-198, 225, 228, 231);
-  # rollback: sha-9e0d79b, keeping the current store; multi-arch image built by CI;
+  # pixdcon main b365d1a (PIXD-235 an Ulanzi clock that lost power gets its page again);
+  # rollback: sha-1320d2e, keeping the current store; multi-arch image built by CI;
   # updated only by PR
-  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-1320d2e@sha256:004c6c2c48eef411d4c202076b891d60326995f112fd9fcd12957c9ae3c71e80";
+  pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-b365d1a@sha256:250633e1d52274ee6c68775198cd2fa2beca8cc7d670cb938002a9e72eb2aeac";
 in
 {
   services = {
