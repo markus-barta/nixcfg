@@ -606,7 +606,7 @@ The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
 The private flake input is pinned to `9c7ebf8ea8361f87247746cbe992094a70246079`
-(`v261227122823.0.0`, HNET pin 140, release sequence 213; HNET-874).
+(`v261227122823.0.0`, HNET pin 140, release sequence 213; OPS-1180).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
