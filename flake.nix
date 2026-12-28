@@ -77,7 +77,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=c014c965a3e49ff840cf142834cc8ac1510d0558";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=7202be0a5097bf498dc511292ba0b0634c662107";
       flake = false;
     };
     # HNET pin 139: v261226125509.0.0 (sequence 212; hausnetz main d0f1b17d). Since 138: internet checks can be set on the
