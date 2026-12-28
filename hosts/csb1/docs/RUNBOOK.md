@@ -234,15 +234,17 @@ Two ways in, and no published port:
   ```
 
   Only then switch to the new tag in `docker/compose-spec.nix`. With the image missing, `docker compose up` fails for the
-  whole stack.
+  whole stack. The same before a rollback to a generation with an older tag: the daily clean-up may have removed that image,
+  so load its archive from `~/image-backups/` first.
 
 - **Data:** `/var/lib/csb1-docker/workshop/workshop.sqlite` (uid 10061). `workshop-backup.timer` writes a complete, checked
   copy to `backup/` at 01:05 (up to three more tries, normally done long before restic), restic takes the folder at 01:30; the copies stay about 14 days. By hand:
   `sudo systemctl start workshop-backup`.
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>.sqlite`, or such a copy out of
   restic, under the same name. It never takes the live `workshop.sqlite`: its last changes can be in the `-wal` file beside
-  it. The command checks the copy and keeps the state from before in `workshop/before-restore-<time>-…`. If a step fails before the copy is in place, the
-  command puts the state from before back, starts it and says whether it is healthy. If the app doesn't get healthy afterwards, go back with
+  it. The command checks the copy and keeps the state from before in `workshop/before-restore-<time>-…`. Until it stops the app, a failure
+  leaves everything untouched. If a later step fails before the copy is in place, the command puts the state from before back,
+  starts it and says whether it is healthy. If the app doesn't get healthy afterwards, go back with
   `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`. Only when the command said
   that the state from before was damaged, take an older copy out of `backup/` instead.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.

@@ -166,7 +166,7 @@ def workshop_shape(services: dict) -> str:
     # Both services as they stand in the spec, every field, also whether one is missing or empty. Only the app's own
     # image tag is free, it changes with each version.
     shape = {name: dict(services[name]["whole"]) for name in (WORKSHOP, WORKSHOP_AUTH)}
-    shape[WORKSHOP]["image"] = shape[WORKSHOP]["image"].split(":")[0]
+    shape[WORKSHOP]["image"] = re.sub(r"^workshop:[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$", "workshop", shape[WORKSHOP]["image"])
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
 
 
@@ -182,7 +182,10 @@ def check_workshop_file(sources: dict[str, str]) -> None:
             WORKSHOP.split(":")[0]: [f'"{WORKSHOP_AUTH_VOLUMES[0]}"'],
         }.get(path, [])
         require(used == expected, f"{path}: another file could be the proxy's settings")
-    require("./workshop.nix" in lines("hosts/csb1/configuration.nix"), "csb1 does not import workshop.nix")
+    # In the host's own plain list of imports: from its first line to the first closing bracket.
+    host = "\n".join(lines("hosts/csb1/configuration.nix"))
+    imports = re.search(r"\nin\n\{\nimports = \[\n([^\[\]()]*)\n\];\n", host)
+    require(bool(imports) and "./workshop.nix" in imports[1].split("\n"), "csb1 does not import workshop.nix")
 
 
 def split_rule(rule: str, sign: str) -> list[str]:
@@ -212,7 +215,7 @@ def names_a_host(rule: str) -> bool:
     return all(any(condition(part) for part in split_rule(choice, "&")) for choice in split_rule(rule, "|"))
 
 
-def check_workshop_host(services: dict, traefik: str) -> None:
+def check_workshop_host(services: dict, traefik: bytes) -> None:
     # Nobody else on csb1 routes this name, a name pattern that covers it, or reuses the workshop's router names.
     spec = WORKSHOP.split(":")[0]
     for name, service in services.items():
@@ -220,16 +223,18 @@ def check_workshop_host(services: dict, traefik: str) -> None:
             continue
         labels = service["labels"]
         labels = [f"{key}={value}" for key, value in labels.items()] if isinstance(labels, dict) else labels
-        for label in (label for label in labels if label.lower().startswith("traefik.")):
+        for label in labels:
             key, _, value = label.partition("=")
-            require("sd.barta.cm" not in label and "workshop" not in label.lower(), f"{name}: touches the workshop's routes")
+            named = "sd.barta.cm" in label.lower() or "workshop" in label.lower()
+            require(not named, f"{name}: a label names the workshop")
+            require(not re.match(r"traefik\.(tcp|udp)\.", key, re.I), f"{name}: a TCP or UDP route, extend this test first")
             router = re.match(r"traefik\.http\.routers\.([^.]+)\.", key, re.I)
             if router:
                 rule = f"traefik.http.routers.{router[1]}.rule=".lower()
                 require(any(other.lower().startswith(rule) for other in labels), f"{name}: a router without a rule")
             if key.lower().endswith(".rule") and key.lower().startswith("traefik.http."):
                 require(names_a_host(value), f"{name}: a rule without a fixed host name: {value}")
-    digest = hashlib.sha256(traefik.encode()).hexdigest()
+    digest = hashlib.sha256(traefik).hexdigest()
     require(digest == TRAEFIK_FILE_SHA256, f"Traefik's own file changed: does it touch sd.barta.cm? If not, pin {digest}")
 
 
@@ -343,7 +348,7 @@ def check_services(services: dict) -> int:
     require(WORKSHOP_AUTH in seen, "the workshop's proxy is missing")
     check_workshop(services)
     check_workshop_file(nix_sources())
-    check_workshop_host(services, TRAEFIK_FILE.read_text())
+    check_workshop_host(services, TRAEFIK_FILE.read_bytes())
     return proxies
 
 
@@ -566,7 +571,7 @@ def mutations(services: dict) -> int:
         else:
             raise AssertionError("another settings file for the workshop's proxy accepted")
     host = "hosts/csb1/configuration.nix"
-    for text in ("# ./workshop.nix", "/* \n ./workshop.nix \n */"):
+    for text in ("# ./workshop.nix", "/* \n ./workshop.nix \n */", "] ++ lib.optionals false [\n ./workshop.nix"):
         try:
             check_workshop_file({**sources, host: sources[host].replace("./workshop.nix", text)})
         except AssertionError:
@@ -584,20 +589,25 @@ def mutations(services: dict) -> int:
         "traefik.http.routers.x.rule=PathPrefix(`/`) && !(Host(`a.barta.cm`))",
         "traefik.http.middlewares.workshop-headers.headers.customrequestheaders.X-Workshop-User=x",
         "traefik.http.routers.x.service=workshop",
+        "traefik.http.middlewares.x.redirectregex.replacement=https://SD.barta.cm/",
+        "homepage.href=https://sd.barta.cm",
+        "traefik.tcp.routers.x.rule=HostSNI(`*`)",
+        "traefik.tcp.routers.x.entrypoints=web-secure",
         "traefik.http.routers.x.entrypoints=web-secure",
         "traefik.http.routers.x.rule=Host(`a.barta.cm`) && Path(`/)`) || PathPrefix(`/`)",
     ):
         candidate = copy.deepcopy(services)
         candidate[other]["labels"] = candidate[other]["labels"] + [label]
         try:
-            check_workshop_host(candidate, TRAEFIK_FILE.read_text())
+            check_workshop_host(candidate, TRAEFIK_FILE.read_bytes())
         except AssertionError:
             count += 1
         else:
             raise AssertionError(f"another service may take the workshop's requests: {label}")
-    for text in ("\n", '\n      rule: "PathPrefix(`/`)"\n'):
+    dynamic = TRAEFIK_FILE.read_bytes()
+    for text in (dynamic + b"\n", dynamic + b'\n      rule: "PathPrefix(`/`)"\n', dynamic.replace(b"\n", b"\r\n")):
         try:
-            check_workshop_host(services, TRAEFIK_FILE.read_text() + text)
+            check_workshop_host(services, text)
         except AssertionError:
             count += 1
         else:
@@ -625,6 +635,9 @@ def mutations(services: dict) -> int:
         (WORKSHOP, "environment", lambda v: [x.replace("https://sd.barta.cm", "https://example.org") for x in v]),
         (WORKSHOP, "whole", lambda v: v | {"env_file": ["/run/agenix/other-env"]}),
         (WORKSHOP, "whole", lambda v: v | {"container_name": "other"}),
+        (WORKSHOP, "whole", lambda v: v | {"image": "workshop:5000/team/other:1"}),
+        (WORKSHOP, "whole", lambda v: v | {"image": v["image"] + "@sha256:" + "0" * 64}),
+        (WORKSHOP, "whole", lambda v: v | {"image": "workshop:latest"}),
         (WORKSHOP, "whole", lambda v: v | {"pull_policy": "always"}),
         (WORKSHOP, "whole", lambda v: v | {"command": []}),
         (WORKSHOP, "whole", lambda v: {key: value for key, value in v.items() if key != "healthcheck"}),

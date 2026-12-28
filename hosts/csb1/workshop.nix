@@ -32,7 +32,7 @@ let
       [[ $copy =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "please use a plain path" >&2; exit 2; }
       # A live file may keep its last changes in the "-wal" file beside it: only the copies of workshop-backup, and what this
       # command itself put aside. Both keep their names when they come out of restic.
-      if [ -s "$copy-wal" ] || ! [[ $copy =~ /(workshop-[0-9]{8}T[0-9]{6}\.sqlite|before-restore-[^/]+/workshop\.sqlite)$ ]]; then
+      if [ -s "$copy-wal" ] || ! [[ $copy =~ /(workshop-[0-9]{8}T[0-9]{6}\.sqlite|before-restore-[0-9]{8}T[0-9]{6}-[A-Za-z0-9]{4}/workshop\.sqlite)$ ]]; then
         echo "please take backup/workshop-<time>.sqlite or before-restore-<time>-…/workshop.sqlite, under that name" >&2
         exit 2
       fi
