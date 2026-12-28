@@ -74,6 +74,8 @@ WORKSHOP_RULES = {
     "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && "
     "Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))",
 }
+# Labels and networks of both containers as one value: whatever changes there, someone reviews it and pins it here.
+WORKSHOP_SHAPE_SHA256 = "41d9f277d2ab37d0fb84b67ca5a5ac03f41e28d9f7b23608a9c8855b6cdaf40b"
 WORKSHOP_LABELS = WORKSHOP_RULES | {
     f"traefik.http.{label}"
     for name, size in (("workshop-api", 8192), ("workshop-helpers", 16384))
@@ -128,6 +130,7 @@ def load_services() -> tuple[dict, int]:
             volumes = service.volumes or [];
             ports = service.ports or [];
             networkMode = service.network_mode or "";
+            networks = service.networks or [];
           }) spec.services
         """ % json.dumps(str(spec))
         result = subprocess.run(
@@ -151,6 +154,18 @@ def arguments(value: object) -> list[str]:
     return value
 
 
+def workshop_shape(services: dict) -> str:
+    shape = {
+        name: {
+            # The hash of the settings file is pinned by itself.
+            "labels": sorted(label for label in services[name]["labels"] if not label.startswith("ops.")),
+            "networks": services[name]["networks"],
+        }
+        for name in (WORKSHOP, WORKSHOP_AUTH)
+    }
+    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+
+
 def check_workshop(services: dict) -> None:
     require(WORKSHOP in services and WORKSHOP_AUTH in services, "the workshop or its proxy is missing")
     auth, app = services[WORKSHOP_AUTH], services[WORKSHOP]
@@ -168,6 +183,9 @@ def check_workshop(services: dict) -> None:
     require(routers == {"workshop-api", "workshop-helpers"}, f"{WORKSHOP}: another router")
     for name in (WORKSHOP, WORKSHOP_AUTH):
         require(not services[name]["ports"] and not services[name]["networkMode"], f"{name}: must publish no port")
+        require(services[name]["networks"] == ["traefik", "workshop"], f"{name}: another network")
+    shape = workshop_shape(services)
+    require(shape == WORKSHOP_SHAPE_SHA256, f"labels or networks of the workshop changed: review, then pin {shape}")
 
 
 def check_services(services: dict) -> int:
@@ -471,6 +489,13 @@ def mutations(services: dict) -> int:
         (WORKSHOP_AUTH, "ports", lambda v: ["4180:4180"]),
         (WORKSHOP, "ports", lambda v: ["3080:3080"]),
         (WORKSHOP, "networkMode", lambda v: "host"),
+        (WORKSHOP, "networks", lambda v: v + ["hausv-proxy"]),
+        (WORKSHOP_AUTH, "networks", lambda v: v[:1]),
+        (WORKSHOP_AUTH, "labels", lambda v: v + ["traefik.http.routers.second.rule=PathPrefix(`/`)"]),
+        (WORKSHOP_AUTH, "labels", lambda v: [x.replace("server.port=4180", "server.port=3080") for x in v]),
+        (WORKSHOP_AUTH, "labels", lambda v: [x for x in v if "X-Robots-Tag" not in x]),
+        (WORKSHOP, "labels", lambda v: [x.replace("priority=1000", "priority=1") for x in v]),
+        (WORKSHOP, "labels", lambda v: [x for x in v if "stsSeconds" not in x]),
         (WORKSHOP, "labels", lambda v: v + [open_rule]),
         (WORKSHOP, "labels", lambda v: [x.replace("Path(`/api/game/set`)", "PathPrefix(`/`)") for x in v]),
         (WORKSHOP, "labels", lambda v: [x.replace("(Method(`GET`) && Path(`/api/game/set`))", "Path(`/api/game/set`)") for x in v]),

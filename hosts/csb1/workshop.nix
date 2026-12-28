@@ -10,9 +10,12 @@
 let
   dockerRoot = "/var/lib/csb1-docker";
   data = "${dockerRoot}/workshop";
-  # "immutable" leaves no side files beside a copy.
+  # Undamaged, and really a database of the workshop with at least one set. "immutable" leaves no side files beside a copy.
   whole = pkgs.writeShellScript "workshop-copy-is-whole" ''
-    [ "$(${lib.getExe pkgs.sqlite} "file:$1?immutable=1" "PRAGMA integrity_check")" = ok ]
+    [ "$(${lib.getExe pkgs.sqlite} "file:$1?immutable=1" "
+      PRAGMA integrity_check;
+      SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sets', 'notebook', 'nights');
+      SELECT count(*) > 0 FROM sets;")" = $'ok\n3\n1' ]
   '';
   # The only way back to an older state. It keeps the state from before, and no switch can start the app meanwhile.
   restore = pkgs.writeShellApplication {
@@ -28,14 +31,23 @@ let
       [[ $copy =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "please use a plain path" >&2; exit 2; }
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9 || { echo "a switch or an update holds the lock, nothing changed" >&2; exit 1; }
-      ${whole} "$copy" || { echo "this copy is damaged, nothing changed" >&2; exit 1; }
-      install -m 600 -o 10061 -g 10061 "$copy" ${data}/.restore.new
+      new=${data}/.restore.new
+      install -m 600 -o 10061 -g 10061 "$copy" "$new"
+      ${whole} "$new" || { rm "$new"; echo "this is no undamaged copy of the workshop, nothing changed" >&2; exit 1; }
       old=$(mktemp -d ${data}/before-restore-"$(date +%Y%m%dT%H%M%S)"-XXXX)
-      trap 'echo "STOPPED HALFWAY. The state from before is in $old, look before you start the container" >&2' ERR
-      docker stop workshop >/dev/null
       shopt -s nullglob
-      for f in ${data}/workshop.sqlite ${data}/workshop.sqlite-*; do [ ! -e "$f" ] || mv "$f" "$old/"; done
-      mv ${data}/.restore.new ${data}/workshop.sqlite
+      back() { # something failed before the new file was in its place: everything as it was
+        trap - ERR INT TERM HUP
+        for f in "$old"/workshop.sqlite*; do mv "$f" ${data}/; done
+        docker start workshop >/dev/null
+        echo "the restore failed, the state from before runs again" >&2
+        exit 1
+      }
+      trap back ERR INT TERM HUP
+      docker stop workshop >/dev/null
+      for f in ${data}/workshop.sqlite*; do mv "$f" "$old/"; done
+      mv "$new" ${data}/workshop.sqlite
+      trap - ERR INT TERM HUP
       docker start workshop >/dev/null
       for _ in $(seq 60); do
         if [ "$(docker ps --filter name='^workshop$' --filter health=healthy --format x)" = x ]; then
@@ -88,10 +100,16 @@ in
       config.virtualisation.docker.package
       pkgs.coreutils
       pkgs.findutils
+      pkgs.util-linux
     ];
+    # Three more tries, so that a switch at that moment doesn't cost a night's copy.
+    startLimitIntervalSec = 1800;
+    startLimitBurst = 4;
     serviceConfig = {
       Type = "oneshot";
       TimeoutStartSec = "300";
+      Restart = "on-failure";
+      RestartSec = "60";
     };
     # A copy gets its final name only when it is whole. If this fails, the older copies stay.
     script = ''
@@ -99,7 +117,8 @@ in
       cd ${data}/backup
       find . -maxdepth 1 -type f -name '.workshop-*.part' -delete
       name="workshop-$(date +%Y%m%dT%H%M%S).sqlite"
-      timeout -k 10 120 docker exec workshop node server.mjs backup "/data/backup/.$name.part"
+      # Not while a switch, an update or a restore works on the container.
+      flock -w 120 /run/lock/compose-csb1.lock timeout -k 10 60 docker exec workshop node server.mjs backup "/data/backup/.$name.part"
       ${whole} "$PWD/.$name.part" || { echo "the copy is damaged" >&2; exit 1; }
       mv ".$name.part" "$name"
       echo "$name $(stat -c %s "$name") bytes"

@@ -219,8 +219,9 @@ Two ways in, and no published port:
   app's own list `SD_OWNERS`. All three hold the same one subject id, never an address. The proxy sets the headers
   `X-Workshop-Key` and `X-Workshop-User` and drops them from outside; without that key the app answers 401.
 - **Two programs,** each with a bearer key of its own: `GET /api/game/set` and `POST /api/game/nights` (at most 8 KiB), and
-  `POST /api/helpers/status` and `POST /api/helpers/version` (at most 16 KiB). For each pair on average 60 requests a minute
-  and 30 at once. Traefik also drops the two headers there.
+  `POST /api/helpers/status` and `POST /api/helpers/version` (at most 16 KiB). For each pair 60 requests a
+  minute on average with a burst of 30, together at most 8 in flight. Traefik also drops the two headers there. Like
+  every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
 - **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag
   (`<date>.<number>`) and `--label org.opencontainers.image.revision=<commit>`, then:
@@ -239,7 +240,8 @@ Two ways in, and no published port:
   copy to `backup/` at 01:10, restic takes the folder at 01:30; the copies stay about 14 days. By hand:
   `sudo systemctl start workshop-backup`.
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/<copy>`, or a copy out of restic. It checks the copy,
-  keeps the state from before in `workshop/before-restore-<time>-…` and starts the app again. Never copy only
+  keeps the state from before in `workshop/before-restore-<time>-…` and starts the app again; if a step fails, the state from
+  before runs again. Never copy only
   `workshop.sqlite` by hand: the files `-wal` and `-shm` belong to it.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
