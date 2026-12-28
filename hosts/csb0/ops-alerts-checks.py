@@ -328,7 +328,14 @@ def check_free_space(host: dict) -> list[Problem]:
             if not 0 <= int(free) <= int(total) or not int(total):
                 raise ValueError("impossible numbers")
     except Asleep:
-        return last_known(key, alerted=True, unread=True)
+        # The number it gave before is a real one: a full disk needs no second reading, or a Mac
+        # that wakes up for one run at a time would never be reported. The rest waits.
+        sent = {problem.key for problem in last_known(key, alerted=True, unread=True)}
+        return [
+            problem
+            for problem in last_known(key, alerted=False, unread=True)
+            if problem.key in sent or not problem.key.endswith((":unread", ":missing"))
+        ]
     except Exception as error:  # noqa: BLE001
         return last_known(key, alerted=True) + [
             Problem(
@@ -339,7 +346,14 @@ def check_free_space(host: dict) -> list[Problem]:
         ]
     seen = engine.load_state(STATE_PATH)["seen"]
     found = []
-    for disk in floors:
+    # Also one that nobody named, once it was reported as full. Taken out for good: delete its
+    # two entries from the state file.
+    full = {
+        known.removeprefix(f"{key}:")
+        for known, entry in seen.items()
+        if known.startswith(f"{key}:") and entry.get("alerted") and not known.endswith((":unread", ":missing"))
+    }
+    for disk in sorted(floors.keys() | full):
         if disk not in disks:
             found.append(Problem(f"{key}:{disk}:missing", f"{name}: {disk} is not there, its free space is unknown."))
             if (entry := seen.get(f"{key}:{disk}", {})).get("alerted"):

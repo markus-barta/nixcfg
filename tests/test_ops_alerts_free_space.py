@@ -152,6 +152,14 @@ class Alerts(unittest.TestCase):
         self.free()
         self.assertIn("tm is getting full", self.one(self.poll(3)))
 
+    def test_a_full_disk_nobody_named_that_goes_away_is_not_emptied(self):
+        self.free(zroot=60, tm=25, usb=5)
+        self.assertIn("usb is getting full", self.one(self.poll(2)))
+        self.free(zroot=60, tm=25)
+        self.assertIn("usb is not there", self.one(self.poll(3)))
+        self.free(zroot=60, tm=25, usb=60)
+        self.assertIn("Cleared", self.one(self.poll(2)))
+
     def test_no_answer_is_no_recovery(self):
         self.free(zroot=5)
         self.poll(2)
@@ -235,6 +243,25 @@ class Alerts(unittest.TestCase):
         self.assertIn("free space not readable (ConnectionRefusedError)", self.one(self.poll(3)))
         sleep()
         self.assertIn("Cleared", self.one(self.poll(2)))
+
+    def test_a_mac_that_is_awake_for_one_run_at_a_time(self):
+        self.host["sleeps"] = True
+        gone = TimeoutError("timed out")
+        for name, answer, message in (
+            ("full", {"zroot": 5, "tm": 25}, "zroot is getting full"),
+            ("a disk is not there", {"zroot": None, "tm": 25}, None),
+            ("no answer", None, None),
+        ):
+            with self.subTest(name):
+                self.free(**answer) if answer else setattr(self, "answer", b"")
+                self.assertEqual(self.poll(), [])
+                self.connecting(gone)
+                sent = self.poll(2)
+                self.assertIn(message, self.one(sent)) if message else self.assertEqual(sent, [])
+                self.connecting(None)
+                self.free()
+                sent = self.poll(2)
+                self.assertIn("Cleared", self.one(sent)) if message else self.assertEqual(sent, [])
 
     def test_an_awake_mac_that_does_not_answer_is_a_problem(self):
         self.host["sleeps"] = True
