@@ -89,7 +89,7 @@ fi
 check_jq "root filesystem disk health band is declared" '.health.metrics.disk | (.suffix == "%") and (.priority | type == "number") and (.elevated < .critical)'
 check_jq "all hsb8 service cards are declared" '.services | length == 8'
 check_jq "restic is bound to its backup container and passive" '.services[] | select(.name == "restic") | .container == "restic-cron-hetzner" and .passive == true'
-check_jq "pixdcon opens on port 8080 and is bound to its container" '.services[] | select(.name == "pixdcon") | .container == "pixdcon" and .url == "http://hsb8.lan:8080/" and .sameHost == true'
+check_jq "pixdcon opens on port 8080 and is bound to its container" '.services[] | select(.name == "pixdcon") | .container == "pixdcon" and .url == "http://hsb8.lan:8080/" and .port == ":8080" and .sameHost == true'
 check_jq "AdGuard URL variants are present" '.services[] | select(.name == "AdGuard Home") | .urls.lanHostname == "http://hsb8.lan:3000/" and .urls.lanIp == "http://192.168.1.100:3000/" and .urls.tailnet == "http://hsb8:3000/"'
 check_jq "hsb8 names and purposes are declared in English and German" '
   (.wings[] | select(.id == "network") | .name == {"en":"Network Core","de":"Netzwerk"}) and

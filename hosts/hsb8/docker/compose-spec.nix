@@ -181,7 +181,9 @@
     pixdcon = {
       # The pin; newer than hsb1's since PIXD-225. The weekly update can only fetch this digest again; a new
       # image needs a PR. Way back: the previous generation, never an older image with the MQTT lines below.
-      image = "ghcr.io/markus-barta/pixdcon2:sha-80e227e@sha256:d002fc7426a801ac4b252d9cf5772d607d3085f1aaa73e44845a67cbb2159546";
+      # pixdcon main b365d1a (PIXD-235 an Ulanzi clock that restarted gets its page again; PIXD-209 web page
+      # cleanup); rollback: sha-80e227e, keeping the current store.
+      image = "ghcr.io/markus-barta/pixdcon2:sha-b365d1a@sha256:250633e1d52274ee6c68775198cd2fa2beca8cc7d670cb938002a9e72eb2aeac";
       container_name = "pixdcon";
       restart = "unless-stopped";
       read_only = true;
