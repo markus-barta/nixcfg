@@ -3404,6 +3404,10 @@ space than ZFS grants:
    `tmutil latestbackup`), then on hsb1 `sudo python3 -c 'import plistlib;print(plistlib.load(open("/srv/tm/markus/mbp2607.sparsebundle/com.apple.TimeMachine.SnapshotHistory.plist","rb"))["Snapshots"][-1])'`
    shows a completion date after the switch. Both Macs; for mbp2606 the file is
    `/srv/tm/mailina/mbp2606.sparsebundle/com.apple.TimeMachine.SnapshotHistory.plist`.
+8. Measure one full backup of each Mac: while its backup volume is mounted, the
+   size of the newest backup (`sudo du -sxg` on it, or Finder → Get Info). It
+   must stay under half the Samba cap (mbp2607 1625G, mbp2606 650G); if not,
+   raise that cap or exclude more.
 
 **Backup aborts mid-copy, TM prefs show `RESULT = 80` and a random path in `MessageParameters`** — errno 80 is EAUTH: backupd reconnected and macOS's NetAuthSysAgent did not recognise the server (non-interactive credential lookup fails for an "unknown" address). hsb1 runs without IPv6 privacy addresses for exactly this reason (2026-09-23); check `ip -6 addr show enp3s0f0` has no `temporary` entries and `dns-sd -G v4v6 hsb1.local.` on the Mac returns 192.168.1.101 plus the one stable EUI-64 address. Do **not** switch avahi to IPv4-only: Home Assistant's own mDNS stack makes avahi's IPv4 announcements unreliable and the Macs then cannot find `_adisk`/`_smb` at all (`RESULT = 18`, `FindingBackupVol` → idle, no SMB connection). Mac-side alternative: add the address/name to `/private/var/root/Library/Group Containers/group.com.apple.NetworkAuthorization.ServerMarkers/serverMarkers.plist` (root).
 

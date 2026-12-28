@@ -34,9 +34,10 @@
 # The 300G come from mbp2607's cap, so the sum of both quotas stays the same.
 #
 # Live commands after changing a number (both caps are imperative, never
-# disko-declared — see tm-pool.nix):
-#   zfs set refquota=3300G quota=3600G tm/markus
-#   zfs set refquota=1364G quota=1600G tm/mailina
+# disko-declared — see tm-pool.nix). A raised cap goes in BEFORE the switch, a
+# lowered one AFTER it (RUNBOOK, "Changing caps"); for OPS-1166 that is:
+#   zfs set refquota=1364G quota=1600G tm/mailina     # raised: before
+#   zfs set refquota=3300G quota=3600G tm/markus      # lowered: after
 #
 # 3600G + 1600G = 5200G of the pool's 5456G usable (used + available, 2026-12-28);
 # the other 256G are slop.
