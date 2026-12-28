@@ -82,7 +82,7 @@ WORKSHOP_RULES = {
     "Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))",
 }
 # Both containers as they stand in the spec, as one value: whatever changes there, someone reviews it and pins it here.
-WORKSHOP_SHAPE_SHA256 = "70719fdde5545b2ba9c19f1a6ba2e04d1c0e52ecc77561365e9e3029738226d1"
+WORKSHOP_SHAPE_SHA256 = "b04ce4df220c57a26ccacb1312bb29c16e88dea208ea8370fe28c5f942e42462"
 WORKSHOP_LABELS = WORKSHOP_RULES | {
     f"traefik.http.{label}"
     for name, size in (("workshop-api", 8192), ("workshop-helpers", 16384))
@@ -166,7 +166,8 @@ def workshop_shape(services: dict) -> str:
     # Both services as they stand in the spec, every field, also whether one is missing or empty. Only the app's own
     # image tag is free, it changes with each version.
     shape = {name: dict(services[name]["whole"]) for name in (WORKSHOP, WORKSHOP_AUTH)}
-    shape[WORKSHOP]["image"] = re.sub(r"^workshop:[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+$", "workshop", shape[WORKSHOP]["image"])
+    image = shape[WORKSHOP].pop("image", "")
+    require(bool(re.fullmatch(r"workshop:[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+", image)), f"{WORKSHOP}: the image {image!r}")
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
 
 
@@ -638,6 +639,8 @@ def mutations(services: dict) -> int:
         (WORKSHOP, "whole", lambda v: v | {"image": "workshop:5000/team/other:1"}),
         (WORKSHOP, "whole", lambda v: v | {"image": v["image"] + "@sha256:" + "0" * 64}),
         (WORKSHOP, "whole", lambda v: v | {"image": "workshop:latest"}),
+        (WORKSHOP, "whole", lambda v: v | {"image": "workshop"}),
+        (WORKSHOP, "whole", lambda v: {key: value for key, value in v.items() if key != "image"}),
         (WORKSHOP, "whole", lambda v: v | {"pull_policy": "always"}),
         (WORKSHOP, "whole", lambda v: v | {"command": []}),
         (WORKSHOP, "whole", lambda v: {key: value for key, value in v.items() if key != "healthcheck"}),

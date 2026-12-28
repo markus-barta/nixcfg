@@ -243,10 +243,11 @@ Two ways in, and no published port:
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>.sqlite`, or such a copy out of
   restic, under the same name. It never takes the live `workshop.sqlite`: its last changes can be in the `-wal` file beside
   it. The command checks the copy and keeps the state from before in `workshop/before-restore-<time>-…`. Until it stops the app, a failure
-  leaves everything untouched. If a later step fails before the copy is in place, the command puts the state from before back,
+  leaves the live database untouched. If a later step fails before the copy is in place, the command puts the state from before back,
   starts it and says whether it is healthy. If the app doesn't get healthy afterwards, go back with
-  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`. Only when the command said
-  that the state from before was damaged, take an older copy out of `backup/` instead.
+  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`. If the state from before
+  was damaged, the command says so and its files are in `workshop/damaged-<time>-…`, which it never takes back; take an older
+  copy out of `backup/` instead.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.

@@ -39,8 +39,16 @@ let
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9 || { echo "a switch or an update holds the lock, nothing changed" >&2; exit 1; }
       new=${data}/.restore.new
+      old=
+      # However it ends: no staged copy and no empty folder stay behind.
+      # shellcheck disable=SC2317,SC2329 # called by the trap
+      tidy() {
+        rm -f "$new"
+        if [ -n "$old" ]; then rmdir "$old" 2>/dev/null || true; fi
+      }
+      trap tidy EXIT
       install -m 600 -o 10061 -g 10061 "$copy" "$new"
-      ${whole} "$new" || { rm "$new"; echo "this is no undamaged copy of the workshop, nothing changed" >&2; exit 1; }
+      ${whole} "$new" || { echo "this is no undamaged copy of the workshop, nothing changed" >&2; exit 1; }
       old=$(mktemp -d ${data}/before-restore-"$(date +%Y%m%dT%H%M%S)"-XXXX)
       shopt -s nullglob
       healthy() {
@@ -67,6 +75,9 @@ let
       # The state from before as one complete file. If it is too damaged for that, its files are kept as they are.
       if ! sqlite3 ${data}/workshop.sqlite "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null \
         || [ -s ${data}/workshop.sqlite-wal ] || ! ${whole} ${data}/workshop.sqlite; then
+        damaged=''${old/before-restore-/damaged-}
+        mv "$old" "$damaged"
+        old=$damaged
         echo "the state from before is damaged; its files are kept as they are, workshop-restore won't take them back" >&2
       fi
       for f in ${data}/workshop.sqlite*; do mv "$f" "$old/"; done
