@@ -36,7 +36,9 @@ let
       ${whole} "$new" || { rm "$new"; echo "this is no undamaged copy of the workshop, nothing changed" >&2; exit 1; }
       old=$(mktemp -d ${data}/before-restore-"$(date +%Y%m%dT%H%M%S)"-XXXX)
       shopt -s nullglob
-      back() { # something failed before the new file was in its place: everything as it was
+      # Something failed before the new file was in its place: everything as it was.
+      # shellcheck disable=SC2317,SC2329 # called by the trap
+      back() {
         trap - ERR INT TERM HUP
         for f in "$old"/workshop.sqlite*; do mv "$f" ${data}/; done
         docker start workshop >/dev/null
