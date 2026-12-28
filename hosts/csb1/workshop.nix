@@ -152,6 +152,7 @@ in
       # Not while a switch, an update or a restore works on the container.
       flock -w 120 /run/lock/compose-csb1.lock timeout -k 10 80 docker exec workshop timeout -k 5 60 node server.mjs backup "/data/backup/.$name.part"
       ${whole} "$PWD/.$name.part" || { echo "the copy is damaged" >&2; exit 1; }
+      if [ -e "$name" ]; then echo "$name is already there" >&2; exit 1; fi
       mv ".$name.part" "$name"
       echo "$name $(stat -c %s "$name") bytes"
       find . -maxdepth 1 -type f -name 'workshop-????????T??????.sqlite' -mtime +13 -delete

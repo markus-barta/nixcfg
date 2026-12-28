@@ -138,6 +138,7 @@ def load_services() -> tuple[dict, int]:
             ports = service.ports or [];
             networkMode = service.network_mode or "";
             networks = service.networks or [];
+            otherLabels = (service.label_file or []) != [] || service ? extends;
             whole = if builtins.match ".*/hosts/csb1/.*" %s != null && builtins.match "workshop.*" name != null then service else { };
           }) spec.services
         """ % (json.dumps(str(spec)), json.dumps(str(spec)))
@@ -222,6 +223,7 @@ def check_workshop_host(services: dict, traefik: bytes) -> None:
     for name, service in services.items():
         if not name.startswith(spec + ":") or name in (WORKSHOP, WORKSHOP_AUTH):
             continue
+        require(not service["otherLabels"], f"{name}: labels from elsewhere (label_file, extends), extend this test first")
         labels = service["labels"]
         labels = [f"{key}={value}" for key, value in labels.items()] if isinstance(labels, dict) else labels
         for label in labels:
@@ -605,6 +607,14 @@ def mutations(services: dict) -> int:
             count += 1
         else:
             raise AssertionError(f"another service may take the workshop's requests: {label}")
+    candidate = copy.deepcopy(services)
+    candidate[other]["otherLabels"] = True
+    try:
+        check_workshop_host(candidate, TRAEFIK_FILE.read_bytes())
+    except AssertionError:
+        count += 1
+    else:
+        raise AssertionError("labels from a file accepted")
     dynamic = TRAEFIK_FILE.read_bytes()
     for text in (dynamic + b"\n", dynamic + b'\n      rule: "PathPrefix(`/`)"\n', dynamic.replace(b"\n", b"\r\n")):
         try:

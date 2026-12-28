@@ -252,7 +252,7 @@ Two ways in, and no published port:
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
   `workshop-restore` needs the container: on a new host switch first, let it start empty, then restore.
-- **Secrets:** `csb1-workshop-env` (the three keys, the subject id) and `csb1-workshop-auth-env`. Both hold the same pages
+- **Secrets:** `csb1-workshop-env` (the three keys, the subject id, `SD_PROJECT_URL`) and `csb1-workshop-auth-env`. Both hold the same pages
   key: rotate them together. Each program keeps its key in a file on its own machine.
 
 Rollback to a generation without the workshop: as for Stichfest above, csb1 keeps orphan containers.
