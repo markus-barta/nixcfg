@@ -1,0 +1,37 @@
+# NIX-615: settings of workshop-auth (oauth2-proxy v7.15.3, --alpha-config). No secret in here: the values in
+# braces and fromEnv come from /run/agenix/csb1-workshop-auth-env. T104 compares this file word for word.
+server:
+  bindAddress: "0.0.0.0:4180"
+upstreamConfig:
+  upstreams:
+    - id: workshop
+      path: /
+      uri: http://workshop:3080/
+      passHostHeader: true
+      proxyWebSockets: false
+# Both headers are taken off every request from outside first, then set here.
+injectRequestHeaders:
+  - name: X-Workshop-Key
+    values:
+      - secretSource:
+          fromEnv: WORKSHOP_PAGES_KEY
+  - name: X-Workshop-User
+    values:
+      - claimSource:
+          claim: user
+providers:
+  - id: inspr
+    provider: oidc
+    clientID: "${WORKSHOP_CLIENT_ID}"
+    clientSecret: "${WORKSHOP_CLIENT_SECRET}"
+    # Only openid: no name and no address reaches this service.
+    scope: openid
+    code_challenge_method: S256
+    oidcConfig:
+      issuerURL: https://auth.inspr.at
+      # The subject id is the identity, and the list of admitted people holds subject ids. An address can
+      # be registered again by someone else, a subject id can't.
+      emailClaim: sub
+      userIDClaim: sub
+      audienceClaims:
+        - aud

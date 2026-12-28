@@ -2,6 +2,7 @@
 """OPS-366: restrict SSO to the operator domain; OPS-512: no session renewal.
 
 Pin a 90-day cookie and openid/email/profile scope without refresh tokens.
+NIX-615: the workshop admits one subject id; its two ways in are pinned whole.
 Offline by default; encrypted runtime env_files are deliberately not inspected.
 """
 
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 from contextlib import redirect_stdout
 import http.client
 import io
@@ -42,6 +44,43 @@ OPEN_ROUTES = {
         "--skip-auth-route=GET=^/health$",
         "--skip-auth-route=GET=^/d/[A-Za-z0-9_-]{22}[A-Za-z0-9_-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$",
     ],
+}
+# NIX-615: one person, admitted by subject id. The settings are in a file, which this test can't judge option by
+# option, so command, mounts and file are pinned as a whole: a change there is a change here, and gets a review.
+WORKSHOP_AUTH = "hosts/csb1/docker/compose-spec.nix:workshop-auth"
+WORKSHOP_AUTH_COMMAND = [
+    "--alpha-config=/etc/workshop/auth.yaml",
+    "--redirect-url=https://sd.barta.cm/oauth2/callback",
+    "--authenticated-emails-file=/etc/workshop-people/subjects",
+    "--cookie-name=__Host-workshop",
+    "--cookie-secure=true",
+    "--cookie-samesite=lax",
+    "--cookie-expire=720h",
+    "--skip-provider-button=true",
+    "--request-logging=false",
+    "--silence-ping-logging=true",
+]
+WORKSHOP_AUTH_VOLUMES = [
+    "/etc/workshop-auth.yaml:/etc/workshop/auth.yaml:ro",
+    "/var/lib/csb1-docker/workshop-auth:/etc/workshop-people:ro",
+]
+WORKSHOP_AUTH_FILE = REPO / "hosts/csb1/docker/workshop/auth.yaml"
+WORKSHOP_AUTH_SHA256 = "ff0c5ae401b1feef1aa0781922f8d1218da4ec472154be980aff1098a630bc8c"
+# The app is reachable past the sign-in for exactly these two requests, and never with the proxy's own headers.
+WORKSHOP = "hosts/csb1/docker/compose-spec.nix:workshop"
+WORKSHOP_RULE = (
+    "traefik.http.routers.workshop-api.rule=Host(`sd.barta.cm`) && "
+    "((Method(`GET`) && Path(`/api/game/set`)) || (Method(`POST`) && Path(`/api/game/nights`)))"
+)
+WORKSHOP_LABELS = {
+    WORKSHOP_RULE,
+    "traefik.http.routers.workshop-api.middlewares=workshop-api-rate@docker,workshop-api-parallel@docker,"
+    "workshop-api-size@docker,workshop-api-headers@docker",
+    "traefik.http.middlewares.workshop-api-rate.ratelimit.average=60",
+    "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m",
+    "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192",
+    "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-Key=",
+    "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-User=",
 }
 # Every option of oauth2-proxy that lets a request pass without a sign-in.
 OPENING = {"skip-auth-route", "skip-auth-regex", "skip-auth-preflight", "trusted-ip"}
@@ -78,6 +117,10 @@ def load_services() -> tuple[dict, int]:
             command = service.command or [];
             entrypoint = service.entrypoint or [];
             environment = service.environment or [];
+            labels = service.labels or [];
+            volumes = service.volumes or [];
+            ports = service.ports or [];
+            networkMode = service.network_mode or "";
           }) spec.services
         """ % json.dumps(str(spec))
         result = subprocess.run(
@@ -101,6 +144,23 @@ def arguments(value: object) -> list[str]:
     return value
 
 
+def check_workshop(services: dict) -> None:
+    require(WORKSHOP in services and WORKSHOP_AUTH in services, "the workshop or its proxy is missing")
+    auth, app = services[WORKSHOP_AUTH], services[WORKSHOP]
+    require(auth["command"] == WORKSHOP_AUTH_COMMAND, f"{WORKSHOP_AUTH}: the command is not the approved one")
+    require(not auth["entrypoint"] and not auth["environment"], f"{WORKSHOP_AUTH}: settings beside the command")
+    require(auth["volumes"] == WORKSHOP_AUTH_VOLUMES, f"{WORKSHOP_AUTH}: the mounts are not the approved ones")
+    digest = hashlib.sha256(WORKSHOP_AUTH_FILE.read_bytes()).hexdigest()
+    require(digest == WORKSHOP_AUTH_SHA256, "docker/workshop/auth.yaml changed: review it, then pin it here")
+    rules = [label for label in app["labels"] if label.startswith("traefik.") and ".rule=" in label]
+    require(rules == [WORKSHOP_RULE], f"{WORKSHOP}: open past the sign-in for more than the two requests")
+    require(WORKSHOP_LABELS <= set(app["labels"]), f"{WORKSHOP}: a limit of the open route is missing")
+    routers = {label.split(".")[3] for label in app["labels"] if label.startswith("traefik.http.routers.")}
+    require(routers == {"workshop-api"}, f"{WORKSHOP}: another router")
+    for name in (WORKSHOP, WORKSHOP_AUTH):
+        require(not services[name]["ports"] and not services[name]["networkMode"], f"{name}: must publish no port")
+
+
 def check_services(services: dict) -> int:
     proxies = 0
     seen = set()
@@ -114,6 +174,8 @@ def check_services(services: dict) -> int:
             not any(arg.split("=", 1)[0] == UNVERIFIED for arg in args),
             f"{name}: unverified-email flag is forbidden",
         )
+        if name == WORKSHOP_AUTH:
+            continue  # check_workshop
         if name in LISTED:
             admission = [
                 arg for arg in args
@@ -177,6 +239,8 @@ def check_services(services: dict) -> int:
     require(REQUIRED <= seen, "required HostDash oauth2-proxy service missing")
     require(set(LISTED) == set(OPEN_ROUTES), "open routes are pinned for every listed proxy")
     require(set(LISTED) <= seen, "a proxy with an address list is missing")
+    require(WORKSHOP_AUTH in seen, "the workshop's proxy is missing")
+    check_workshop(services)
     return proxies
 
 
@@ -384,6 +448,35 @@ def mutations(services: dict) -> int:
                 count += 1
             else:
                 raise AssertionError(f"{name}: open routes in the environment accepted")
+    # NIX-615: nothing about the workshop's two ways in changes without this test.
+    open_rule = "traefik.http.routers.workshop-open.rule=Host(`sd.barta.cm`)"
+    for name, field, change in (
+        (WORKSHOP_AUTH, "command", lambda v: v + ["--email-domain=*"]),
+        (WORKSHOP_AUTH, "command", lambda v: v + ["--skip-auth-route=GET=^/healthz$"]),
+        (WORKSHOP_AUTH, "command", lambda v: v + ["--reverse-proxy=true"]),
+        (WORKSHOP_AUTH, "command", lambda v: [x for x in v if "authenticated-emails-file" not in x]),
+        (WORKSHOP_AUTH, "command", lambda v: [x for x in v if "cookie-secure" not in x]),
+        (WORKSHOP_AUTH, "environment", lambda v: ["OAUTH2_PROXY_EMAIL_DOMAINS=*"]),
+        (WORKSHOP_AUTH, "entrypoint", lambda v: ["/bin/oauth2-proxy", "--email-domain=*"]),
+        (WORKSHOP_AUTH, "volumes", lambda v: ["/etc/other.yaml:/etc/workshop/auth.yaml:ro", v[1]]),
+        (WORKSHOP_AUTH, "ports", lambda v: ["4180:4180"]),
+        (WORKSHOP, "ports", lambda v: ["3080:3080"]),
+        (WORKSHOP, "networkMode", lambda v: "host"),
+        (WORKSHOP, "labels", lambda v: v + [open_rule]),
+        (WORKSHOP, "labels", lambda v: [x.replace("Path(`/api/game/set`)", "PathPrefix(`/`)") for x in v]),
+        (WORKSHOP, "labels", lambda v: [x.replace("(Method(`GET`) && Path(`/api/game/set`))", "Path(`/api/game/set`)") for x in v]),
+        (WORKSHOP, "labels", lambda v: v + ["traefik.http.routers.second.entrypoints=web-secure"]),
+        *((WORKSHOP, "labels", lambda v, gone=label: [x for x in v if x != gone]) for label in sorted(WORKSHOP_LABELS)),
+    ):
+        candidate = copy.deepcopy(services)
+        candidate[name][field] = change(candidate[name][field])
+        require(candidate[name][field] != services[name][field], f"{name}: mutation without a change")
+        try:
+            check_services(candidate)
+        except AssertionError:
+            count += 1
+        else:
+            raise AssertionError(f"{name}: changed {field} accepted")
     # A proxy on a newly discovered host must also satisfy the generic rule.
     for args in ([], ["--email-domain=*"], ["--email-domain=barta.com", UNVERIFIED]):
         candidate = copy.deepcopy(services)

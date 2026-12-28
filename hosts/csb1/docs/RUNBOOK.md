@@ -208,6 +208,52 @@ docker ps -a --filter name=stichfest                 # empty
 sudo systemctl start compose-csb1-update.timer
 ```
 
+### Workshop (NIX-615)
+
+`https://sd.barta.cm`: a small tool for one person, the container `workshop` behind its own oauth2-proxy `workshop-auth`.
+Its database here is the original; there is no other copy than the backups.
+
+Two ways in, and no published port:
+
+- **The person:** Zitadel project Workshop with the role `workshop:user`, then the list of subject ids on the host, then the
+  app's own list `SD_OWNERS`. All three hold the same one subject id, never an address. The proxy sets the headers
+  `X-Workshop-Key` and `X-Workshop-User` and drops them from outside; without that key the app answers 401.
+- **A program:** only `GET /api/game/set` and `POST /api/game/nights`, with a bearer key of its own, at most 8 KB and
+  60 requests a minute. Traefik also drops the two headers there.
+
+- **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag, then
+  `docker save workshop:<tag> | gzip | ssh -p 2222 mba@<csb1> 'cat > image-backups/workshop-<tag>.tar.gz'`, compare the SHA-256 on
+  both sides, `gunzip -c ~/image-backups/workshop-<tag>.tar.gz | docker load`, and only then switch to the new tag in
+  `docker/compose-spec.nix`. With the image missing, `docker compose up` fails for the whole stack: load before the switch.
+- **Data:** `/var/lib/csb1-docker/workshop/workshop.sqlite` (uid 10061). `workshop-backup.timer` writes a complete copy to
+  `backup/` at 01:10, restic takes both at 01:30; the copies stay 14 days. By hand: `sudo systemctl start workshop-backup`.
+- **Restore:** the files `-wal` and `-shm` belong to the old database and must go with it.
+
+  ```bash
+  cd /var/lib/csb1-docker && docker stop workshop
+  sudo install -d -m 700 -o 10061 -g 10061 workshop/before-restore
+  sudo bash -c 'mv workshop/workshop.sqlite* workshop/before-restore/'
+  sudo install -m 600 -o 10061 -g 10061 workshop/backup/<copy> workshop/workshop.sqlite   # or the copy out of restic
+  docker start workshop
+  ```
+
+- **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
+- **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
+  again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
+- **Secrets:** `csb1-workshop-env` and `csb1-workshop-auth-env`. Both hold the same pages key: rotate them together.
+
+Rollback to a generation without the workshop: as for Stichfest above, csb1 keeps orphan containers.
+
+```bash
+grep -c 'image.*workshop:' /nix/var/nix/profiles/system-<N>-link/etc/compose/csb1/docker-compose.yml   # must print 0
+sudo systemctl start workshop-backup && sudo systemctl stop workshop-backup.timer compose-csb1-update.timer
+systemctl list-units --all 'compose-csb1*.service'        # wait until none is "activating"
+sudo flock -w 300 /run/lock/compose-csb1.lock docker rm -f csb1-workshop-auth-1 workshop
+# now switch to <N>, keep /var/lib/csb1-docker/workshop and workshop-auth; then:
+docker ps -a --filter name=workshop                       # empty
+sudo systemctl start compose-csb1-update.timer
+```
+
 ### Private pages under barta.cm (OPS-1152)
 
 `barta-pages` serves single private pages as `https://barta.cm/<word>-<name>`. The files live only on the
