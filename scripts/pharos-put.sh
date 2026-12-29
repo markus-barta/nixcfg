@@ -2,7 +2,7 @@
 # Bring a signed Pharos release to the hosts, without a change here and without a switch (OPS-1184).
 #   scripts/pharos-put.sh [--dry-run] vVERSION [HOST...]
 # The dashboard host comes first, its reporter changes with it. It stops at the first host that does not take the version and
-# says what happened there; the hosts before it keep the new one. Started again, it passes over the hosts that have it already.
+# says what happened there; the hosts before it keep the new one. Started again, it passes over the hosts where it runs well.
 # Back on one host: sudo container-version back pharosd (elsewhere pharos-beacon).
 # Needs gh, jq, python3, tailscale and cosign: nix shell nixpkgs#cosign -c scripts/pharos-put.sh v...
 set -euo pipefail
@@ -76,7 +76,7 @@ for entry in "${wanted[@]}"; do
   rc=0
   ssh -n -o BatchMode=yes -p "$port" "mba@$address" sudo container-version put "$service" "${reference#"$image":}" 2>&1 |
     tee "$work/said" || rc=${PIPESTATUS[0]}
-  if [ "$rc" = 2 ] && grep -q "this version runs already" "$work/said"; then continue; fi
+  if [ "$rc" = 2 ] && grep -q "this version runs already and is well" "$work/said"; then continue; fi
   case $rc in
   0) continue ;;
   2) said="nothing changed there" ;;

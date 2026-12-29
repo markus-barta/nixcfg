@@ -19,8 +19,8 @@ fake python3 'exit 0'
 fake tailscale 'cat "$WORK/tailnet.json"'
 fake ssh 'echo "$*" >>"$WORK/ssh.log"
 if grep -q "$(cat "$WORK/refuses")" <<<"$*"; then exit 3; fi
-if grep -q "$(cat "$WORK/has")" <<<"$*"; then echo "nothing changed: this version runs already" >&2; exit 2; fi
-if grep -q "$(cat "$WORK/busy")" <<<"$*"; then echo "nothing changed: another one is running" >&2; exit 2; fi'
+if grep -q "$(cat "$WORK/has")" <<<"$*"; then echo "nothing changed: this version runs already and is well" >&2; exit 2; fi
+if grep -q "$(cat "$WORK/busy")" <<<"$*"; then echo "nothing changed: this version runs already, but not well" >&2; exit 2; fi'
 jq -n '{Peer: ([["csb0", 1], ["csb1", 2], ["hsb0", 3], ["hsb1", 4], ["hsb8", 5], ["hsb9", 6]]
   | map({key: .[0], value: {DNSName: (.[0] + ".example."), TailscaleIPs: ["192.0.2.\(.[1])"]}}) | from_entries)}' >"$work/tailnet.json"
 release() { jq -n --arg r "$1" '{tag: "v261229120000.0.0", reference: $r}' >"$work/release.json"; }

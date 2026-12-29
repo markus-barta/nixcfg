@@ -5,9 +5,10 @@
 let
   cfg = config.nixcfg.composeStack;
   services = cfg.spec.services or { };
-  # Its latest word counts, not an earlier one.
+  # Its latest word since it was started counts, not an earlier one. The log also holds what it said before a restart.
   reported = ''
-    docker logs pharos-beacon 2>&1 | grep '^pharos-beacon: ' | tail -n 1 | grep -F "(HTTP 204;" >/dev/null
+    since=$(docker inspect -f '{{.State.StartedAt}}' pharos-beacon)
+    docker logs --since "$since" pharos-beacon 2>&1 | grep '^pharos-beacon: ' | tail -n 1 | grep -F "(HTTP 204;" >/dev/null
   '';
 in
 {

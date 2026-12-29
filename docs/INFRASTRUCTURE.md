@@ -318,7 +318,8 @@ of the release and runs `container-version put` on csb1 and then on every other
 host with a reporter. It stops at the first host that does not take it and says
 whether the version before runs there again (code 3), nothing changed (2) or
 somebody must look (anything else, also a lost connection). The hosts before it
-keep the new version; started again, the script passes over them.
+keep the new version; started again, the script passes over those where
+it runs well.
 `sudo container-version list` on a host shows what runs,
 `sudo container-version back pharosd` (elsewhere `pharos-beacon`) goes back.
 
