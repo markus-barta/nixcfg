@@ -312,8 +312,16 @@ switch.
 
 ### Pharos Release Coordination
 
-`pharos-release-rollout.yml` checks the newest annotated Pharos release every
-hour. `pharos-release.json` records the stable channel, explicit version
+A new Pharos release needs no change here and no switch (OPS-1184):
+`nix shell nixpkgs#cosign -c scripts/pharos-put.sh vVERSION` checks the signature
+of the release and runs `container-version put` on csb1 and then on every other
+host with a reporter. It stops at the first host that does not take it; the
+version before is back there already. `sudo container-version list` on a host
+shows what runs, `sudo container-version back pharosd` (elsewhere
+`pharos-beacon`) goes back.
+
+The images in the compose specs are only the base for a host without a record.
+`pharos-release-rollout.yml` moves them, started by hand. `pharos-release.json` records the stable channel, explicit version
 scheme, monotonic release sequence, source commit, immutable image digest, and
 the v0.2.0 legacy-to-calendar anchor. The workflow accepts the legacy release
 only at that recorded anchor. Calendar releases require a signed
@@ -342,7 +350,7 @@ It never deploys, restarts a host, merges its own proposal, or coordinates a
 retired external host. Runtime rollout remains an attended operation after the
 declared state is reviewed.
 Each release uses a stable version-named branch and deterministic candidate
-commit metadata. An hourly rerun discovers the exact open proposal heads before
+commit metadata. A rerun discovers the exact open proposal heads before
 making new candidates, revalidates their identities, allowed-path diffs,
 immutable references, and full compatibility gates, and then reuses them even
 if `main` has advanced independently. It never force-moves an open proposal;

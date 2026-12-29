@@ -229,6 +229,7 @@ in
   # Apart from the config below, because these unit names are computed as a set.
   imports = [
     ./versions.nix
+    ./pharos.nix
     {
       systemd.services = lib.mkIf (cfg.enable && cfg.reconcile) (
         lib.mapAttrs' serviceUnit cfg.serviceRestartTriggers

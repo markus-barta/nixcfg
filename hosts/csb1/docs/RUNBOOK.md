@@ -639,6 +639,17 @@ All OPS-136 commands run as root under the campaign flock
 `/root/ops136-backups/`. Disaster recovery from image archives:
 `ops136/dr-image-id.override.yml` (read its STEP 0 first).
 
+### New Pharos version (OPS-1184)
+
+`scripts/pharos-put.sh` brings a signed release to all hosts, without a switch
+(`docs/INFRASTRUCTURE.md`, Pharos Release Coordination). On csb1 the dashboard and
+its reporter change together, and `pharos_data` is copied before. If the new
+version is not healthy or no report arrives, version and data from before come
+back by themselves. `sudo container-version back pharosd` goes back later and keeps
+the data; with `--with-data` the copy from before comes back too. The record is
+`/var/lib/container-versions/csb1.json`; if `container-versions-check` fails, look
+there and into `csb1.log` beside it.
+
 ### Pharos 2 cutover (PHAROS-345)
 
 Pharos 2 is read-only: CVEs, updates and reachability. It sends no alerts and
