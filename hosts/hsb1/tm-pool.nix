@@ -12,6 +12,7 @@
 #
 # tm/agm2 is no Time Machine target (OPS-1182): one encrypted backup packet of another server, brought by hand. Only root
 # reads it, no snapshots, no share and no key for it on this host. It is mounted with the pool, so it needs no entry below.
+# The disk may be missing, so before writing there: findmnt -rn -M /srv/tm/agm2 -S tm/agm2 -t zfs || exit 1
 #
 # TWO caps per dataset (OPS-226, after "Das Backup-Volume ist voll" on
 # 2026-09-22) — refquota is Time Machine's own cap (Samba advertises a bit
