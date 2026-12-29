@@ -20,13 +20,13 @@ HSB0_BASELINE = "67e15fad20c946975e9ce9012ee3d103af0fd18d"
 HSB0_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r16d-202610201800'
 CANDIDATE_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230'
 LEGACY = 'db621bf7f00a4c609b0930ef7d5020f3c8935ee9'
-PUBLISHED = '1d64507428bb12697167c3248e159d71c4da0acd'
-PUBLISHED_TREE = 'a324a0a288b0f51f90b177ece666f2080bbb0b6c'
+PUBLISHED = '11c973deb2e4d83b09f1bde89387af884e3e8496'
+PUBLISHED_TREE = '1a091b81cb485ceff33113b5e049b76148d9d2a6'
 DEPLOYED_CONTRACT_SET_SHA256 = 'c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b'
 DEPLOYED_CONTRACTS_CANONICAL_SHA256 = '654bda444458362836f659ab73380af409beaa226b07eb317a44f0e0beff6930'
 DEPLOYED_CONTRACT_MANIFEST_REVISION = 11
-PUBLISHED_CONTRACT_SET_SHA256 = '67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8'
-PUBLISHED_CONTRACTS_JSON_SHA256 = 'd3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f'
+PUBLISHED_CONTRACT_SET_SHA256 = 'a8494f472a503634eaf58478d3679f62363c34ba18cba3e8c44a286f326981a1'
+PUBLISHED_CONTRACTS_JSON_SHA256 = 'ac418e0e819d94f993c292ab298b0f6e6f213220e30ba28966643ca42684f08e'
 PUBLISHED_CONTRACT_MANIFEST_REVISION = 12
 SHA = re.compile(r'[0-9a-f]{64}')
 REV = re.compile(r'[0-9a-f]{40}')
@@ -99,7 +99,7 @@ def check(source=None):
         else:
             require(board['data_schema'] == 'v2', 'unknown board data schema')
             require(board['rev'] == PUBLISHED, 'published v2 revision mismatch')
-            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261228085508.0.0' and board['release_sequence'] == 93, 'published canonical CalVer3 metadata mismatch')
+            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261229022543.0.0' and board['release_sequence'] == 94, 'published canonical CalVer3 metadata mismatch')
             contracts = item['contracts']
             canonical = json.dumps(contracts, sort_keys=True, separators=(',', ':')).encode()
             require(hashlib.sha256(canonical).hexdigest() == DEPLOYED_CONTRACTS_CANONICAL_SHA256,
@@ -125,8 +125,8 @@ def check(source=None):
         expected = json.loads(contracts_bytes)
         require(expected['contract_set_sha256'] == PUBLISHED_CONTRACT_SET_SHA256, 'published contract-set digest mismatch')
         require(expected['manifest_revision'] == PUBLISHED_CONTRACT_MANIFEST_REVISION, 'published contract manifest revision mismatch')
-        # This board-only pin keeps the deployed release-49 declaration. The published revision-12 file is
-        # unchanged from releases 56 through 92; downstream runtime pins do not move.
+        # Release 94 changes both published hashes at revision 12. The deployed release-49 declaration (revision 11) is
+        # unchanged from releases 56 through 93; downstream runtime pins do not move.
         deployed_contracts = release['sets']['v2']['contracts']
         normalized = copy.deepcopy(expected)
         normalized['contract_set_sha256'] = DEPLOYED_CONTRACT_SET_SHA256
