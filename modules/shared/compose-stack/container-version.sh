@@ -32,7 +32,7 @@ stamp=$(date +%Y%m%dT%H%M%S)
 
 # The record must be one object with whole entries. Only a name that isn't in it at all gets the base image of the spec.
 # Only our own repository, always with a digest.
-valid='def after($p; $rest): type == "string" and startswith($p) and (.[($p | length):] | test("^(" + $rest + ")$"));
+valid='def after($p; $rest): type == "string" and startswith($p) and (.[($p | length):] | test("\\A(" + $rest + ")\\z"));
   def ours($c): after($c.repository + ":"; "[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}");
   length == 1 and (.[0] | type) == "object" and (.[0] as $r | [$s[0].services | to_entries[] | .key as $n | .value as $c
     | def copy: . == "" or after($s[0].data + "/" + $n + "/"; "copy-[0-9]{8}T[0-9]{6}");
