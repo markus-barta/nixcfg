@@ -181,7 +181,7 @@
     pixdcon = {
       # OPS-1184: only the base image, for a host without a record. The running version is set by container-version
       # and stands in /var/lib/container-versions/hsb8.json. An image from before PIXD-228 must never get here, because of
-      # the MQTT lines below; the check in ../configuration.nix sends it back.
+      # the MQTT lines below; "accept" in ../configuration.nix keeps it away.
       image = "ghcr.io/markus-barta/pixdcon2:sha-b365d1a@sha256:250633e1d52274ee6c68775198cd2fa2beca8cc7d670cb938002a9e72eb2aeac";
       container_name = "pixdcon";
       restart = "unless-stopped";

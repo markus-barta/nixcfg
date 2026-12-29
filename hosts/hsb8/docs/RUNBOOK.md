@@ -556,8 +556,8 @@ counts on a host without this record.
 **MQTT (OPS-1159).** The broker has no login, so pixdcon must not take commands from
 it: `PIXDCON2_MQTT_CONTROL=0` belongs to the two lines that switch MQTT on, and
 `tests/hsb8-pixdcon.py` wants all three. An image from before PIXD-228 does not know
-that line and would take commands. `container-version` asks for the line in the log
-that says so, and sends an image without it back.
+that line and would take commands. `container-version` looks into the image for it
+before it starts it, and refuses one without it.
 The solar values come from Home Assistant, automation `pixdcon_solar_status` in
 `/srv/hsb8/mounts/homeassistant/automations.yaml` (not in Git): every 30 seconds to
 `home/hsb8/solar/status`. Nothing else reads that topic.

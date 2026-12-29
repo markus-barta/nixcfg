@@ -32,11 +32,12 @@ stamp=$(date +%Y%m%dT%H%M%S)
 
 # The record must be one object with whole entries. Only a name that isn't in it at all gets the base image of the spec.
 # Only our own repository, always with a digest.
-valid='def ours($c): type == "string" and startswith($c.repository + ":") and test("^[^@ ]+@sha256:[0-9a-f]{64}$");
+valid='def after($p; $rest): type == "string" and startswith($p) and (.[($p | length):] | test("^(" + $rest + ")$"));
+  def ours($c): after($c.repository + ":"; "[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}");
   length == 1 and (.[0] | type) == "object" and (.[0] as $r | [$s[0].services | to_entries[] | .key as $n | .value as $c
-    | def copy: type == "string" and (. == "" or startswith($s[0].data + "/" + $n + "/copy-"));
+    | def copy: . == "" or after($s[0].data + "/" + $n + "/"; "copy-[0-9]{8}T[0-9]{6}");
       $r | if has($n) then .[$n] | (.now | type) == "object" and (.before | type) == "array"
-        and all(.now, .before[]; (.image | ours($c)) and (.copy // "" | copy))
+        and all(.now, .before[]; type == "object" and (.image | ours($c)) and ((has("copy") | not) or (.copy | copy)))
         and ((has("trying") | not) or (.trying | type == "object" and (.image | ours($c)) and (.copy | copy)))
       else $c.base | ours($c) end] | all)'
 good_record() { [ -s "$1" ] && jq -es --slurpfile s "$settings" "$valid" "$1" >/dev/null 2>&1; }
@@ -184,6 +185,14 @@ command=$1
 current() { [ "$(readlink -e "$(conf .active)")" = "$settings" ]; }
 
 if [ "$command" = compose ]; then
+  # The weekly update brings the lock along on this descriptor, then this doesn't wait. Everybody else gets it here, and it is
+  # held until the command given is done.
+  lock=$(realpath -m "$(conf .lock)")
+  if [ "$(readlink /proc/self/fd/9 || true)" != "$lock" ]; then exec 9>"$lock"; fi
+  flock -w 570 9 || {
+    echo "the lock $lock is held by somebody else" >&2
+    exit 1
+  }
   ready || exit 1
   exec "${@:2}"
 fi
@@ -329,6 +338,8 @@ if [ "$command" = put ]; then
   entry=$(jq -nc --arg i "$new" --argjson f "$said" '{image: $i} + $f')
 fi
 docker pull -q "$new" || refuse "the image can't be fetched"
+accept=$(conf '.services[$n].accept')
+[ -z "$accept" ] || timeout 120 "$accept" "$new" || refuse "this image doesn't have what the configuration asks for before it may start"
 
 if [ "$with_data" = yes ]; then
   given=$(jq -r --arg n "$name" '.[$n].now.copy // ""' "$record")
@@ -356,9 +367,9 @@ undo() {
     say "LOOK NOW: the state from before could not be put back, $name may stand still; the copy of the data: $store/copy-$stamp"
     exit 4
   fi
+  clean_up || true
   live=$(image_of "$name")
   if well "$live"; then
-    clean_up || true
     say "the version from before runs again: ${live#"$repository":}"
     exit 3
   fi
@@ -390,9 +401,15 @@ change() { # called as "change || undo", so each step says itself what happens w
   trap '' INT TERM
   why="the record can't be written"
   # What is left by "back" is forgotten: whoever goes back again must not land on it.
-  edit --arg n "$name" --arg how "$command" --argjson e "$entry" --arg since "$(date '+%F %T')" --arg by "${CONTAINER_VERSION_BY:-root}" --arg copy "$copy" '.[$n] |=
+  if ! edit --arg n "$name" --arg how "$command" --argjson e "$entry" --arg since "$(date '+%F %T')" --arg by "${CONTAINER_VERSION_BY:-root}" --arg copy "$copy" '.[$n] |=
     (if $how == "put" then {now: ($e + {since: $since, by: $by, copy: $copy}), before: ([.now] + .before)[0:3]}
-      else {now: ($e + {since: $since, by: $by}), before: .before[1:]} end)' || [ "$(image_of "$name")" = "$new" ] || return 1
+      else {now: ($e + {since: $since, by: $by}), before: .before[1:]} end)'; then
+    [ "$(image_of "$name")" = "$new" ] || return 1
+    sync "$home" || {
+      say "LOOK NOW: $short runs and is written down, but the disk doesn't confirm it"
+      exit 4
+    }
+  fi
 }
 free_to_go
 why="it was stopped"

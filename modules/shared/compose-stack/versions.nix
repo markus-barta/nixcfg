@@ -2,7 +2,7 @@
 # network, keys, folders, limits) and one base image, which only counts on a host that has no record yet. Which version runs
 # stands in the record /var/lib/container-versions/<stackName>.json. Only `container-version` writes it, compose reads it as a
 # second file. So a new version needs no change here, no switch and waits for nobody.
-# Each compose call of the stack goes through `container-version compose ...` and holds the lock of the stack from before the
+# Each compose call of the stack goes through `container-version compose ...`, which holds the lock of the stack from before the
 # second file is made until compose is done.
 {
   config,
@@ -17,6 +17,22 @@ let
   # repository:tag@sha256:digest
   parts = image: builtins.match "([^@]+):([^:/@]+)@(sha256:[0-9a-f]{64})" image;
   home = "/var/lib/container-versions";
+  question =
+    name: kind: text:
+    lib.optionalString (text != "") (
+      lib.getExe (
+        pkgs.writeShellApplication {
+          name = "container-version-${kind}-${name}";
+          runtimeInputs = [
+            config.virtualisation.docker.package
+            pkgs.curl
+            pkgs.gnugrep
+            pkgs.jq
+          ];
+          inherit text;
+        }
+      )
+    );
   settings = pkgs.writeText "container-versions-${stackName}.json" (
     builtins.toJSON {
       stack = stackName;
@@ -53,20 +69,8 @@ let
         base = services.${name}.image;
         repository = lib.head (parts services.${name}.image);
         containers = map (service: services.${service}.container_name) ([ name ] ++ version."with");
-        check = lib.optionalString (version.check != "") (
-          lib.getExe (
-            pkgs.writeShellApplication {
-              name = "container-version-check-${name}";
-              runtimeInputs = [
-                config.virtualisation.docker.package
-                pkgs.curl
-                pkgs.gnugrep
-                pkgs.jq
-              ];
-              text = version.check;
-            }
-          )
-        );
+        accept = question name "accept" version.accept;
+        check = question name "check" version.check;
       }) versions;
     }
   );
@@ -110,6 +114,11 @@ in
               default = [ ];
               description = "Folders on the host that are copied before a change and come back if the new version does not work.";
             };
+            accept = lib.mkOption {
+              type = lib.types.lines;
+              default = "";
+              description = "Shell lines that look into the new image, $1, before anything is stopped. If they fail, it never starts.";
+            };
             check = lib.mkOption {
               type = lib.types.lines;
               default = "";
@@ -144,7 +153,7 @@ in
       readOnly = true;
       internal = true;
       default = "${lib.getExe command} compose";
-      description = "In front of a command that needs the second compose file, under the lock of the stack.";
+      description = "In front of a command that needs the second compose file. Takes the lock of the stack for it.";
     };
   };
 

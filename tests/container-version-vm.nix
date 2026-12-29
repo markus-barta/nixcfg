@@ -1,7 +1,5 @@
 # OPS-1184: the whole way of a new version on a real NixOS machine with its own registry behind a login. Never on macOS.
-# On a Linux builder with KVM, about eight minutes:
-# nix-build tests/container-version-vm.nix --arg pkgs \
-#   '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs { system = "x86_64-linux"; })'
+# Started by container-version-vm.sh on Linux with KVM, five to ten minutes. CI does that when the command changes.
 {
   pkgs ? import <nixpkgs> { system = "x86_64-linux"; },
 }:
@@ -26,6 +24,7 @@ let
       day ? number,
       labels ? { },
       health ? true,
+      accepted ? true,
       architecture ? pkgs.go.GOARCH,
     }:
     let
@@ -38,7 +37,8 @@ let
           paths = [
             pkgs.busybox
             program
-          ];
+          ]
+          ++ lib.optional accepted (pkgs.writeTextDir "bin/accepted" "");
           pathsToLink = [ "/bin" ];
         };
         config = {
@@ -91,6 +91,11 @@ let
     show6 = show 6 { architecture = if pkgs.go.GOARCH == "amd64" then "arm64" else "amd64"; };
     show7 = show 7 { };
     show8 = show 8 { };
+    # Must never start: it would ruin the data at once.
+    show9 = show 9 {
+      mode = "eats";
+      accepted = false;
+    };
     # Without a version and without a health check: only the time of the build counts.
     plain1 = image {
       name = "plain";
@@ -174,8 +179,9 @@ pkgs.testers.runNixOSTest {
             "/var/lib/show"
             "/var/lib/more"
           ];
+          accept = ''docker run --rm --network none --entrypoint test "$1" -e /bin/accepted'';
           check = "curl -fsS -m 5 http://127.0.0.1:8080/ | grep -F number >/dev/null";
-          wait = 20;
+          wait = 30;
         };
         versions.plain = {
           wait = 40;
@@ -224,11 +230,13 @@ pkgs.testers.runNixOSTest {
         show6 = ref "show" 6;
         show7 = ref "show" 7;
         show8 = ref "show" 8;
+        show9 = ref "show" 9;
         plain1 = ref "plain" 1;
         plain2 = ref "plain" 2;
       }
     }""")
     RECORD = "/var/lib/container-versions/lab.json"
+    DATA = "/var/lib/container-versions/data"
 
 
     def run(line, want):
@@ -313,6 +321,7 @@ pkgs.testers.runNixOSTest {
         assert "already" in run(f"put show {REF['show2']}", 2)
         assert "another platform" in run(f"put show {REF['show6']}", 2)
         assert "is not in" in run("put show n9@sha256:" + "0" * 64, 2)
+        assert "may start" in run(f"put show {REF['show9']}", 2)
         run("put show n5", 2)
         run(f"put other {REF['show5']}", 2)
         run("back plain", 2)
@@ -386,6 +395,10 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("grep -q trying /var/lib/container-versions/lab.json", timeout=60)
         machine.succeed("systemctl restart compose-lab.service")
         machine.fail("systemctl is-active -q container-version")
+        machine.succeed(f"systemd-run --collect --unit=halfway container-version put show {REF['show3']}")
+        machine.wait_until_succeeds("grep -q trying /var/lib/container-versions/lab.json", timeout=60)
+        machine.succeed("container-version compose true")
+        machine.wait_until_fails("systemctl is-active -q container-version", timeout=5)
         expect("show2", "plain1")
         assert keep() == "second"
 
@@ -432,7 +445,11 @@ pkgs.testers.runNixOSTest {
         before = ids()
         machine.succeed(f"cp -p {RECORD} /root/record")
         good = f'"now": {{"image": "${registry}/show:{REF["show1"]}"}}, "before": []'
-        journals = ['false', '{"image": "x", "copy": ""}', '{}', '{"image": "${registry}/show:' + REF["show2"] + '", "copy": "/root"}']
+        other = "${registry}/show:" + REF["show2"]
+        journals = [
+            json.dumps({"image": other, "copy": copy})
+            for copy in ["/root", False, DATA + "/show/copy-typo", DATA + "/show/copy-20261229T000000/../x"]
+        ] + ["false", "{}", '{"image": "x", "copy": ""}']
         bads = ["", "null", "{}{}", "[]", '{"show": {}}', '{"show": {"now": {"image": "other/show:1"}, "before": []}}']
         for bad in bads + [f'{{"show": {{{good}, "trying": {journal}}}}}' for journal in journals]:
             machine.succeed(f"printf %s '{bad}' >{RECORD}")

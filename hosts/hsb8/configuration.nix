@@ -139,7 +139,10 @@ in
     # OPS-1184: `sudo container-version put pixdcon TAG@sha256:DIGEST` brings a new version, without a change here.
     versions.pixdcon = {
       data = [ "/var/lib/pixdcon" ];
-      # The second line keeps every image away that doesn't know PIXDCON2_MQTT_CONTROL (OPS-1159).
+      # An image that doesn't know PIXDCON2_MQTT_CONTROL would take commands from the broker, so it must never start (OPS-1159).
+      accept = ''
+        docker run --rm --network none --entrypoint grep "$1" -rlF PIXDCON2_MQTT_CONTROL /app/src >/dev/null
+      '';
       check = ''
         curl -fsS -m 5 http://192.168.1.100:8080/ | grep -F '<title>pixdcon' >/dev/null
         docker logs pixdcon 2>&1 | grep -F "No commands over MQTT (PIXDCON2_MQTT_CONTROL)" >/dev/null
