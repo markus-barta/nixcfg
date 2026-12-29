@@ -17,8 +17,35 @@ let
     ask() { ${lib.getExe pkgs.sqlite} "file:$1?immutable=1" "PRAGMA integrity_check; $2"; }
     tables="SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN"
     [ "$(ask "$1/workshop.sqlite" "$tables ('sets', 'notebook', 'nights'); SELECT count(*) > 0 FROM sets;")" = $'ok\n3\n1' ] || exit 1
-    [ ! -e "$1/drafts.sqlite" ] || [ "$(ask "$1/drafts.sqlite" "$tables ('drafts', 'earlier');")" = $'ok\n2' ]
+    [ ! -e "$1/drafts.sqlite" ] || [ "$(ask "$1/drafts.sqlite" "$tables ('drafts', 'earlier');")" = $'ok\n2' ] || exit 1
+    [ ! -s "$1/drafts.sqlite.from" ] || [ "$(ask "$1/drafts.sqlite.from" "")" = ok ]
   '';
+  # A new version of the program, the version before, or a list: the only thing that moves the image name workshop:live.
+  stack = config.nixcfg.composeStack;
+  version = pkgs.writeShellApplication {
+    name = "workshop-version";
+    runtimeInputs = [
+      config.systemd.package
+      config.virtualisation.docker.package
+      pkgs.coreutils
+      pkgs.docker-compose
+      pkgs.findutils
+      pkgs.gnused
+      pkgs.gnutar
+      pkgs.jq
+      pkgs.skopeo
+      pkgs.sqlite
+      pkgs.util-linux
+    ];
+    text = ''
+      root=${root}
+      versions=${dockerRoot}/workshop-versions
+      whole=${whole}
+      arch=${pkgs.go.GOARCH}
+      compose=(docker-compose -p ${lib.escapeShellArg stack.project} -f /etc/compose/${stack.stackName}/docker-compose.yml --project-directory ${lib.escapeShellArg stack.projectDirectory})
+    ''
+    + builtins.readFile ./workshop-version.sh;
+  };
   # The only way back to an older state: a checked copy of the given folder becomes the live one, the live one is put aside.
   # No switch can start the app meanwhile.
   restore = pkgs.writeShellApplication {
@@ -32,21 +59,22 @@ let
     ];
     text = ''
       if [ "$(id -u)" != 0 ] || [ $# != 1 ]; then echo "usage: sudo workshop-restore /path/to/workshop-<time>" >&2; exit 2; fi
-      copy=$(realpath -e "$1")
-      # Only what workshop-backup wrote or this command put aside. Both keep their names when they come out of restic.
-      if ! [[ $copy =~ ^[A-Za-z0-9/._-]*/(workshop|before-restore)-[0-9]{8}T[0-9]{6}$ ]] \
-        || [ -s "$copy/workshop.sqlite-wal" ] || [ -s "$copy/drafts.sqlite-wal" ]; then
-        echo "please take a folder backup/workshop-<time> or before-restore-<time>, under that name" >&2
-        exit 2
-      fi
-      # Such as drafts under the name they had in an export: they would silently be left out.
-      other=$(find "$copy" -mindepth 1 ! -name '*.sqlite-wal' ! -name '*.sqlite-shm' ! -name workshop.sqlite ! -name drafts.sqlite)
-      if [ -n "$other" ]; then echo "only workshop.sqlite and drafts.sqlite belong in there, not: $other" >&2; exit 2; fi
-      if [ ! -e "$copy/drafts.sqlite" ]; then echo "note: this state has no drafts"; fi
-      cd ${root}
       # The backup holds the same lock while it removes old copies, so the given folder stays whole from here on.
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9 || { echo "a switch or an update holds the lock, nothing changed" >&2; exit 1; }
+      copy=$(realpath -e "$1")
+      cd ${root}
+      # Only what workshop-backup wrote or this command put aside. Both keep their names when they come out of restic.
+      if ! [[ $copy =~ ^[A-Za-z0-9/._-]*/(workshop|before-restore|before-version|failed-version)-[0-9]{8}T[0-9]{6}$ ]] \
+        || [ -s "$copy/workshop.sqlite-wal" ] || [ -s "$copy/drafts.sqlite-wal" ] || [ -s "$copy/drafts.sqlite.from-wal" ]; then
+        echo "please take a folder backup/workshop-<time>, before-restore-<time>, before-version-<time> or failed-version-<time>, under that name" >&2
+        exit 2
+      fi
+      # Such as drafts under the name they had in an export: they would silently be left out.
+      other=$(find "$copy" -mindepth 1 ! -name workshop.sqlite ! -name drafts.sqlite ! -name drafts.sqlite.from \
+        ! -name workshop.sqlite-wal ! -name workshop.sqlite-shm ! -name drafts.sqlite-wal ! -name drafts.sqlite-shm)
+      if [ -n "$other" ]; then echo "only workshop.sqlite, drafts.sqlite and drafts.sqlite.from belong in there, not: $other" >&2; exit 2; fi
+      if [ ! -e "$copy/drafts.sqlite" ]; then echo "note: this state has no drafts"; fi
       old=before-restore-$(date +%Y%m%dT%H%M%S)
       if [ -e "$old" ]; then echo "$old is already there, nothing changed" >&2; exit 1; fi
       # shellcheck disable=SC2317,SC2329 # called by the trap
@@ -54,7 +82,7 @@ let
       trap tidy EXIT
       tidy
       install -d -m 700 -o 10061 -g 10061 .restore.new
-      for f in workshop.sqlite drafts.sqlite; do
+      for f in workshop.sqlite drafts.sqlite drafts.sqlite.from; do
         if [ -e "$copy/$f" ]; then install -m 600 -o 10061 -g 10061 "$copy/$f" .restore.new/; fi
       done
       ${whole} .restore.new || { echo "this is no undamaged state of the workshop, nothing changed" >&2; exit 1; }
@@ -110,18 +138,47 @@ in
   });
 
   environment.etc."workshop-auth.yaml".source = ./docker/workshop/auth.yaml;
-  environment.systemPackages = [ restore ];
+  environment.systemPackages = [
+    restore
+    version
+  ];
 
   systemd.tmpfiles.rules = [
     # The data here is the original, there is no other copy; restic already walks ${dockerRoot}.
     "d ${root} 0700 root root -"
-    "d ${root}/data 0700 10061 10061 -"
-    "d ${root}/backup 0700 10061 10061 -"
+    # The running version of the program and the two before it. They are in no registry; restic takes them along.
+    "d ${dockerRoot}/workshop-versions 0700 root root -"
     # One subject id per line in the file `subjects`, written by an operator and read by oauth2-proxy (65532).
     "d ${dockerRoot}/workshop-auth 0750 root 65532 -"
-    # Only if the file exists: one that was created again by hand must stay readable for the proxy.
-    "z ${dockerRoot}/workshop-auth/subjects 0640 root 65532 -"
   ];
+  # One level deeper systemd-tmpfiles refuses to go, because the folder above belongs to an account. Without these folders docker
+  # creates them as root and the program can't open its files.
+  systemd.services.workshop-folders = {
+    description = "The workshop's folders below ${root}";
+    wantedBy = [ "compose-csb1.service" ];
+    before = [ "compose-csb1.service" ];
+    path = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    # Wanted, not required: if this fails, the other forty containers must still start.
+    script = ''
+      set -eu
+      exec 9>/run/lock/compose-csb1.lock
+      flock -w 240 9 || { echo "a new version, an update, a backup or a restore holds the lock" >&2; exit 1; }
+      install -d -m 700 ${root}
+      install -d -m 700 -o 10061 -g 10061 ${root}/data ${root}/backup
+      # A list that was created again by hand must stay readable for the proxy.
+      if [ -e ${dockerRoot}/workshop-auth/subjects ]; then
+        chown 0:65532 ${dockerRoot}/workshop-auth/subjects
+        chmod 640 ${dockerRoot}/workshop-auth/subjects
+      fi
+    '';
+  };
 
   nixcfg.composeStack = {
     serviceRestartTriggers = {
@@ -140,6 +197,7 @@ in
       config.virtualisation.docker.package
       pkgs.coreutils
       pkgs.findutils
+      pkgs.sqlite
       pkgs.util-linux
     ];
     # Three more tries, so that a switch at that moment doesn't cost a night's copy.
@@ -167,6 +225,13 @@ in
         echo "the drafts are missing in the copy" >&2
         exit 1
       fi
+      # The program keeps the chosen starting places in a file of their own and leaves it out of its copy. A place can be a moment
+      # newer than the drawing; that is no other state than a drawing that was changed after its place was chosen.
+      if [ -e ../data/drafts.sqlite.from ]; then
+        sqlite3 -readonly ../data/drafts.sqlite.from ".timeout 2500" ".backup .part/drafts.sqlite.from"
+        chown 10061:10061 .part/drafts.sqlite.from
+        chmod 600 .part/drafts.sqlite.from
+      fi
       ${whole} .part || { echo "the copy is damaged" >&2; exit 1; }
       name="workshop-$(date +%Y%m%dT%H%M%S)"
       if [ -e "$name" ]; then echo "$name is already there" >&2; exit 1; fi
@@ -174,7 +239,7 @@ in
       echo "$name: $(cd "$name" && stat -c '%n %s bytes' ./* | tr '\n' ' ')"
       # Renamed first: half a copy must never stand under a name that workshop-restore takes.
       install -d -m 700 .gone
-      find . -maxdepth 1 -type d -name 'workshop-????????T??????' -mtime +13 -exec mv -t .gone {} +
+      find . -maxdepth 1 -type d -name 'workshop-????????T??????' -mtime +13 -exec sh -c 'for d; do mv -T "$d" ".gone/$d.expired"; done' sh {} +
       rm -r .gone
     '';
   };

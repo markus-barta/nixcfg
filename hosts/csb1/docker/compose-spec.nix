@@ -1036,11 +1036,11 @@ in
     };
     # ============================================
     # Workshop (NIX-615): a small tool for ONE person. Secrets, folders and the nightly copy: ../workshop.nix.
-    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly four addresses for two programs,
+    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly five addresses for two programs,
     # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
-      # A fixed local name, in no registry: a new version moves this name and starts this one container again, no switch (RUNBOOK).
+      # A fixed local name, in no registry. `workshop-version` moves it to a new version and starts this one container, no switch.
       image = "workshop:live";
       pull_policy = "never";
       container_name = "workshop";
@@ -1087,7 +1087,7 @@ in
         "com.centurylinklabs.watchtower.enable=false"
         "traefik.enable=true"
         "traefik.docker.network=csb1_traefik"
-        "traefik.http.routers.workshop-api.rule=Host(`sd.barta.cm`) && ((Method(`GET`) && Path(`/api/game/set`)) || (Method(`POST`) && Path(`/api/game/nights`)))"
+        "traefik.http.routers.workshop-api.rule=Host(`sd.barta.cm`) && ((Method(`GET`) && (Path(`/api/game/set`) || Path(`/api/game/level`))) || (Method(`POST`) && Path(`/api/game/nights`)))"
         "traefik.http.routers.workshop-api.entrypoints=web-secure"
         "traefik.http.routers.workshop-api.tls=true"
         "traefik.http.routers.workshop-api.tls.certresolver=default"
