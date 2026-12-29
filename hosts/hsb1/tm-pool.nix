@@ -8,6 +8,10 @@
 #   zfs create tm/mailina
 #   zfs set refquota=3300G quota=3600G tm/markus     # numbers: ./tm-caps.nix
 #   zfs set refquota=1364G quota=1600G tm/mailina
+#   zfs create -o quota=150G tm/agm2
+#
+# tm/agm2 is no Time Machine target (OPS-1182): one encrypted backup packet of another server, brought by hand. Only root
+# reads it, no snapshots, no share and no key for it on this host. It is mounted with the pool, so it needs no entry below.
 #
 # TWO caps per dataset (OPS-226, after "Das Backup-Volume ist voll" on
 # 2026-09-22) — refquota is Time Machine's own cap (Samba advertises a bit
@@ -64,6 +68,7 @@ in
   systemd.tmpfiles.rules = [
     "z /srv/tm/markus 0700 markus users -"
     "z /srv/tm/mailina 0700 mailina mailina -"
+    "z /srv/tm/agm2 0700 root root -"
   ];
 
   # Corruption-rollback safety net for network TM sparsebundles/backups —
