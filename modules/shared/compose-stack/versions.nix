@@ -76,6 +76,7 @@ let
       pkgs.skopeo
       pkgs.util-linux
     ];
+    excludeShellChecks = [ "SC2016" ]; # $n in single quotes is jq's
     text = "settings=${settings}\n" + builtins.readFile ./container-version.sh;
   };
   every = lib.concatMap (name: [ name ] ++ versions.${name}."with") (lib.attrNames versions);
