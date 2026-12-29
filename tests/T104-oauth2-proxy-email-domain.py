@@ -50,7 +50,7 @@ OPEN_ROUTES = {
 # value: whatever changes in their part of the spec or in the proxy's settings file is reviewed and pinned here again.
 WORKSHOP = "hosts/csb1/docker/compose-spec.nix:workshop"
 WORKSHOP_AUTH = "hosts/csb1/docker/compose-spec.nix:workshop-auth"
-WORKSHOP_SHA256 = "0e7f8c68b92ce68eeb2ebd0d829c8f11003888f0e7a7ca3a0c1b8e6eb4649d63"
+WORKSHOP_SHA256 = "8aace7d21488ad10704d0de7b47832b7a4fc66360f402b02e9c4a97571dced75"
 # Every option of oauth2-proxy that lets a request pass without a sign-in.
 OPENING = {"skip-auth-route", "skip-auth-regex", "skip-auth-preflight", "trusted-ip"}
 UNVERIFIED = "--insecure-oidc-allow-unverified-email"

@@ -237,17 +237,17 @@ Two ways in, and no published port:
   whole stack. The same before a rollback to a generation with an older tag: the daily clean-up may have removed that image,
   so load its archive from `~/image-backups/` first.
 
-- **Data:** `/var/lib/csb1-docker/workshop/workshop.sqlite` (uid 10061). `workshop-backup.timer` writes a complete, checked
-  copy to `backup/` at 01:05 (up to three more tries, normally done long before restic), restic takes the folder at 01:30; the copies stay about 14 days. By hand:
-  `sudo systemctl start workshop-backup`.
-- **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>.sqlite`, or such a copy out of
-  restic, under the same name. It never takes the live `workshop.sqlite`: its last changes can be in the `-wal` file beside
-  it. The command checks the copy and keeps the state from before in `workshop/before-restore-<time>-…`. Until it stops the app, a failure
-  leaves the live database untouched. If a later step fails before the copy is in place, the command puts the state from before back,
-  starts it and says whether it is healthy. If the app doesn't get healthy afterwards, go back with
-  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>-…/workshop.sqlite`. If the state from before
-  was damaged, the command says so and its files are in `workshop/damaged-<time>-…`, which it never takes back; take an older
-  copy out of `backup/` instead.
+- **Data:** a state is always a whole folder: `workshop.sqlite`, and `drafts.sqlite` once there are drafts (uid 10061).
+  Under `/var/lib/csb1-docker/workshop/`, `data/` is the live one. `workshop-backup.timer` writes a complete, checked copy to
+  `backup/workshop-<time>/` at 01:05 (up to three more tries, normally done long before restic), restic takes everything at
+  01:30; the copies stay about 14 days. By hand: `sudo systemctl start workshop-backup`.
+- **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>`, or such a folder out of restic,
+  under the same name. It never takes the live folder: its last changes can be in the `-wal` files. The command checks the
+  copy, stops the app and lets the two folders change places; the state from before is then `before-restore-<time>/`. Until it
+  stops the app, a failure leaves the live data untouched. If a later step fails before the copy is in place, the state from
+  before goes back, and the command says whether the app is healthy. If the app doesn't get healthy with the copy, go back with
+  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>`. If the state from before was damaged, the command
+  says so and keeps it as `damaged-<time>/`, which it never takes back; take an older copy out of `backup/` instead.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.

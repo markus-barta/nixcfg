@@ -9,15 +9,17 @@
 }:
 let
   dockerRoot = "/var/lib/csb1-docker";
-  data = "${dockerRoot}/workshop";
-  # Undamaged, and really a database of the workshop with at least one set. "immutable" leaves no side files beside a copy.
-  whole = pkgs.writeShellScript "workshop-copy-is-whole" ''
-    [ "$(${lib.getExe pkgs.sqlite} "file:$1?immutable=1" "
-      PRAGMA integrity_check;
-      SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('sets', 'notebook', 'nights');
-      SELECT count(*) > 0 FROM sets;")" = $'ok\n3\n1' ]
+  # data = the live folder, backup = the nightly copies, before-restore-... = states that a restore put aside.
+  # Each state is one folder: workshop.sqlite, and drafts.sqlite once there are drafts. They only belong together.
+  root = "${dockerRoot}/workshop";
+  # Undamaged, and really the workshop's databases with at least one set. "immutable" leaves no side files.
+  whole = pkgs.writeShellScript "workshop-state-is-whole" ''
+    ask() { ${lib.getExe pkgs.sqlite} "file:$1?immutable=1" "PRAGMA integrity_check; $2"; }
+    tables="SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN"
+    [ "$(ask "$1/workshop.sqlite" "$tables ('sets', 'notebook', 'nights'); SELECT count(*) > 0 FROM sets;")" = $'ok\n3\n1' ] || exit 1
+    [ ! -e "$1/drafts.sqlite" ] || [ "$(ask "$1/drafts.sqlite" "$tables ('drafts', 'earlier');")" = $'ok\n2' ]
   '';
-  # The only way back to an older state. It keeps the state from before, and no switch can start the app meanwhile.
+  # The only way back to an older state: the live folder and the copy change places. No switch can start the app meanwhile.
   restore = pkgs.writeShellApplication {
     name = "workshop-restore";
     runtimeInputs = [
@@ -27,30 +29,28 @@ let
       pkgs.util-linux
     ];
     text = ''
-      if [ "$(id -u)" != 0 ] || [ $# != 1 ]; then echo "usage: sudo workshop-restore /path/to/copy.sqlite" >&2; exit 2; fi
+      if [ "$(id -u)" != 0 ] || [ $# != 1 ]; then echo "usage: sudo workshop-restore /path/to/workshop-<time>" >&2; exit 2; fi
       copy=$(realpath -e "$1")
-      [[ $copy =~ ^[A-Za-z0-9/._-]+$ ]] || { echo "please use a plain path" >&2; exit 2; }
-      # A live file may keep its last changes in the "-wal" file beside it: only the copies of workshop-backup, and what this
-      # command itself put aside. Both keep their names when they come out of restic.
-      if [ -s "$copy-wal" ] || ! [[ $copy =~ /(workshop-[0-9]{8}T[0-9]{6}\.sqlite|before-restore-[0-9]{8}T[0-9]{6}-[A-Za-z0-9]{4}/workshop\.sqlite)$ ]]; then
-        echo "please take backup/workshop-<time>.sqlite or before-restore-<time>-…/workshop.sqlite, under that name" >&2
+      # Only what workshop-backup wrote or this command put aside. Both keep their names when they come out of restic.
+      if ! [[ $copy =~ ^[A-Za-z0-9/._-]*/(workshop|before-restore)-[0-9]{8}T[0-9]{6}$ ]] \
+        || [ -s "$copy/workshop.sqlite-wal" ] || [ -s "$copy/drafts.sqlite-wal" ]; then
+        echo "please take a folder backup/workshop-<time> or before-restore-<time>, under that name" >&2
         exit 2
       fi
+      cd ${root}
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9 || { echo "a switch or an update holds the lock, nothing changed" >&2; exit 1; }
-      new=${data}/.restore.new
-      old=
-      # However it ends: no staged copy and no empty folder stay behind.
+      old=before-restore-$(date +%Y%m%dT%H%M%S)
+      if [ -e "$old" ]; then echo "$old is already there, nothing changed" >&2; exit 1; fi
       # shellcheck disable=SC2317,SC2329 # called by the trap
-      tidy() {
-        rm -f "$new"
-        if [ -n "$old" ]; then rmdir "$old" 2>/dev/null || true; fi
-      }
+      tidy() { if [ -e .restore.new ]; then rm -r .restore.new; fi; }
       trap tidy EXIT
-      install -m 600 -o 10061 -g 10061 "$copy" "$new"
-      ${whole} "$new" || { echo "this is no undamaged copy of the workshop, nothing changed" >&2; exit 1; }
-      old=$(mktemp -d ${data}/before-restore-"$(date +%Y%m%dT%H%M%S)"-XXXX)
-      shopt -s nullglob
+      tidy
+      install -d -m 700 -o 10061 -g 10061 .restore.new
+      for f in workshop.sqlite drafts.sqlite; do
+        if [ -e "$copy/$f" ]; then install -m 600 -o 10061 -g 10061 "$copy/$f" .restore.new/; fi
+      done
+      ${whole} .restore.new || { echo "this is no undamaged state of the workshop, nothing changed" >&2; exit 1; }
       healthy() {
         for _ in $(seq 60); do
           if [ "$(docker ps --filter name='^workshop$' --filter health=healthy --format x)" = x ]; then return 0; fi
@@ -58,11 +58,11 @@ let
         done
         return 1
       }
-      # Something failed before the new file was in its place: everything as it was.
+      # Something failed before the copy was in its place: everything as it was.
       # shellcheck disable=SC2317,SC2329 # called by the trap
       back() {
         trap - ERR INT TERM HUP
-        for f in "$old"/workshop.sqlite*; do mv "$f" ${data}/; done
+        if [ -d "$old" ]; then mv -T "$old" data; fi
         if docker start workshop >/dev/null && healthy; then
           echo "the restore failed, the state from before runs again" >&2
         else
@@ -72,18 +72,18 @@ let
       }
       trap back ERR INT TERM HUP
       docker stop workshop >/dev/null
-      # The state from before as one complete file. If it is too damaged for that, its files are kept as they are.
-      if ! sqlite3 ${data}/workshop.sqlite "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null \
-        || [ -s ${data}/workshop.sqlite-wal ] || ! ${whole} ${data}/workshop.sqlite; then
-        damaged=''${old/before-restore-/damaged-}
-        mv "$old" "$damaged"
-        old=$damaged
-        echo "the state from before is damaged; its files are kept as they are, workshop-restore won't take them back" >&2
+      # The state from before without side files. If it is too damaged for that, it is kept under a name that is never taken back.
+      for f in data/workshop.sqlite data/drafts.sqlite; do
+        if [ -e "$f" ]; then sqlite3 "$f" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null || true; fi
+      done
+      if [ -s data/workshop.sqlite-wal ] || [ -s data/drafts.sqlite-wal ] || ! ${whole} data; then
+        old=damaged-''${old#before-restore-}
+        echo "the state from before is damaged; it is kept as it is, workshop-restore won't take it back" >&2
       fi
-      for f in ${data}/workshop.sqlite*; do mv "$f" "$old/"; done
-      mv "$new" ${data}/workshop.sqlite
+      mv -T data "$old"
+      mv -T .restore.new data
       trap - ERR INT TERM HUP
-      echo "the copy is in place; the state from before: $old"
+      echo "the copy is in place; the state from before: ${root}/$old"
       if docker start workshop >/dev/null && healthy; then
         echo "restored and running"
       else
@@ -106,9 +106,10 @@ in
   environment.systemPackages = [ restore ];
 
   systemd.tmpfiles.rules = [
-    # The database here is the original, there is no other copy; restic already walks ${dockerRoot}.
-    "d ${data} 0700 10061 10061 -"
-    "d ${data}/backup 0700 10061 10061 -"
+    # The data here is the original, there is no other copy; restic already walks ${dockerRoot}.
+    "d ${root} 0700 root root -"
+    "d ${root}/data 0700 10061 10061 -"
+    "d ${root}/backup 0700 10061 10061 -"
     # One subject id per line in the file `subjects`, written by an operator and read by oauth2-proxy (65532).
     "d ${dockerRoot}/workshop-auth 0750 root 65532 -"
     # Only if the file exists: one that was created again by hand must stay readable for the proxy.
@@ -123,9 +124,9 @@ in
     autoUpdate.excludeFromPull = [ "workshop" ]; # in no registry
   };
 
-  # restic may read the live file in the middle of a write. So the app writes a complete copy first.
+  # restic may read the live files in the middle of a write. So the app writes a complete copy of both first.
   systemd.services.workshop-backup = {
-    description = "Complete copy of the workshop's database, before the nightly backup";
+    description = "Complete copy of the workshop's data, before the nightly backup";
     after = [ "docker.service" ];
     requires = [ "docker.service" ];
     path = [
@@ -146,20 +147,27 @@ in
     # A copy gets its final name only when it is whole. If this fails, the older copies stay.
     script = ''
       set -euo pipefail
-      cd ${data}/backup
-      find . -maxdepth 1 -type f -name '.workshop-*.part' -delete
-      name="workshop-$(date +%Y%m%dT%H%M%S).sqlite"
+      cd ${root}/backup
+      if [ -e .part ]; then rm -r .part; fi
+      install -d -m 700 -o 10061 -g 10061 .part
       # Not while a switch, an update or a restore works on the container.
-      flock -w 120 /run/lock/compose-csb1.lock timeout -k 10 80 docker exec workshop timeout -k 5 60 node server.mjs backup "/data/backup/.$name.part"
-      ${whole} "$PWD/.$name.part" || { echo "the copy is damaged" >&2; exit 1; }
+      flock -w 120 /run/lock/compose-csb1.lock timeout -k 10 80 docker exec workshop timeout -k 5 60 node server.mjs backup /backup/.part/workshop.sqlite
+      if [ -e .part/workshop-drafts.sqlite ]; then
+        mv .part/workshop-drafts.sqlite .part/drafts.sqlite
+      elif [ -e ../data/drafts.sqlite ]; then
+        echo "the drafts are missing in the copy" >&2
+        exit 1
+      fi
+      ${whole} .part || { echo "the copy is damaged" >&2; exit 1; }
+      name="workshop-$(date +%Y%m%dT%H%M%S)"
       if [ -e "$name" ]; then echo "$name is already there" >&2; exit 1; fi
-      mv ".$name.part" "$name"
-      echo "$name $(stat -c %s "$name") bytes"
-      find . -maxdepth 1 -type f -name 'workshop-????????T??????.sqlite' -mtime +13 -delete
+      mv -T .part "$name"
+      echo "$name: $(cd "$name" && stat -c '%n %s bytes' ./* | tr '\n' ' ')"
+      find . -maxdepth 1 -type d -name 'workshop-????????T??????' -mtime +13 -exec rm -r {} +
     '';
   };
   systemd.timers.workshop-backup = {
-    description = "Copy the workshop's database at 01:05, 25 minutes before restic";
+    description = "Copy the workshop's data at 01:05, 25 minutes before restic";
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*-*-* 01:05:00";

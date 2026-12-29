@@ -1041,7 +1041,7 @@ in
     # ============================================
     workshop = {
       # Built outside and loaded with `docker load`, in no registry (RUNBOOK). A new version is a new tag; its label says which commit.
-      image = "workshop:2026-12-29.1";
+      image = "workshop:2026-12-29.2";
       pull_policy = "never";
       container_name = "workshop";
       restart = "unless-stopped";
@@ -1063,7 +1063,8 @@ in
         "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id, a link
       ];
       volumes = [
-        "/var/lib/csb1-docker/workshop:/data"
+        "/var/lib/csb1-docker/workshop/data:/data"
+        "/var/lib/csb1-docker/workshop/backup:/backup"
       ];
       healthcheck = {
         test = [
