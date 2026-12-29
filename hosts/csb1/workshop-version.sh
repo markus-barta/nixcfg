@@ -258,6 +258,7 @@ if settle; then
   "$whole" .work/before
   mv -T .work/before "$before"
   saved=yes
+  if [ -e .work/untouched ]; then rm -r ./.work/untouched; fi
 elif [ "$with_data" = yes ]; then
   # Just for this there is the way back with the data. The name is one that is never taken back.
   before=damaged-before-$stamp
