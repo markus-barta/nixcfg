@@ -2,6 +2,8 @@
 # network, keys, folders, limits) and one base image, which only counts on a host that has no record yet. Which version runs
 # stands in the record /var/lib/container-versions/<stackName>.json. Only `container-version` writes it, compose reads it as a
 # second file. So a new version needs no change here, no switch and waits for nobody.
+# Each compose call of the stack goes through `container-version compose ...` and holds the lock of the stack from before the
+# second file is made until compose is done.
 {
   config,
   lib,
@@ -19,23 +21,27 @@ let
     builtins.toJSON {
       stack = stackName;
       record = "${home}/${stackName}.json";
+      data = "${home}/data";
       override = cfg.versionsOverride;
       lock = "/run/lock/compose-${stackName}.lock";
       deployLocks = [ "/run/nixos/switch-to-configuration.lock" ] ++ cfg.autoUpdate.deployLocks;
       arch = pkgs.go.GOARCH;
       logins = cfg.registryLogins;
+      # Where the switch puts this file. A command from before a switch must not go on with what it knows.
+      active = "/etc/container-versions/${stackName}.json";
+      # container-version adds the second file.
       compose = [
         "docker-compose"
         "-p"
         cfg.project
-        "-f"
-        "/etc/compose/${stackName}/docker-compose.yml"
-        "-f"
-        cfg.versionsOverride
       ]
       ++ lib.optionals (cfg.projectDirectory != null) [
         "--project-directory"
         cfg.projectDirectory
+      ]
+      ++ [
+        "-f"
+        (toString cfg.renderedFile)
       ];
       services = lib.mapAttrs (name: version: {
         inherit (version)
@@ -52,7 +58,9 @@ let
             pkgs.writeShellApplication {
               name = "container-version-check-${name}";
               runtimeInputs = [
+                config.virtualisation.docker.package
                 pkgs.curl
+                pkgs.gnugrep
                 pkgs.jq
               ];
               text = version.check;
@@ -79,6 +87,7 @@ let
     excludeShellChecks = [ "SC2016" ]; # $n in single quotes is jq's
     text = "settings=${settings}\n" + builtins.readFile ./container-version.sh;
   };
+  folders = lib.concatMap (version: version.data) (lib.attrValues versions);
   every = lib.concatMap (name: [ name ] ++ versions.${name}."with") (lib.attrNames versions);
 in
 {
@@ -130,12 +139,12 @@ in
       default = "/run/container-versions/${stackName}.json";
       description = "The second compose file, made from the record.";
     };
-    versionsRender = lib.mkOption {
+    versionsPrefix = lib.mkOption {
       type = lib.types.str;
       readOnly = true;
       internal = true;
-      default = "${lib.getExe command} render";
-      description = "Makes the second compose file. To be run under the lock of the stack.";
+      default = "${lib.getExe command} compose";
+      description = "In front of a command that needs the second compose file, under the lock of the stack.";
     };
   };
 
@@ -157,8 +166,25 @@ in
         ) (lib.attrNames versions);
         message = "composeStack.versions: services that change together need the same base image.";
       }
+      {
+        assertion = lib.all (
+          service: builtins.match "[A-Za-z0-9_-]+" (services.${service}.container_name or "") != null
+        ) every;
+        message = "composeStack.versions: a container_name is asked for as a pattern, so only letters, digits, _ and - are allowed.";
+      }
+      {
+        assertion = lib.all (
+          path: lib.count (other: lib.hasPrefix "${path}/" "${other}/") folders == 1
+        ) folders;
+        message = "composeStack.versions: no data folder may stand twice or lie in another one.";
+      }
+      {
+        assertion = !lib.any (lib.hasInfix ".container-version-") folders;
+        message = "composeStack.versions: .container-version-* are the command's own folders.";
+      }
     ];
     environment.systemPackages = [ command ];
+    environment.etc."container-versions/${stackName}.json".source = settings;
     # Whether what runs is what is written down. A failed unit is what the daily look at the hosts reports.
     systemd.services.container-versions-check = {
       description = "Compare the running container versions with the record (OPS-1184)";

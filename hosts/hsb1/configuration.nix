@@ -330,7 +330,7 @@ in
         "/home/mba/docker/mounts/pixdcon2-edge"
         "/home/mba/docker/mounts/pixdcon/scenes/pixoo/.state"
       ];
-      check = "curl -fsS -m 5 http://127.0.0.1:8080/ | grep -q '<title>pixdcon'";
+      check = "curl -fsS -m 5 http://127.0.0.1:8080/ | grep -F '<title>pixdcon' >/dev/null";
     };
     # All project-docker services are declared here. PIXD-117: also removes
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.

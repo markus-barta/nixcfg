@@ -139,7 +139,11 @@ in
     # OPS-1184: `sudo container-version put pixdcon TAG@sha256:DIGEST` brings a new version, without a change here.
     versions.pixdcon = {
       data = [ "/var/lib/pixdcon" ];
-      check = "curl -fsS -m 5 http://192.168.1.100:8080/ | grep -q '<title>pixdcon'";
+      # The second line keeps every image away that doesn't know PIXDCON2_MQTT_CONTROL (OPS-1159).
+      check = ''
+        curl -fsS -m 5 http://192.168.1.100:8080/ | grep -F '<title>pixdcon' >/dev/null
+        docker logs pixdcon 2>&1 | grep -F "No commands over MQTT (PIXDCON2_MQTT_CONTROL)" >/dev/null
+      '';
     };
     # Safe HERE: all 5 project-docker containers are declared in the spec
     # (verified live) — reaps the retired watchtower container.

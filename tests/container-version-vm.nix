@@ -1,5 +1,5 @@
 # OPS-1184: the whole way of a new version on a real NixOS machine with its own registry behind a login. Never on macOS.
-# On a Linux builder with KVM, about five minutes:
+# On a Linux builder with KVM, about eight minutes:
 # nix-build tests/container-version-vm.nix --arg pkgs \
 #   '(import (builtins.getFlake (toString ./.)).inputs.nixpkgs { system = "x86_64-linux"; })'
 {
@@ -13,7 +13,7 @@ let
     trap 'exit 0' TERM
     [ "$MODE" != broken ] || exit 1
     if [ -d /data ]; then echo "$NUMBER" >>/data/started; fi
-    if [ "$MODE" = eats ]; then echo ruined >/data/keep; fi
+    if [ "$MODE" = eats ]; then echo ruined | tee /more/keep >/data/keep; fi
     mkdir -p /www && echo "number $NUMBER" >/www/index.html
     httpd -f -p 8080 -h /www &
     wait
@@ -89,6 +89,8 @@ let
     show4 = show 4 { mode = "eats"; };
     show5 = show 5 { };
     show6 = show 6 { architecture = if pkgs.go.GOARCH == "amd64" then "arm64" else "amd64"; };
+    show7 = show 7 { };
+    show8 = show 8 { };
     # Without a version and without a health check: only the time of the build counts.
     plain1 = image {
       name = "plain";
@@ -107,7 +109,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "container-version";
-  globalTimeout = 1800;
+  globalTimeout = 2400;
   nodes.machine =
     { pkgs, ... }:
     {
@@ -148,13 +150,17 @@ pkgs.testers.runNixOSTest {
           chmod 644 /run/registry-login/users
         '';
       };
-      systemd.tmpfiles.rules = [ "d /var/lib/show 0755 root root -" ];
+      systemd.tmpfiles.rules = [
+        "d /var/lib/show 0755 root root -"
+        "d /var/lib/more 0755 root root -"
+      ];
       nixcfg.composeStack = {
         enable = true;
         reconcile = true;
         project = "lab";
         stackName = "lab";
         autoUpdate.enable = true;
+        serviceRestartTriggers.plain = [ "test" ];
         registryLogins = [
           {
             inherit registry;
@@ -164,8 +170,11 @@ pkgs.testers.runNixOSTest {
         ];
         versions.show = {
           "with" = [ "twin" ];
-          data = [ "/var/lib/show" ];
-          check = "curl -fsS -m 5 http://127.0.0.1:8080/ | grep -q number";
+          data = [
+            "/var/lib/show"
+            "/var/lib/more"
+          ];
+          check = "curl -fsS -m 5 http://127.0.0.1:8080/ | grep -F number >/dev/null";
           wait = 20;
         };
         versions.plain = {
@@ -182,7 +191,10 @@ pkgs.testers.runNixOSTest {
             restart = "unless-stopped";
             stop_grace_period = "2s";
             ports = [ "127.0.0.1:8080:8080" ];
-            volumes = [ "/var/lib/show:/data" ];
+            volumes = [
+              "/var/lib/show:/data"
+              "/var/lib/more:/more"
+            ];
           };
           twin = {
             image = "${registry}/show:${ref "show" 1}";
@@ -210,6 +222,8 @@ pkgs.testers.runNixOSTest {
         show4 = ref "show" 4;
         show5 = ref "show" 5;
         show6 = ref "show" 6;
+        show7 = ref "show" 7;
+        show8 = ref "show" 8;
         plain1 = ref "plain" 1;
         plain2 = ref "plain" 2;
       }
@@ -243,7 +257,19 @@ pkgs.testers.runNixOSTest {
 
 
     def keep():
-        return machine.succeed("cat /var/lib/show/keep").strip()
+        both = [machine.succeed(f"cat /var/lib/{name}/keep").strip() for name in ["show", "more"]]
+        assert both[0] == both[1], both
+        return both[0]
+
+
+    def write(text):
+        machine.succeed(f"echo {text} | tee /var/lib/more/keep >/var/lib/show/keep")
+
+
+    def boot():
+        machine.start()
+        machine.wait_for_unit("compose-lab.service")
+        machine.wait_until_succeeds("container-version check", timeout=120)
 
 
     machine.wait_for_unit("docker-registry.service")
@@ -259,7 +285,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("container-version check", timeout=90)
         expect("show1", "plain1")
         assert json.loads(machine.succeed(f"cat {RECORD}")) == {}
-        machine.succeed("echo first >/var/lib/show/keep")
+        write("first")
 
     with subtest("a new version replaces only its own containers"):
         plain = machine.succeed("docker ps -q --filter name=^plain$")
@@ -278,9 +304,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl start compose-lab-update.service")
         assert ids() == before
         machine.shutdown()
-        machine.start()
-        machine.wait_for_unit("compose-lab.service")
-        machine.wait_until_succeeds("container-version check", timeout=90)
+        boot()
         expect("show2", "plain1")
 
     with subtest("what must not come is refused and changes nothing"):
@@ -301,32 +325,93 @@ pkgs.testers.runNixOSTest {
         expect("show2", "plain1")
 
     with subtest("a version that does not work goes back by itself, with the data from before"):
-        machine.succeed("echo second >/var/lib/show/keep")
+        write("second")
         for bad in ["show3", "show4"]:
             assert "runs again" in run(f"put show {REF[bad]}", 3)
             expect("show2", "plain1")
             assert keep() == "second"
-        machine.succeed("grep -rqx ruined /var/lib/container-versions/data/failed-show-*/0/keep")
+        machine.succeed("grep -rqx ruined /var/lib/container-versions/data/show/failed-*/0.0/keep")
 
     with subtest("a change that is stopped halfway goes back too"):
-        machine.succeed(f"systemd-run --unit=halfway container-version put show {REF['show4']}")
+        machine.succeed(f"systemd-run --collect --unit=halfway container-version put show {REF['show4']}")
         machine.wait_until_succeeds("grep -qx ruined /var/lib/show/keep", timeout=60)
         machine.succeed("systemctl stop container-version")
         expect("show2", "plain1")
         assert keep() == "second"
 
+    with subtest("the power goes while the new version ruins the data"):
+        machine.succeed(f"systemd-run --collect --unit=halfway container-version put show {REF['show4']}")
+        machine.wait_until_succeeds("grep -qx ruined /var/lib/show/keep", timeout=60)
+        machine.crash()
+        boot()
+        expect("show2", "plain1")
+        assert keep() == "second"
+        machine.succeed("grep -q 'cut off' /var/lib/container-versions/lab.log")
+
+    with subtest("cut off at each step of putting the data back"):
+        machine.succeed("cp -a $(ls -d /var/lib/container-versions/data/show/copy-* | tail -1) /root/copy")
+        steps = [
+            "true",
+            "mv /var/lib/show /var/lib/show.container-version-old",
+            "mv /var/lib/show /var/lib/show.container-version-old; cp -a COPY/0 /var/lib/show",
+            "cp -a COPY/1 /var/lib/more.container-version-new; mv /var/lib/more /var/lib/more.container-version-old",
+        ]
+        for number, step in enumerate(steps):
+            copy = f"/var/lib/container-versions/data/show/copy-20261201T00000{number}"
+            machine.succeed(f"cp -a /root/copy {copy}")
+            write("wrong")
+            machine.succeed(
+                f"jq --arg c {copy} '.show.trying = {{image: .show.now.image, copy: $c}}' {RECORD} >/root/r && cp /root/r {RECORD}"
+            )
+            machine.succeed("docker stop show show-twin")
+            machine.succeed(step.replace("COPY", copy))
+            run("check", 1)  # it repairs, and says once that it had to
+            expect("show2", "plain1")
+            assert keep() == "second"
+            machine.fail("ls -d /var/lib/*.container-version-*")
+
+    with subtest("only the start was missing, and another service comes along first"):
+        machine.succeed(
+            f"jq '.show.trying = {{image: .show.now.image, copy: \"\"}}' {RECORD} >/root/r && cp /root/r {RECORD}",
+            "docker stop show show-twin",
+            "systemctl restart compose-lab-plain.service",
+        )
+        machine.wait_until_succeeds("container-version check", timeout=60)
+        expect("show2", "plain1")
+        assert keep() == "second"
+        assert int(machine.succeed("ls -d /var/lib/container-versions/data/show/failed-* | wc -l")) <= 3
+
+    with subtest("a switch in the middle of a change waits for it"):
+        machine.succeed(f"systemd-run --collect --unit=halfway container-version put show {REF['show3']}")
+        machine.wait_until_succeeds("grep -q trying /var/lib/container-versions/lab.json", timeout=60)
+        machine.succeed("systemctl restart compose-lab.service")
+        machine.fail("systemctl is-active -q container-version")
+        expect("show2", "plain1")
+        assert keep() == "second"
+
     with subtest("back, alone and with the data"):
-        machine.succeed("echo third >/var/lib/show/keep")
+        write("third")
         run("back show", 0)
         expect("show1", "plain1")
         assert keep() == "third"
         run("back show", 2)
         run(f"put show {REF['show5']}", 0)
-        machine.succeed("echo fourth >/var/lib/show/keep")
+        write("fourth")
         run("back show --with-data", 0)
         expect("show1", "plain1")
         assert keep() == "third"
-        machine.succeed("grep -rqx fourth /var/lib/container-versions/data/left-show-*/0/keep")
+        machine.succeed("grep -rqx fourth /var/lib/container-versions/data/show/left-*/0.0/keep")
+
+    with subtest("three versions forward and, with the data, three back"):
+        for number in [2, 5, 7]:
+            write(f"before{number}")
+            run(f"put show {REF[f'show{number}']}", 0)
+        for number, version in [(7, "show5"), (5, "show2"), (2, "show1")]:
+            write("later")
+            run("back show --with-data", 0)
+            expect(version, "plain1")
+            assert keep() == f"before{number}"
+        run("back show", 2)
 
     with subtest("a program without a health check, a version and data"):
         run(f"put plain {REF['plain2']}", 0)
@@ -343,14 +428,32 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl restart compose-lab.service")
         machine.wait_until_succeeds("container-version check", timeout=60)
 
-    with subtest("a record that can't be read stops everything and touches no container"):
+    with subtest("a record that can't be used stops everything and touches no container"):
         before = ids()
-        machine.succeed(f"cp {RECORD} /root/record && echo '{{\"show\": {{\"now\": {{\"image\": \"other/show:1\"}}}}}}' >{RECORD}")
-        machine.fail("systemctl restart compose-lab.service")
-        run(f"put show {REF['show5']}", 2)
+        machine.succeed(f"cp -p {RECORD} /root/record")
+        good = f'"now": {{"image": "${registry}/show:{REF["show1"]}"}}, "before": []'
+        journals = ['false', '{"image": "x", "copy": ""}', '{}', '{"image": "${registry}/show:' + REF["show2"] + '", "copy": "/root"}']
+        bads = ["", "null", "{}{}", "[]", '{"show": {}}', '{"show": {"now": {"image": "other/show:1"}, "before": []}}']
+        for bad in bads + [f'{{"show": {{{good}, "trying": {journal}}}}}' for journal in journals]:
+            machine.succeed(f"printf %s '{bad}' >{RECORD}")
+            machine.fail("systemctl restart compose-lab.service")
+            machine.fail("container-version check")
+            run(f"put show {REF['show5']}", 4)
+            assert ids() == before
+            machine.succeed("systemctl reset-failed")
+        machine.succeed(f"mv {RECORD} /root/gone")
+        run(f"put show {REF['show5']}", 4)
+        machine.succeed(f"cp -p /root/record {RECORD} && systemctl restart compose-lab.service")
         assert ids() == before
-        # reset-failed: systemd counts the starts of the last ten seconds.
-        machine.succeed(f"cp /root/record {RECORD} && systemctl reset-failed && systemctl restart compose-lab.service")
+        expect("show1", "plain1")
+
+    with subtest("a full disk"):
+        before = ids()
+        write("full")
+        machine.succeed("fallocate -l $(($(df --output=avail -B1 / | tail -1) - 400000000)) /root/fill")
+        assert "too little space" in run(f"put show {REF['show8']}", 2)
+        machine.succeed("rm /root/fill")
+        assert ids() == before
         expect("show1", "plain1")
 
     with subtest("quiet times"):

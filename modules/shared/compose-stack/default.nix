@@ -148,17 +148,20 @@ let
   # so the reconcile and the autoUpdate timer — and anything else that adopts
   # this lock — serialize here instead of racing on transitional container
   # names, which is exactly how the hsb1 cutover failed its first attempt.
-  compose =
+  compose = file: "${versionsPrefix}${composeWith file}";
+  # What is active right now, so that nothing in it changes with the spec.
+  composeActive =
+    lib.optionalString (cfg.versions != { }) "/run/current-system/sw/bin/container-version compose "
+    + composeWith "/etc/compose/${cfg.stackName}/docker-compose.yml";
+  composeWith =
     file:
     "${pkgs.docker-compose}/bin/docker-compose -p ${lib.escapeShellArg cfg.project} -f ${file} ${versionsFlag}${projectDirFlag}";
   locked = "${pkgs.util-linux}/bin/flock -w 570 /run/lock/compose-${cfg.stackName}.lock";
 
-  # OPS-1184: the versions of some services stand in a record on the host, see ./versions.nix. The file from it is made
-  # again before each run, under the lock, so that it is there after a boot and never older than the record.
+  # OPS-1184: the versions of some services stand in a record on the host, see ./versions.nix. The prefix makes compose's
+  # second file from it, in the same hold of the lock.
+  versionsPrefix = lib.optionalString (cfg.versions != { }) "${cfg.versionsPrefix} ";
   versionsFlag = lib.optionalString (cfg.versions != { }) "-f ${cfg.versionsOverride} ";
-  versionsReady = lib.optionalString (cfg.versions != { }) ''
-    ${locked} ${cfg.versionsRender}
-  '';
 
   # OPS-1039: see serviceRestartTriggers. The file comes from /etc and not from the store, so
   # that a changed spec restarts the reconcile and not this unit.
@@ -183,8 +186,8 @@ let
       };
       startLimitIntervalSec = 300;
       startLimitBurst = 3;
-      script = versionsReady + ''
-        ${locked} ${compose "/etc/compose/${cfg.stackName}/docker-compose.yml"} up -d --no-deps ${lib.escapeShellArg svc}
+      script = ''
+        ${locked} ${composeActive} up -d --no-deps ${lib.escapeShellArg svc}
       '';
     };
 
@@ -604,14 +607,12 @@ in
           startLimitIntervalSec = 300;
           startLimitBurst = 3;
 
-          script =
-            versionsReady
-            + ''
-              ${locked} ${compose composeFile} up -d${lib.optionalString cfg.removeOrphans " --remove-orphans"}
-            ''
-            + lib.concatMapStrings (svc: ''
-              ${locked} ${compose composeFile} up -d --force-recreate --no-deps ${lib.escapeShellArg svc}
-            '') cfg.postRecreate;
+          script = ''
+            ${locked} ${compose composeFile} up -d${lib.optionalString cfg.removeOrphans " --remove-orphans"}
+          ''
+          + lib.concatMapStrings (svc: ''
+            ${locked} ${compose composeFile} up -d --force-recreate --no-deps ${lib.escapeShellArg svc}
+          '') cfg.postRecreate;
         }
         (registryAuth "")
       ]
@@ -640,8 +641,9 @@ in
               environment.COMPOSE_UPDATE_DEPLOY_LOCKS = lib.concatStringsSep ":" (
                 [ "/run/nixos/switch-to-configuration.lock" ] ++ cfg.autoUpdate.deployLocks
               );
-              # OPS-1184: compose's second file, see versionsFlag.
+              # OPS-1184: see versionsPrefix.
               environment.COMPOSE_UPDATE_VERSIONS = lib.mkIf (cfg.versions != { }) cfg.versionsOverride;
+              environment.COMPOSE_UPDATE_VERSIONS_PREFIX = lib.mkIf (cfg.versions != { }) cfg.versionsPrefix;
               serviceConfig = {
                 Type = "oneshot";
                 # Remembers that the last run did not reach the registry (OPS-789).
@@ -680,8 +682,7 @@ in
                   pullArguments = lib.optionals (pullMode == "targets") pullTargets;
                   projectDirectory = if cfg.projectDirectory == null then "" else toString cfg.projectDirectory;
                 in
-                versionsReady
-                + ''
+                ''
                   ${composeUpdateTransaction}/bin/compose-update-transaction \
                     ${lib.escapeShellArg "/etc/compose/${cfg.stackName}/docker-compose.yml"} \
                     ${lib.escapeShellArg composeFile} \
