@@ -887,8 +887,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The v1 board was db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main 5d82f7b55a3b3870533a952e20cbdca1f31d28ab
-(JoeDesk release-coordinate PR #558, published by its merge to main, release 95 / continuous merge, with faster Vienna day keys, a clock check for indexed History and Account start updates across windows); supersedes
+active v2 source is main 6de15a0fbf8d62e3f9c05f06afa87400844e2192
+(JoeDesk release-coordinate PR #578, published by its merge to main, release 96 / continuous merge, with stricter checks on stored Account, History and Results data and consistent History health checks); supersedes
+5d82f7b / 261229100556.0.0 / sequence 95, live 2026-12-29 12:51 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #558, release 95 / continuous merge, with faster Vienna day keys, a clock check for indexed History and Account start updates across windows),
 11c973d / 261229022543.0.0 / sequence 94, live 2026-12-29 06:30 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #545, release 94 / continuous merge, with faster History, clearer Account charts, incomplete Results warnings and updated contract validation at revision 12),
 1d64507 / 261228085508.0.0 / sequence 93, live 2026-12-28 12:13 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #508, release 93 / continuous merge: Clarify Desk fees and position details on phones and desktop (r136-a) (#447). Results: clarify phone totals after fees and tighten report captions (r136-b) (#446). Clarify Settings and System copy and keep the Events heading stable (r136-c) (#445). Clarify History and Account charts and keep comparisons steady (r136-d) (#448). Center kept holdings and improve Desk phone summaries (r137-a) (#452). Clarify read-only Settings and System copy on phones (r137-c) (#450). Even out History Money spacing and clarify Account notes (r137-d) (#451). Compact Desk positions and improve phone wrapping (r138-a) (#456). Results: fit long tickers and amounts, simplify notes on phones and desktop (r138-b) (#455). Clarify AI capacity and fix Settings spacing and System path wrapping (r138-c) (#454). Harden CDP refresh promises and speed up screenshots (r139-c) (#458). Speed up P3 board visits and harden browser cleanup (r139-a) (#459). Speed up signed-out DOM checks and harden shard cancellation (r139-b) (#460). Batch P4 Results browser reads and clean up fallback scripts (r140-a) (#463). Browse older Desk changes on the paper dashboard (r140-c) (#461). Reuse stable paper Desk position rows on refresh (r140-b) (#462). Restore plain Node Board Settings tests and catch loader drift in package CI (r141-b) (#465). Speed up live DOM queries in the Node signed-out preview matrix (r141-a) (#466). Speed up shared Chrome screen audits in P3, P4 and P5 (r142-a) (#471). Reject missing or duplicate P5 groups and incomplete Settings sweeps (r142-b) (#470). Give the paper Results calendar one Tab stop and arrow navigation (r141-c) (#467). Filter long System change logs by send outcome (r142-d) (#468). Show Vienna years in multi-year Account chart readings (r142-c) (#469). Explain why each paper Curve value is estimated (r143-c) (#473). Catch missed Board privacy and read-only checks in P3 (r143-b) (#475). Reduce attribute work in signed-out Chrome captures (r143-a) (#476). Reject incomplete, misassigned and unexpected P6 browser evidence (r144-b) (#477). Keep open paper dashboard explanations visible on resize (r144-c) (#478). Overlap strict Chrome worker setup and diagnose CDP timeouts (r144-a) (#480). Check each Results budget click against its render reason (r145-b) (#481). Reuse civil date ordinals in the independent Results reference (r145-a) (#483). Keep grouped closes inside the Results summary chart (r145-c) (#482). Catch invalid P3 Board worker durations and setup fallbacks (r146-b) (#487). Reuse exact wall-clock conversions in paper Desk rendering (r146-a) (#485). Show the Vienna data date and distinguish the repeated hour on sign-out (r146-c) (#486). Reject empty and double-counted browser groups in P3–P5 (r147-b) (#489). Show both ages when Board numbers stop changing (r147-c) (#490). Speed up seeded Results layout comparisons (r147-a) (#491). Require a busy final host sample for Board and Results CI exceptions (r148-b) (#493). Keep paper Appearance aligned with the current tab’s theme (r148-c) (#494). Speed up Open matrix fixture setup and exact HTML lookups (r148-a) (#496). Keep invalid probe clocks from scaling Board and Results CI limits (r149-b) (#497). Speed up shared Results calendar date reads (r149-a) (#499). Explain why paper Results uses different trade counts (r149-c) (#498). Reject incomplete P3 Board long-task evidence (r150-b) (#501). Speed up the Today matrix without skipping renders (r150-a) (#502). Catch invisible tooltips and headings in P3 keyboard help (r151-b) (#504).; contracts unchanged from release 92),
 c624253 / 261226111241.0.0 / sequence 92, live 2026-12-28 09:00 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #444, release 92 / continuous merge: Desk tab: less small print and clearer Today card (Tick F2/F5 follow-ups) (r104-a) (#340). Charts: one short interaction hint instead of gesture small print (Tick F2) (r104-c) (#341). Results tab: less small print, no duplicated hero figure (Tick F2 + #232 L1) (r104-b) (#342). Clarify Settings and System status rows and Events filters (r135-d) (#442).; contracts unchanged from release 91),
@@ -954,22 +955,27 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 87f665ea67297753d68a493e33c6129ec3e2380d,
-`inspr-calver-3` / 261229100556.0.0 / sequence 95. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-JoeDesk main CI run `52500943663` attempt 1 passed package, browser and Docker validation and produced identical builds.
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 846f7b02639fa5ac869ff6465899b4423df4bb63,
+`inspr-calver-3` / 261229204934.0.0 / sequence 96. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+JoeDesk main CI run `52616094648` attempt 1 passed package, browser and Docker validation and produced identical builds.
 `release-set.json` SHA256 is
-`6ba1b05bd0e76ad488b2f188e84ef2ae14ef3041e8fc3c4bafb8259dbb153ac4`.
-Its source closure SHA256 is `6ab005d22f325ddc25e77956e5a07eea37f86f5c75a5b7e592f0d1f1a90681e7`.
-Image `csb0-joe-board:source-5d82f7b55a3b3870533a952e20cbdca1f31d28ab`
-has digest `sha256:dafa00d4b36020f156ca28ea71d768250a2dcf8602b4304eb00a9bd428acc108`.
+`ef5fe122c1d2dcc86145d3e053d67e737d03ab75eabb805c67b54ef4c3fbb5c7`.
+Its source closure SHA256 is `e5ecd16058f2deebaff267af65104165ac7b57284b8923bd658039bf3a9cf2b4`.
+Image `csb0-joe-board:source-6de15a0fbf8d62e3f9c05f06afa87400844e2192`
+has digest `sha256:3bfffbba168f53cc80856783ed5c824724169bf8106d13ca910875189005cf10`.
 To roll back the board, revert this pin PR and switch csb0. With `pull_policy = never` the
-rollback target is `csb0-joe-board:source-11c973deb2e4d83b09f1bde89387af884e3e8496` (sequence 94, image digest
-`sha256:70f4dbb517a8cc63780f0ec8a528b10479279d34fe65afa77f75947c280ee935`). Release 94 went live on csb0 at 2026-12-29 06:30 Europe/Vienna with `/joe/healthz` verified. The repository has no adoption record.
+rollback target is `csb0-joe-board:source-5d82f7b55a3b3870533a952e20cbdca1f31d28ab` (sequence 95, image digest
+`sha256:dafa00d4b36020f156ca28ea71d768250a2dcf8602b4304eb00a9bd428acc108`). Release 95 went live on csb0 at 2026-12-29 12:51 Europe/Vienna with `/joe/healthz` verified. The repository has no adoption record.
 
-The published release-95 contracts manifest revision 12 has set SHA256
+The published release-96 contracts manifest revision 12 has set SHA256
 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 Published `release/contracts.json` SHA256 is
 `2d1285a27a74db80df8d843aec98209a6376dd2ea0b742800ad95e073e14c973`.
+Both published hashes match release 95. All 17 files in `contracts/` and
+the published `release/contracts.json` are byte-identical across the two
+releases, including the seven schemas and all three participant requirements.
+
+Release 95 changed both published hashes at revision 12.
 JoeDesk #547 speeds up Vienna day calculations in the Results contract.
 With #548, the History panel withholds an indexed series when its newest
 point is more than five seconds ahead of receipt. Only the set digest and
@@ -991,7 +997,7 @@ Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f453
 The deployed `sets.v2.contracts` declaration stays at release 49's revision 11.
 Its contract set SHA256 is `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`
 and its canonical declaration SHA256 is `654bda444458362836f659ab73380af409beaa226b07eb317a44f0e0beff6930`.
-Both hashes are unchanged from releases 94 and 93. T100 checks the exact published
+Both hashes are unchanged from releases 95, 94, and 93. T100 checks the exact published
 file and allows only the digest, revision and participant status differences
 between the published and deployed declarations. The producer pins and the
 shared r24 pusher/executor image stay fixed.
