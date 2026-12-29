@@ -114,7 +114,7 @@ def check(source=None):
         if item is active:
             for name in ('pusher', 'executor'):
                 require(item[name] and REV.fullmatch(item[name]['nixcfg_rev']) and REV.fullmatch(item[name]['source_tree']) and item[name]['image'], 'active downstream pins missing')
-            require(board['image'] == 'csb0-joe-board:source-' + board['rev'], 'active board image pin')
+            require(board['image'].startswith('ghcr.io/markus-barta/joedesk:' + board['version'] + '@sha256:'), 'active board image pin')
             require(item['pusher']['image'] == item['executor']['image'], 'executor runtime must match the pinned pusher image')
     if source:
         candidate_version = json.loads((source / 'release.json').read_text())
@@ -313,15 +313,14 @@ def selector_regressions():
     spec.loader.exec_module(routing)
     release = check()
     update = 'update = a: b: a // builtins.mapAttrs (n: v: if builtins.hasAttr n a && builtins.isAttrs a.${n} && builtins.isAttrs v then update a.${n} v else v) b;'
-    for selected in ('current', 'previous', 'v2'):
+    # The older sets name images that were built on the host: history, no longer to be selected (OPS-1184).
+    for selected in ('v2',):
         fixture = copy.deepcopy(release)
         fixture['active'] = selected
         active = fixture['sets'][selected]
-        if selected == 'v2':
-            # Synthetic downstream pins exercise evaluation; never producer sign-off.
-            active['board']['image'] = 'csb0-joe-board:source-' + active['board']['rev']
-            for name in ('pusher', 'executor'):
-                active[name] = copy.deepcopy(fixture['sets']['current'][name])
+        # Synthetic downstream pins exercise evaluation; never producer sign-off.
+        for name in ('pusher', 'executor'):
+            active[name] = copy.deepcopy(fixture['sets']['current'][name])
         with tempfile.TemporaryDirectory(prefix='ops354-selector-') as folder:
             folder = pathlib.Path(folder).resolve()
             release_path = folder / 'release.json'
@@ -335,27 +334,17 @@ def selector_regressions():
             args = '''{ lib.recursiveUpdate = update; pkgs = {}; config = {}; inputs.joedesk = { outPath = "/nix/store/joedesk-selector-fixture"; rev = "''' + active['board']['rev'] + '''"; }; }'''
             expr = 'let ' + update + ' in (import ' + str(module) + ' ' + args + ').nixcfg.composeStack.spec.services.joe-board'
             service = json.loads(subprocess.check_output(['nix', 'eval', '--impure', '--json', '--expr', expr], cwd=ROOT))
-            contract = {'service': service, 'excludeFromPull': ['joe-board']}
-            # Only the Dockerfile I/O is stubbed: image, policy and immutable-path
-            # assertions run unchanged against the real evaluated host declaration.
-            with patch.object(pathlib.Path, 'is_file', return_value=True):
-                routing.verify_pinned_build(contract, fixture, active['board']['rev'])
+            contract = {'service': service, 'data': ['/var/lib/joe-board']}
+            routing.verify_image(contract, fixture, active['board']['rev'])
+            for field, value in (('image', 'wrong-image'), ('build', '/nix/store/x'), ('pull_policy', 'never'), ('container_name', None)):
                 broken = copy.deepcopy(contract)
-                broken['service']['pull_policy'] = 'build'
+                broken['service'][field] = value
                 try:
-                    routing.verify_pinned_build(broken, fixture, active['board']['rev'])
+                    routing.verify_image(broken, fixture, active['board']['rev'])
                 except routing.ContractError:
                     pass
                 else:
-                    raise AssertionError('incorrect release policy passed')
-                broken = copy.deepcopy(contract)
-                broken['service']['image'] = 'wrong-image'
-                try:
-                    routing.verify_pinned_build(broken, fixture, active['board']['rev'])
-                except routing.ContractError:
-                    pass
-                else:
-                    raise AssertionError('incorrect release image passed')
+                    raise AssertionError('wrong board service passed: ' + field)
     probes = []
     def fake_request(opener, url, method='GET', extra_headers=None):
         probes.append((url, method, extra_headers or {}))
@@ -386,7 +375,7 @@ def selector_regressions():
     workflow = (ROOT / '.github/workflows/check.yml').read_text()
     for name in ('T100-joedesk-release.py', 'T101-joedesk-operations.mjs', 'T102-joedesk-host-gate.mjs'):
         require(name in workflow, 'JoeDesk regression test missing from CI: ' + name)
-    print('release_selector_fixtures=current,previous,v2 live_mode_fixtures=v1,v2 alias_negatives=ok')
+    print('release_selector_fixtures=v2 live_mode_fixtures=v1,v2 alias_negatives=ok')
 
 
 if __name__ == '__main__':

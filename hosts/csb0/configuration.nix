@@ -77,7 +77,6 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     extraRestartTriggers = [
       hostdashCsb0
       ../../modules/files/hostdash-nginx.conf
-      inputs.joedesk
     ];
     # Safe HERE: all project-csb0 containers are declared in the spec
     # (verified live) — reaps the retired watchtower container.
@@ -91,22 +90,30 @@ assert inputs.joedesk.rev == joeSet.board.rev;
       "uptime-kuma"
     ];
     hostRootCertificates.nodeServices = [ "uptime-kuma" ];
-    autoUpdate.excludeFromPull = [ "joe-board" ];
-    # Build and tag the existing service from the immutable application revision.
-    # `pull_policy = "never"` in every set (OPS-354 attempt 3): the tag embeds the
-    # full source rev and is prestaged once from this exact flake store context;
-    # the cut-over plan pins that image ID. With "build", `just switch` rebuilt the
-    # tag (attempt 2: new ID, pins-running failed). No registry fallback; if the
-    # tag were ever missing, the plan's pinned-ID check refuses whatever runs.
-    # OAuth routers, inbox token, persistent data and Compose identity stay in the spec.
-    spec = lib.recursiveUpdate hostdashPharos.spec {
-      services.joe-board = {
-        build = "${inputs.joedesk}";
-        image = joeSet.board.image;
-        # Rollback selects the retained exact image through this declaration.
-        pull_policy = "never";
-      };
+    # OPS-1184: `sudo container-version put joe-board VERSION@sha256:DIGEST` brings a new version of the JoeDesk board, without
+    # a change here. The set's image is only the base; the set moves when the contracts for hsb0's helpers do.
+    versions.joe-board = {
+      data = [ "/var/lib/joe-board" ];
+      # Well means: it is the version of its image, and it has taken a snapshot from hsb0 within the last two minutes.
+      check = ''
+        version=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' joe-board)
+        docker exec joe-board node -e 'fetch("http://127.0.0.1:8080/joe/healthz").then((r) => r.text()).then(console.log)' |
+          jq -e --arg version "$version" '.version == $version and .snapshotAgeSeconds < 120' >/dev/null
+      '';
+      notAt = [
+        "15:10-15:50"
+        "21:55-22:20"
+      ];
     };
+    # The image is a private package. The same read-only token as for the relay (OPS-528).
+    registryLogins = lib.mkIf (builtins.pathExists "${secretsDir}/csb1-inspr-site-ghcr-pull.age") [
+      {
+        registry = "ghcr.io";
+        username = "markus-barta";
+        passwordFile = "/run/agenix/csb1-inspr-site-ghcr-pull";
+      }
+    ];
+    spec = lib.recursiveUpdate hostdashPharos.spec { services.joe-board.image = joeSet.board.image; };
   };
 
   # OPS-528: pre-create HTTP-01 state as a private regular file before Compose

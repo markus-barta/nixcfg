@@ -42,7 +42,7 @@
         "version": "261229100556.0.0",
         "release_sequence": 95,
         "tag": null,
-        "image": "csb0-joe-board:source-5d82f7b55a3b3870533a952e20cbdca1f31d28ab",
+        "image": "ghcr.io/markus-barta/joedesk:261229100556.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
         "data_schema": "v2",
         "public_health": true
       },
