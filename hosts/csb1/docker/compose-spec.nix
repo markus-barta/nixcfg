@@ -1041,7 +1041,7 @@ in
     # ============================================
     workshop = {
       # Built outside and loaded with `docker load`, in no registry (RUNBOOK). A new version is a new tag; its label says which commit.
-      image = "workshop:2026-12-29.3";
+      image = "workshop:2026-12-29.4";
       pull_policy = "never";
       container_name = "workshop";
       restart = "unless-stopped";
