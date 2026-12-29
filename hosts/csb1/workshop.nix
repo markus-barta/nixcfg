@@ -31,6 +31,7 @@ let
       pkgs.docker-compose
       pkgs.findutils
       pkgs.gnused
+      pkgs.gnutar
       pkgs.jq
       pkgs.skopeo
       pkgs.sqlite
@@ -65,7 +66,7 @@ let
       cd ${root}
       # Only what workshop-backup wrote or this command put aside. Both keep their names when they come out of restic.
       if ! [[ $copy =~ ^[A-Za-z0-9/._-]*/(workshop|before-restore|before-version|failed-version)-[0-9]{8}T[0-9]{6}$ ]] \
-        || [ -s "$copy/workshop.sqlite-wal" ] || [ -s "$copy/drafts.sqlite-wal" ]; then
+        || [ -s "$copy/workshop.sqlite-wal" ] || [ -s "$copy/drafts.sqlite-wal" ] || [ -s "$copy/drafts.sqlite.from-wal" ]; then
         echo "please take a folder backup/workshop-<time>, before-restore-<time>, before-version-<time> or failed-version-<time>, under that name" >&2
         exit 2
       fi

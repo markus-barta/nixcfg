@@ -248,7 +248,7 @@ Two ways in, and no published port:
   Everything is written to `/var/lib/csb1-docker/workshop-versions/log`; the running version and the two before it stay there,
   and in restic.
   Without an image `workshop:live`, `docker compose up` fails for the whole stack. On a new host, before the switch:
-  `docker load -i workshop-versions/<number>.tar && docker tag workshop:<number> workshop:live`.
+  `docker load -i workshop-versions/<number>.tar && docker tag workshop:new workshop:live`.
 
 - **Data:** a state is always a whole folder: `workshop.sqlite`, `drafts.sqlite` once there are drafts, and `drafts.sqlite.from` if a starting place was chosen (uid 10061).
   Under `/var/lib/csb1-docker/workshop/`, `data/` is the live one. `workshop-backup.timer` writes a complete, checked copy to
