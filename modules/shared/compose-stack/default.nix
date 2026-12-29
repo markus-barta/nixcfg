@@ -148,10 +148,20 @@ let
   # so the reconcile and the autoUpdate timer — and anything else that adopts
   # this lock — serialize here instead of racing on transitional container
   # names, which is exactly how the hsb1 cutover failed its first attempt.
-  compose =
+  compose = file: "${if cfg.versions == { } then locked else cfg.versionsPrefix} ${composeWith file}";
+  # What is active right now, so that nothing in it changes with the spec.
+  composeActive =
+    (if cfg.versions == { } then locked else "/run/current-system/sw/bin/container-version compose")
+    + " "
+    + composeWith "/etc/compose/${cfg.stackName}/docker-compose.yml";
+  composeWith =
     file:
-    "${pkgs.docker-compose}/bin/docker-compose -p ${lib.escapeShellArg cfg.project} -f ${file} ${projectDirFlag}";
+    "${pkgs.docker-compose}/bin/docker-compose -p ${lib.escapeShellArg cfg.project} -f ${file} ${versionsFlag}${projectDirFlag}";
   locked = "${pkgs.util-linux}/bin/flock -w 570 /run/lock/compose-${cfg.stackName}.lock";
+
+  # OPS-1184: the versions of some services stand in a record on the host, see ./versions.nix. The command there takes the
+  # lock, makes compose's second file from the record and runs compose.
+  versionsFlag = lib.optionalString (cfg.versions != { }) "-f ${cfg.versionsOverride} ";
 
   # OPS-1039: see serviceRestartTriggers. The file comes from /etc and not from the store, so
   # that a changed spec restarts the reconcile and not this unit.
@@ -177,7 +187,7 @@ let
       startLimitIntervalSec = 300;
       startLimitBurst = 3;
       script = ''
-        ${locked} ${compose "/etc/compose/${cfg.stackName}/docker-compose.yml"} up -d --no-deps ${lib.escapeShellArg svc}
+        ${composeActive} up -d --no-deps ${lib.escapeShellArg svc}
       '';
     };
 
@@ -218,6 +228,7 @@ in
 {
   # Apart from the config below, because these unit names are computed as a set.
   imports = [
+    ./versions.nix
     {
       systemd.services = lib.mkIf (cfg.enable && cfg.reconcile) (
         lib.mapAttrs' serviceUnit cfg.serviceRestartTriggers
@@ -597,10 +608,10 @@ in
           startLimitBurst = 3;
 
           script = ''
-            ${locked} ${compose composeFile} up -d${lib.optionalString cfg.removeOrphans " --remove-orphans"}
+            ${compose composeFile} up -d${lib.optionalString cfg.removeOrphans " --remove-orphans"}
           ''
           + lib.concatMapStrings (svc: ''
-            ${locked} ${compose composeFile} up -d --force-recreate --no-deps ${lib.escapeShellArg svc}
+            ${compose composeFile} up -d --force-recreate --no-deps ${lib.escapeShellArg svc}
           '') cfg.postRecreate;
         }
         (registryAuth "")
@@ -630,6 +641,9 @@ in
               environment.COMPOSE_UPDATE_DEPLOY_LOCKS = lib.concatStringsSep ":" (
                 [ "/run/nixos/switch-to-configuration.lock" ] ++ cfg.autoUpdate.deployLocks
               );
+              # OPS-1184: see versionsFlag.
+              environment.COMPOSE_UPDATE_VERSIONS = lib.mkIf (cfg.versions != { }) cfg.versionsOverride;
+              environment.COMPOSE_UPDATE_VERSIONS_PREFIX = lib.mkIf (cfg.versions != { }) cfg.versionsPrefix;
               serviceConfig = {
                 Type = "oneshot";
                 # Remembers that the last run did not reach the registry (OPS-789).
@@ -647,7 +661,11 @@ in
                   # untargeted pull skips profile-gated services. Explicitly
                   # targeting them would activate them for the pull. Excluded
                   # services are still converged by `up -d --pull never` below.
-                  pullTargets = lib.filter (svc: !(lib.elem svc cfg.autoUpdate.excludeFromPull)) (
+                  # OPS-1184: a version from the record is changed by container-version alone.
+                  excluded =
+                    cfg.autoUpdate.excludeFromPull
+                    ++ lib.concatLists (lib.mapAttrsToList (name: version: [ name ] ++ version."with") cfg.versions);
+                  pullTargets = lib.filter (svc: !(lib.elem svc excluded)) (
                     lib.attrNames (
                       lib.filterAttrs (_: service: service ? image && (service.profiles or [ ]) == [ ]) (
                         cfg.spec.services or { }
@@ -655,7 +673,7 @@ in
                     )
                   );
                   pullMode =
-                    if cfg.autoUpdate.excludeFromPull == [ ] then
+                    if excluded == [ ] then
                       "all"
                     else if pullTargets == [ ] then
                       "none"

@@ -324,6 +324,14 @@ in
     ];
     # OPS-1039: a rotated relay key recreates the smtp container and nothing else.
     serviceRestartTriggers.smtp = [ config.age.secrets.hsb1-mailrelay-env.file ];
+    # OPS-1184: `sudo container-version put pixdcon2-edge TAG@sha256:DIGEST` brings a new version, without a change here.
+    versions.pixdcon2-edge = {
+      data = [
+        "/home/mba/docker/mounts/pixdcon2-edge"
+        "/home/mba/docker/mounts/pixdcon/scenes/pixoo/.state"
+      ];
+      check = "curl -fsS -m 5 http://127.0.0.1:8080/ | grep -F '<title>pixdcon' >/dev/null";
+    };
     # All project-docker services are declared here. PIXD-117: also removes
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;

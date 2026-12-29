@@ -89,6 +89,12 @@ if [[ -n "${DOCKER_CONFIG:-}" && -e "$DOCKER_CONFIG/registry-unreachable" ]]; th
 fi
 
 compose_args=(-p "$project" -f "$expected_resolved")
+# OPS-1184: versions that stand in a record on the host. The lock is held until the end, so the file stays right.
+if [[ -n "${COMPOSE_UPDATE_VERSIONS:-}" ]]; then
+  read -r -a versions_prefix <<<"$COMPOSE_UPDATE_VERSIONS_PREFIX"
+  "${versions_prefix[@]}" true
+  compose_args+=(-f "$COMPOSE_UPDATE_VERSIONS")
+fi
 if [[ -n "$project_directory" ]]; then
   compose_args+=(--project-directory "$project_directory")
 fi

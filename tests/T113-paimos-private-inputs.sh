@@ -76,6 +76,8 @@ standalone = {
         'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
     ('emergency-login-vm.yml', 'emergency-login-vm'):
         'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
+    ('container-version-vm.yml', 'container-version-vm'):
+        'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
     ('hostdash-export-vm.yml', 'hostdash-export-vm'):
         'standalone NixOS test via verified public <nixpkgs>; no repository flake or private input',
     # T125 parses modules and evaluates hausnetz-cd-eval.nix with stubbed inputs;

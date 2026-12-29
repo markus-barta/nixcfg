@@ -3123,6 +3123,25 @@ container `pixdcon2-edge`. The old
 `docker/mounts/hsb1-home/index.html` is not served: nginx mounts the HostDash
 package at `/etc/hostdash/hsb1/share/hostdash-hsb1`.
 
+**A new version (OPS-1184)** needs no pull request and no switch. CI builds the
+image, then:
+
+```bash
+ssh mba@hsb1.lan sudo container-version put pixdcon2-edge TAG@sha256:DIGEST # about half a minute
+ssh mba@hsb1.lan sudo container-version back pixdcon2-edge                  # the version before; --with-data also takes its data
+ssh mba@hsb1.lan sudo container-version list
+```
+
+The command takes only newer images of the same repository, copies the data, replaces
+only this container and asks whether it is well. Otherwise the version and the data
+from before come back by themselves. Exit code 0: it runs, 2: nothing changed, 3: the
+version from before runs again, 4: somebody must look. Which version runs stands in
+`/var/lib/container-versions/hsb1.json`, with a log beside it and the copies under
+`data/`; all of it is in the backup, except the log. Nobody edits these files by hand.
+`container-versions-check.timer` compares them with what runs every 15 minutes, and
+repairs a change that a crash cut off. The image in `docker/compose-spec.nix` only
+counts on a host without this record.
+
 **OPS-782 — funkeykid scene, final split:** the dual-mount transition is over.
 pixdcon2-edge mounts
 `/home/mba/docker/mounts/funkeykid-scene` at `/data/scenes/funkeykid:ro` and
