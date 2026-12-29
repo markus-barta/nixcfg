@@ -12,7 +12,7 @@ in
 {
   imports = [ inputs.hausnetz-hsb8.nixosModules.default ];
 
-  # Options: hausnetz@d0f1b17d nix/module.nix. No login, as on hsb0; seed stays null (empty site).
+  # Options: hausnetz@9c7ebf8e nix/module.nix. No login, as on hsb0; seed stays null (empty site).
   services.hausnetz = {
     enable = true;
     listen = "0.0.0.0:8377";
