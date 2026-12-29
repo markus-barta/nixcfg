@@ -2,6 +2,7 @@
 # A new version of the workshop's program goes live, or the version before comes back by itself (OPS-1183). Used by workshop.nix.
 # Everything around the program (user, limits, folders, routes, keys) stays in the reviewed compose spec, which names one
 # local image: workshop:live. This command is the only thing that moves that name.
+# Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
 usage() {
   echo "usage: sudo workshop-version put ARCHIVE.tar.gz SHA256 [--new-tables] | back | list" >&2
   exit 2
@@ -25,7 +26,14 @@ fi
 
 # In a unit of its own: a lost connection must not stop it halfway, and there is never a second one.
 if [ -z "${WORKSHOP_VERSION_UNIT:-}" ]; then
-  [ "$1" = back ] || set -- put "$(realpath -e "$2")" "${@:3}"
+  if [ "$1" = put ]; then
+    file=$(realpath -e "$2") || exit 2
+    set -- put "$file" "${@:3}"
+  fi
+  if systemctl is-active -q workshop-version; then
+    echo "nothing changed: another one is running" >&2
+    exit 2
+  fi
   exec systemd-run --quiet --pipe --wait --collect --unit=workshop-version --setenv=WORKSHOP_VERSION_UNIT=1 \
     --property=RuntimeMaxSec=600 --property=TimeoutStopSec=240 "$0" "$@"
 fi
@@ -130,11 +138,15 @@ undo() {
   docker logs --tail 30 workshop 9>&-
   docker stop workshop >/dev/null
   if [ "$saved" = yes ]; then
-    mv -T data "failed-version-$stamp" && cp -a "$before" data
+    # The copy is whole before anything moves.
+    if ! { cp -a "$before" "back-$stamp" && mv -T data "failed-version-$stamp" && mv -T "back-$stamp" data; }; then
+      say "LOOK NOW: the data from before could not be put back, the workshop stands still; the data is in $root/$before"
+      exit 4
+    fi
   fi
   if use "$live"; then
     say "the version from before runs again: $(running)"
-    exit 1
+    exit 3
   fi
   say "LOOK NOW: the version from before doesn't get healthy either"
   exit 4
@@ -192,6 +204,9 @@ if [ "$1" = put ]; then
   echo "$version" >"$versions/last"
   # Three versions to go back to, and the data from before the last twenty changes.
   kept | tail -n +4 | while read -r old; do rm "$versions/$old.tar"; done
+elif [ -e "$versions/$now.tar" ]; then
+  # Whoever goes back again must not land on the version that was just left.
+  mv "$versions/$now.tar" "$versions/left.tar"
 fi
 find . -maxdepth 1 \( -name 'before-version-*' -o -name 'failed-version-*' \) -printf '%f\n' | sort -t- -k3 | head -n -20 | while read -r old; do rm -r "$old"; done
 say "live: $version${commit:+ (commit $commit)}; sets $sets, nights $nights, drafts $drafts as before; the data from before: $root/$before"

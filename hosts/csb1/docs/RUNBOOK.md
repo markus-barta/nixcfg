@@ -238,7 +238,7 @@ Two ways in, and no published port:
   and the time of the nightly jobs. It copies the data to `before-version-<time>/`, starts the new version, and waits a minute
   at most. If it isn't healthy, has fewer sets, nights or drafts than before, or changes the tables, the version from before
   comes back by itself with that copy, and what the new one did to the data stays in `failed-version-<time>/`. Exit code 0: it
-  runs. 1: the version from before runs again. 2: nothing changed. 4: look now. A version that changes the tables on purpose:
+  runs. 2: nothing changed. 3: the version from before runs again. 4 or any other: look now. A version that changes the tables on purpose:
   add `--new-tables`, by hand only; the way back is then `workshop-version back` and `workshop-restore` with the copy.
   Everything is written to `/var/lib/csb1-docker/workshop-versions/log`; the last three versions stay there, and in restic.
 
