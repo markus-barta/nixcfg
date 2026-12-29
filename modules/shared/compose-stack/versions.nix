@@ -1,0 +1,178 @@
+# OPS-1184: services whose version is not a matter of the configuration. The spec keeps everything around the program (user,
+# network, keys, folders, limits) and one base image, which only counts on a host that has no record yet. Which version runs
+# stands in the record /var/lib/container-versions/<stackName>.json. Only `container-version` writes it, compose reads it as a
+# second file. So a new version needs no change here, no switch and waits for nobody.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.nixcfg.composeStack;
+  inherit (cfg) versions stackName;
+  services = cfg.spec.services or { };
+  # repository:tag@sha256:digest
+  parts = image: builtins.match "([^@]+):([^:/@]+)@(sha256:[0-9a-f]{64})" image;
+  home = "/var/lib/container-versions";
+  settings = pkgs.writeText "container-versions-${stackName}.json" (
+    builtins.toJSON {
+      stack = stackName;
+      record = "${home}/${stackName}.json";
+      override = cfg.versionsOverride;
+      lock = "/run/lock/compose-${stackName}.lock";
+      deployLocks = [ "/run/nixos/switch-to-configuration.lock" ] ++ cfg.autoUpdate.deployLocks;
+      arch = pkgs.go.GOARCH;
+      logins = cfg.registryLogins;
+      compose = [
+        "docker-compose"
+        "-p"
+        cfg.project
+        "-f"
+        "/etc/compose/${stackName}/docker-compose.yml"
+        "-f"
+        cfg.versionsOverride
+      ]
+      ++ lib.optionals (cfg.projectDirectory != null) [
+        "--project-directory"
+        cfg.projectDirectory
+      ];
+      services = lib.mapAttrs (name: version: {
+        inherit (version)
+          "with"
+          data
+          notAt
+          wait
+          ;
+        base = services.${name}.image;
+        repository = lib.head (parts services.${name}.image);
+        containers = map (service: services.${service}.container_name) ([ name ] ++ version."with");
+        check = lib.optionalString (version.check != "") (
+          lib.getExe (
+            pkgs.writeShellApplication {
+              name = "container-version-check-${name}";
+              runtimeInputs = [
+                pkgs.curl
+                pkgs.jq
+              ];
+              text = version.check;
+            }
+          )
+        );
+      }) versions;
+    }
+  );
+  command = pkgs.writeShellApplication {
+    name = "container-version";
+    runtimeInputs = [
+      config.systemd.package
+      config.virtualisation.docker.package
+      pkgs.coreutils
+      pkgs.docker-compose
+      pkgs.findutils
+      pkgs.gawk
+      pkgs.gnugrep
+      pkgs.jq
+      pkgs.skopeo
+      pkgs.util-linux
+    ];
+    text = "settings=${settings}\n" + builtins.readFile ./container-version.sh;
+  };
+  every = lib.concatMap (name: [ name ] ++ versions.${name}."with") (lib.attrNames versions);
+in
+{
+  options.nixcfg.composeStack = {
+    versions = lib.mkOption {
+      default = { };
+      description = ''
+        Services of our own whose version `container-version` sets on the host (OPS-1184), by service name.
+      '';
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            "with" = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Further services of this stack that run the same image and change together with it.";
+            };
+            data = lib.mkOption {
+              type = lib.types.listOf (lib.types.strMatching "/.+[^/]");
+              default = [ ];
+              description = "Folders on the host that are copied before a change and come back if the new version does not work.";
+            };
+            check = lib.mkOption {
+              type = lib.types.lines;
+              default = "";
+              description = "Shell lines that succeed when the program answers, beyond the health check of its image.";
+            };
+            wait = lib.mkOption {
+              type = lib.types.ints.between 20 600;
+              default = 120;
+              description = "Seconds that the program gets to be well.";
+            };
+            notAt = lib.mkOption {
+              type = lib.types.listOf (
+                lib.types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]"
+              );
+              default = [ ];
+              example = [ "15:10-15:50" ];
+              description = "Times of the day, in the host's time zone, at which it is not changed.";
+            };
+          };
+        }
+      );
+    };
+    versionsOverride = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      internal = true;
+      default = "/run/container-versions/${stackName}.json";
+      description = "The second compose file, made from the record.";
+    };
+    versionsRender = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      internal = true;
+      default = "${lib.getExe command} render";
+      description = "Makes the second compose file. To be run under the lock of the stack.";
+    };
+  };
+
+  config = lib.mkIf (cfg.enable && versions != { }) {
+    assertions = [
+      {
+        assertion = lib.all (service: services ? ${service}) every && lib.allUnique every;
+        message = "composeStack.versions names a service that the spec does not have, or one twice.";
+      }
+      {
+        assertion = lib.all (
+          service: services.${service} ? container_name && parts (services.${service}.image or "") != null
+        ) every;
+        message = "composeStack.versions: each service needs a container_name and a base image repository:tag@sha256:digest.";
+      }
+      {
+        assertion = lib.all (
+          name: lib.all (service: services.${service}.image == services.${name}.image) versions.${name}."with"
+        ) (lib.attrNames versions);
+        message = "composeStack.versions: services that change together need the same base image.";
+      }
+    ];
+    environment.systemPackages = [ command ];
+    # Whether what runs is what is written down. A failed unit is what the daily look at the hosts reports.
+    systemd.services.container-versions-check = {
+      description = "Compare the running container versions with the record (OPS-1184)";
+      after = [ "compose-${stackName}.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe command} check";
+      };
+    };
+    systemd.timers.container-versions-check = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "*:07/15";
+        RandomizedDelaySec = "1m";
+      };
+    };
+  };
+}

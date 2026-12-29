@@ -44,9 +44,8 @@
 # ── carried from the retired docker-compose.yml ──
 # name: miniserver24
 let
-  # pixdcon main b365d1a (PIXD-235 an Ulanzi clock that lost power gets its page again);
-  # rollback: sha-1320d2e, keeping the current store; multi-arch image built by CI;
-  # updated only by PR
+  # OPS-1184: only the base image, for a host without a record. The running version is set by container-version and
+  # stands in /var/lib/container-versions/hsb1.json; it needs no change here.
   pixdcon2EdgeImage = "ghcr.io/markus-barta/pixdcon2:sha-b365d1a@sha256:250633e1d52274ee6c68775198cd2fa2beca8cc7d670cb938002a9e72eb2aeac";
 in
 {

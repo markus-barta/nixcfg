@@ -89,6 +89,10 @@ if [[ -n "${DOCKER_CONFIG:-}" && -e "$DOCKER_CONFIG/registry-unreachable" ]]; th
 fi
 
 compose_args=(-p "$project" -f "$expected_resolved")
+# OPS-1184: versions that stand in a record on the host.
+if [[ -n "${COMPOSE_UPDATE_VERSIONS:-}" ]]; then
+  compose_args+=(-f "$COMPOSE_UPDATE_VERSIONS")
+fi
 if [[ -n "$project_directory" ]]; then
   compose_args+=(--project-directory "$project_directory")
 fi
