@@ -218,35 +218,44 @@ Two ways in, and no published port:
 - **The person:** Zitadel project Workshop with the role `workshop:user`, then the list of subject ids on the host, then the
   app's own list `SD_OWNERS`. All three hold the same one subject id, never an address. The proxy sets the headers
   `X-Workshop-Key` and `X-Workshop-User` and drops them from outside; without that key the app answers 401.
-- **Two programs,** each with a bearer key of its own: `GET /api/game/set` and `POST /api/game/nights` (at most 8 KiB), and
+- **Two programs,** each with a bearer key of its own: `GET /api/game/set`, `GET /api/game/level` and `POST /api/game/nights` (at most 8 KiB), and
   `POST /api/helpers/status` and `POST /api/helpers/version` (at most 16 KiB). For each pair and
   each caller 60 requests a minute on average with a burst of 30, and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
-- **New version:** only this container changes, no switch. The spec names the local image `workshop:live`; the image is in no
-  registry. Build it elsewhere for linux/amd64 with a tag of its own (`<date>.<number>`) and
-  `--label org.opencontainers.image.revision=<commit>`, save it as `workshop-<tag>.tar.gz`, copy it to `~/image-backups/` on
-  csb1 (it stays there: the only copy for a recovery) and compare the sha256. Then on csb1:
+- **New version:** only this container changes, no switch. The spec names the local image `workshop:live`, and the command
+  `workshop-version` is the only thing that moves this name. Build the image elsewhere for linux/amd64 with
+  `--label org.opencontainers.image.version=<number>` and `--label org.opencontainers.image.revision=<commit>`, save it with
+  `docker save … | gzip`, copy the archive to csb1, then:
 
   ```bash
-  gunzip -c ~/image-backups/workshop-<tag>.tar.gz | docker load
-  sudo systemctl start workshop-backup                         # must succeed: the state from right before
-  docker tag workshop:<tag> workshop:live
-  sudo systemctl restart compose-csb1-workshop                 # starts only this container again, with the new version
-  docker ps --filter name='^workshop$'                         # healthy within a minute
-  docker exec workshop node server.mjs check-data /data/workshop.sqlite
+  sudo workshop-version put workshop-<number>.tar.gz <sha256>    # a few seconds of pause
+  sudo workshop-version back                                     # the version before; the data stays as it is
+  sudo workshop-version back --with-data                         # the version before and the data from right before the change
+  sudo workshop-version list
   ```
 
-  Back: load the archive of the version before if the daily clean-up took its image, give it the name `workshop:live`, and
-  restart `compose-csb1-workshop` again; the data as well with `workshop-restore`, if the new version changed it.
-  Without an image `workshop:live`, `docker compose up` fails for the whole stack: on a new host load and tag it before the switch.
+  `put` refuses another checksum, a number that isn't newer, an image with other settings (user, command, environment, port,
+  labels), and the time of the nightly jobs. It stops the program, copies the data to `before-version-<time>/`, starts the new
+  version, and waits a minute at most. If it isn't healthy, a table has fewer rows than before, or the tables themselves are
+  different, the version from before comes back by itself with that copy; what the new one did to the data stays in
+  `failed-version-<time>/` (or `damaged-version-<time>/`, which `workshop-restore` won't take). It counts rows, it doesn't read
+  drawings: a version that spoils a drawing without losing a row goes online, and the copy from before is the way back.
+  Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4 or any other: look now.
+  A version that changes the tables on purpose: add `--new-tables`, by hand only. If the version before can't read the new
+  tables, go back with `sudo workshop-version back --with-data`: program and data from right before that version; what was drawn
+  since then is set aside in `before-version-<time>/`.
+  Everything is written to `/var/lib/csb1-docker/workshop-versions/log`; the running version and the two before it stay there,
+  and in restic.
+  Without an image `workshop:live`, `docker compose up` fails for the whole stack. On a new host, before the switch:
+  `docker load -i workshop-versions/<number>.tar && docker tag workshop:new workshop:live`.
 
-- **Data:** a state is always a whole folder: `workshop.sqlite`, and `drafts.sqlite` once there are drafts (uid 10061).
+- **Data:** a state is always a whole folder: `workshop.sqlite`, `drafts.sqlite` once there are drafts, and `drafts.sqlite.from` if a starting place was chosen (uid 10061).
   Under `/var/lib/csb1-docker/workshop/`, `data/` is the live one. `workshop-backup.timer` writes a complete, checked copy to
   `backup/workshop-<time>/` at 01:05 (up to three more tries, normally done long before restic), restic takes everything at
   01:30; the copies stay about 14 days. By hand: `sudo systemctl start workshop-backup`.
-- **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>`, or such a folder out of restic,
-  under the same name. It never takes the live folder: its last changes can be in the `-wal` files. The command checks a copy
+- **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>`, one of the folders
+  `before-restore-<time>`, `before-version-<time>` or `failed-version-<time>`, or such a folder out of restic under the same name. It never takes the live folder: its last changes can be in the `-wal` files. The command checks a copy
   of the given folder, stops the app, puts the live folder aside as `before-restore-<time>/` and makes the checked copy the live
   one; the given folder stays as it is. Until it stops the app, a failure leaves the live data untouched. If a later step fails
   before the copy is in place, the state from before goes back, and the command says whether the app is healthy. If the app
@@ -258,10 +267,11 @@ Two ways in, and no published port:
 - **First data, or data from another machine:** a pair written there with `node server.mjs export-online`. Put it into a folder
   named `workshop-<time>` as `workshop.sqlite` and, if there is one, `drafts.sqlite` (other files are refused), then
   `workshop-restore` it. Afterwards `docker exec workshop node server.mjs check-data /data/workshop.sqlite` must print the same
-  line as on the other machine. Until then the app only says "Not filled yet." and answers the two programs with 503.
+  line as on the other machine. Until the first populated state is restored, the app only says "Not filled yet." and answers
+  the two programs with 503.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
-  again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
+  again, run `sudo systemctl restart workshop-folders`. Load the image first, see above.
   `workshop-restore` needs the container: on a new host switch first, let it start empty, then restore.
 - **Secrets:** `csb1-workshop-env` (the three keys, the subject id, `SD_PROJECT_URL`) and `csb1-workshop-auth-env`. Both hold the same pages
   key: rotate them together. Each program keeps its key in a file on its own machine.
