@@ -96,7 +96,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
       data = [ "/var/lib/joe-board" ];
       # Well means: it is the version of its image, and it has taken a snapshot from hsb0 within the last two minutes.
       check = ''
-        version=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' joe-board)
+        version=$(docker ps --filter 'name=^joe-board$' --format '{{.Label "org.opencontainers.image.version"}}')
         docker exec joe-board node -e 'fetch("http://127.0.0.1:8080/joe/healthz").then((r) => r.text()).then(console.log)' |
           jq -e --arg version "$version" '.version == $version and .snapshotAgeSeconds < 120' >/dev/null
       '';
