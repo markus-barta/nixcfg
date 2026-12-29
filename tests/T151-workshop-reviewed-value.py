@@ -2,9 +2,9 @@
 """NIX-615: the workshop's two services in the csb1 spec are exactly the reviewed ones.
 
 This compares one value and nothing else: every field of `workshop` and `workshop-auth` as the spec evaluates them (the label
-ops.auth-config-sha256 brings docker/workshop/auth.yaml in). The app's own image has a fixed local name, which only the command workshop-version moves. After a change:
-review it, then pin the value that this test prints. It says nothing about the routes of other services; those are compared
-in the running Traefik before and after a switch. Offline; no secret is read.
+ops.auth-config-sha256 brings docker/workshop/auth.yaml in). The app's own image has a fixed local name; which version it stands
+for is decided on the host. After a change: review it, then pin the value that this test prints. It says nothing about the
+routes of other services; those are compared in the running Traefik before and after a switch. Offline; no secret is read.
 """
 
 import copy
@@ -34,7 +34,6 @@ def main() -> int:
     if found != REVIEWED:
         print(f"T151: FAIL the workshop or its proxy changed: review it, then pin {found}", file=sys.stderr)
         return 1
-    assert services[0]["image"] == "workshop:live"
     # The test itself: a changed, a missing and an added field in either service are refused.
     tried = 0
     for place, service in enumerate(services):

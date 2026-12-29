@@ -286,7 +286,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261229043651.0.0-cli@sha256:b0e60983c2aa687b18c270b9706154866cd23574b97b87f642ee003b9d0f32f7"; # release 171 Fused Fin (AEON-3229), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261228220446.0.0-cli@sha256:1fcc2698ebc1ffd32e5e79edc5bba5b1d2d06535eb1c3b864a8a6946736724b2"; # release 170 Exact Efflux (AEON-3222), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
@@ -1040,7 +1040,7 @@ in
     # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
-      # Built outside, in no registry. Only `workshop-version` moves this local name to another version (RUNBOOK).
+      # A fixed local name, in no registry: a new version moves this name and starts this one container again, no switch (RUNBOOK).
       image = "workshop:live";
       pull_policy = "never";
       container_name = "workshop";
