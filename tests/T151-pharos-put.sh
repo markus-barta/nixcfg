@@ -17,7 +17,10 @@ fake gh 'while [ $# -gt 0 ]; do case $1 in --pattern) f=$2 ;; --dir) d=$2 ;; esa
 fake cosign '[ ! -e "$WORK/unsigned" ]'
 fake python3 'exit 0'
 fake tailscale 'cat "$WORK/tailnet.json"'
-fake ssh 'echo "$*" >>"$WORK/ssh.log"; ! grep -q "$(cat "$WORK/refuses")" <<<"$*" || exit 3'
+fake ssh 'echo "$*" >>"$WORK/ssh.log"
+if grep -q "$(cat "$WORK/refuses")" <<<"$*"; then exit 3; fi
+if grep -q "$(cat "$WORK/has")" <<<"$*"; then echo "nothing changed: this version runs already" >&2; exit 2; fi
+if grep -q "$(cat "$WORK/busy")" <<<"$*"; then echo "nothing changed: another one is running" >&2; exit 2; fi'
 jq -n '{Peer: ([["csb0", 1], ["csb1", 2], ["hsb0", 3], ["hsb1", 4], ["hsb8", 5], ["hsb9", 6]]
   | map({key: .[0], value: {DNSName: (.[0] + ".example."), TailscaleIPs: ["192.0.2.\(.[1])"]}}) | from_entries)}' >"$work/tailnet.json"
 release() { jq -n --arg r "$1" '{tag: "v261229120000.0.0", reference: $r}' >"$work/release.json"; }
@@ -33,7 +36,7 @@ fail() {
 }
 good=ghcr.io/inspr-at/pharos/pharosd:261229120000.0.0@$digest
 release "$good"
-echo nobody >"$work/refuses"
+for who in refuses has busy; do echo nobody >"$work/$who"; done
 
 put v261229120000.0.0
 [ $rc = 0 ] && [ "$(wc -l <"$work/ssh.log")" -eq 6 ] || fail "all six hosts"
@@ -53,7 +56,28 @@ put latest
 echo 192.0.2.1 >"$work/refuses"
 put v261229120000.0.0
 [ $rc = 3 ] && [ "$(wc -l <"$work/ssh.log")" -eq 2 ] || fail "stops at the first host that refuses"
+grep -q "the version before runs there again" "$work/out" || fail "says what happened"
 echo nobody >"$work/refuses"
+echo 192.0.2.2 >"$work/has"
+put v261229120000.0.0
+[ $rc = 0 ] && [ "$(wc -l <"$work/ssh.log")" -eq 6 ] || fail "passes over a host that has it already"
+echo nobody >"$work/has"
+echo 192.0.2.2 >"$work/busy"
+put v261229120000.0.0
+[ $rc = 2 ] && [ "$(wc -l <"$work/ssh.log")" -eq 1 ] || fail "nothing changed for another reason"
+echo nobody >"$work/busy"
+
+# Without the dashboard's host nothing goes out.
+mkdir -p "$work/repo/scripts"
+cp "$root/scripts/pharos-put.sh" "$work/repo/scripts/"
+for host in csb0 hsb0; do
+  mkdir -p "$work/repo/hosts/$host/docker"
+  cp "$root/hosts/$host/docker/compose-spec.nix" "$work/repo/hosts/$host/docker/"
+done
+: >"$work/ssh.log"
+rc=0
+PATH=$work/bin:$PATH "$work/repo/scripts/pharos-put.sh" v261229120000.0.0 >"$work/out" 2>&1 || rc=$?
+[ $rc = 1 ] && [ ! -s "$work/ssh.log" ] || fail "no dashboard"
 
 release "ghcr.io/somebody/pharosd:261229120000.0.0@$digest"
 put v261229120000.0.0

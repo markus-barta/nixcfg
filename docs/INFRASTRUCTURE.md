@@ -315,10 +315,12 @@ switch.
 A new Pharos release needs no change here and no switch (OPS-1184):
 `nix shell nixpkgs#cosign -c scripts/pharos-put.sh vVERSION` checks the signature
 of the release and runs `container-version put` on csb1 and then on every other
-host with a reporter. It stops at the first host that does not take it; the
-version before is back there already. `sudo container-version list` on a host
-shows what runs, `sudo container-version back pharosd` (elsewhere
-`pharos-beacon`) goes back.
+host with a reporter. It stops at the first host that does not take it and says
+whether the version before runs there again (code 3), nothing changed (2) or
+somebody must look (anything else, also a lost connection). The hosts before it
+keep the new version; started again, the script passes over them.
+`sudo container-version list` on a host shows what runs,
+`sudo container-version back pharosd` (elsewhere `pharos-beacon`) goes back.
 
 The images in the compose specs are only the base for a host without a record.
 `pharos-release-rollout.yml` moves them, started by hand. `pharos-release.json` records the stable channel, explicit version

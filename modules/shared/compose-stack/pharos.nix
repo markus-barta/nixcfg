@@ -5,8 +5,9 @@
 let
   cfg = config.nixcfg.composeStack;
   services = cfg.spec.services or { };
+  # Its latest word counts, not an earlier one.
   reported = ''
-    docker logs pharos-beacon 2>&1 | grep -F "(HTTP 204;" >/dev/null
+    docker logs pharos-beacon 2>&1 | grep '^pharos-beacon: ' | tail -n 1 | grep -F "(HTTP 204;" >/dev/null
   '';
 in
 {

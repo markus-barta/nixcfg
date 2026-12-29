@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Bring a signed Pharos release to the hosts, without a change here and without a switch (OPS-1184).
 #   scripts/pharos-put.sh [--dry-run] vVERSION [HOST...]
-# The dashboard host comes first, its reporter changes with it. It stops at the first host that does not take the version;
-# there the version before is back already. Back on one host: sudo container-version back pharosd (or pharos-beacon).
+# The dashboard host comes first, its reporter changes with it. It stops at the first host that does not take the version and
+# says what happened there; the hosts before it keep the new one. Started again, it passes over the hosts that have it already.
+# Back on one host: sudo container-version back pharosd (elsewhere pharos-beacon).
 # Needs gh, jq, python3, tailscale and cosign: nix shell nixpkgs#cosign -c scripts/pharos-put.sh v...
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -13,7 +14,7 @@ if [ "${1:-}" = --dry-run ]; then
 fi
 tag=${1:-}
 [[ $tag =~ ^v[0-9]{12}\.[0-9]+\.[0-9]+$ ]] || {
-  sed -n '2,6s/^# //p' "${BASH_SOURCE[0]}" >&2
+  sed -n '2,7s/^# //p' "${BASH_SOURCE[0]}" >&2
   exit 2
 }
 shift
@@ -23,9 +24,16 @@ all=()
 for service in pharosd pharos-beacon; do
   for spec in "${specs[@]}"; do
     host=${spec#"$root"/hosts/} host=${host%%/*}
-    if grep -q "^    $service = {" "$spec" && [[ " ${all[*]-} " != *" $host:"* ]]; then all+=("$host:$service"); fi
+    rc=0
+    grep -q "^    $service = {" "$spec" || rc=$?
+    [ $rc -le 1 ] || exit 1
+    if [ $rc = 0 ] && [[ " ${all[*]-} " != *" $host:"* ]]; then all+=("$host:$service"); fi
   done
 done
+[[ ${all[0]-} == *:pharosd && " ${all[*]:1} " != *":pharosd "* ]] || {
+  echo "the specs don't name exactly one host with the dashboard" >&2
+  exit 1
+}
 wanted=()
 for entry in "${all[@]}"; do
   if [ $# = 0 ] || [[ " $* " == *" ${entry%%:*} "* ]]; then wanted+=("$entry"); fi
@@ -66,9 +74,15 @@ for entry in "${wanted[@]}"; do
   if [[ $host == csb* ]]; then port=2222; fi
   echo "== $host"
   rc=0
-  ssh -n -o BatchMode=yes -p "$port" "mba@$address" sudo container-version put "$service" "${reference#"$image":}" || rc=$?
-  if [ $rc != 0 ]; then
-    echo "stopped at $host (code $rc, 3 = the version before runs again); the hosts after it are unchanged" >&2
-    exit $rc
-  fi
+  ssh -n -o BatchMode=yes -p "$port" "mba@$address" sudo container-version put "$service" "${reference#"$image":}" 2>&1 |
+    tee "$work/said" || rc=${PIPESTATUS[0]}
+  if [ "$rc" = 2 ] && grep -q "this version runs already" "$work/said"; then continue; fi
+  case $rc in
+  0) continue ;;
+  2) said="nothing changed there" ;;
+  3) said="the version before runs there again" ;;
+  *) said="LOOK THERE NOW: sudo container-version list" ;;
+  esac
+  echo "stopped at $host (code $rc): $said. The hosts after it are unchanged." >&2
+  exit "$rc"
 done

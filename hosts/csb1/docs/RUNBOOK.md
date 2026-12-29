@@ -645,7 +645,7 @@ All OPS-136 commands run as root under the campaign flock
 (`docs/INFRASTRUCTURE.md`, Pharos Release Coordination). On csb1 the dashboard and
 its reporter change together, and `pharos_data` is copied before. If the new
 version is not healthy or no report arrives, version and data from before come
-back by themselves. `sudo container-version back pharosd` goes back later and keeps
+back by themselves (code 3); with code 4 somebody must look. `sudo container-version back pharosd` goes back later and keeps
 the data; with `--with-data` the copy from before comes back too. The record is
 `/var/lib/container-versions/csb1.json`; if `container-versions-check` fails, look
 there and into `csb1.log` beside it.
