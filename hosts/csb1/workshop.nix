@@ -145,15 +145,33 @@ in
   systemd.tmpfiles.rules = [
     # The data here is the original, there is no other copy; restic already walks ${dockerRoot}.
     "d ${root} 0700 root root -"
-    "d ${root}/data 0700 10061 10061 -"
-    "d ${root}/backup 0700 10061 10061 -"
     # The last three versions of the program. They are in no registry; restic takes them along.
     "d ${dockerRoot}/workshop-versions 0700 root root -"
     # One subject id per line in the file `subjects`, written by an operator and read by oauth2-proxy (65532).
     "d ${dockerRoot}/workshop-auth 0750 root 65532 -"
-    # Only if the file exists: one that was created again by hand must stay readable for the proxy.
-    "z ${dockerRoot}/workshop-auth/subjects 0640 root 65532 -"
   ];
+  # One level deeper systemd-tmpfiles refuses to go, because the folder above belongs to an account. Without these folders docker
+  # creates them as root and the program can't open its files.
+  systemd.services.workshop-folders = {
+    description = "The workshop's folders below ${root}";
+    wantedBy = [ "compose-csb1.service" ];
+    before = [ "compose-csb1.service" ];
+    path = [ pkgs.coreutils ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      set -eu
+      install -d -m 700 ${root}
+      install -d -m 700 -o 10061 -g 10061 ${root}/data ${root}/backup
+      # A list that was created again by hand must stay readable for the proxy.
+      if [ -e ${dockerRoot}/workshop-auth/subjects ]; then
+        chown 0:65532 ${dockerRoot}/workshop-auth/subjects
+        chmod 640 ${dockerRoot}/workshop-auth/subjects
+      fi
+    '';
+  };
 
   nixcfg.composeStack = {
     serviceRestartTriggers = {

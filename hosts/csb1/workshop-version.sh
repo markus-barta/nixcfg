@@ -72,7 +72,7 @@ if [ "$1" = put ]; then
     [ "$(printf '%s\n' "$old" "$version" | sort -V | tail -1)" = "$version" ] && [ "$old" != "$version" ] || refuse "$version is not newer than $old"
   done
   # What an image can bring along besides its files. Something new here needs a reviewed change of this list.
-  jq -e '.os == "linux" and .architecture == $arch and (.config | del(.Labels)
+  jq -e '.os == "linux" and .architecture == $arch and (.config | del(.Labels, .ArgsEscaped)
       | .Env |= map(select(test("^(PATH|NODE_VERSION|YARN_VERSION)=") | not))) == {
       User: "node", WorkingDir: "/workshop", Entrypoint: ["docker-entrypoint.sh"], Cmd: ["node", "server.mjs", "start"],
       ExposedPorts: {"3080/tcp": {}}, Env: ["SD_DB=/data/workshop.sqlite", "SD_HOST=0.0.0.0", "SD_ONLINE=1"]
