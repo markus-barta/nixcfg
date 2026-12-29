@@ -168,17 +168,24 @@ in_use() {
     const database = new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 });
     for (const row of database.prepare(process.argv[2]).all()) console.log(Object.values(row)[0]);' "/$1" "$2" 9>&-
 }
-# Lines "file table rows". Every file that is there must be undamaged and give an answer, else this fails.
+# Lines "file table rows". Every file that is there must be undamaged and give an answer, else this fails. "-" is an empty file.
 rows() {
-  local f x
+  local f x line
   for f in workshop.sqlite drafts.sqlite drafts.sqlite.from; do
-    if [ ! -s "$2/$f" ]; then continue; fi
+    if [ ! -e "$2/$f" ]; then continue; fi
+    if [ ! -s "$2/$f" ]; then
+      echo "$f - 0"
+      continue
+    fi
     x=$("$1" "$2/$f" "PRAGMA quick_check") || return 1
     if [ "$x" != ok ]; then return 1; fi
     x=$("$1" "$2/$f" "$q_each") || return 1
     if [ -z "$x" ]; then return 1; fi
     x=$("$1" "$2/$f" "$x") || return 1
-    while read -r x; do echo "$f $x"; done <<<"$x"
+    while read -r line; do
+      if ! [[ $line =~ ^[0-9A-F]+\ [0-9]+$ ]]; then return 1; fi
+      echo "$f $line"
+    done <<<"$x"
   done
 }
 tables() {
@@ -186,18 +193,23 @@ tables() {
   for f in workshop.sqlite drafts.sqlite drafts.sqlite.from; do
     if [ ! -s "$2/$f" ]; then continue; fi
     x=$("$1" "$2/$f" "$q_tables") || return 1
+    if [ -z "$x" ]; then return 1; fi
     echo "== $f $x"
   done
 }
 name() { basenc -d --base16 <<<"$1"; }
-# Somebody can already work with it again, so there may be more rows than before, never fewer.
+# Somebody can already work with it again, so there may be more rows than before, never fewer. And no new file that stayed empty.
 missing() {
   local f t n m
-  declare -A have
-  while read -r f t n; do have["$f $t"]=$n; done <<<"$2"
+  declare -A had have
+  while read -r f t n; do had["$f $t"]=$n; done <<<"$1"
+  while read -r f t n; do
+    have["$f $t"]=$n
+    if [ "$t" = - ] && [ -z "${had["$f -"]:-}" ]; then echo -n "$f is empty; "; fi
+  done <<<"$2"
   while read -r f t n; do
     m=${have["$f $t"]:-none}
-    if ! [[ $n =~ ^[0-9]+$ && $m =~ ^[0-9]+$ ]] || [ "$m" -lt "$n" ]; then echo -n "$f $(name "$t"): $n -> $m; "; fi
+    if [ "$t" != - ] && { [ "$m" = none ] || [ "$m" -lt "$n" ]; }; then echo -n "$f $(name "$t"): $n -> $m; "; fi
   done <<<"$1"
 }
 
@@ -238,6 +250,8 @@ stopped || {
   why="the program can't be stopped"
   undo
 }
+# Before SQLite touches anything: what can't be read must stay exactly as it was found.
+if [ "$with_data" = yes ]; then cp -a data .work/untouched; fi
 if settle; then
   # A copy gets its name only when it is whole.
   cp -a data .work/before
@@ -245,10 +259,9 @@ if settle; then
   mv -T .work/before "$before"
   saved=yes
 elif [ "$with_data" = yes ]; then
-  # Just for this there is the way back with the data. What can't be read stays as it is, under a name that is never taken back.
+  # Just for this there is the way back with the data. The name is one that is never taken back.
   before=damaged-before-$stamp
-  cp -a data .work/before
-  mv -T .work/before "$before"
+  mv -T .work/untouched "$before"
   saved=damaged
 else
   why="the data was damaged before"
@@ -280,7 +293,10 @@ lost=$(missing "$rows_before" "$rows_now")
   why="something is missing: $lost"
   undo
 }
-tables_now=$(tables in_use data)
+tables_now=$(tables in_use data) || {
+  why="a file gives no answer"
+  undo
+}
 if [ "$new_tables" = no ] && [ "$tables_now" != "$tables_before" ]; then
   why="it changes the tables"
   undo
@@ -306,5 +322,5 @@ fi
 # The data from around the last twenty changes. Under another name first: half a copy must never look like a state to take back.
 find . -maxdepth 1 \( -name 'before-version-*' -o -name 'failed-version-*' -o -name 'damaged-version-*' -o -name 'damaged-before-*' \) -printf '%f\n' | sort -t- -k3 | head -n -20 |
   while read -r old; do mv -T "$old" ".work/$old.old"; done
-counts=$(while read -r f t n; do echo -n "$(name "$t") $n, "; done <<<"$rows_before")
+counts=$(while read -r f t n; do if [ "$t" != - ]; then echo -n "$(name "$t") $n, "; fi; done <<<"$rows_before")
 say "live: $version${commit:+ (commit $commit)}; before: ${counts%, }; the data from before: $root/$before"
