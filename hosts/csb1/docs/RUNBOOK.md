@@ -248,6 +248,10 @@ Two ways in, and no published port:
   before goes back, and the command says whether the app is healthy. If the app doesn't get healthy with the copy, go back with
   `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>`. If the state from before was damaged, the command
   says so and keeps it as `damaged-<time>/`, which it never takes back; take an older copy out of `backup/` instead.
+- **First data, or data from another machine:** a pair written there with `node server.mjs export-online`. Put it into a folder
+  named `workshop-<time>` as `workshop.sqlite` and, if there is one, `drafts.sqlite`, then `workshop-restore` it. Afterwards
+  `docker exec workshop node server.mjs check-data /data/workshop.sqlite` must print the same line as on the other machine.
+  Until then the app only says "Not filled yet." and answers the two programs with 503.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.
