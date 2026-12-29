@@ -223,19 +223,23 @@ Two ways in, and no published port:
   each caller 60 requests a minute on average with a burst of 30, and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
-- **New version:** the image is in no registry. Build it elsewhere for linux/amd64 with a new tag
-  (`<date>.<number>`) and `--label org.opencontainers.image.revision=<commit>`, then:
+- **New version:** only this container changes, no switch. The spec names the local image `workshop:live`; the image is in no
+  registry. Build it elsewhere for linux/amd64 with a tag of its own (`<date>.<number>`) and
+  `--label org.opencontainers.image.revision=<commit>`, save it as `workshop-<tag>.tar.gz`, copy it to `~/image-backups/` on
+  csb1 (it stays there: the only copy for a recovery) and compare the sha256. Then on csb1:
 
   ```bash
-  docker save -o workshop-<tag>.tar workshop:<tag> && gzip workshop-<tag>.tar && sha256sum workshop-<tag>.tar.gz
-  scp -P 2222 workshop-<tag>.tar.gz mba@<csb1>:image-backups/     # stays there: it is the only copy for a recovery
-  sha256sum ~/image-backups/workshop-<tag>.tar.gz                 # on csb1, must be the same
-  gunzip -c ~/image-backups/workshop-<tag>.tar.gz | docker load   # on csb1
+  gunzip -c ~/image-backups/workshop-<tag>.tar.gz | docker load
+  sudo systemctl start workshop-backup                         # must succeed: the state from right before
+  docker tag workshop:<tag> workshop:live
+  sudo systemctl restart compose-csb1-workshop                 # starts only this container again, with the new version
+  docker ps --filter name='^workshop$'                         # healthy within a minute
+  docker exec workshop node server.mjs check-data /data/workshop.sqlite
   ```
 
-  Only then switch to the new tag in `docker/compose-spec.nix`. With the image missing, `docker compose up` fails for the
-  whole stack. The same before a rollback to a generation with an older tag: the daily clean-up may have removed that image,
-  so load its archive from `~/image-backups/` first.
+  Back: load the archive of the version before if the daily clean-up took its image, give it the name `workshop:live`, and
+  restart `compose-csb1-workshop` again; the data as well with `workshop-restore`, if the new version changed it.
+  Without an image `workshop:live`, `docker compose up` fails for the whole stack: on a new host load and tag it before the switch.
 
 - **Data:** a state is always a whole folder: `workshop.sqlite`, and `drafts.sqlite` once there are drafts (uid 10061).
   Under `/var/lib/csb1-docker/workshop/`, `data/` is the live one. `workshop-backup.timer` writes a complete, checked copy to
