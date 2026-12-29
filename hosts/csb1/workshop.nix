@@ -58,11 +58,11 @@ let
     ];
     text = ''
       if [ "$(id -u)" != 0 ] || [ $# != 1 ]; then echo "usage: sudo workshop-restore /path/to/workshop-<time>" >&2; exit 2; fi
-      copy=$(realpath -e "$1")
-      cd ${root}
       # The backup holds the same lock while it removes old copies, so the given folder stays whole from here on.
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9 || { echo "a switch or an update holds the lock, nothing changed" >&2; exit 1; }
+      copy=$(realpath -e "$1")
+      cd ${root}
       # Only what workshop-backup wrote or this command put aside. Both keep their names when they come out of restic.
       if ! [[ $copy =~ ^[A-Za-z0-9/._-]*/(workshop|before-restore|before-version|failed-version)-[0-9]{8}T[0-9]{6}$ ]] \
         || [ -s "$copy/workshop.sqlite-wal" ] || [ -s "$copy/drafts.sqlite-wal" ]; then
@@ -145,7 +145,7 @@ in
   systemd.tmpfiles.rules = [
     # The data here is the original, there is no other copy; restic already walks ${dockerRoot}.
     "d ${root} 0700 root root -"
-    # The last three versions of the program. They are in no registry; restic takes them along.
+    # The running version of the program and the two before it. They are in no registry; restic takes them along.
     "d ${dockerRoot}/workshop-versions 0700 root root -"
     # One subject id per line in the file `subjects`, written by an operator and read by oauth2-proxy (65532).
     "d ${dockerRoot}/workshop-auth 0750 root 65532 -"
@@ -156,13 +156,19 @@ in
     description = "The workshop's folders below ${root}";
     wantedBy = [ "compose-csb1.service" ];
     before = [ "compose-csb1.service" ];
-    path = [ pkgs.coreutils ];
+    path = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
     };
+    # Wanted, not required: if this fails, the other forty containers must still start.
     script = ''
       set -eu
+      exec 9>/run/lock/compose-csb1.lock
+      flock -w 240 9 || { echo "a new version, an update, a backup or a restore holds the lock" >&2; exit 1; }
       install -d -m 700 ${root}
       install -d -m 700 -o 10061 -g 10061 ${root}/data ${root}/backup
       # A list that was created again by hand must stay readable for the proxy.
@@ -218,7 +224,8 @@ in
         echo "the drafts are missing in the copy" >&2
         exit 1
       fi
-      # The program keeps the chosen starting places in a file of their own and leaves it out of its copy.
+      # The program keeps the chosen starting places in a file of their own and leaves it out of its copy. A place can be a moment
+      # newer than the drawing; that is no other state than a drawing that was changed after its place was chosen.
       if [ -e ../data/drafts.sqlite.from ]; then
         sqlite3 -readonly ../data/drafts.sqlite.from ".timeout 2500" ".backup .part/drafts.sqlite.from"
         chown 10061:10061 .part/drafts.sqlite.from

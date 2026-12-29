@@ -4,14 +4,15 @@
 # local image: workshop:live. This command is the only thing that moves that name.
 # Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
 usage() {
-  echo "usage: sudo workshop-version put ARCHIVE.tar.gz SHA256 [--new-tables] | back | list" >&2
+  echo "usage: sudo workshop-version put ARCHIVE.tar.gz SHA256 [--new-tables] | back [--with-data] | list" >&2
   exit 2
 }
 [ "$(id -u)" = 0 ] || usage
-new_tables=no
-case "${1:-} $# ${4:-}" in
-"put 3 " | "back 1 " | "list 1 ") ;;
+new_tables=no with_data=no
+case "${1:-} $# ${!#}" in
+"put 3 "* | "back 1 back" | "list 1 list") ;;
 "put 4 --new-tables") new_tables=yes ;; # only by hand
+"back 2 --with-data") with_data=yes ;;  # only by hand: what was drawn since that version came is set aside
 *) usage ;;
 esac
 number='^[0-9]{12}\.[0-9]+\.[0-9]+$'
@@ -58,88 +59,151 @@ if [ "$1" = put ] && { [ $clock -ge 50 ] && [ $clock -lt 145 ] || [ $clock -ge 3
 fi
 exec 9>/run/lock/compose-csb1.lock
 flock -w 120 9 || refuse "a switch, an update, a backup or a restore holds the lock"
-cd "$root" || exit 1
-tidy() { rm -rf "$versions/.new" "$versions/.new.tar" "$versions/.config"; }
+cd "$root" || refuse "there is no $root"
+# Half copies and old states wait here. Never a name that is taken for a version or for a state of the data.
+fresh() { install -d -m 700 .work "$versions/.work"; }
+tidy() {
+  if [ -e .work ]; then rm -r ./.work; fi
+  if [ -e "${versions:?}/.work" ]; then rm -r "${versions:?}/.work"; fi
+}
 trap tidy EXIT
 tidy
+fresh
+work=$versions/.work
 
+# The running program is exactly this image, and healthy. (docker shows the name only while it still means the container's image.)
+healthy() {
+  for _ in $(seq 60); do
+    if [ "$(docker images -q --no-trunc workshop:live)" = "$1" ] &&
+      [ "$(docker ps --filter 'name=^workshop$' --filter health=healthy --format '{{.Image}}')" = workshop:live ]; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
 live=$(docker images -q --no-trunc workshop:live)
 [ -n "$live" ] || refuse "there is no image workshop:live"
 now=$(running | cut -d' ' -f1)
 [[ $now =~ $number ]] || now=0
 if [ "$1" = put ]; then
+  healthy "$live" || refuse "the workshop is not healthy now, look at that first"
   # Checked and used is the same copy, whatever happens to the file meanwhile.
-  install -m 600 "$2" "$versions/.new"
-  [ "$(sha256sum "$versions/.new" | cut -d' ' -f1)" = "$3" ] || refuse "the archive has another checksum"
-  skopeo --tmpdir "$versions" inspect --config "docker-archive:$versions/.new" >"$versions/.config" || refuse "this is no image archive"
-  version=$(jq -r '.config.Labels["org.opencontainers.image.version"] // ""' "$versions/.config")
-  commit=$(jq -r '.config.Labels["org.opencontainers.image.revision"] // ""' "$versions/.config")
+  install -m 600 "$2" "$work/given"
+  [ "$(sha256sum "$work/given" | cut -d' ' -f1)" = "$3" ] || refuse "the archive has another checksum"
+  skopeo --tmpdir "$work" inspect --config "docker-archive:$work/given" >"$work/config" || refuse "this is no image archive"
+  version=$(jq -r '.config.Labels["org.opencontainers.image.version"] // ""' "$work/config")
+  commit=$(jq -r '.config.Labels["org.opencontainers.image.revision"] // ""' "$work/config")
   [[ $version =~ $number && $commit =~ ^[0-9a-f]{7,40}$ ]] || refuse "the image doesn't say its version and commit"
   last=$(cat "$versions/last" 2>/dev/null || echo 0)
   for old in "$now" "$last"; do
     [ "$(printf '%s\n' "$old" "$version" | sort -V | tail -1)" = "$version" ] && [ "$old" != "$version" ] || refuse "$version is not newer than $old"
   done
   # What an image can bring along besides its files. Something new here needs a reviewed change of this list.
-  jq -e '.os == "linux" and .architecture == $arch and (.config | del(.Labels, .ArgsEscaped)
-      | .Env |= map(select(test("^(PATH|NODE_VERSION|YARN_VERSION)=") | not))) == {
+  # Labels too: a container inherits them, and Traefik would take routes from there.
+  jq -e '.os == "linux" and .architecture == $arch
+    and (.config.Labels | keys) == ["org.opencontainers.image.revision", "org.opencontainers.image.version"]
+    and (.config | del(.Labels, .ArgsEscaped) | .Env |= map(select(test("^(NODE_VERSION|YARN_VERSION)=[0-9.]+$") | not))) == {
       User: "node", WorkingDir: "/workshop", Entrypoint: ["docker-entrypoint.sh"], Cmd: ["node", "server.mjs", "start"],
-      ExposedPorts: {"3080/tcp": {}}, Env: ["SD_DB=/data/workshop.sqlite", "SD_HOST=0.0.0.0", "SD_ONLINE=1"]
-    }' --arg arch "$arch" "$versions/.config" >/dev/null || refuse "the image brings other settings along"
+      ExposedPorts: {"3080/tcp": {}},
+      Env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "SD_DB=/data/workshop.sqlite", "SD_HOST=0.0.0.0", "SD_ONLINE=1"]
+    }' --arg arch "$arch" "$work/config" >/dev/null || refuse "the image brings other settings along"
   # Written again under a name that we choose; the names inside a foreign archive never reach docker.
-  skopeo --tmpdir "$versions" copy --quiet "docker-archive:$versions/.new" "docker-archive:$versions/.new.tar:workshop:$version" ||
+  skopeo --tmpdir "$work" copy --quiet "docker-archive:$work/given" "docker-archive:$work/image.tar:workshop:$version" ||
     refuse "the archive is damaged"
-  archive=$versions/.new.tar
+  archive=$work/image.tar
+  # There is always a way back, also when the running version came here in another way.
+  if [ "$now" != 0 ] && [ ! -e "$versions/$now.tar" ]; then
+    { docker tag "$live" "workshop:$now" && docker save -o "$work/live.tar" "workshop:$now" && mv "$work/live.tar" "$versions/$now.tar"; } ||
+      refuse "the running version can't be kept"
+  fi
 else
-  version='' commit=
-  for old in $(kept); do
-    if [ "$old" != "$now" ] && [ "$(printf '%s\n' "$old" "$now" | sort -V | head -1)" = "$old" ]; then
-      version=$old
-      break
+  version='' commit='' given=''
+  if [ "$with_data" = yes ]; then
+    # The program and the data that belonged together right before the running version came.
+    if [ -e "$versions/copies" ]; then
+      while read -r v folder from; do if [ "$v" = "$now" ]; then given=$folder version=$from; fi; done <"$versions/copies"
     fi
-  done
-  [ -n "$version" ] || refuse "no version before $now is kept"
+    { [ -n "$given" ] && "$whole" "$given"; } || refuse "the data from before $now is not kept any more"
+  else
+    for old in $(kept); do
+      if [ "$old" != "$now" ] && [ "$(printf '%s\n' "$old" "$now" | sort -V | head -1)" = "$old" ]; then
+        version=$old
+        break
+      fi
+    done
+  fi
   archive=$versions/$version.tar
+  { [ -n "$version" ] && [ -e "$archive" ]; } || refuse "no version before $now is kept"
 fi
 docker load -q -i "$archive" 9>&- || refuse "docker doesn't take the image"
 new=$(docker images -q --no-trunc "workshop:$version")
 [ -n "$new" ] || refuse "the image is not there after loading"
 
-# The running program has this image and is healthy.
-healthy() {
-  for _ in $(seq 60); do
-    if [ -n "$(docker ps -q --filter 'name=^workshop$' --filter health=healthy --filter "ancestor=$1")" ]; then return 0; fi
-    sleep 1
-  done
-  return 1
-}
 use() { docker tag "$1" workshop:live && "${compose[@]}" up -d --no-deps workshop 9>&- && healthy "$1"; }
-# Counts first, then the tables. The same questions to a copy at rest and, through the program's own node, to the live files.
-q_sets="SELECT (SELECT count(*) FROM sets) || ' ' || (SELECT count(*) FROM nights)"
-q_drafts="SELECT count(*) FROM drafts"
-q_tables="SELECT group_concat(sql, ' ') FROM (SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name)"
+stopped() {
+  docker stop workshop >/dev/null
+  [ -z "$(docker ps -q --filter 'name=^workshop$')" ]
+}
+# The files belong to nobody else now. What the program left beside them goes into them.
+settle() {
+  local f
+  for f in data/workshop.sqlite data/drafts.sqlite data/drafts.sqlite.from; do
+    if [ -s "$f" ]; then sqlite3 "$f" "PRAGMA wal_checkpoint(TRUNCATE); SELECT count(*) FROM sqlite_master;" >/dev/null || return 1; fi
+  done
+  "$whole" data && [ ! -s data/workshop.sqlite-wal ] && [ ! -s data/drafts.sqlite-wal ]
+}
+# The same questions to a copy at rest and, through the program's own node, to the live files.
+q_tables="SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name"
+q_each="SELECT group_concat('SELECT ''' || name || ' '' || count(*) FROM \"' || name || '\"', ' UNION ALL ') FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
 at_rest() { sqlite3 "file:$1?immutable=1" "$2"; }
 in_use() {
   docker exec workshop timeout 20 node -e '
     const { DatabaseSync } = require("node:sqlite");
-    const database = new DatabaseSync(process.argv[1], { readOnly: true });
-    console.log(Object.values(database.prepare(process.argv[2]).get())[0]);' "$1" "$2" 9>&-
+    const database = new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 });
+    for (const row of database.prepare(process.argv[2]).all()) console.log(Object.values(row)[0]);' "/$1" "$2" 9>&-
+}
+# One line for each table: file, table, rows. A damaged or missing file has none.
+rows() {
+  local f
+  for f in workshop.sqlite drafts.sqlite drafts.sqlite.from; do
+    if [ -s "$2/$f" ] && [ "$("$1" "$2/$f" "PRAGMA quick_check")" = ok ]; then "$1" "$2/$f" "$("$1" "$2/$f" "$q_each")" | sed "s/^/$f /"; fi
+  done
+}
+tables() {
+  local f
+  for f in workshop.sqlite drafts.sqlite drafts.sqlite.from; do
+    if [ -s "$2/$f" ]; then echo "== $f" && "$1" "$2/$f" "$q_tables"; fi
+  done
+}
+# Somebody can already work with it again, so there may be more rows than before, never fewer.
+missing() {
+  local f t n m
+  declare -A have
+  while read -r f t n; do have["$f $t"]=$n; done <<<"$2"
+  while read -r f t n; do
+    m=${have["$f $t"]:-none}
+    if [ "$m" = none ] || [ "$m" -lt "$n" ]; then echo -n "$f $t: $n -> $m; "; fi
+  done <<<"$1"
 }
 
-if [ "$1" = put ]; then healthy "$live" || refuse "the workshop is not healthy now, look at that first"; fi
 stamp=$(date +%Y%m%dT%H%M%S)
 before=before-version-$stamp
 [ ! -e "$before" ] || refuse "$before is already there"
 saved=no
-# The version from before with the data from right before. What the new one did to the data is kept beside it.
+# The version from before with the data from right before. What the other one did to the data is kept beside it.
 undo() {
   trap '' ERR INT TERM
   set +e
   say "$version didn't work: $why"
   docker logs --tail 30 workshop 9>&-
-  docker stop workshop >/dev/null
+  if ! stopped; then
+    say "LOOK NOW: the program can't be stopped, no data was moved"
+    exit 4
+  fi
   if [ "$saved" = yes ]; then
+    aside=damaged-version-$stamp
+    if settle; then aside=failed-version-$stamp; fi
     # The copy is whole before anything moves.
-    if ! { cp -a "$before" "back-$stamp" && mv -T data "failed-version-$stamp" && mv -T "back-$stamp" data; }; then
+    if ! { fresh && cp -a "$before" .work/undo && "$whole" .work/undo && { [ ! -e data ] || mv -T data "$aside"; } && mv -T .work/undo data; }; then
       say "LOOK NOW: the data from before could not be put back, the workshop stands still; the data is in $root/$before"
       exit 4
     fi
@@ -153,60 +217,61 @@ undo() {
 }
 why="a step failed or it was stopped"
 trap undo ERR INT TERM
-docker stop workshop >/dev/null
-for f in data/workshop.sqlite data/drafts.sqlite; do
-  if [ -e "$f" ]; then sqlite3 "$f" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null; fi
-done
-"$whole" data || {
+stopped || {
+  why="the program can't be stopped"
+  undo
+}
+settle || {
   why="the data was damaged before"
   undo
 }
-cp -a data "$before"
-"$whole" "$before"
+# A copy gets its name only when it is whole.
+cp -a data .work/before
+"$whole" .work/before
+mv -T .work/before "$before"
 saved=yes
-read -r sets nights <<<"$(at_rest "$before/workshop.sqlite" "$q_sets")"
-tables=$(at_rest "$before/workshop.sqlite" "$q_tables")
-drafts=none
-if [ -e "$before/drafts.sqlite" ]; then
-  drafts=$(at_rest "$before/drafts.sqlite" "$q_drafts")
-  draft_tables=$(at_rest "$before/drafts.sqlite" "$q_tables")
+base=$before
+if [ "$with_data" = yes ]; then
+  base=$given
+  cp -a "$given" .work/given
+  mv -T data .work/data
+  mv -T .work/given data
 fi
+rows_before=$(rows at_rest "$base")
+tables_before=$(tables at_rest "$base")
 
 use "$new" || {
   why="not healthy within a minute"
   undo
 }
-# Somebody can already work with it again, so there may be more than before, never less.
-read -r sets_now nights_now <<<"$(in_use /data/workshop.sqlite "$q_sets")"
-[ "$sets_now" -ge "$sets" ] && [ "$nights_now" -ge "$nights" ] || {
-  why="sets $sets -> $sets_now, nights $nights -> $nights_now"
+lost=$(missing "$rows_before" "$(rows in_use data)")
+[ -z "$lost" ] || {
+  why="something is missing: $lost"
   undo
 }
-if [ "$new_tables" = no ] && [ "$(in_use /data/workshop.sqlite "$q_tables")" != "$tables" ]; then
+if [ "$new_tables" = no ] && [ "$(tables in_use data)" != "$tables_before" ]; then
   why="it changes the tables"
   undo
 fi
-if [ "$drafts" != none ]; then
-  drafts_now=$(in_use /data/drafts.sqlite "$q_drafts")
-  [ "$drafts_now" -ge "$drafts" ] || {
-    why="drafts $drafts -> $drafts_now"
-    undo
-  }
-  if [ "$new_tables" = no ] && [ "$(in_use /data/drafts.sqlite "$q_tables")" != "$draft_tables" ]; then
-    why="it changes the drafts' tables"
-    undo
-  fi
-fi
-trap - ERR INT TERM
+healthy "$new" || {
+  why="it didn't stay healthy"
+  undo
+}
+trap - INT TERM
+trap 'say "LOOK NOW: $version runs, but that could not be written down"; exit 4' ERR
 
 if [ "$1" = put ]; then
   mv "$archive" "$versions/$version.tar"
-  echo "$version" >"$versions/last"
-  # Three versions to go back to, and the data from before the last twenty changes.
-  kept | tail -n +4 | while read -r old; do rm "$versions/$old.tar"; done
+  echo "$version" >"$work/last"
+  mv "$work/last" "$versions/last"
+  echo "$version $before $now" >>"$versions/copies"
+  # The running version and the two before it.
+  kept | tail -n +4 | while read -r old; do mv "$versions/$old.tar" "$work/"; done
 elif [ -e "$versions/$now.tar" ]; then
   # Whoever goes back again must not land on the version that was just left.
   mv "$versions/$now.tar" "$versions/left.tar"
 fi
-find . -maxdepth 1 \( -name 'before-version-*' -o -name 'failed-version-*' \) -printf '%f\n' | sort -t- -k3 | head -n -20 | while read -r old; do rm -r "$old"; done
-say "live: $version${commit:+ (commit $commit)}; sets $sets, nights $nights, drafts $drafts as before; the data from before: $root/$before"
+# The data from around the last twenty changes. Under another name first: half a copy must never look like a state to take back.
+find . -maxdepth 1 \( -name 'before-version-*' -o -name 'failed-version-*' -o -name 'damaged-version-*' \) -printf '%f\n' | sort -t- -k3 | head -n -20 |
+  while read -r old; do mv -T "$old" ".work/$old.old"; done
+say "live: $version${commit:+ (commit $commit)}; $(tr '\n' ',' <<<"$rows_before" | sed 's/,$//; s/,/, /g'); the data from before: $root/$before"

@@ -231,17 +231,22 @@ Two ways in, and no published port:
   ```bash
   sudo workshop-version put workshop-<number>.tar.gz <sha256>    # a few seconds of pause
   sudo workshop-version back                                     # the version before; the data stays as it is
+  sudo workshop-version back --with-data                         # the version before and the data from right before the change
   sudo workshop-version list
   ```
 
-  `put` refuses another checksum, a number that isn't newer, an image with other settings (user, command, environment, port),
-  and the time of the nightly jobs. It copies the data to `before-version-<time>/`, starts the new version, and waits a minute
-  at most. If it isn't healthy, has fewer sets, nights or drafts than before, or changes the tables, the version from before
-  comes back by itself with that copy, and what the new one did to the data stays in `failed-version-<time>/`. Exit code 0: it
-  runs. 2: nothing changed. 3: the version from before runs again. 4 or any other: look now. A version that changes the tables on purpose:
-  add `--new-tables`, by hand only; the way back is then `workshop-version back` and `workshop-restore` with the copy.
-  Everything is written to `/var/lib/csb1-docker/workshop-versions/log`; the last three versions stay there, and in restic.
-
+  `put` refuses another checksum, a number that isn't newer, an image with other settings (user, command, environment, port,
+  labels), and the time of the nightly jobs. It stops the program, copies the data to `before-version-<time>/`, starts the new
+  version, and waits a minute at most. If it isn't healthy, a table has fewer rows than before, or the tables themselves are
+  different, the version from before comes back by itself with that copy; what the new one did to the data stays in
+  `failed-version-<time>/` (or `damaged-version-<time>/`, which `workshop-restore` won't take). It counts rows, it doesn't read
+  drawings: a version that spoils a drawing without losing a row goes online, and the copy from before is the way back.
+  Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4 or any other: look now.
+  A version that changes the tables on purpose: add `--new-tables`, by hand only. If the version before can't read the new
+  tables, go back with `sudo workshop-version back --with-data`: program and data from right before that version; what was drawn
+  since then is set aside in `before-version-<time>/`.
+  Everything is written to `/var/lib/csb1-docker/workshop-versions/log`; the running version and the two before it stay there,
+  and in restic.
   Without an image `workshop:live`, `docker compose up` fails for the whole stack. On a new host, before the switch:
   `docker load -i workshop-versions/<number>.tar && docker tag workshop:<number> workshop:live`.
 
