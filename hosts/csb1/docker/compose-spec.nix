@@ -1040,8 +1040,8 @@ in
     # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
-      # Built outside and loaded with `docker load`, in no registry (RUNBOOK). A new version is a new tag; its label says which commit.
-      image = "workshop:2026-12-29.5";
+      # Built outside, in no registry. Only `workshop-version` moves this local name to another version (RUNBOOK).
+      image = "workshop:live";
       pull_policy = "never";
       container_name = "workshop";
       restart = "unless-stopped";
