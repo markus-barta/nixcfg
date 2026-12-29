@@ -1080,6 +1080,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: python3 tests/T104-oauth2-proxy-email-domain.py
 
+      - name: Compare the workshop's two services with the reviewed value (NIX-615)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: python3 tests/T151-workshop-reviewed-value.py
+
       # T37 evaluates the merged hsb8 configuration (OPS-506). hsb0 stays out of this job, see T37.
       - name: Read private hsb8 input (OPS-506)
         id: hausnetz-input

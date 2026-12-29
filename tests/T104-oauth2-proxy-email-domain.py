@@ -43,6 +43,8 @@ OPEN_ROUTES = {
         "--skip-auth-route=GET=^/d/[A-Za-z0-9_-]{22}[A-Za-z0-9_-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$",
     ],
 }
+# NIX-615: admits one subject id, not an address. T151 pins this proxy and its app whole, so nothing here applies to it.
+PINNED = "hosts/csb1/docker/compose-spec.nix:workshop-auth"
 # Every option of oauth2-proxy that lets a request pass without a sign-in.
 OPENING = {"skip-auth-route", "skip-auth-regex", "skip-auth-preflight", "trusted-ip"}
 UNVERIFIED = "--insecure-oidc-allow-unverified-email"
@@ -114,6 +116,8 @@ def check_services(services: dict) -> int:
             not any(arg.split("=", 1)[0] == UNVERIFIED for arg in args),
             f"{name}: unverified-email flag is forbidden",
         )
+        if name == PINNED:
+            continue
         if name in LISTED:
             admission = [
                 arg for arg in args

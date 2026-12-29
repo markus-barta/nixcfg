@@ -286,7 +286,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261229043651.0.0-cli@sha256:b0e60983c2aa687b18c270b9706154866cd23574b97b87f642ee003b9d0f32f7"; # release 171 Fused Fin (AEON-3229), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261228220446.0.0-cli@sha256:1fcc2698ebc1ffd32e5e79edc5bba5b1d2d06535eb1c3b864a8a6946736724b2"; # release 170 Exact Efflux (AEON-3222), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
@@ -1035,6 +1035,136 @@ in
       ];
     };
     # ============================================
+    # Workshop (NIX-615): a small tool for ONE person. Secrets, folders and the nightly copy: ../workshop.nix.
+    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly four addresses for two programs,
+    # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
+    # ============================================
+    workshop = {
+      # A fixed local name, in no registry: a new version moves this name and starts this one container again, no switch (RUNBOOK).
+      image = "workshop:live";
+      pull_policy = "never";
+      container_name = "workshop";
+      restart = "unless-stopped";
+      user = "10061:10061";
+      read_only = true;
+      cap_drop = [ "ALL" ];
+      security_opt = [ "no-new-privileges:true" ];
+      pids_limit = 128;
+      mem_limit = "256m";
+      cpus = "1";
+      tmpfs = [ "/tmp:size=16m,mode=1777" ];
+      environment = [
+        "TZ=Europe/Vienna"
+        "SD_ONLINE=1"
+        "SD_ONLINE_EDIT=1"
+        "SD_PUBLIC_ORIGIN=https://sd.barta.cm"
+      ];
+      env_file = [
+        "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id, a link
+      ];
+      volumes = [
+        "/var/lib/csb1-docker/workshop/data:/data"
+        "/var/lib/csb1-docker/workshop/backup:/backup"
+      ];
+      healthcheck = {
+        test = [
+          "CMD"
+          "node"
+          "-e"
+          "fetch('http://127.0.0.1:3080/healthz').then(async r=>{if(r.status!==200||await r.text()!=='ok')process.exit(1)}).catch(()=>process.exit(1))"
+        ];
+        interval = "30s";
+        timeout = "5s";
+        # Traefik opens the route only when this is healthy: ask often while it starts.
+        start_period = "30s";
+        start_interval = "2s";
+      };
+      networks = [
+        "traefik" # for the four addresses below only
+        "workshop"
+      ];
+      labels = [
+        "com.centurylinklabs.watchtower.enable=false"
+        "traefik.enable=true"
+        "traefik.docker.network=csb1_traefik"
+        "traefik.http.routers.workshop-api.rule=Host(`sd.barta.cm`) && ((Method(`GET`) && Path(`/api/game/set`)) || (Method(`POST`) && Path(`/api/game/nights`)))"
+        "traefik.http.routers.workshop-api.entrypoints=web-secure"
+        "traefik.http.routers.workshop-api.tls=true"
+        "traefik.http.routers.workshop-api.tls.certresolver=default"
+        "traefik.http.routers.workshop-api.priority=1000"
+        "traefik.http.routers.workshop-api.service=workshop-api"
+        "traefik.http.routers.workshop-api.middlewares=workshop-api-headers@docker,workshop-api-rate@docker,workshop-api-parallel@docker,workshop-api-size@docker"
+        "traefik.http.middlewares.workshop-api-rate.ratelimit.average=60"
+        "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m"
+        "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=30"
+        "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192"
+        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))"
+        "traefik.http.routers.workshop-helpers.entrypoints=web-secure"
+        "traefik.http.routers.workshop-helpers.tls=true"
+        "traefik.http.routers.workshop-helpers.tls.certresolver=default"
+        "traefik.http.routers.workshop-helpers.priority=1000"
+        "traefik.http.routers.workshop-helpers.service=workshop-api"
+        "traefik.http.routers.workshop-helpers.middlewares=workshop-api-headers@docker,workshop-helpers-rate@docker,workshop-api-parallel@docker,workshop-helpers-size@docker"
+        "traefik.http.middlewares.workshop-helpers-rate.ratelimit.average=60"
+        "traefik.http.middlewares.workshop-helpers-rate.ratelimit.period=1m"
+        "traefik.http.middlewares.workshop-helpers-rate.ratelimit.burst=30"
+        "traefik.http.middlewares.workshop-helpers-size.buffering.maxRequestBodyBytes=16384"
+        "traefik.http.middlewares.workshop-api-parallel.inflightreq.amount=8"
+        # An empty value takes the header off: nobody gets past the sign-in with these from outside.
+        "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-Key="
+        "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-User="
+        "traefik.http.middlewares.workshop-api-headers.headers.stsSeconds=31536000"
+        "traefik.http.services.workshop-api.loadbalancer.server.port=3080"
+      ];
+    };
+    # Admission, three locks: the role workshop:user of the Zitadel project, the list of subject ids on the
+    # host, and the app's own list. No open route, and no --reverse-proxy.
+    workshop-auth = {
+      image = "quay.io/oauth2-proxy/oauth2-proxy:v7.15.3";
+      restart = "unless-stopped";
+      read_only = true;
+      cap_drop = [ "ALL" ];
+      security_opt = [ "no-new-privileges:true" ];
+      env_file = [
+        "/run/agenix/csb1-workshop-auth-env"
+      ];
+      command = [
+        "--alpha-config=/etc/workshop/auth.yaml"
+        "--redirect-url=https://sd.barta.cm/oauth2/callback"
+        "--authenticated-emails-file=/etc/workshop-people/subjects"
+        "--cookie-name=__Host-workshop"
+        "--cookie-secure=true"
+        "--cookie-samesite=lax"
+        "--cookie-expire=720h"
+        "--skip-provider-button=true"
+        "--request-logging=false"
+        "--silence-ping-logging=true"
+      ];
+      volumes = [
+        "/etc/workshop-auth.yaml:/etc/workshop/auth.yaml:ro"
+        "/var/lib/csb1-docker/workshop-auth:/etc/workshop-people:ro"
+      ];
+      networks = [
+        "traefik"
+        "workshop"
+      ];
+      labels = [
+        "ops.auth-config-sha256=${builtins.hashFile "sha256" ./workshop/auth.yaml}"
+        "com.centurylinklabs.watchtower.enable=false"
+        "traefik.enable=true"
+        "traefik.docker.network=csb1_traefik"
+        "traefik.http.routers.workshop.rule=Host(`sd.barta.cm`)"
+        "traefik.http.routers.workshop.entrypoints=web-secure"
+        "traefik.http.routers.workshop.tls=true"
+        "traefik.http.routers.workshop.tls.certresolver=default"
+        "traefik.http.routers.workshop.middlewares=workshop-headers@docker"
+        "traefik.http.middlewares.workshop-headers.headers.stsSeconds=31536000"
+        "traefik.http.middlewares.workshop-headers.headers.customresponseheaders.X-Robots-Tag=noindex, nofollow, noarchive"
+        "traefik.http.middlewares.workshop-headers.headers.referrerPolicy=no-referrer"
+        "traefik.http.services.workshop.loadbalancer.server.port=4180"
+      ];
+    };
+    # ============================================
     # Classic PPM retired (NIX-584 / AEON-261). pm.barta.cm and
     # flow.inspr.at/paimos redirect to Aeon via ppm-aeon-redirect-routing.nix.
     # The named volume `ppm_data` is kept below so compose does not delete it.
@@ -1618,6 +1748,7 @@ in
     };
     hausv-egress = null;
     stichfest = null; # the app and its sign-in proxy only
+    workshop = null; # the app and its sign-in proxy only
     docker-sock-traefik = {
       internal = true;
     };
