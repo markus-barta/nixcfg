@@ -20,6 +20,13 @@ let
     [ ! -e "$1/drafts.sqlite" ] || [ "$(ask "$1/drafts.sqlite" "$tables ('drafts', 'earlier');")" = $'ok\n2' ] || exit 1
     [ ! -s "$1/drafts.sqlite.from" ] || [ "$(ask "$1/drafts.sqlite.from" "")" = ok ]
   '';
+  # skopeo does nothing without such a file, and this host has none. Only archives on this disk, whose checksum is the check.
+  policy = pkgs.writeText "workshop-version-policy.json" (
+    builtins.toJSON {
+      default = [ { type = "reject"; } ];
+      transports.docker-archive."" = [ { type = "insecureAcceptAnything"; } ];
+    }
+  );
   # A new version of the program, the version before, or a list: the only thing that moves the image name workshop:live.
   stack = config.nixcfg.composeStack;
   version = pkgs.writeShellApplication {
@@ -41,6 +48,7 @@ let
       root=${root}
       versions=${dockerRoot}/workshop-versions
       whole=${whole}
+      policy=${policy}
       arch=${pkgs.go.GOARCH}
       compose=(docker-compose -p ${lib.escapeShellArg stack.project} -f /etc/compose/${stack.stackName}/docker-compose.yml --project-directory ${lib.escapeShellArg stack.projectDirectory})
     ''

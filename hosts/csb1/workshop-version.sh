@@ -91,7 +91,7 @@ if [ "$1" = put ]; then
   [ "$(sha256sum "$work/given" | cut -d' ' -f1)" = "$3" ] || refuse "the archive has another checksum"
   # Written again under a name that we choose; the names inside a foreign archive never reach docker.
   archive=$work/image.tar
-  skopeo --tmpdir "$work" copy --quiet "docker-archive:$work/given" "docker-archive:$archive:workshop:new" || refuse "this is no image archive"
+  skopeo --policy "$policy" --tmpdir "$work" copy --quiet "docker-archive:$work/given" "docker-archive:$archive:workshop:new" || refuse "this is no image archive"
   # Docker's own configuration, out of the very archive that is loaded later. skopeo's view of it leaves fields out.
   config=$(tar -xOf "$archive" manifest.json | jq -er 'if length == 1 then .[0].Config else error("not one image") end') || refuse "this is no image archive"
   tar -xOf "$archive" "$config" >"$work/config" || refuse "this is no image archive"
