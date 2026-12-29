@@ -2,7 +2,6 @@
 """OPS-366: restrict SSO to the operator domain; OPS-512: no session renewal.
 
 Pin a 90-day cookie and openid/email/profile scope without refresh tokens.
-NIX-615: the workshop admits one subject id; it and its proxy are pinned whole.
 Offline by default; encrypted runtime env_files are deliberately not inspected.
 """
 
@@ -10,12 +9,10 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 from contextlib import redirect_stdout
 import http.client
 import io
 import json
-import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -46,11 +43,8 @@ OPEN_ROUTES = {
         "--skip-auth-route=GET=^/d/[A-Za-z0-9_-]{22}[A-Za-z0-9_-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/?$",
     ],
 }
-# NIX-615: one person, admitted by subject id, and four requests past the sign-in. The app and its proxy are pinned as one
-# value: whatever changes in their part of the spec or in the proxy's settings file is reviewed and pinned here again.
-WORKSHOP = "hosts/csb1/docker/compose-spec.nix:workshop"
-WORKSHOP_AUTH = "hosts/csb1/docker/compose-spec.nix:workshop-auth"
-WORKSHOP_SHA256 = "8aace7d21488ad10704d0de7b47832b7a4fc66360f402b02e9c4a97571dced75"
+# NIX-615: admits one subject id, not an address. T151 pins this proxy and its app whole, so nothing here applies to it.
+PINNED = "hosts/csb1/docker/compose-spec.nix:workshop-auth"
 # Every option of oauth2-proxy that lets a request pass without a sign-in.
 OPENING = {"skip-auth-route", "skip-auth-regex", "skip-auth-preflight", "trusted-ip"}
 UNVERIFIED = "--insecure-oidc-allow-unverified-email"
@@ -81,12 +75,11 @@ def load_services() -> tuple[dict, int]:
         relative = spec.relative_to(REPO).as_posix()
         expression = """
           let spec = import (builtins.toPath %s); in
-          builtins.mapAttrs (name: service: {
+          builtins.mapAttrs (_: service: {
             image = service.image or "";
             command = service.command or [];
             entrypoint = service.entrypoint or [];
             environment = service.environment or [];
-            whole = if builtins.match "workshop.*" name != null then service else { };
           }) spec.services
         """ % json.dumps(str(spec))
         result = subprocess.run(
@@ -110,17 +103,6 @@ def arguments(value: object) -> list[str]:
     return value
 
 
-def check_workshop(services: dict) -> None:
-    # Every field as the spec evaluates it; the label ops.auth-config-sha256 brings the settings file in. Free is only the
-    # tag of the app's own image, it changes with each version.
-    require(WORKSHOP in services and WORKSHOP_AUTH in services, "the workshop or its proxy is missing")
-    app, auth = dict(services[WORKSHOP]["whole"]), services[WORKSHOP_AUTH]["whole"]
-    image = app.pop("image", "")
-    require(bool(re.fullmatch(r"workshop:[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9]+", image)), f"{WORKSHOP}: the image {image!r}")
-    digest = hashlib.sha256(json.dumps([app, auth], sort_keys=True).encode()).hexdigest()
-    require(digest == WORKSHOP_SHA256, f"the workshop or its proxy changed: review, then pin {digest}")
-
-
 def check_services(services: dict) -> int:
     proxies = 0
     seen = set()
@@ -134,8 +116,8 @@ def check_services(services: dict) -> int:
             not any(arg.split("=", 1)[0] == UNVERIFIED for arg in args),
             f"{name}: unverified-email flag is forbidden",
         )
-        if name == WORKSHOP_AUTH:
-            continue  # check_workshop
+        if name == PINNED:
+            continue
         if name in LISTED:
             admission = [
                 arg for arg in args
@@ -199,7 +181,6 @@ def check_services(services: dict) -> int:
     require(REQUIRED <= seen, "required HostDash oauth2-proxy service missing")
     require(set(LISTED) == set(OPEN_ROUTES), "open routes are pinned for every listed proxy")
     require(set(LISTED) <= seen, "a proxy with an address list is missing")
-    check_workshop(services)
     return proxies
 
 
@@ -407,23 +388,6 @@ def mutations(services: dict) -> int:
                 count += 1
             else:
                 raise AssertionError(f"{name}: open routes in the environment accepted")
-    for name, change in (
-        (WORKSHOP, lambda v: v | {"image": "workshop:latest"}),
-        (WORKSHOP, lambda v: v | {"labels": v["labels"] + ["traefik.http.routers.open.rule=Host(`sd.barta.cm`)"]}),
-        (WORKSHOP, lambda v: v | {"environment": [x for x in v["environment"] if x != "SD_ONLINE=1"]}),
-        (WORKSHOP, lambda v: v | {"ports": ["3080:3080"]}),
-        (WORKSHOP, lambda v: {key: value for key, value in v.items() if key != "read_only"}),
-        (WORKSHOP_AUTH, lambda v: v | {"command": v["command"] + ["--email-domain=*"]}),
-        (WORKSHOP_AUTH, lambda v: v | {"labels": [x + "0" if x.startswith("ops.auth") else x for x in v["labels"]]}),
-    ):
-        candidate = copy.deepcopy(services)
-        candidate[name]["whole"] = change(candidate[name]["whole"])
-        try:
-            check_services(candidate)
-        except AssertionError:
-            count += 1
-        else:
-            raise AssertionError(f"{name}: a change accepted")
     # A proxy on a newly discovered host must also satisfy the generic rule.
     for args in ([], ["--email-domain=*"], ["--email-domain=barta.com", UNVERIFIED]):
         candidate = copy.deepcopy(services)

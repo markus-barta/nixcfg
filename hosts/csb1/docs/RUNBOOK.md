@@ -242,16 +242,19 @@ Two ways in, and no published port:
   `backup/workshop-<time>/` at 01:05 (up to three more tries, normally done long before restic), restic takes everything at
   01:30; the copies stay about 14 days. By hand: `sudo systemctl start workshop-backup`.
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>`, or such a folder out of restic,
-  under the same name. It never takes the live folder: its last changes can be in the `-wal` files. The command checks the
-  copy, stops the app and lets the two folders change places; the state from before is then `before-restore-<time>/`. Until it
-  stops the app, a failure leaves the live data untouched. If a later step fails before the copy is in place, the state from
-  before goes back, and the command says whether the app is healthy. If the app doesn't get healthy with the copy, go back with
-  `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>`. If the state from before was damaged, the command
-  says so and keeps it as `damaged-<time>/`, which it never takes back; take an older copy out of `backup/` instead.
+  under the same name. It never takes the live folder: its last changes can be in the `-wal` files. The command checks a copy
+  of the given folder, stops the app, puts the live folder aside as `before-restore-<time>/` and makes the checked copy the live
+  one; the given folder stays as it is. Until it stops the app, a failure leaves the live data untouched. If a later step fails
+  before the copy is in place, the state from before goes back, and the command says whether the app is healthy. If the app
+  doesn't get healthy with the copy, go back with `sudo workshop-restore /var/lib/csb1-docker/workshop/before-restore-<time>`. If
+  the state from before was damaged, the command says so and keeps it as `damaged-<time>/`, which it never takes back; take an
+  older copy out of `backup/` instead.
+  If the host goes down in the middle of a restore, the app can start empty and say "Not filled yet."; the state from before is
+  then the newest `before-restore-<time>/`, take that back.
 - **First data, or data from another machine:** a pair written there with `node server.mjs export-online`. Put it into a folder
-  named `workshop-<time>` as `workshop.sqlite` and, if there is one, `drafts.sqlite`, then `workshop-restore` it. Afterwards
-  `docker exec workshop node server.mjs check-data /data/workshop.sqlite` must print the same line as on the other machine.
-  Until then the app only says "Not filled yet." and answers the two programs with 503.
+  named `workshop-<time>` as `workshop.sqlite` and, if there is one, `drafts.sqlite` (other files are refused), then
+  `workshop-restore` it. Afterwards `docker exec workshop node server.mjs check-data /data/workshop.sqlite` must print the same
+  line as on the other machine. Until then the app only says "Not filled yet." and answers the two programs with 503.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemd-tmpfiles --create --prefix=/var/lib/csb1-docker/workshop-auth`. Load the image first, see above.

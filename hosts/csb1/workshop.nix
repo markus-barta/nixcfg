@@ -19,12 +19,14 @@ let
     [ "$(ask "$1/workshop.sqlite" "$tables ('sets', 'notebook', 'nights'); SELECT count(*) > 0 FROM sets;")" = $'ok\n3\n1' ] || exit 1
     [ ! -e "$1/drafts.sqlite" ] || [ "$(ask "$1/drafts.sqlite" "$tables ('drafts', 'earlier');")" = $'ok\n2' ]
   '';
-  # The only way back to an older state: the live folder and the copy change places. No switch can start the app meanwhile.
+  # The only way back to an older state: a checked copy of the given folder becomes the live one, the live one is put aside.
+  # No switch can start the app meanwhile.
   restore = pkgs.writeShellApplication {
     name = "workshop-restore";
     runtimeInputs = [
       config.virtualisation.docker.package
       pkgs.coreutils
+      pkgs.findutils
       pkgs.sqlite
       pkgs.util-linux
     ];
@@ -37,7 +39,12 @@ let
         echo "please take a folder backup/workshop-<time> or before-restore-<time>, under that name" >&2
         exit 2
       fi
+      # Such as drafts under the name they had in an export: they would silently be left out.
+      other=$(find "$copy" -mindepth 1 ! -name '*.sqlite-wal' ! -name '*.sqlite-shm' ! -name workshop.sqlite ! -name drafts.sqlite)
+      if [ -n "$other" ]; then echo "only workshop.sqlite and drafts.sqlite belong in there, not: $other" >&2; exit 2; fi
+      if [ ! -e "$copy/drafts.sqlite" ]; then echo "note: this state has no drafts"; fi
       cd ${root}
+      # The backup holds the same lock while it removes old copies, so the given folder stays whole from here on.
       exec 9>/run/lock/compose-csb1.lock
       flock -w 300 9 || { echo "a switch or an update holds the lock, nothing changed" >&2; exit 1; }
       old=before-restore-$(date +%Y%m%dT%H%M%S)
@@ -148,10 +155,12 @@ in
     script = ''
       set -euo pipefail
       cd ${root}/backup
-      if [ -e .part ]; then rm -r .part; fi
+      # To the end not while a switch, an update or a restore works on the container or reads one of the copies.
+      exec 9>/run/lock/compose-csb1.lock
+      flock -w 120 9 || { echo "a switch, an update or a restore holds the lock" >&2; exit 1; }
+      for d in .part .gone; do if [ -e "$d" ]; then rm -r "$d"; fi; done
       install -d -m 700 -o 10061 -g 10061 .part
-      # Not while a switch, an update or a restore works on the container.
-      flock -w 120 /run/lock/compose-csb1.lock timeout -k 10 80 docker exec workshop timeout -k 5 60 node server.mjs backup /backup/.part/workshop.sqlite
+      timeout -k 10 80 docker exec workshop timeout -k 5 60 node server.mjs backup /backup/.part/workshop.sqlite 9>&-
       if [ -e .part/workshop-drafts.sqlite ]; then
         mv .part/workshop-drafts.sqlite .part/drafts.sqlite
       elif [ -e ../data/drafts.sqlite ]; then
@@ -163,7 +172,10 @@ in
       if [ -e "$name" ]; then echo "$name is already there" >&2; exit 1; fi
       mv -T .part "$name"
       echo "$name: $(cd "$name" && stat -c '%n %s bytes' ./* | tr '\n' ' ')"
-      find . -maxdepth 1 -type d -name 'workshop-????????T??????' -mtime +13 -exec rm -r {} +
+      # Renamed first: half a copy must never stand under a name that workshop-restore takes.
+      install -d -m 700 .gone
+      find . -maxdepth 1 -type d -name 'workshop-????????T??????' -mtime +13 -exec mv -t .gone {} +
+      rm -r .gone
     '';
   };
   systemd.timers.workshop-backup = {
