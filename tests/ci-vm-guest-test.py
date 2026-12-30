@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 
 root, work, module_file = map(Path, sys.argv[1:])
@@ -387,7 +388,9 @@ for used, fails, expected in [("8", {}, [look, trim]), (str(limit - 1), {}, [loo
 # A tool that ignores the first signal is ended too, so that the host's limit for the whole start is never reached.
 assert re.findall(r"timeout (?!-k 10 (?:240|60) )", clearing) == [] and clearing.count("timeout -k 10 ") == 2, "clear and trim need a hard end"
 stubborn = clearing.replace("timeout -k 10 240", "timeout -k 0.2 0.2").replace("timeout -k 10 60", "timeout -k 0.2 0.2")
+began = time.monotonic()
 assert clearing_case(stubborn, str(limit), CLEAR_HANG="1", TRIM_HANG="1") == (True, [look, clear, trim]), "a tool that ignores SIGTERM stops the start"
+assert time.monotonic() - began < 8, "a tool that ignores SIGTERM was not ended (each of the two would hang for ten seconds)"
 for old, new, used, fails in [("-ge 23622320128", "-ge 236223201280", str(limit), {}), ("-ge 23622320128", "-ge 0", "8", {}),
                               ("  if timeout -k 10 240 /nix/var/nix/profiles/default/bin/nix-collect-garbage >/dev/null 2>&1; then\n",
                                "  timeout -k 10 240 /nix/var/nix/profiles/default/bin/nix-collect-garbage >/dev/null 2>&1\n  if true; then\n", str(limit), {"CLEAR_RC": "1"}),
