@@ -298,12 +298,12 @@ tidy() {
   if [ -e "${home:?}/.work" ]; then rm -r "${home:?}/.work"; fi
   if [ -e "${RUNTIME_DIRECTORY:?}/config.json" ]; then rm "${RUNTIME_DIRECTORY:?}/config.json"; fi
 }
+load "$2" || refuse "the configuration is not readable"
 if [ "$command" != set ]; then
   trap tidy EXIT
   tidy
+  install -d -m 700 "$work" "$store"
 fi
-load "$2" || refuse "the configuration is not readable"
-install -d -m 700 "$work" "$store"
 quiet=$(conf '.services[$n].notAt | join("\n")')
 locks=$(conf '.deployLocks | join("\n")')
 # The login lives in this unit's own folder and goes with it.
