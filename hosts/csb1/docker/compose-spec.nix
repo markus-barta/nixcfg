@@ -1036,7 +1036,7 @@ in
     };
     # ============================================
     # Workshop (NIX-615): a small tool for ONE person. Secrets, folders and the nightly copy: ../workshop.nix.
-    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly five addresses for two programs,
+    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly eight addresses for two programs,
     # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
@@ -1087,7 +1087,7 @@ in
         start_interval = "2s";
       };
       networks = [
-        "traefik" # for the four addresses below only
+        "traefik" # for the eight addresses below only
         "workshop"
       ];
       labels = [
@@ -1105,7 +1105,7 @@ in
         "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m"
         "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=30"
         "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192"
-        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))"
+        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`) || PathRegexp(`^/api/helpers/asks/[a-f0-9-]{36}$`))) || (Method(`GET`) && (Path(`/api/helpers/asks`) || Path(`/api/helpers/wishes`))))"
         "traefik.http.routers.workshop-helpers.entrypoints=web-secure"
         "traefik.http.routers.workshop-helpers.tls=true"
         "traefik.http.routers.workshop-helpers.tls.certresolver=default"
