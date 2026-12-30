@@ -807,11 +807,43 @@ the previous SSO policy; OPS owns execution and live verification.
 
 - URL: https://cs0.barta.cm/joe/ (oauth2-proxy)
 - Inbox: POST https://cs0.barta.cm/joe/inbox (Bearer; agenix `joe-board-push-token`)
-- Service: `joe-board` compose build `./joe-board`; data `/var/lib/joe-board`
+- Service: `joe-board`, version by `container-version` (see below); data `/var/lib/joe-board`
 - Backup: nightly restic (OPS-529), so up to 24 h of history can be lost. `data-state.json`, `results-state.json` and `feed-rejections.json` come back from hsb0's next push; history, account closes and fleet config do not rebuild.
 - Restore: to a new directory with the board stopped, then `prepare-data backup --offline RESTORED NEW v2` and `verify --offline NEW`, with the same or a newer board image.
 - Security: `hosts/csb0/docker/joe-board/SECURITY.md`
 - Producer: hsb0 `joe-board-pusher` every 30s (paper 4002 only)
+
+### A new version without a switch (OPS-1184)
+
+From release 97 on, JoeDesk's CI publishes each release as an image (public, as the repository is) and writes the whole
+line for csb0 into the summary of its `publish` job. Which version runs is not a matter of this configuration any more:
+
+```bash
+ssh -p 2222 mba@cs0.barta.cm sudo container-version put joe-board VERSION@sha256:DIGEST # about half a minute
+ssh -p 2222 mba@cs0.barta.cm sudo container-version back joe-board                      # the version before; --with-data also takes its data
+ssh -p 2222 mba@cs0.barta.cm sudo container-version list
+```
+
+The command loads the image first, stops the board, copies `/var/lib/joe-board`, starts the new one and asks
+`/joe/healthz`: it has to name the version of its image and a snapshot from hsb0 that came in since it was started.
+Otherwise version and data from before come back by themselves. Exit code 0: it runs, 2: nothing changed, 3: the version
+from before runs again, 4: somebody must look. It refuses between 15:05 and 15:50 and between 21:50 and 22:20. `back`
+leads to the version before, the base included, and again to the one before that as long as it is kept (`list` shows
+them); before the first `put` there is none. With
+`--with-data` the history and account closes since then go back as well: only when the data itself is the trouble.
+
+- The record is `/var/lib/container-versions/csb0.json`; nobody edits it by hand. `container-versions-check.timer`
+  compares it with what runs every 15 minutes.
+- A switch of csb0 that changes the board (the first one with this section, or a changed frame) has none of that: outside
+  the trading hours, with a copy of `/var/lib/joe-board` and a look at `/joe/healthz` afterwards.
+- The image in `joedesk-release.json` is the base and only counts until the first `put` on a host. The set, the `joedesk`
+  flake input and T100 move only when the contracts for hsb0's helpers change, or once in a while to keep the base young.
+  Whoever moves the base compares the version and revision labels of the image with the set, because the checks can't reach
+  the registry, and brings the same release to csb0 with `put`: a switch does not change the version of a host with a record.
+- csb0 no longer builds the board. What a release changes stands in JoeDesk's own repository, not here; the list below
+  ends with release 97.
+- The way back to release 96 is generation 240 of csb0. Its image was built there and is in no registry, so it only works
+  as long as that image is still on the host.
 
 ### OPS-354 routing gates (preparation only)
 
@@ -887,8 +919,9 @@ The OPS-354 activation (with the OPS-408 r17 producer flip) sets `active = v2`;
 it merges only as the cut-over's merge_sha under the hsb0/csb0 freeze and is not
 itself permission to switch. The v1 board was db621bf (legacy `calendar`,
 26.09.21.12.00, sequence 23, no matching tag). The
-active v2 source is main 6de15a0fbf8d62e3f9c05f06afa87400844e2192
-(JoeDesk release-coordinate PR #578, published by its merge to main, release 96 / continuous merge, with stricter checks on stored Account, History and Results data and consistent History health checks); supersedes
+active v2 source is main 2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0
+(JoeDesk release-coordinate PR #591, published by its merge to main, release 97, the first one that comes as an image from the registry); supersedes
+6de15a0 / 261229204934.0.0 / sequence 96, live 2026-12-29 23:25 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #578, published by its merge to main, release 96 / continuous merge, with stricter checks on stored Account, History and Results data and consistent History health checks),
 5d82f7b / 261229100556.0.0 / sequence 95, live 2026-12-29 12:51 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #558, release 95 / continuous merge, with faster Vienna day keys, a clock check for indexed History and Account start updates across windows),
 11c973d / 261229022543.0.0 / sequence 94, live 2026-12-29 06:30 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #545, release 94 / continuous merge, with faster History, clearer Account charts, incomplete Results warnings and updated contract validation at revision 12),
 1d64507 / 261228085508.0.0 / sequence 93, live 2026-12-28 12:13 Europe/Vienna with `/joe/healthz` verified and no adoption record (JoeDesk release-coordinate PR #508, release 93 / continuous merge: Clarify Desk fees and position details on phones and desktop (r136-a) (#447). Results: clarify phone totals after fees and tighten report captions (r136-b) (#446). Clarify Settings and System copy and keep the Events heading stable (r136-c) (#445). Clarify History and Account charts and keep comparisons steady (r136-d) (#448). Center kept holdings and improve Desk phone summaries (r137-a) (#452). Clarify read-only Settings and System copy on phones (r137-c) (#450). Even out History Money spacing and clarify Account notes (r137-d) (#451). Compact Desk positions and improve phone wrapping (r138-a) (#456). Results: fit long tickers and amounts, simplify notes on phones and desktop (r138-b) (#455). Clarify AI capacity and fix Settings spacing and System path wrapping (r138-c) (#454). Harden CDP refresh promises and speed up screenshots (r139-c) (#458). Speed up P3 board visits and harden browser cleanup (r139-a) (#459). Speed up signed-out DOM checks and harden shard cancellation (r139-b) (#460). Batch P4 Results browser reads and clean up fallback scripts (r140-a) (#463). Browse older Desk changes on the paper dashboard (r140-c) (#461). Reuse stable paper Desk position rows on refresh (r140-b) (#462). Restore plain Node Board Settings tests and catch loader drift in package CI (r141-b) (#465). Speed up live DOM queries in the Node signed-out preview matrix (r141-a) (#466). Speed up shared Chrome screen audits in P3, P4 and P5 (r142-a) (#471). Reject missing or duplicate P5 groups and incomplete Settings sweeps (r142-b) (#470). Give the paper Results calendar one Tab stop and arrow navigation (r141-c) (#467). Filter long System change logs by send outcome (r142-d) (#468). Show Vienna years in multi-year Account chart readings (r142-c) (#469). Explain why each paper Curve value is estimated (r143-c) (#473). Catch missed Board privacy and read-only checks in P3 (r143-b) (#475). Reduce attribute work in signed-out Chrome captures (r143-a) (#476). Reject incomplete, misassigned and unexpected P6 browser evidence (r144-b) (#477). Keep open paper dashboard explanations visible on resize (r144-c) (#478). Overlap strict Chrome worker setup and diagnose CDP timeouts (r144-a) (#480). Check each Results budget click against its render reason (r145-b) (#481). Reuse civil date ordinals in the independent Results reference (r145-a) (#483). Keep grouped closes inside the Results summary chart (r145-c) (#482). Catch invalid P3 Board worker durations and setup fallbacks (r146-b) (#487). Reuse exact wall-clock conversions in paper Desk rendering (r146-a) (#485). Show the Vienna data date and distinguish the repeated hour on sign-out (r146-c) (#486). Reject empty and double-counted browser groups in P3–P5 (r147-b) (#489). Show both ages when Board numbers stop changing (r147-c) (#490). Speed up seeded Results layout comparisons (r147-a) (#491). Require a busy final host sample for Board and Results CI exceptions (r148-b) (#493). Keep paper Appearance aligned with the current tab’s theme (r148-c) (#494). Speed up Open matrix fixture setup and exact HTML lookups (r148-a) (#496). Keep invalid probe clocks from scaling Board and Results CI limits (r149-b) (#497). Speed up shared Results calendar date reads (r149-a) (#499). Explain why paper Results uses different trade counts (r149-c) (#498). Reject incomplete P3 Board long-task evidence (r150-b) (#501). Speed up the Today matrix without skipping renders (r150-a) (#502). Catch invisible tooltips and headings in P3 keyboard help (r151-b) (#504).; contracts unchanged from release 92),
@@ -955,24 +988,24 @@ e96ff9a5 / 261026070713.0.0 / sequence 33, live 2026-10-26 20:06Z,
 8be38581 / 261025221940.0.0 / sequence 32, live 2026-10-26,
 20c37cdd / 261025144826.0.0 / sequence 31, live 2026-10-25 21:22Z,
 d4eb6627 / sequence 30, cdf843a5 / sequence 29, a60f4c56 / sequence 28,
-040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree 846f7b02639fa5ac869ff6465899b4423df4bb63,
-`inspr-calver-3` / 261229204934.0.0 / sequence 96. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
-JoeDesk main CI run `52616094648` attempt 1 passed package, browser and Docker validation and produced identical builds.
+040d6756 / sequence 27, 6eacd6c7 / sequence 26 and d36b5295 / sequence 25), tree be3d335d955ed7e426da7d77a930946b9881253c,
+`inspr-calver-3` / 261230084158.0.0 / sequence 97. Version, sequence, source tree, closure and contract/image digests come from the main-CI release-set artifact.
+JoeDesk main CI run `52720952027` attempt 1 passed package, browser and Docker validation and produced identical builds.
 `release-set.json` SHA256 is
-`ef5fe122c1d2dcc86145d3e053d67e737d03ab75eabb805c67b54ef4c3fbb5c7`.
-Its source closure SHA256 is `e5ecd16058f2deebaff267af65104165ac7b57284b8923bd658039bf3a9cf2b4`.
-Image `csb0-joe-board:source-6de15a0fbf8d62e3f9c05f06afa87400844e2192`
-has digest `sha256:3bfffbba168f53cc80856783ed5c824724169bf8106d13ca910875189005cf10`.
-To roll back the board, revert this pin PR and switch csb0. With `pull_policy = never` the
-rollback target is `csb0-joe-board:source-5d82f7b55a3b3870533a952e20cbdca1f31d28ab` (sequence 95, image digest
-`sha256:dafa00d4b36020f156ca28ea71d768250a2dcf8602b4304eb00a9bd428acc108`). Release 95 went live on csb0 at 2026-12-29 12:51 Europe/Vienna with `/joe/healthz` verified. The repository has no adoption record.
+`f025d6ee6fb24c0c7d381609b8a2b2e7ade38234d24694101186c369ed9f3c62`.
+Its source closure SHA256 is `a01ee0089af6ef411db250ced538bcf2baf521fd2f0572103c1325594cd10fc8`.
+Image `ghcr.io/markus-barta/joedesk:261230084158.0.0`
+has digest `sha256:e69361e2b8e20f842efc6a7c808961c2ceaa09d2db69d059df27e905c3ed03b4`; its labels name the same version and commit.
+To roll back the board to release 96, activate generation 240 of csb0: its image
+`csb0-joe-board:source-6de15a0fbf8d62e3f9c05f06afa87400844e2192` (digest
+`sha256:3bfffbba168f53cc80856783ed5c824724169bf8106d13ca910875189005cf10`) was built on the host and is in no registry.
 
-The published release-96 contracts manifest revision 12 has set SHA256
+The published release-97 contracts manifest revision 12 has set SHA256
 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 Published `release/contracts.json` SHA256 is
 `2d1285a27a74db80df8d843aec98209a6376dd2ea0b742800ad95e073e14c973`.
-Both published hashes match release 95. All 17 files in `contracts/` and
-the published `release/contracts.json` are byte-identical across the two
+Both published hashes match releases 95 and 96. All 17 files in `contracts/` and
+the published `release/contracts.json` are byte-identical across these
 releases, including the seven schemas and all three participant requirements.
 
 Release 95 changed both published hashes at revision 12.
@@ -997,7 +1030,7 @@ Release 56 changed from release 55's revision-11 set `43bb2a6290c57382ad7c73f453
 The deployed `sets.v2.contracts` declaration stays at release 49's revision 11.
 Its contract set SHA256 is `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`
 and its canonical declaration SHA256 is `654bda444458362836f659ab73380af409beaa226b07eb317a44f0e0beff6930`.
-Both hashes are unchanged from releases 95, 94, and 93. T100 checks the exact published
+Both hashes are unchanged from releases 93 to 96. T100 checks the exact published
 file and allows only the digest, revision and participant status differences
 between the published and deployed declarations. The producer pins and the
 shared r24 pusher/executor image stay fixed.

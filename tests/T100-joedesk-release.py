@@ -20,8 +20,8 @@ HSB0_BASELINE = "67e15fad20c946975e9ce9012ee3d103af0fd18d"
 HSB0_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r16d-202610201800'
 CANDIDATE_IMAGE = 'hsb0-joe-board-pusher:household-v2-switch-set-r24-202611172230'
 LEGACY = 'db621bf7f00a4c609b0930ef7d5020f3c8935ee9'
-PUBLISHED = '6de15a0fbf8d62e3f9c05f06afa87400844e2192'
-PUBLISHED_TREE = '846f7b02639fa5ac869ff6465899b4423df4bb63'
+PUBLISHED = '2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0'
+PUBLISHED_TREE = 'be3d335d955ed7e426da7d77a930946b9881253c'
 DEPLOYED_CONTRACT_SET_SHA256 = 'c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b'
 DEPLOYED_CONTRACTS_CANONICAL_SHA256 = '654bda444458362836f659ab73380af409beaa226b07eb317a44f0e0beff6930'
 DEPLOYED_CONTRACT_MANIFEST_REVISION = 11
@@ -99,7 +99,7 @@ def check(source=None):
         else:
             require(board['data_schema'] == 'v2', 'unknown board data schema')
             require(board['rev'] == PUBLISHED, 'published v2 revision mismatch')
-            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261229204934.0.0' and board['release_sequence'] == 96, 'published canonical CalVer3 metadata mismatch')
+            require(board['version_scheme'] == 'inspr-calver-3' and board['version'] == '261230084158.0.0' and board['release_sequence'] == 97, 'published canonical CalVer3 metadata mismatch')
             contracts = item['contracts']
             canonical = json.dumps(contracts, sort_keys=True, separators=(',', ':')).encode()
             require(hashlib.sha256(canonical).hexdigest() == DEPLOYED_CONTRACTS_CANONICAL_SHA256,
@@ -114,7 +114,7 @@ def check(source=None):
         if item is active:
             for name in ('pusher', 'executor'):
                 require(item[name] and REV.fullmatch(item[name]['nixcfg_rev']) and REV.fullmatch(item[name]['source_tree']) and item[name]['image'], 'active downstream pins missing')
-            require(board['image'] == 'csb0-joe-board:source-' + board['rev'], 'active board image pin')
+            require(re.fullmatch('ghcr\\.io/markus-barta/joedesk:' + re.escape(board['version']) + '@sha256:[0-9a-f]{64}', board['image']), 'active board image pin')
             require(item['pusher']['image'] == item['executor']['image'], 'executor runtime must match the pinned pusher image')
     if source:
         candidate_version = json.loads((source / 'release.json').read_text())
@@ -125,9 +125,9 @@ def check(source=None):
         expected = json.loads(contracts_bytes)
         require(expected['contract_set_sha256'] == PUBLISHED_CONTRACT_SET_SHA256, 'published contract-set digest mismatch')
         require(expected['manifest_revision'] == PUBLISHED_CONTRACT_MANIFEST_REVISION, 'published contract manifest revision mismatch')
-        # Release 96 keeps both published revision-12 hashes from release 95.
+        # Release 97 keeps both published revision-12 hashes from releases 95 and 96.
         # The deployed release-49 declaration (revision 11) is
-        # unchanged from releases 56 through 95; downstream runtime pins do not move.
+        # unchanged from releases 56 through 96; downstream runtime pins do not move.
         deployed_contracts = release['sets']['v2']['contracts']
         normalized = copy.deepcopy(expected)
         normalized['contract_set_sha256'] = DEPLOYED_CONTRACT_SET_SHA256
@@ -314,15 +314,18 @@ def selector_regressions():
     spec.loader.exec_module(routing)
     release = check()
     update = 'update = a: b: a // builtins.mapAttrs (n: v: if builtins.hasAttr n a && builtins.isAttrs a.${n} && builtins.isAttrs v then update a.${n} v else v) b;'
-    for selected in ('current', 'previous', 'v2'):
+    # The older sets name images that were built on the host: history, no longer to be selected (OPS-1184). The made-up one
+    # shows that the name of the active set decides.
+    for selected in ('v2', 'made-up'):
         fixture = copy.deepcopy(release)
+        if selected != 'v2':
+            other = fixture['sets'][selected] = copy.deepcopy(fixture['sets']['v2'])
+            other['board'].update(rev='1' * 40, version='261231000000.0.0', image='ghcr.io/markus-barta/joedesk:261231000000.0.0@sha256:' + '2' * 64)
         fixture['active'] = selected
         active = fixture['sets'][selected]
-        if selected == 'v2':
-            # Synthetic downstream pins exercise evaluation; never producer sign-off.
-            active['board']['image'] = 'csb0-joe-board:source-' + active['board']['rev']
-            for name in ('pusher', 'executor'):
-                active[name] = copy.deepcopy(fixture['sets']['current'][name])
+        # Synthetic downstream pins exercise evaluation; never producer sign-off.
+        for name in ('pusher', 'executor'):
+            active[name] = copy.deepcopy(fixture['sets']['current'][name])
         with tempfile.TemporaryDirectory(prefix='ops354-selector-') as folder:
             folder = pathlib.Path(folder).resolve()
             release_path = folder / 'release.json'
@@ -336,27 +339,17 @@ def selector_regressions():
             args = '''{ lib.recursiveUpdate = update; pkgs = {}; config = {}; inputs.joedesk = { outPath = "/nix/store/joedesk-selector-fixture"; rev = "''' + active['board']['rev'] + '''"; }; }'''
             expr = 'let ' + update + ' in (import ' + str(module) + ' ' + args + ').nixcfg.composeStack.spec.services.joe-board'
             service = json.loads(subprocess.check_output(['nix', 'eval', '--impure', '--json', '--expr', expr], cwd=ROOT))
-            contract = {'service': service, 'excludeFromPull': ['joe-board']}
-            # Only the Dockerfile I/O is stubbed: image, policy and immutable-path
-            # assertions run unchanged against the real evaluated host declaration.
-            with patch.object(pathlib.Path, 'is_file', return_value=True):
-                routing.verify_pinned_build(contract, fixture, active['board']['rev'])
+            contract = {'service': service, 'data': ['/var/lib/joe-board']}
+            routing.verify_image(contract, fixture, active['board']['rev'])
+            for field, value in (('image', 'wrong-image'), ('build', '/nix/store/x'), ('pull_policy', 'never'), ('container_name', None)):
                 broken = copy.deepcopy(contract)
-                broken['service']['pull_policy'] = 'build'
+                broken['service'][field] = value
                 try:
-                    routing.verify_pinned_build(broken, fixture, active['board']['rev'])
+                    routing.verify_image(broken, fixture, active['board']['rev'])
                 except routing.ContractError:
                     pass
                 else:
-                    raise AssertionError('incorrect release policy passed')
-                broken = copy.deepcopy(contract)
-                broken['service']['image'] = 'wrong-image'
-                try:
-                    routing.verify_pinned_build(broken, fixture, active['board']['rev'])
-                except routing.ContractError:
-                    pass
-                else:
-                    raise AssertionError('incorrect release image passed')
+                    raise AssertionError('wrong board service passed: ' + field)
     probes = []
     def fake_request(opener, url, method='GET', extra_headers=None):
         probes.append((url, method, extra_headers or {}))
@@ -387,7 +380,7 @@ def selector_regressions():
     workflow = (ROOT / '.github/workflows/check.yml').read_text()
     for name in ('T100-joedesk-release.py', 'T101-joedesk-operations.mjs', 'T102-joedesk-host-gate.mjs'):
         require(name in workflow, 'JoeDesk regression test missing from CI: ' + name)
-    print('release_selector_fixtures=current,previous,v2 live_mode_fixtures=v1,v2 alias_negatives=ok')
+    print('release_selector_fixtures=v2,made-up live_mode_fixtures=v1,v2 alias_negatives=ok')
 
 
 if __name__ == '__main__':

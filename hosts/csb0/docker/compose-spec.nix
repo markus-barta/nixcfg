@@ -284,7 +284,7 @@ in
     # Browser /joe/ behind hostdash-auth; POST /joe/inbox is machine-token only
     # (higher Traefik priority, no oauth middleware). Paper projection only.
     joe-board = {
-      build = "./joe-board";
+      container_name = "joe-board";
       restart = "unless-stopped";
       environment = [
         "TZ=Europe/Vienna"
