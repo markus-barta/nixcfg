@@ -269,6 +269,11 @@ Two ways in, and no published port:
   `workshop-restore` it. Afterwards `docker exec workshop node server.mjs check-data /data/workshop.sqlite` must print the same
   line as on the other machine. Until the first populated state is restored, the app only says "Not filled yet." and answers
   the two programs with 503.
+- **The diary (SPELD-583):** `https://sd.barta.cm/diary/`, finished pages for the same one person (`SD_DIARY_OWNER` in the
+  secret; for everybody else the address doesn't exist). The files are in `/var/lib/workshop-diary/live` (root:10061, read-only
+  in the container). They come from the workstation, which keeps the originals, so they are in no backup. A new state is put
+  beside it as `next`, checked, and swapped by renaming (`live` becomes `before`), without a switch or a restart. Way back:
+  `cd /var/lib/workshop-diary && sudo mv live bad && sudo mv before live`. `live` must exist, else the program doesn't start.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemctl restart workshop-folders`. Load the image first, see above.

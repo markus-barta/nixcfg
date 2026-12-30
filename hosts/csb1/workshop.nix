@@ -12,6 +12,8 @@ let
   # data = the live folder, backup = the nightly copies, before-restore-... = states that a restore put aside.
   # Each state is one folder: workshop.sqlite, and drafts.sqlite once there are drafts. They only belong together.
   root = "${dockerRoot}/workshop";
+  # SPELD-583: finished pages that the workstation puts here and keeps the originals of. Outside dockerRoot, so not in restic.
+  diary = "/var/lib/workshop-diary";
   # Undamaged, and really the workshop's databases with at least one set. "immutable" leaves no side files.
   whole = pkgs.writeShellScript "workshop-state-is-whole" ''
     ask() { ${lib.getExe pkgs.sqlite} "file:$1?immutable=1" "PRAGMA integrity_check; $2"; }
@@ -180,6 +182,9 @@ in
       flock -w 240 9 || { echo "a new version, an update, a backup or a restore holds the lock" >&2; exit 1; }
       install -d -m 700 ${root}
       install -d -m 700 -o 10061 -g 10061 ${root}/data ${root}/backup
+      # The program reads the diary and never writes it. Without the folder `live` it would not start; an empty one is no diary.
+      install -d -m 750 -o root -g 10061 ${diary}
+      if [ ! -e ${diary}/live ]; then install -d -m 750 -o root -g 10061 ${diary}/live; fi
       # A list that was created again by hand must stay readable for the proxy.
       if [ -e ${dockerRoot}/workshop-auth/subjects ]; then
         chown 0:65532 ${dockerRoot}/workshop-auth/subjects
