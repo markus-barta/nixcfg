@@ -287,6 +287,9 @@ Two ways in, and no published port:
   `workshop-restore` needs the container: on a new host switch first, let it start empty, then restore.
 - **Secrets:** `csb1-workshop-env` (the three keys, the subject id, `SD_PROJECT_URL`) and `csb1-workshop-auth-env`. Both hold the same pages
   key: rotate them together. Each program keeps its key in a file on its own machine.
+  `csb1-workshop-vault-key` (32 random bytes as Base64, made on csb1) encrypts the OpenRouter key that is put in through the page
+  Settings; the program reads it from `/run/secrets/workshop-vault-key`. With a new vault key the switch makes the container anew
+  (label `ops.workshop-vault-key-sha256`), and the stored key can't be read any more: put it in again on the page.
 
 Rollback to a generation without the workshop: as for Stichfest above, csb1 keeps orphan containers.
 

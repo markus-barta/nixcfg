@@ -412,6 +412,13 @@ in
                 l
             ) spec.services.aeon.labels;
           };
+          # SPELD-629: the same for the file with the workshop's vault key. Compose doesn't look into a bind mount: without this the
+          # container would keep the old key until its next start, and what it encrypts until then would be lost.
+          workshop = spec.services.workshop // {
+            labels = spec.services.workshop.labels ++ [
+              "ops.workshop-vault-key-sha256=${builtins.hashFile "sha256" config.age.secrets.csb1-workshop-vault-key.file}"
+            ];
+          };
         };
       };
   };
