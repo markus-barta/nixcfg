@@ -16,6 +16,7 @@ let
     	"os"
     	"path/filepath"
     	"strings"
+    	"time"
     )
 
     const version, mode = "@VERSION@", "@MODE@"
@@ -43,6 +44,9 @@ let
     func main() {
     	switch {
     	case len(os.Args) > 1 && os.Args[1] == "copy-leases":
+    		if _, err := os.Stat("/run/slow-" + version); err == nil {
+    			time.Sleep(time.Hour)
+    		}
     		os.WriteFile("/run/leases-by", []byte(version), 0o644)
     		return
     	case len(os.Args) > 1 && os.Args[1] == "shelly-heal-disconnect":
@@ -363,8 +367,13 @@ pkgs.testers.runNixOSTest {
           runs("b")
 
       with subtest("one step back, not two, and forward again"):
+          # The old one's copy of the leases is still under way: the new one makes its own.
+          machine.succeed("touch /run/slow-" + v["b"], "systemctl start --no-block hausnetz-leases")
+          machine.wait_until_succeeds("systemctl show -P ActiveState hausnetz-leases | grep activating")
           put("c")
           runs("c")
+          assert machine.succeed("cat /run/leases-by") == v["c"]
+          machine.succeed("rm /run/slow-" + v["b"])
           back()
           runs("b")
           assert "no way back" in back(2)
