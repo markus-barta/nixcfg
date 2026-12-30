@@ -153,7 +153,8 @@ let
       git rev-parse "v$v^{commit}" | tr -d '\n' >"$out/rev-$v"
       mkdir "$out/src-$v"; git archive "v$v" | tar -x -C "$out/src-$v"
     done
-    git clone -q --bare . "$out/hausnetz.git"
+    # Without the hooks of the template: they would refer to the store, and then `pinned` gets other paths than the flake.
+    git clone -q --bare --template= . "$out/hausnetz.git"
   '';
   pinned = version: {
     rev = builtins.readFile "${repository}/rev-${version}";
