@@ -14,6 +14,8 @@ let
     	"fmt"
     	"net/http"
     	"os"
+    	"path/filepath"
+    	"strings"
     )
 
     const version, mode = "@VERSION@", "@MODE@"
@@ -25,6 +27,17 @@ let
     	}
     	fmt.Fprintln(f, version)
     	f.Close()
+    }
+
+    // Whether a profile already leads to this program.
+    func counts() bool {
+    	profiles, _ := filepath.Glob("/nix/var/nix/profiles/hausnetz-*")
+    	for _, profile := range profiles {
+    		if path, err := filepath.EvalSymlinks(profile); err == nil && !strings.HasSuffix(profile, "-link") && strings.HasSuffix(path, version) {
+    			return true
+    		}
+    	}
+    	return false
     }
 
     func main() {
@@ -46,7 +59,7 @@ let
     		add("poison")
     	}
     	http.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-    		well, says := mode == "good" || mode == "liar", version
+    		well, says := mode == "good" || mode == "liar" || mode == "late" && !counts(), version
     		if !well {
     			w.WriteHeader(503)
     		}
@@ -92,8 +105,9 @@ let
     frame = "261207100000.0.0";
     word = "261208100000.0.0";
     reader = "261209100000.0.0";
-    c = "261210100000.0.0";
-    side = "261211100000.0.0";
+    late = "261210100000.0.0";
+    c = "261211100000.0.0";
+    side = "261212100000.0.0";
   };
   # One history with fixed dates, so its commits are known. All on main in this order, only `side` is not.
   repository = pkgs.runCommand "hausnetz-repository" { nativeBuildInputs = [ pkgs.git ]; } ''
@@ -128,6 +142,7 @@ let
     mkdir -p internal/invoicewire; echo new >internal/invoicewire/wire.go
     release ${versions.reader} good
     git rm -q -r internal/invoicewire
+    release ${versions.late} late
     release ${versions.c} good
     mkdir $out
     for v in ${lib.concatStringsSep " " (lib.attrValues versions)}; do
@@ -190,6 +205,7 @@ pkgs.testers.runNixOSTest {
             dies
             liar
             poison
+            late
             c
           ]
         );
@@ -305,6 +321,20 @@ pkgs.testers.runNixOSTest {
               # Nobody knows whether `a` reads what the broken one may have written.
               assert "no way back" in back(2)
 
+      with subtest("well at first, and not well any more when it counts: the one before counts again"):
+          put("late", 3)
+          runs("b")
+          kept("two")
+          assert "no way back" in back(2)
+
+      with subtest("nothing starts it while its data is copied"):
+          held = "/run/hausnetz-version/hausnetz-${builtins.substring 0 12 (pinned versions.a).rev}.hold"
+          machine.fail(f"test -e {held}")
+          machine.succeed(f"touch {held}", "systemctl stop hausnetz", "systemctl start hausnetz")
+          machine.fail("systemctl is-active hausnetz")
+          machine.succeed(f"rm {held}", "systemctl start hausnetz")
+          runs("b")
+
       with subtest("what is refused, without touching the running one"):
           refused("side", "not on main")
           refused("frame", "through the server's configuration, it changes nix/module.nix")
@@ -347,7 +377,11 @@ pkgs.testers.runNixOSTest {
           assert "no way back" in back(2)
           machine.succeed("systemctl restart hausnetz")
           runs("a")
-          put("b")
+          # Whoever asked for it is gone: it goes on by itself.
+          machine.succeed("systemd-run --collect --unit=try hausnetz-version put v" + v["b"])
+          machine.wait_until_succeeds("systemctl is-active hausnetz-version")
+          machine.succeed("systemctl kill --signal=KILL try")
+          machine.wait_until_succeeds("tail -n 1 /var/lib/hausnetz-version/log | grep -F '" + v["b"] + " runs'", timeout=120)
           runs("b")
 
       with subtest("a restart of the machine, and a power cut in the middle of a try"):

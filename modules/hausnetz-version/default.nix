@@ -99,14 +99,34 @@ in
   config = lib.mkIf cfg.enable {
     services.hausnetz.package = follow;
     environment.systemPackages = [ command ];
-    # Before any unit is started or restarted, at the start of the host and at a switch: what counts.
+    # Before any unit is started or restarted, at the start of the host and at a switch: what counts. The host never stays
+    # without a program: if the profile can't be read, it is the pinned one, and the check below reports the difference.
     system.activationScripts.hausnetz-version = ''
       mkdir -p /run/hausnetz-version
       ln -sfn "$(readlink -e ${profile} || echo ${pinned})" ${link}
       if [ -d ${home} ]; then ${pkgs.findutils}/bin/find ${home} -maxdepth 1 -name 'back-*' ! -name back-${name} -delete; fi
     '';
-    # The unit itself no longer names the program.
-    systemd.services.hausnetz.restartTriggers = [ pinned ];
+    systemd.services.hausnetz = {
+      # The unit itself no longer names the program.
+      restartTriggers = [ pinned ];
+      # Nothing starts it while its data is copied.
+      unitConfig.ConditionPathExists = "!${link}.hold";
+    };
+    # Whether what runs is what counts. A failed unit is what the daily look at the hosts reports.
+    systemd.services.hausnetz-version-check = {
+      description = "Look whether the hausnetz that runs is the one that counts (OPS-1184)";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe command} check";
+      };
+    };
+    systemd.timers.hausnetz-version-check = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "*:09/15";
+        RandomizedDelaySec = "1m";
+      };
+    };
     # The reader's root only holds its own closure, so it can't follow the link. It keeps the pinned program; hausnetz asks it
     # over a protocol with a version number. tests/hausnetz-version-eval.nix compares its line with the module's own.
     systemd.services."hausnetz-invoice-reader@" = lib.mkIf config.services.hausnetz.energy.enable {

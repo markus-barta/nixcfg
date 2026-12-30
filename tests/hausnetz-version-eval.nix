@@ -45,5 +45,9 @@ in
   linkOfThisPin = lib.hasInfix "/run/hausnetz-version/hausnetz-${builtins.substring 0 12 config.nixcfg.hausnetzVersion.source.rev}" (
     text config.system.activationScripts.script
   );
+  heldWhileCopied =
+    units.hausnetz.unitConfig.ConditionPathExists == "!/run/hausnetz-version/hausnetz-${
+      builtins.substring 0 12 config.nixcfg.hausnetzVersion.source.rev
+    }.hold";
   deployLock = config.nixcfg.hausnetzVersion.deployLock == "/run/hsb0-deploy.lock";
 }

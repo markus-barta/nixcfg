@@ -51,6 +51,7 @@ if [ "$command" = list ]; then
   exit
 fi
 if [ "$command" = check ]; then
+  if systemctl is-active -q hausnetz-version; then exit 0; fi # a try says itself how it ended
   now=$(running)
   if [ -n "$now" ] && [ "$now" = "$(readlink -e "$link/bin/hausnetz")" ] && [ "$(readlink -e "$link")" = "$(counts)" ]; then exit 0; fi
   echo "what runs is not what counts" >&2
@@ -80,6 +81,7 @@ refuse() {
 }
 # There while hausnetz is in our hands, with what "settle" has to know. A restart of the host takes it away.
 trying=$link.trying
+hold=$link.hold # while it is there, the unit does not start, whoever asks for it
 start_next() { ln -sfn "$1" "$link.new" && mv -T "$link.new" "$link"; }
 
 # This very program answers, and all its parts say that they are well.
@@ -132,10 +134,10 @@ came_in() {
   sync -f "$profile" "$home" || say "ATTENTION: the disk did not confirm that this is written down"
   nix-env --profile "$profile" --delete-generations +10 >/dev/null 2>&1 || true
 }
-# Stopped before the link moves, so what runs at the stop is still the program that ran. The copy of the leases as well: one
-# that is still under way would count as the next program's.
-stop() { systemctl stop hausnetz.service hausnetz-leases.service; }
-start() { start_next "$1" && systemctl restart hausnetz.service && well "$1" "$(version_of "$1")"; }
+# Stopped before the link moves, so what runs at the stop is still the program that ran; nothing starts until start() says so.
+# The copy of the leases as well: one that is still under way would count as the next program's.
+stop() { : >"$hold" && systemctl stop hausnetz.service hausnetz-leases.service; }
+start() { start_next "$1" && rm -f -- "${hold:?}" && systemctl restart hausnetz.service && well "$1" "$(version_of "$1")"; }
 # Whatever happened: what counts runs again.
 undo() {
   local now
@@ -149,10 +151,10 @@ undo() {
       came_in # it counted already, and now it is well
       exit 0
     fi
-  elif [ -n "$path" ] && [ "$now" = "$path" ] && nix-env --profile "$profile" --set "$old" && { stop || true; } && start "$old"; then
-    now=$old # it was well, then it counted, and then it was not well any more
+  elif [ -n "$path" ] && [ "$now" = "$path" ] && nix-env --profile "$profile" --set "$old" && now=$old && { stop || true; } && start "$old"; then
+    : # it was well, then it counted, and then it was not well any more
   else
-    rm -f -- "${trying:?}"
+    rm -f -- "${trying:?}" "${hold:?}"
     say "LOOK NOW: $(version_of "${now:-nothing}") does not come back either. The data from before the try: ${copied:-not copied, not touched}"
     exit 4
   fi
@@ -171,7 +173,7 @@ if [ "$command" = settle ]; then
     exit 4
   }
   if ! systemctl cat hausnetz.service | grep -qF "$(conf .program)"; then
-    rm -f -- "${trying:?}" # a switch brought another pinned release meanwhile, and started it
+    rm -f -- "${trying:?}" "${hold:?}" # a switch brought another pinned release meanwhile, and started it
     exit 0
   fi
   path=
@@ -195,12 +197,11 @@ exchange() { # PATH
   printf '%s\n' "$radio" "$version" >"$trying"
   stop || { why="the old one does not stop" && undo; }
   { cp -a --reflink=auto /var/lib/private/hausnetz "$copy.part" && mv "$copy.part" "$copy"; } || { why="its data can't be copied" && undo; }
-  [ -z "$(running)" ] || { why="somebody started it while its data was copied" && undo; }
   copied=$copy
   echo "$copied" >>"$trying"
-  say "trying $version. The data from before the try: $copied"
   # On the disk before the new one writes: the copy, its name, and that there is no way back until this one is well.
-  { rm -f -- "${way:?}" && sync -f "$home"; } || { why="the disk did not take the copy" && undo; }
+  { echo "$(date '+%F %T') trying $version. The data from before the try: $copied" >>"$home/log" && rm -f -- "${way:?}" && sync -f "$home"; } ||
+    { why="the disk did not take the copy" && undo; }
   start "$path" || { why="it does not start, or is not well after a minute" && undo; }
   # The first change also writes down the pinned one, so it is kept as what ran before.
   [ -e "$profile" ] || nix-env --profile "$profile" --set "$pinned" || { why="the profile can't be made" && undo; }

@@ -467,6 +467,7 @@ sudo hausnetz-version check                   # is what runs what counts?
 
 - Somebody stopped hausnetz: it stays stopped, the command refuses.
 - The invoice reader always runs the pinned release: its root only holds its own closure.
+- `hausnetz-version-check.timer` looks every 15 minutes whether what runs is what counts; a failed unit is reported.
 - Log `/var/lib/hausnetz-version/log`. It holds `/run/hsb0-deploy.lock` during a change and refuses while a switch runs.
 
 #### OPS-774 attended switch and rollback
