@@ -80,23 +80,23 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=e344acc9540b3f0e2b637c284de284e41e334175";
       flake = false;
     };
-    # HNET pin 140: v261227122823.0.0 (sequence 213; hausnetz main 9c7ebf8e). Since 139: Topology brings a faulty device
-    # into view, Settings has a section Pictures for the standard picture of each type, calmer Settings while loading.
-    # No new or changed option, listener or right, no changed data format, way back without a restore. Manual switch by
-    # MAC-OPS under standing approval (Desk 45df1430; HNET-874). nginx already waits 1 h.
-    # Rollback: previous generation (pin 139).
+    # HNET pin 141: v261230095119.0.0 (sequence 214; hausnetz main b063a4d3). Since 140: smaller downloads, less data and a
+    # lighter start of the page, and fourteen smaller things. No new or changed option, listener or right, no changed data
+    # format, way back without a restore. Manual switch by MAC-OPS under standing approval (Desk 45df1430; HNET-951). nginx
+    # already waits 1 h. After a switch and after a way back: reload open hausnetz pages.
+    # Rollback: previous generation (pin 140).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9c7ebf8ea8361f87247746cbe992094a70246079";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b063a4d3e1206ab29024e2e19574139b6d63a9bf";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
     # It only gets a release that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 140: v261227122823.0.0 (hausnetz main 9c7ebf8e), from 139; no new option. Rollback: previous generation.
+    # Pin 141: v261230095119.0.0 (hausnetz main b063a4d3), from 140; no new option. Rollback: previous generation.
     # hsb8 has no key for the private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9c7ebf8ea8361f87247746cbe992094a70246079";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b063a4d3e1206ab29024e2e19574139b6d63a9bf";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release

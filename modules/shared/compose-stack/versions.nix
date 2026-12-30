@@ -67,6 +67,7 @@ let
           wait
           ;
         base = services.${name}.image;
+        inherit (version) handOver;
         repository = lib.head (parts services.${name}.image);
         containers = map (service: services.${service}.container_name) ([ name ] ++ version."with");
         accept = question name "accept" version.accept;
@@ -113,6 +114,15 @@ in
               type = lib.types.listOf (lib.types.strMatching "/.+[^/]");
               default = [ ];
               description = "Folders on the host that are copied before a change and come back if the new version does not work.";
+            };
+            handOver = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                A script of its own brings this program live: backups, questions and the way back are its business. `put` and
+                `back` refuse, only `container-version set` works, which writes the version down and starts it, together with
+                its `with`. New settings come before, with a switch: it starts the version that is written down with them.
+              '';
             };
             accept = lib.mkOption {
               type = lib.types.lines;
@@ -186,6 +196,14 @@ in
           path: lib.count (other: lib.hasPrefix "${path}/" "${other}/") folders == 1
         ) folders;
         message = "composeStack.versions: no data folder may stand twice or lie in another one.";
+      }
+      {
+        assertion = lib.all (
+          version:
+          version.handOver
+          -> version.data == [ ] && version.accept == "" && version.check == "" && version.notAt == [ ]
+        ) (lib.attrValues versions);
+        message = "composeStack.versions: with handOver nobody uses data, accept, check or notAt; the program's own script does that.";
       }
       {
         assertion = !lib.any (lib.hasInfix ".container-version-") folders;
