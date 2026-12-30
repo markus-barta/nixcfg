@@ -190,7 +190,7 @@ in
       # The program reads the diary and never writes it. An empty folder `live` is no diary, but harmless.
       install -d -m 750 -o root -g 10061 ${diary}
       if [ ! -e ${diary}/live ] && [ ! -L ${diary}/live ]; then install -d -m 750 -o root -g 10061 ${diary}/live; fi
-      if [ -L ${diary}/live ] || [ ! -d ${diary}/live ]; then echo "${diary}/live is no plain folder, nothing was changed: move it aside, then restart workshop-folders" >&2; exit 1; fi
+      if [ -L ${diary}/live ] || [ ! -d ${diary}/live ]; then echo "${diary}/live is no plain folder and was left as it is: move it aside, then restart workshop-folders" >&2; exit 1; fi
     '';
   };
 

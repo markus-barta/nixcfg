@@ -42,7 +42,8 @@
 #   zfs set refquota=3300G quota=3700G tm/markus
 #
 # 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
-# the other 156G are slop. tm/markus got 100G of it on 2026-12-30 (OPS-1181): one large old snapshot ate the headroom.
+# of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away. tm/markus got its last
+# 100G on 2026-12-30 (OPS-1181), because one large old snapshot ate the headroom.
 {
   markus = {
     dataset = "tm/markus";
