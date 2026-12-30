@@ -271,14 +271,14 @@ Two ways in, and no published port:
   the two programs with 503.
 - **The diary (SPELD-583):** `https://sd.barta.cm/diary/`, finished pages for the same one person (`SD_DIARY_OWNER` in the
   secret; for everybody else the address doesn't exist). The files are in `/var/lib/workshop-diary/live` (root:10061, read-only
-  in the container). They come from the workstation, which keeps the originals, so they are in no backup. A new state is put
-  beside it as `next`, compared with its own list `files.json`, and then trades places with `live` in one step; the state before
-  is kept as `before`. No switch, no restart. Way back, also in one step, and if there is no `before` it changes nothing:
-  `sudo mv --exchange -T /var/lib/workshop-diary/before /var/lib/workshop-diary/live`.
+  in the container). They come from the workstation, which keeps every state of them, so they are in no backup. Its program
+  `diary-put.sh FOLDER` copies a state to `next`, compares it with its own list `files.json`, and then `next` and `live` trade
+  places in one step, without a switch or a restart. `next` is only its workplace. It can be repeated at any time; the way back
+  is the same command with an older folder.
   `live` must be a plain folder, else the program doesn't start. If it is missing, `sudo systemctl restart workshop-folders` makes
-  an empty one; if something else has that name, move it aside first, the service won't touch it. The app is healthy with an
-  empty one too, and every page of the diary is then a 404: put the diary there again from the workstation (on a new host as
-  well). If pages are missing although the files are there: root:10061, folders 0750, files 0640. Then open `/diary/` signed in.
+  an empty one; if something else has that name, move it aside first, the service fails and doesn't touch it. The app is healthy
+  with an empty one too, and every page of the diary is then a 404: put the diary there again (on a new host as well). After a
+  repair look at `systemctl status workshop-folders`, `docker ps --filter name=workshop`, and at `/diary/` signed in.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemctl restart workshop-folders`. Load the image first, see above.
