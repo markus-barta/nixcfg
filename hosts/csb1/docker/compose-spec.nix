@@ -286,7 +286,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261228220446.0.0-cli@sha256:1fcc2698ebc1ffd32e5e79edc5bba5b1d2d06535eb1c3b864a8a6946736724b2"; # release 170 Exact Efflux (AEON-3222), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:261229043651.0.0-cli@sha256:b0e60983c2aa687b18c270b9706154866cd23574b97b87f642ee003b9d0f32f7"; # release 171 Fused Fin (AEON-3229), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
@@ -1058,13 +1058,16 @@ in
         "SD_ONLINE=1"
         "SD_ONLINE_EDIT=1"
         "SD_PUBLIC_ORIGIN=https://sd.barta.cm"
+        "SD_DIARY_DIR=/diary/live" # only together with SD_DIARY_OWNER, which is in the secret below
       ];
       env_file = [
-        "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id, a link
+        "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id (also as SD_DIARY_OWNER), a link
       ];
       volumes = [
         "/var/lib/csb1-docker/workshop/data:/data"
         "/var/lib/csb1-docker/workshop/backup:/backup"
+        # The folder above `live`, so that the program sees a new `live` without a restart (SPELD-583).
+        "/var/lib/workshop-diary:/diary:ro"
       ];
       healthcheck = {
         test = [

@@ -37,10 +37,10 @@
     },
     "v2": {
       "board": {
-        "rev": "5d82f7b55a3b3870533a952e20cbdca1f31d28ab",
+        "rev": "6de15a0fbf8d62e3f9c05f06afa87400844e2192",
         "version_scheme": "inspr-calver-3",
-        "version": "261229100556.0.0",
-        "release_sequence": 95,
+        "version": "261229204934.0.0",
+        "release_sequence": 96,
         "tag": null,
         "image": "ghcr.io/markus-barta/joedesk:261229100556.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
         "data_schema": "v2",
