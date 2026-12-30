@@ -347,7 +347,9 @@ pkgs.testers.runNixOSTest {
         assert now("careful") == "plain1"
         machine.succeed("systemctl stop barrier")
         # It does not work: nobody goes back by itself, and it is said.
-        assert "confirm that it is up" in run(f"set careful {REF['plain3']}", 4)
+        # More than once: Docker starts it again and again, and it must not be caught in a good moment.
+        for _ in range(4):
+            assert "confirm that it is up" in run(f"set careful {REF['plain3']}", 4)
         machine.wait_until_fails("systemctl start container-versions-check", timeout=60)
         assert json.loads(machine.succeed(f"cat {RECORD}"))["careful"]["now"]["image"].endswith(REF["plain3"])
         run(f"set careful {REF['plain2']}", 0)

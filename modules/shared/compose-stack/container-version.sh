@@ -90,8 +90,13 @@ runs() { # IMAGE: each container of the name runs exactly this image and is well
   local c x
   for c in "${containers[@]}"; do
     x=$(seen "$c") && [ "${x%%|*}" = "$1" ] || return 1
-    # Whether a handed over program is well, its own script asks: its first start may take long.
-    if [ "$hand_over" = true ]; then [[ ${x#*|} == "Up "* && ${x#*|} != *"(Paused)" ]] || return 1; else state_ok "${x#*|}" || return 1; fi
+    # Whether a handed over program is well, its own script asks: its first start may take long. Up for less than four
+    # seconds doesn't count: one that dies at once is started again and again, and is up for a moment each time.
+    if [ "$hand_over" = true ]; then
+      [[ ${x#*|} == "Up "* && ${x#*|} != *"(Paused)" && ! ${x#*|} =~ ^Up\ (Less|[1-3]\ second) ]] || return 1
+    else
+      state_ok "${x#*|}" || return 1
+    fi
   done
 }
 well() { # IMAGE: runs, within the time it gets, and answers the question of the configuration
@@ -359,11 +364,14 @@ if [ "$command" = set ]; then
     exit 4
   }
   # The lock may belong to the script: if that is gone meanwhile, somebody else can have been at the stack.
-  sleep 2
-  runs "$new" || {
-    say "LOOK NOW: $3 is written down and was started, but nobody can confirm that it is up"
-    exit 4
-  }
+  end=$((SECONDS + 15))
+  until runs "$new"; do
+    [ $SECONDS -lt $end ] || {
+      say "LOOK NOW: $3 is written down and was started, but nobody can confirm that it is up"
+      exit 4
+    }
+    sleep 1
+  done
   say "started: $name $3 (before: ${live#"$repository":}). Whether it is well, its own script asks"
   exit
 fi
