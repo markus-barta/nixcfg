@@ -114,7 +114,7 @@ def check(source=None):
         if item is active:
             for name in ('pusher', 'executor'):
                 require(item[name] and REV.fullmatch(item[name]['nixcfg_rev']) and REV.fullmatch(item[name]['source_tree']) and item[name]['image'], 'active downstream pins missing')
-            require(board['image'].startswith('ghcr.io/markus-barta/joedesk:' + board['version'] + '@sha256:'), 'active board image pin')
+            require(re.fullmatch('ghcr\\.io/markus-barta/joedesk:' + re.escape(board['version']) + '@sha256:[0-9a-f]{64}', board['image']), 'active board image pin')
             require(item['pusher']['image'] == item['executor']['image'], 'executor runtime must match the pinned pusher image')
     if source:
         candidate_version = json.loads((source / 'release.json').read_text())

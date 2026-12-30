@@ -825,17 +825,21 @@ ssh -p 2222 mba@cs0.barta.cm sudo container-version list
 ```
 
 The command loads the image first, stops the board, copies `/var/lib/joe-board`, starts the new one and asks
-`/joe/healthz`: it has to name the version of its image and a snapshot from hsb0 that is younger than two minutes.
+`/joe/healthz`: it has to name the version of its image and a snapshot from hsb0 that came in since it was started.
 Otherwise version and data from before come back by themselves. Exit code 0: it runs, 2: nothing changed, 3: the version
-from before runs again, 4: somebody must look. It refuses between 15:10 and 15:50 and between 21:55 and 22:20.
+from before runs again, 4: somebody must look. It refuses between 15:05 and 15:50 and between 21:50 and 22:20. `back`
+needs a version that came in this way before.
 
 - The record is `/var/lib/container-versions/csb0.json`; nobody edits it by hand. `container-versions-check.timer`
   compares it with what runs every 15 minutes.
-- The image in `joedesk-release.json` is the base and only counts on a host without this record. The set, the `joedesk`
+- A switch of csb0 that changes the board (the first one with this section, or a changed frame) has none of that: outside
+  the trading hours, with a copy of `/var/lib/joe-board` and a look at `/joe/healthz` afterwards.
+- The image in `joedesk-release.json` is the base and only counts until the first `put` on a host. The set, the `joedesk`
   flake input and T100 move only when the contracts for hsb0's helpers change, or once in a while to keep the base young.
 - csb0 no longer builds the board. What a release changes stands in JoeDesk's own repository, not here; the list below
   ends with release 97.
-- The way back to release 96 and older is a generation of csb0 from before (240 is the last one with the image built there).
+- The way back to release 96 is generation 240 of csb0. Its image was built there and is in no registry, so it only works
+  as long as that image is still on the host.
 
 ### OPS-354 routing gates (preparation only)
 

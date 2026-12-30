@@ -94,15 +94,24 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     # a change here. The set's image is only the base; the set moves when the contracts for hsb0's helpers do.
     versions.joe-board = {
       data = [ "/var/lib/joe-board" ];
-      # Well means: it is the version of its image, and it has taken a snapshot from hsb0 within the last two minutes.
+      # The tag is the version that the image itself names.
+      accept = ''
+        tag=''${1%@*}
+        [ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1")" = "''${tag##*:}" ]
+      '';
+      # Well means: it answers, it is the version of its image, and it has taken a snapshot from hsb0 since it was started.
       check = ''
         version=$(docker ps --filter 'name=^joe-board$' --format '{{.Label "org.opencontainers.image.version"}}')
-        docker exec joe-board node -e 'fetch("http://127.0.0.1:8080/joe/healthz").then((r) => r.text()).then(console.log)' |
-          jq -e --arg version "$version" '.version == $version and .snapshotAgeSeconds < 120' >/dev/null
+        since=$(docker inspect -f '{{.State.StartedAt}}' joe-board)
+        up=$(($(date +%s) - $(date -d "$since" +%s)))
+        docker exec joe-board node -e 'fetch("http://127.0.0.1:8080/joe/healthz").then((r) => (r.ok ? r.text() : "{}")).then(console.log)' |
+          jq -e --arg version "$version" --argjson up "$up" '.version == $version and
+            (.snapshotAgeSeconds | type == "number" and . >= 0 and . < 120 and . < $up)' >/dev/null
       '';
+      # Trading hours, with five minutes before them for a change that is under way.
       notAt = [
-        "15:10-15:50"
-        "21:55-22:20"
+        "15:05-15:50"
+        "21:50-22:20"
       ];
     };
     # The image is a private package. The same read-only token as for the relay (OPS-528).
