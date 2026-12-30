@@ -182,14 +182,15 @@ in
       flock -w 240 9 || { echo "a new version, an update, a backup or a restore holds the lock" >&2; exit 1; }
       install -d -m 700 ${root}
       install -d -m 700 -o 10061 -g 10061 ${root}/data ${root}/backup
-      # The program reads the diary and never writes it. Without the folder `live` it would not start; an empty one is no diary.
-      install -d -m 750 -o root -g 10061 ${diary}
-      if [ ! -e ${diary}/live ]; then install -d -m 750 -o root -g 10061 ${diary}/live; fi
       # A list that was created again by hand must stay readable for the proxy.
       if [ -e ${dockerRoot}/workshop-auth/subjects ]; then
         chown 0:65532 ${dockerRoot}/workshop-auth/subjects
         chmod 640 ${dockerRoot}/workshop-auth/subjects
       fi
+      # The program reads the diary and never writes it. Without the folder `live` it would not start; an empty one is no diary.
+      install -d -m 750 -o root -g 10061 ${diary}
+      if [ ! -e ${diary}/live ]; then install -d -m 750 -o root -g 10061 ${diary}/live; fi
+      [ -d ${diary}/live ] || { echo "${diary}/live is no folder, the program will not start" >&2; exit 1; }
     '';
   };
 

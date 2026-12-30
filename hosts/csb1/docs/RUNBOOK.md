@@ -272,8 +272,12 @@ Two ways in, and no published port:
 - **The diary (SPELD-583):** `https://sd.barta.cm/diary/`, finished pages for the same one person (`SD_DIARY_OWNER` in the
   secret; for everybody else the address doesn't exist). The files are in `/var/lib/workshop-diary/live` (root:10061, read-only
   in the container). They come from the workstation, which keeps the originals, so they are in no backup. A new state is put
-  beside it as `next`, checked, and swapped by renaming (`live` becomes `before`), without a switch or a restart. Way back:
-  `cd /var/lib/workshop-diary && sudo mv live bad && sudo mv before live`. `live` must exist, else the program doesn't start.
+  beside it as `next`, compared with its own list `files.json`, and then trades places with `live` in one step; the state before
+  is kept as `before`. No switch, no restart. Way back, also in one step, and if there is no `before` it changes nothing:
+  `sudo mv --exchange -T /var/lib/workshop-diary/before /var/lib/workshop-diary/live`.
+  `live` must be a folder, else the program doesn't start; `sudo systemctl restart workshop-folders` makes an empty one. The app
+  is healthy with an empty one too, and every page of the diary is then a 404: put the diary there again from the workstation
+  (on a new host as well), then open `/diary/` signed in.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemctl restart workshop-folders`. Load the image first, see above.
