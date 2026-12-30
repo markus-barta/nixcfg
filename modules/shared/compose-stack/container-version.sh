@@ -11,7 +11,7 @@
 # way back in it. Cut off before the version is written down, the old one counts; after that the new one, and the next start of
 # the stack brings it. The image has to be on the host already. A script that keeps the stack still with the lock of the stack
 # says so with --lock-held; then nobody can start the old version in between.
-# Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
+# Exit code 0: it runs (after "set": it was started and is up, nothing more is known). 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
 usage() {
   echo "usage: sudo container-version put NAME TAG@sha256:DIGEST | back NAME [--with-data] | list | check" >&2
   jq -r '"names here: " + ([.services | to_entries[] | select(.value.handOver | not) | .key] | join(" "))' "$settings" >&2
@@ -91,7 +91,7 @@ runs() { # IMAGE: each container of the name runs exactly this image and is well
   for c in "${containers[@]}"; do
     x=$(seen "$c") && [ "${x%%|*}" = "$1" ] || return 1
     # Whether a handed over program is well, its own script asks: its first start may take long.
-    if [ "$hand_over" = true ]; then [[ ${x#*|} == "Up "* ]] || return 1; else state_ok "${x#*|}" || return 1; fi
+    if [ "$hand_over" = true ]; then [[ ${x#*|} == "Up "* && ${x#*|} != *"(Paused)" ]] || return 1; else state_ok "${x#*|}" || return 1; fi
   done
 }
 well() { # IMAGE: runs, within the time it gets, and answers the question of the configuration
@@ -346,13 +346,22 @@ if [ "$command" = set ]; then
     if ! edit --arg n "$name" --arg base "$live" --arg i "$new" --arg since "$(date '+%F %T')" --arg by "${SUDO_USER:-root}" '.[$n] = ((.[$n]
       // {now: {image: $base, since: "the configuration"}, before: []}) | {now: {image: $i, since: $since, by: $by},
         before: (if .now.image == $i then .before else ([.now] + .before)[0:3] end)})'; then
-      [ "$(image_of "$name")" = "$new" ] || refuse "the record can't be written"
-      say "LOOK NOW: $3 is written down and not started, and the disk doesn't confirm it"
+      # Only what is read again and still says the old version has not changed.
+      if good_record "$record" && was=$(jq -r --arg n "$name" '.[$n].now.image // ""' "$record") && [ "$was" != "$new" ]; then
+        refuse "the record can't be written"
+      fi
+      say "LOOK NOW: $3 may be written down, the disk doesn't confirm it. It is not started"
       exit 4
     fi
   fi
   { images "$override" && up "$override"; } || {
     say "LOOK NOW: $3 is written down, but compose could not start it"
+    exit 4
+  }
+  # The lock may belong to the script: if that is gone meanwhile, somebody else can have been at the stack.
+  sleep 2
+  runs "$new" || {
+    say "LOOK NOW: $3 is written down and was started, but it is not up"
     exit 4
   }
   say "started: $name $3 (before: ${live#"$repository":}). Whether it is well, its own script asks"
