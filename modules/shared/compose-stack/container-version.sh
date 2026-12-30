@@ -10,7 +10,7 @@
 # only the one step in the middle, "set": this version counts from now on, start it. There is no time limit, no question and no
 # way back in it. Cut off before the version is written down, the old one counts; after that the new one, and the next start of
 # the stack brings it. The image has to be on the host already. A script that keeps the stack still with the lock of the stack
-# says so with --lock-held; then nobody can start the old version in between.
+# says so with --lock-held; as long as that script lives, nobody can start the old version in between.
 # Exit code 0: it runs (after "set": it was started and is up, nothing more is known). 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
 usage() {
   echo "usage: sudo container-version put NAME TAG@sha256:DIGEST | back NAME [--with-data] | list | check" >&2
@@ -86,7 +86,7 @@ state_ok() {
   [[ $1 =~ ^Up\ (1[5-9]|[2-5][0-9])\ seconds$ || $1 =~ ^Up\ (About\ an?\ |[0-9]+\ )(minute|hour|day|week|month|year)s?$ ]]
 }
 seen() { docker ps -a --no-trunc --filter "name=^$1\$" --format '{{.Image}}|{{.Status}}'; }
-runs() { # IMAGE: each container of the name runs exactly this image and is well
+runs() { # IMAGE: each container of the name runs exactly this image and is well, or with handOver only up
   local c x
   for c in "${containers[@]}"; do
     x=$(seen "$c") && [ "${x%%|*}" = "$1" ] || return 1
