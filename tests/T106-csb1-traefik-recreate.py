@@ -178,6 +178,7 @@ def main():
         "config.age.secrets.csb1-inspr-auth-env.file",
         "./scripts/render-inspr-edge-config.sh",
         "./scripts/render-shared-flow-config.sh",
+        "config.age.secrets.csb1-workshop-vault-key.file",  # SPELD-629: the sealed file, not the key
     ], "Only renderer source and public ciphertext may be file-hashed in the overlay"
     assert re.findall(r'builtins[.]unsafeDiscardStringContext\s+"\$\{([^}]+)\}"', overlay) == [
         "config.services.inspr.routingEdge.generatedFragmentFile", "legacyFlowFragmentFile",

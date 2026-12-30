@@ -122,7 +122,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
     ../../modules/kernel-cve-guard.nix
     ../../modules/adguard-users-secret.nix # OPS-372 — runtime-only admin verifier
     inputs.hausnetz.nixosModules.default # OPS-207 — only hsb0 runs hausnetz
-    ../../modules/hausnetz-cd # OPS-705 — installed, live execution refused
+    ../../modules/hausnetz-cd # OPS-705 — switched off (OPS-1184)
+    ../../modules/hausnetz-version # OPS-1184 — the program comes from a link, not from the unit
     ./lg-devmode-renew.nix # OPS-309 — daily webOS Developer Mode renewal
     ./fritz-guest-uplink.nix # OPS-401 — transit uplink for the 7530's guest network (wallboxes)
     ../../modules/shared/compose-stack # OPS-116 — containers reconciled at switch
@@ -161,9 +162,18 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # The module owns the initially empty StateDirectory (:428); no data import.
   inspr.hausnetzCd = {
     enable = true;
-    # OPS-705 point 4: LEAD go 2026-11-27, host-inert pins only;
-    # the first three live runs require attended acknowledgement (OPS-752).
-    allowLive = true;
+    # OPS-1184: off, releases come with hausnetz-version. The module still makes /run/hsb0-deploy.lock; all of it goes
+    # away after the first real release by command.
+    allowLive = false;
+  };
+
+  # OPS-1184: `sudo hausnetz-version put vVERSION` brings a release without a change here, as long as it needs no other
+  # options or rights. The pin in flake.nix is the frame, and the release that runs until the first one by command.
+  nixcfg.hausnetzVersion = {
+    enable = true;
+    source = inputs.hausnetz;
+    inherit (inputs) nixpkgs;
+    deployLock = "/run/hsb0-deploy.lock";
   };
 
   services.hausnetz = {

@@ -61,13 +61,13 @@ assert o["vmTestWaitTimeout"] == 1800
 assert not {"agentsHost", "agentsPort"}.intersection(o)
 assert o["mailboxRemoteFile"] == "/fixture/home/.config/inspr/mbx-remote"
 assert o["localMailboxCommand"] == "/fixture/home/.local/bin/mbx"
-assert c["hostSettings"] == {"enable": True, "allowLive": True}
+assert c["hostSettings"] == {"enable": True, "allowLive": False}  # OPS-1184: hausnetz-version brings releases
 h = c["homeSettings"]
-assert h["enable"] is True and h["mode"] == "live"
+assert h["enable"] is False and h["mode"] == "live"  # OPS-1184: off
 assert h["acceptanceUrl"] == "http://hausnetz.lan/"
 assert h["acceptanceCommand"] == ["/fixture/runner/bin/hausnetz-cd-acceptance", "{trusted_rev}", "{url}", "{version}", "{caps_sha256}"]
 live = json.loads(c["liveSettings"])
-assert c["liveAgent"]["enable"] is True and live["enabled"] is True and live["mode"] == "live"
+assert c["liveAgent"]["enable"] is False and live["enabled"] is False and live["mode"] == "live"  # OPS-1184: off
 assert live["acceptance_command"] == h["acceptanceCommand"]
 assert live["acceptance_url"] == json.loads(c["liveAdapterSettings"])["acceptance_url"] == h["acceptanceUrl"]
 a = c["adapterRunner"]

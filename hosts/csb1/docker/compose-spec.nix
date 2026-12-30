@@ -1036,7 +1036,7 @@ in
     };
     # ============================================
     # Workshop (NIX-615): a small tool for ONE person. Secrets, folders and the nightly copy: ../workshop.nix.
-    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly five addresses for two programs,
+    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly nine addresses for two programs,
     # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
@@ -1059,6 +1059,9 @@ in
         "SD_ONLINE_EDIT=1"
         "SD_PUBLIC_ORIGIN=https://sd.barta.cm"
         "SD_DIARY_DIR=/diary/live" # only together with SD_DIARY_OWNER, which is in the secret below
+        # SPELD-629: with this key the program encrypts the OpenRouter key that is put in through its page. In a file, so that it is
+        # neither in the environment nor beside the data that it protects.
+        "SD_VAULT_KEY_FILE=/run/secrets/workshop-vault-key"
       ];
       env_file = [
         "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id (also as SD_DIARY_OWNER), a link
@@ -1068,6 +1071,7 @@ in
         "/var/lib/csb1-docker/workshop/backup:/backup"
         # The folder above `live`, so that the program sees a new `live` without a restart (SPELD-583).
         "/var/lib/workshop-diary:/diary:ro"
+        (privateBind "/run/agenix/csb1-workshop-vault-key" "/run/secrets/workshop-vault-key")
       ];
       healthcheck = {
         test = [
@@ -1083,14 +1087,14 @@ in
         start_interval = "2s";
       };
       networks = [
-        "traefik" # for the four addresses below only
+        "traefik" # for the nine addresses below only
         "workshop"
       ];
       labels = [
         "com.centurylinklabs.watchtower.enable=false"
         "traefik.enable=true"
         "traefik.docker.network=csb1_traefik"
-        "traefik.http.routers.workshop-api.rule=Host(`sd.barta.cm`) && ((Method(`GET`) && (Path(`/api/game/set`) || Path(`/api/game/level`))) || (Method(`POST`) && Path(`/api/game/nights`)))"
+        "traefik.http.routers.workshop-api.rule=Host(`sd.barta.cm`) && ((Method(`GET`) && (Path(`/api/game/set`) || Path(`/api/game/level`) || Path(`/api/game/bestiary`))) || (Method(`POST`) && Path(`/api/game/nights`)))"
         "traefik.http.routers.workshop-api.entrypoints=web-secure"
         "traefik.http.routers.workshop-api.tls=true"
         "traefik.http.routers.workshop-api.tls.certresolver=default"
@@ -1101,7 +1105,7 @@ in
         "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m"
         "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=30"
         "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192"
-        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`))"
+        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`) || PathRegexp(`^/api/helpers/asks/[a-f0-9-]{36}$`))) || (Method(`GET`) && (Path(`/api/helpers/asks`) || Path(`/api/helpers/wishes`))))"
         "traefik.http.routers.workshop-helpers.entrypoints=web-secure"
         "traefik.http.routers.workshop-helpers.tls=true"
         "traefik.http.routers.workshop-helpers.tls.certresolver=default"
