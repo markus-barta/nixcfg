@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 
 root, work, module_file = map(Path, sys.argv[1:])
@@ -362,6 +363,44 @@ for settings in [{"USERNS_APPLY_FAIL": "1"}, {"USERNS_APPLY_IGNORED": "1"}]:
     result, base = userns_case(userns, **settings)
     assert result.returncode != 0 and not (base / "var/lib/ci-vm/ready").read_text(), "ineffective sysctl apply was called ready"
 print("ok guest userns: persistent and idempotent policy, immediate apply, fail-closed boot/readiness; missing/restricted/unapplied drop-in mutants killed")
+
+# OPS-1185: the store is cleared on a full disk only, the disk is always trimmed, and neither can stop the start.
+clearing = provision[provision.index("# The Nix store only ever grew"):provision.index("# Chromium/Playwright")]
+
+
+hang = '[ -z "${HANG:-}" ] || { trap "" TERM; for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done; }\n'
+
+
+def clearing_case(source, used, **fails):
+    base = fixture()
+    for path, code in [("bin/df", f"printf ' Used\\n  {used}\\n'"), ("bin/fstrim", hang.replace("HANG", "TRIM_HANG") + "exit ${TRIM_RC:-0}"),
+                       (adapt("/nix/var/nix/profiles/default/bin/nix-collect-garbage", base), hang.replace("HANG", "CLEAR_HANG") + "exit ${CLEAR_RC:-0}")]:
+        write(base / path, f'#!{bash}\necho "{Path(path).name} $*" >>"$GUEST_FIXTURE/calls"\n{code}\n', 0o755)
+    result = run("set -euo pipefail\n" + source + "echo started\n", base, **fails)
+    return result.returncode == 0 and "started" in result.stdout, (base / "calls").read_text().splitlines()
+
+
+clear, look, trim = "nix-collect-garbage ", "df --output=used -B1 /", "fstrim /"
+limit = 22 * 1024 ** 3
+for used, fails, expected in [("8", {}, [look, trim]), (str(limit - 1), {}, [look, trim]), (str(limit), {}, [look, clear, trim]), (str(limit * 6), {}, [look, clear, trim]),
+                              ("", {}, [look, trim]), (str(limit * 2), {"CLEAR_RC": "1", "TRIM_RC": "1"}, [look, clear, trim])]:
+    assert clearing_case(clearing, used, **fails) == (True, expected), (used, fails, clearing_case(clearing, used, **fails))
+# A tool that ignores the first signal is ended too, so that the host's limit for the whole start is never reached.
+assert re.findall(r"timeout (?!-k 10 (?:240|60) )", clearing) == [] and clearing.count("timeout -k 10 ") == 2, "clear and trim need a hard end"
+stubborn = clearing.replace("timeout -k 10 240", "timeout -k 0.2 0.2").replace("timeout -k 10 60", "timeout -k 0.2 0.2")
+began = time.monotonic()
+assert clearing_case(stubborn, str(limit), CLEAR_HANG="1", TRIM_HANG="1") == (True, [look, clear, trim]), "a tool that ignores SIGTERM stops the start"
+assert time.monotonic() - began < 8, "a tool that ignores SIGTERM was not ended (each of the two would hang for ten seconds)"
+for old, new, used, fails in [("-ge 23622320128", "-ge 236223201280", str(limit), {}), ("-ge 23622320128", "-ge 0", "8", {}),
+                              ("  if timeout -k 10 240 /nix/var/nix/profiles/default/bin/nix-collect-garbage >/dev/null 2>&1; then\n",
+                               "  timeout -k 10 240 /nix/var/nix/profiles/default/bin/nix-collect-garbage >/dev/null 2>&1\n  if true; then\n", str(limit), {"CLEAR_RC": "1"}),
+                              ("fstrim / ||", "fstrim / #", "8", {"TRIM_RC": "1"})]:
+    mutant = clearing.replace(old, new)
+    assert mutant != clearing and subprocess.run([bash, "-n"], input=mutant, text=True).returncode == 0
+    assert clearing_case(mutant, used, **fails) != (True, [look, trim] if used == "8" else [look, clear, trim]), "store clearing mutant survived: " + new
+assert provision.index("systemctl enable \"ci-runner-$id.service\"") < provision.index("# The Nix store only ever grew") < provision.index(">/var/lib/ci-vm/ready\nprintf"), \
+    "clear the store before this boot is marked ready"
+print("ok guest store: cleared from 22 GiB, trimmed at every start, failures don't stop the start; four mutants killed")
 
 for settings, expected in [({}, "drained"), ({"WORKER_RC": "0"}, "worker-busy"), ({"RACE_WORKER": "1"}, "worker-busy"), ({"WORKER_RC": "2"}, "unknown")]:
     base = fixture()
