@@ -828,7 +828,8 @@ The command loads the image first, stops the board, copies `/var/lib/joe-board`,
 `/joe/healthz`: it has to name the version of its image and a snapshot from hsb0 that came in since it was started.
 Otherwise version and data from before come back by themselves. Exit code 0: it runs, 2: nothing changed, 3: the version
 from before runs again, 4: somebody must look. It refuses between 15:05 and 15:50 and between 21:50 and 22:20. `back`
-leads to the version that the last `put` replaced, the base included; before the first `put` there is none. With
+leads to the version before, the base included, and again to the one before that as long as it is kept (`list` shows
+them); before the first `put` there is none. With
 `--with-data` the history and account closes since then go back as well: only when the data itself is the trouble.
 
 - The record is `/var/lib/container-versions/csb0.json`; nobody edits it by hand. `container-versions-check.timer`

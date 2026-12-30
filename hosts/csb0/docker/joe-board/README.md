@@ -4,7 +4,7 @@ The application lives in https://github.com/markus-barta/joedesk. Its CI publish
 each release as a private image, and `container-version` on csb0 brings it live
 without a change here (OPS-1184, runbook: "A new version without a switch"). The
 image in `../../joedesk-release.json` is only the base for a host without a record;
-the weekly updater leaves the board out. The `joedesk` flake input stays as the
+the weekly updater leaves the board out (T37). The `joedesk` flake input stays as the
 source of the published contracts for the checks.
 The Compose spec retains OAuth, inbox routing, the push-token mount and real data
 volume. HostDash is independently pinned for service navigation.
@@ -15,7 +15,8 @@ set in one reviewed commit and switch csb0; the board itself follows with
 `container-version put`, before the helpers need it. The existing compose unit owns
 `/run/lock/compose-csb0.lock` and its configured post-recreate sequence; do not
 run raw Compose commands or wrap the switch in another `flock`. Going back is
-`container-version back joe-board`; never overwrite the live history volume.
+`container-version back joe-board` (release 96 and older: see the runbook); never
+overwrite the live history volume.
 
 See `SECURITY.md` for deployment trust boundaries and producer responsibilities.
 
