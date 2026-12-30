@@ -418,6 +418,58 @@ Every acceptance invocation must use `http://hausnetz.lan/` directly. The
 Chromium checker uses the system resolver and rejects redirects by design
 (`known-bad-redirect`), including the JavaScript redirect page.
 
+#### A new release without a switch (OPS-1184)
+
+Which hausnetz runs is not a matter of this configuration. One command on the host brings a release, in about two minutes
+with two or three seconds of pause:
+
+```bash
+sudo hausnetz-version put v261227122823.0.0   # build beside the running one, stop, copy the data, start, look, else back
+sudo hausnetz-version back                    # back to the one before, right after a put, with the data as it is now
+sudo hausnetz-version list                    # what counts, where `back` leads, what the configuration pins
+sudo hausnetz-version check                   # is what runs what counts?
+```
+
+- Exit code: 0 it runs, 2 nothing was changed, 3 what counted before runs again by itself, 4 somebody has to look now.
+  Another one means that the command itself was killed: the log says how it ended.
+- **Two links say which one runs.** The profile `/nix/var/nix/profiles/hausnetz-<pinned commit>` holds what counts; without
+  it the pinned release counts. The units start the link of the same name in `/run/hausnetz-version`, which is made from
+  the profile at every start and switch. A try only moves the link in `/run`; what is well after it gets into the profile.
+  So a power cut or a killed command ends at what counts.
+- **The pin is the frame.** Each pinned commit has links of its own. When the pin moves on, its release runs; after a
+  rollback of the host the one that ran with that configuration runs again. As ever with a rollback over more than one
+  release, look whether it can read the data; the copies below are from before each change by command.
+- **What is taken:** a release tag on hausnetz's main, newer than the one that runs, whose message has the line
+  `By command: from vA vB ...` with the running version in it (HNET's review compared the data formats with those, and
+  nothing new leaves the house). Since the pin, the module, the list of capabilities, the flake, the Go dependencies and
+  the code around the invoice reader must be unchanged. A release with another option, right, listener or connection still
+  comes through the pin, a pull request and a switch, with Markus's own go.
+- **Well** means: this very program runs, `/readyz` names its version and every check is true, the copy of the leases ran
+  and the radio is up if it was up before. After a minute without that the one before starts again.
+- **Data:** 6 MB, copied before each change to `/var/lib/hausnetz-version/data/`, the last five stay. Old data never comes
+  back by itself: the version before can read what the newer one wrote. That is known for one step only, so `back` works
+  once after a `put`, and not after a try that failed. If what counts does not start with the data that a try left behind
+  (exit 4, or after a power cut in the middle; the log names the copy):
+
+  ```bash
+  sudo systemctl stop hausnetz
+  sudo mv /var/lib/private/hausnetz /var/lib/private/hausnetz.broken
+  sudo cp -a /var/lib/hausnetz-version/data/<the copy that was named> /var/lib/private/hausnetz
+  sudo systemctl start hausnetz
+  ```
+
+  If it is the version that counts which does not work, go one state of the profile back by hand:
+
+  ```bash
+  sudo nix-env --profile /nix/var/nix/profiles/hausnetz-<pinned commit> --rollback
+  sudo /run/current-system/activate && sudo systemctl restart hausnetz && sudo hausnetz-version check
+  ```
+
+- Somebody stopped hausnetz: it stays stopped, the command refuses.
+- The invoice reader always runs the pinned release: its root only holds its own closure.
+- `hausnetz-version-check.timer` looks every 15 minutes whether what runs is what counts; a failed unit is reported.
+- Log `/var/lib/hausnetz-version/log`. It holds `/run/hsb0-deploy.lock` during a change and refuses while a switch runs.
+
 #### OPS-774 attended switch and rollback
 
 MAC-LEAD switches separately after r87's manual acceptance, at a quiet moment.
@@ -764,6 +816,9 @@ failures still fail the unit and log the last five error lines with URL query
 strings removed.
 
 ### Guarded hausnetz CD (OPS-705 / OPS-752 / OPS-753)
+
+**Switched off since OPS-1184** (`allowLive = false`, and `enable = false` on mbp2607): releases come with `hausnetz-version`,
+see "A new release without a switch". It was last used on 2026-12-06 and will be removed; what follows is history.
 
 The host configuration opts hsb0 into `allowLive = true` and mbp2607's two-minute
 launchd agent into `enable = true`, `mode = "live"`, with the packaged acceptance

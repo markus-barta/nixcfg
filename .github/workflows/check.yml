@@ -1597,6 +1597,13 @@ jobs:
             --apply 'system: import ./tests/hausnetz-hsb8-eval.nix system system' \
             | python3 -c 'import json, sys; checks = json.load(sys.stdin); failed = [k for k, v in checks.items() if v is not True]; assert not failed, failed; print("OPS-506 full hsb8 evaluation: OK")'
 
+      - name: Verify that hausnetz follows its link on hsb0 (OPS-1184)
+        if: matrix.host == 'hsb0'
+        run: |
+          nix eval --impure --no-update-lock-file --json .#nixosConfigurations.hsb0 \
+            --apply 'system: import ./tests/hausnetz-version-eval.nix system' \
+            | python3 -c 'import json, sys; checks = json.load(sys.stdin); failed = [k for k, v in checks.items() if v is not True]; assert not failed, failed; print("OPS-1184 hausnetz from its link: OK")'
+
       - name: Verify hausnetz in the full hsb0 configuration (OPS-207)
         if: matrix.host == 'hsb0'
         run: |
