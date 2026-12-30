@@ -1,0 +1,51 @@
+name: 📦 hausnetz version VM
+
+# OPS-1184. Its own workflow, so that only changes which can affect the command hausnetz-version pay for the VM.
+# flake.lock is one of them: it moves Nix and systemd.
+on:
+  pull_request:
+    paths:
+      - modules/hausnetz-version/**
+      - tests/hausnetz-version-vm.*
+      - scripts/pharos-ci-nix.py
+      - flake.lock
+      - .github/workflows/hausnetz-version-vm.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hausnetz-version-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hausnetz-version-vm:
+    name: hausnetz version on a real VM
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # flake.lock changes with almost every pin; only its main nixpkgs matters here.
+      - name: Is there anything to test?
+        id: needed
+        run: |
+          pin() { git show "$1:flake.lock" | jq -r '.nodes[.nodes[.root].inputs.nixpkgs].locked.rev'; }
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(pin HEAD^1)" = "$(pin HEAD)" ] &&
+            ! git diff --name-only HEAD^1 HEAD | grep -qE '^(modules/hausnetz-version/|tests/hausnetz-version-vm\.|scripts/pharos-ci-nix\.py$|\.github/workflows/hausnetz-version-vm\.yml$)'; then
+            run=false
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+      - name: Install Nix without a mutable channel
+        if: steps.needed.outputs.run == 'true'
+        uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: Boot the VM and walk through every case
+        if: steps.needed.outputs.run == 'true'
+        run: bash tests/hausnetz-version-vm.sh

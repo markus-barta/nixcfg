@@ -105,7 +105,8 @@ in
   inspr.cli.enable = true;
   # OPS-752 / OPS-705 point 4: LEAD go 2026-11-27, host-inert pins only.
   # Effective after the reviewed merge + switch; first three live runs attended.
-  inspr.hausnetzCdOrchestrator.enable = true;
+  # OPS-1184: off. Releases come with hausnetz-version on hsb0; two ways at once would get in each other's way.
+  inspr.hausnetzCdOrchestrator.enable = false;
   inspr.hausnetzCdOrchestrator.mode = "live";
   inspr.hausnetzCdOrchestrator.acceptanceCommand = [
     "${config.inspr.hausnetzCdOrchestrator.acceptancePackage}/bin/hausnetz-cd-acceptance"
