@@ -6,7 +6,7 @@
 #   zfs set compression=zstd tm
 #   zfs create tm/markus
 #   zfs create tm/mailina
-#   zfs set refquota=3300G quota=3600G tm/markus     # numbers: ./tm-caps.nix
+#   zfs set refquota=3300G quota=3700G tm/markus     # numbers: ./tm-caps.nix
 #   zfs set refquota=1364G quota=1600G tm/mailina
 #   zfs create -o quota=150G tm/agm2
 #

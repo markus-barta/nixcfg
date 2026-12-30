@@ -318,7 +318,10 @@ pkgs.testers.runNixOSTest {
     with subtest("what must not come is refused and changes nothing"):
         before = ids()
         assert "not newer" in run(f"put show {REF['show1']}", 2)
-        assert "already" in run(f"put show {REF['show2']}", 2)
+        assert "already and is well" in run(f"put show {REF['show2']}", 2)
+        machine.succeed("iptables -I OUTPUT -o lo -p tcp --dport 8080 -j REJECT")
+        assert "already, but" in run(f"put show {REF['show2']}", 2)
+        machine.succeed("iptables -D OUTPUT -o lo -p tcp --dport 8080 -j REJECT")
         assert "another platform" in run(f"put show {REF['show6']}", 2)
         assert "is not in" in run("put show n9@sha256:" + "0" * 64, 2)
         assert "may start" in run(f"put show {REF['show9']}", 2)

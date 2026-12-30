@@ -273,10 +273,12 @@ Two ways in, and no published port:
   secret; for everybody else the address doesn't exist). The files are in `/var/lib/workshop-diary/live` (root:10061, read-only
   in the container). They come from the workstation, which keeps every state of them, so they are in no backup. Its program
   `diary-put.sh FOLDER` copies a state to `next`, compares it with its own list `files.json`, and then `next` and `live` trade
-  places in one step, without a switch or a restart. `next` is only its workplace. It can be repeated at any time; the way back
-  is the same command with an older folder.
-  `live` must be a plain folder, else the program doesn't start. If it is missing, `sudo systemctl restart workshop-folders` makes
-  an empty one; if something else has that name, move it aside first, the service fails and doesn't touch it. The app is healthy
+  places in one step, without a switch or a restart. Afterwards `next` holds the state before, so a page that must be gone from
+  the server for good needs the same command twice. It can be repeated at any time; the way back is the same command with an
+  older folder.
+  `live` must be a plain folder. If it is missing, `sudo systemctl restart workshop-folders` makes
+  an empty one; if something else has that name, move it aside first: the
+  service fails and doesn't touch it, but Docker may start the program all the same, with whatever lies there. The app is healthy
   with an empty one too, and every page of the diary is then a 404: put the diary there again (on a new host as well). After a
   repair look at `systemctl status workshop-folders`, `docker ps --filter name=workshop`, and at `/diary/` signed in.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
@@ -648,6 +650,17 @@ All OPS-136 commands run as root under the campaign flock
 `hosts/csb1/docker/ops136/` take it themselves. Campaign evidence + journal:
 `/root/ops136-backups/`. Disaster recovery from image archives:
 `ops136/dr-image-id.override.yml` (read its STEP 0 first).
+
+### New Pharos version (OPS-1184)
+
+`scripts/pharos-put.sh` brings a signed release to all hosts, without a switch
+(`docs/INFRASTRUCTURE.md`, Pharos Release Coordination). On csb1 the dashboard and
+its reporter change together, and `pharos_data` is copied before. If the new
+version is not healthy or no report arrives, version and data from before come
+back by themselves (code 3); with code 4 somebody must look. `sudo container-version back pharosd` goes back later and keeps
+the data; with `--with-data` the copy from before comes back too. The record is
+`/var/lib/container-versions/csb1.json`; if `container-versions-check` fails, look
+there and into `csb1.log` beside it.
 
 ### Pharos 2 cutover (PHAROS-345)
 

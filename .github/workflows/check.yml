@@ -604,6 +604,10 @@ jobs:
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T51-pharos-release-proposals.sh
 
+      - name: Verify that only a signed Pharos release reaches the hosts (OPS-1184)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: tests/T151-pharos-put.sh
+
       - name: Verify dual-era Pharos release ordering
         if: steps.pin.outputs.pin_only != 'true'
         run: tests/T66-pharos-calendar-release.sh

@@ -1,8 +1,8 @@
 name: Propose coordinated Pharos fleet release
 
+# OPS-1184: a release reaches the hosts with scripts/pharos-put.sh. This only moves the base images, by hand and rarely:
+# they count for a host that has no record yet.
 on:
-  schedule:
-    - cron: "23 * * * *"
   workflow_dispatch:
     inputs:
       tag:
