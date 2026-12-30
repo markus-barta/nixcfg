@@ -112,6 +112,8 @@ in
       # Nothing starts it while its data is copied.
       unitConfig.ConditionPathExists = "!${link}.hold";
     };
+    # Asked for together with hausnetz, so the same: a copy by the program before must not pass for one by the next.
+    systemd.services.hausnetz-leases.unitConfig.ConditionPathExists = "!${link}.hold";
     # Whether what runs is what counts. A failed unit is what the daily look at the hosts reports.
     systemd.services.hausnetz-version-check = {
       description = "Look whether the hausnetz that runs is the one that counts (OPS-1184)";

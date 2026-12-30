@@ -330,10 +330,12 @@ pkgs.testers.runNixOSTest {
       with subtest("nothing starts it while its data is copied"):
           held = "/run/hausnetz-version/hausnetz-${builtins.substring 0 12 (pinned versions.a).rev}.hold"
           machine.fail(f"test -e {held}")
-          machine.succeed(f"touch {held}", "systemctl stop hausnetz", "systemctl start hausnetz")
+          machine.succeed(f"touch {held}", "systemctl stop hausnetz", "echo nobody >/run/leases-by", "systemctl start hausnetz")
           machine.fail("systemctl is-active hausnetz")
+          assert machine.succeed("cat /run/leases-by").strip() == "nobody"
           machine.succeed(f"rm {held}", "systemctl start hausnetz")
           runs("b")
+          assert machine.succeed("cat /run/leases-by") == v["b"]
 
       with subtest("what is refused, without touching the running one"):
           refused("side", "not on main")
@@ -366,6 +368,14 @@ pkgs.testers.runNixOSTest {
           back()
           runs("b")
           assert "no way back" in back(2)
+
+      with subtest("the profile leads nowhere: the pinned one runs, and it is said"):
+          machine.succeed("systemctl start hausnetz-version-check")
+          machine.succeed("ln -sfn /nowhere $(echo /nix/var/nix/profiles/hausnetz-????????????)", base + "/activate", "systemctl restart hausnetz")
+          machine.wait_until_succeeds("curl -fsS -m 3 http://127.0.0.1:8377/readyz | grep -F " + v["a"], timeout=30)
+          machine.fail("hausnetz-version check", "systemctl start hausnetz-version-check")
+          assert "leads nowhere" in machine.succeed("hausnetz-version list")
+          assert "leads nowhere" in put("c", 2)
 
       with subtest("the same from the first one"):
           machine.succeed("systemctl stop hausnetz", "rm -r /nix/var/nix/profiles/hausnetz-*", base + "/activate", "systemctl start hausnetz")

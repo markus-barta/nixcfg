@@ -46,8 +46,12 @@ in
     text config.system.activationScripts.script
   );
   heldWhileCopied =
-    units.hausnetz.unitConfig.ConditionPathExists == "!/run/hausnetz-version/hausnetz-${
-      builtins.substring 0 12 config.nixcfg.hausnetzVersion.source.rev
-    }.hold";
+    let
+      hold = "!/run/hausnetz-version/hausnetz-${
+        builtins.substring 0 12 config.nixcfg.hausnetzVersion.source.rev
+      }.hold";
+    in
+    units.hausnetz.unitConfig.ConditionPathExists == hold
+    && units.hausnetz-leases.unitConfig.ConditionPathExists == hold;
   deployLock = config.nixcfg.hausnetzVersion.deployLock == "/run/hsb0-deploy.lock";
 }

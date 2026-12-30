@@ -128,7 +128,7 @@ nobody_else() {
 }
 # The try is over and this version counts.
 came_in() {
-  if [ "$command" = put ]; then printf '%s\n' "$path" "$old" >"$way"; fi
+  if [ "$command" = put ]; then printf '%s\n' "$path" "$old" >"$way" || say "ATTENTION: the way back could not be written down, there is none"; fi
   rm -f -- "${trying:?}"
   say "$version runs (before: $oldversion, its data: $copied)"
   sync -f "$profile" "$home" || say "ATTENTION: the disk did not confirm that this is written down"
