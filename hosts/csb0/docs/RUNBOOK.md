@@ -828,7 +828,8 @@ The command loads the image first, stops the board, copies `/var/lib/joe-board`,
 `/joe/healthz`: it has to name the version of its image and a snapshot from hsb0 that came in since it was started.
 Otherwise version and data from before come back by themselves. Exit code 0: it runs, 2: nothing changed, 3: the version
 from before runs again, 4: somebody must look. It refuses between 15:05 and 15:50 and between 21:50 and 22:20. `back`
-needs a version that came in this way before.
+leads to the version that the last `put` replaced, the base included; before the first `put` there is none. With
+`--with-data` the history and account closes since then go back as well: only when the data itself is the trouble.
 
 - The record is `/var/lib/container-versions/csb0.json`; nobody edits it by hand. `container-versions-check.timer`
   compares it with what runs every 15 minutes.
@@ -836,6 +837,8 @@ needs a version that came in this way before.
   the trading hours, with a copy of `/var/lib/joe-board` and a look at `/joe/healthz` afterwards.
 - The image in `joedesk-release.json` is the base and only counts until the first `put` on a host. The set, the `joedesk`
   flake input and T100 move only when the contracts for hsb0's helpers change, or once in a while to keep the base young.
+  Whoever moves the base compares the version and revision labels of the image with the set, because the checks can't reach
+  the registry, and brings the same release to csb0 with `put`: a switch does not change the version of a host with a record.
 - csb0 no longer builds the board. What a release changes stands in JoeDesk's own repository, not here; the list below
   ends with release 97.
 - The way back to release 96 is generation 240 of csb0. Its image was built there and is in no registry, so it only works

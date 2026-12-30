@@ -11,7 +11,8 @@ volume. HostDash is independently pinned for service navigation.
 
 Do not edit application files here. When the contracts for the hsb0 pusher and
 executor change, update the `joedesk` input and the matching declarative release
-set in one reviewed commit and switch csb0. The existing compose unit owns
+set in one reviewed commit and switch csb0; the board itself follows with
+`container-version put`, before the helpers need it. The existing compose unit owns
 `/run/lock/compose-csb0.lock` and its configured post-recreate sequence; do not
 run raw Compose commands or wrap the switch in another `flock`. Going back is
 `container-version back joe-board`; never overwrite the live history volume.

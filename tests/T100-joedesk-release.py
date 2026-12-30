@@ -314,9 +314,13 @@ def selector_regressions():
     spec.loader.exec_module(routing)
     release = check()
     update = 'update = a: b: a // builtins.mapAttrs (n: v: if builtins.hasAttr n a && builtins.isAttrs a.${n} && builtins.isAttrs v then update a.${n} v else v) b;'
-    # The older sets name images that were built on the host: history, no longer to be selected (OPS-1184).
-    for selected in ('v2',):
+    # The older sets name images that were built on the host: history, no longer to be selected (OPS-1184). The made-up one
+    # shows that the name of the active set decides.
+    for selected in ('v2', 'made-up'):
         fixture = copy.deepcopy(release)
+        if selected != 'v2':
+            other = fixture['sets'][selected] = copy.deepcopy(fixture['sets']['v2'])
+            other['board'].update(rev='1' * 40, version='261231000000.0.0', image='ghcr.io/markus-barta/joedesk:261231000000.0.0@sha256:' + '2' * 64)
         fixture['active'] = selected
         active = fixture['sets'][selected]
         # Synthetic downstream pins exercise evaluation; never producer sign-off.
@@ -376,7 +380,7 @@ def selector_regressions():
     workflow = (ROOT / '.github/workflows/check.yml').read_text()
     for name in ('T100-joedesk-release.py', 'T101-joedesk-operations.mjs', 'T102-joedesk-host-gate.mjs'):
         require(name in workflow, 'JoeDesk regression test missing from CI: ' + name)
-    print('release_selector_fixtures=v2 live_mode_fixtures=v1,v2 alias_negatives=ok')
+    print('release_selector_fixtures=v2,made-up live_mode_fixtures=v1,v2 alias_negatives=ok')
 
 
 if __name__ == '__main__':

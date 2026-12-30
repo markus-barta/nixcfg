@@ -103,10 +103,10 @@ assert inputs.joedesk.rev == joeSet.board.rev;
       check = ''
         version=$(docker ps --filter 'name=^joe-board$' --format '{{.Label "org.opencontainers.image.version"}}')
         since=$(docker inspect -f '{{.State.StartedAt}}' joe-board)
-        up=$(($(date +%s) - $(date -d "$since" +%s)))
+        up=$(($(date +%s) - $(date -d "$since" +%s))) # may be a second too much
         docker exec joe-board node -e 'fetch("http://127.0.0.1:8080/joe/healthz").then((r) => (r.ok ? r.text() : "{}")).then(console.log)' |
           jq -e --arg version "$version" --argjson up "$up" '.version == $version and
-            (.snapshotAgeSeconds | type == "number" and . >= 0 and . < 120 and . < $up)' >/dev/null
+            (.snapshotAgeSeconds | type == "number" and . >= 0 and . < 120 and . < $up - 1)' >/dev/null
       '';
       # Trading hours, with five minutes before them for a change that is under way.
       notAt = [
