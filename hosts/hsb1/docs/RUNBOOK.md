@@ -3359,7 +3359,7 @@ after "Das Backup-Volume ist voll" on 2026-09-22):
 
 | dataset      | refquota (= TM's cap, mirrored by Samba `max size`) | quota (hard, incl. snapshots) |
 | ------------ | --------------------------------------------------- | ----------------------------- |
-| `tm/markus`  | 3300G (Samba `3250G`)                               | 3600G                         |
+| `tm/markus`  | 3300G (Samba `3250G`)                               | 3700G                         |
 | `tm/mailina` | 1364G (Samba `1300G`)                               | 1600G                         |
 
 **Sizing rule (OPS-228): TM's cap ≥ 2× the Mac's data.** TM never deletes the
@@ -3388,7 +3388,7 @@ a number in `tm-caps.nix` requires the matching live command:
 ```bash
 # a cap that is RAISED: before the switch; a cap that is LOWERED: after it (order below)
 ssh mba@192.168.1.101 "sudo zfs set refquota=1364G quota=1600G tm/mailina"
-ssh mba@192.168.1.101 "sudo zfs set refquota=3300G quota=3600G tm/markus"
+ssh mba@192.168.1.101 "sudo zfs set refquota=3300G quota=3700G tm/markus"
 ```
 
 `tm-watch.timer` (10 min, Telegram, two-run confirmation) pages when the live

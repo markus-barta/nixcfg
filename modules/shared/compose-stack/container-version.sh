@@ -311,7 +311,10 @@ else
   new=$(jq -er .image <<<"$entry")
 fi
 short=${new#"$repository":}
-if [ "${new#*@}" = "${live#*@}" ]; then refuse "this version runs already"; fi
+if [ "${new#*@}" = "${live#*@}" ]; then
+  well "$live" || refuse "this version runs already, but it doesn't answer as it should: look at that first"
+  refuse "this version runs already and is well"
+fi
 
 # The login lives in this unit's own folder and goes with it.
 export DOCKER_CONFIG=${RUNTIME_DIRECTORY:?}

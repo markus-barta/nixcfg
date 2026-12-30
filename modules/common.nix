@@ -70,6 +70,7 @@ in
     ./shared/markus-login-nixos.nix # Additive markus login; mba remains primary
     ./shared/nix-store-health.nix # OPS-102: catch a wedged Nix store before a deploy does
     ./shared/static-id-gate.nix # NIX-354: refuse to ship two names on one uid/gid
+    ./shared/zfs-arc.nix # OPS-1186: more room for file nodes in the ZFS cache
   ];
 
   # NIX-354: fish flips on a RUNTIME man-cache service ("Required for man

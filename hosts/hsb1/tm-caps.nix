@@ -38,15 +38,18 @@
 # lowered one AFTER it (RUNBOOK, "Changing caps"); for OPS-1166 that is:
 #   zfs set refquota=1364G quota=1600G tm/mailina     # raised: before
 #   zfs set refquota=3300G quota=3600G tm/markus      # lowered: after
+# and for OPS-1181 (only a raised quota, before):
+#   zfs set refquota=3300G quota=3700G tm/markus
 #
-# 3600G + 1600G = 5200G of the pool's 5456G usable (used + available, 2026-12-28);
-# the other 256G are slop.
+# 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
+# of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away. tm/markus got its last
+# 100G on 2026-12-30 (OPS-1181), because one large old snapshot ate the headroom.
 {
   markus = {
     dataset = "tm/markus";
     path = "/srv/tm/markus";
     refquotaG = 3300; # ≥ 2× the Mac's ~1.6T of data
-    quotaG = 3600; # 300G snapshot budget → sanoid keeps 3 dailies (tm-pool.nix)
+    quotaG = 3700; # 400G snapshot budget → sanoid keeps 3 dailies (tm-pool.nix)
     maxSizeG = 3250;
   };
   mailina = {
