@@ -352,6 +352,11 @@ pkgs.testers.runNixOSTest {
         assert json.loads(machine.succeed(f"cat {RECORD}"))["careful"]["now"]["image"].endswith(REF["plain3"])
         run(f"set careful {REF['plain2']}", 0)
         machine.wait_until_succeeds("systemctl start container-versions-check", timeout=60)
+        # Also when there is no container of that name at all.
+        machine.succeed("docker rm -f careful")
+        run(f"set careful {REF['plain1']}", 0)
+        assert now("careful") == "plain1"
+        run(f"set careful {REF['plain2']}", 0)
         # Written down is what every later start of the stack brings.
         machine.succeed("docker rm -f careful", "systemctl restart compose-lab.service")
         assert now("careful") == "plain2"
