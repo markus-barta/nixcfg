@@ -5,16 +5,23 @@
 # While a change runs, the record also says "trying": who finds that and holds the lock knows that nobody is at work any
 # more, puts back the data from before and starts the version from before. "trying" without a copy means that the data is as it
 # was and only the start is missing. So a crash or a power cut is repaired by the next start, switch or check.
+# Some programs need more care than this command knows, for example one that changes its database at the start. They are marked
+# `handOver` in the configuration: a script of their own does the backups, the questions and the way back, and takes from here
+# only the one step in the middle, "set": this version counts from now on, start it.
 # Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
 usage() {
   echo "usage: sudo container-version put NAME TAG@sha256:DIGEST | back NAME [--with-data] | list | check" >&2
-  jq -r '"names here: " + (.services | keys | join(" "))' "$settings" >&2
+  jq -r '"names here: " + ([.services | to_entries[] | select(.value.handOver | not) | .key] | join(" "))' "$settings" >&2
+  jq -r '[.services | to_entries[] | select(.value.handOver) | .key] | select(. != []) |
+    "for a script: container-version set NAME TAG@sha256:DIGEST [--only-write]; names: " + join(" ")' "$settings" >&2
   exit 2
 }
 [ "$(id -u)" = 0 ] || usage
 umask 077
-with_data=no
+with_data=no only_write=no
 case "${1:-} $# ${!#}" in
+"set 3 "*) ;;
+"set 4 --only-write") only_write=yes ;; # the switch that follows starts it, together with new settings
 "put 3 "* | "back 2 "* | "list 1 list" | "check 1 check") ;;
 "back 3 --with-data") with_data=yes ;; # what the program wrote since that version came is set aside
 "compose "*) [ $# -gt 1 ] || usage ;;  # by the units of the stack, which hold the lock
@@ -58,6 +65,7 @@ load() { # NAME: what the configuration says about it, all of it or nothing
   local x
   name=$1
   repository=$(conf '.services[$n].repository') && wait=$(conf '.services[$n].wait') && question=$(conf '.services[$n].check') || return 1
+  hand_over=$(conf '.services[$n].handOver | tostring') || return 1
   x=$(conf '.services[$n] | [$n] + .with | join("\n")') && mapfile -t services <<<"$x" || return 1
   x=$(conf '.services[$n].containers | join("\n")') && mapfile -t containers <<<"$x" || return 1
   x=$(conf '.services[$n].data | join("\n")') || return 1
@@ -78,7 +86,9 @@ seen() { docker ps -a --no-trunc --filter "name=^$1\$" --format '{{.Image}}|{{.S
 runs() { # IMAGE: each container of the name runs exactly this image and is well
   local c x
   for c in "${containers[@]}"; do
-    x=$(seen "$c") && [ "${x%%|*}" = "$1" ] && state_ok "${x#*|}" || return 1
+    x=$(seen "$c") && [ "${x%%|*}" = "$1" ] || return 1
+    # Whether a handed over program is well, its own script asks: its first start may take long.
+    if [ "$hand_over" = true ]; then [[ ${x#*|} == "Up "* ]] || return 1; else state_ok "${x#*|}" || return 1; fi
   done
 }
 well() { # IMAGE: runs, within the time it gets, and answers the question of the configuration
@@ -238,7 +248,9 @@ fi
 
 name=$2
 conf '.services[$n]' >/dev/null 2>&1 || usage
-if [ "$command" = put ]; then [[ $3 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$ ]] || usage; fi
+if [ "$command" != back ]; then [[ $3 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$ ]] || usage; fi
+if [ "$command" = set ]; then own=true; else own=false; fi
+[ "$(conf '.services[$n].handOver | tostring')" = "$own" ] || usage
 # In a unit of its own: a lost connection must not stop it halfway, and there is never a second one.
 if [ -z "${CONTAINER_VERSION_UNIT:-}" ]; then
   if systemctl is-active -q container-version; then
@@ -281,6 +293,16 @@ load "$2" || refuse "the configuration is not readable"
 install -d -m 700 "$work" "$store"
 quiet=$(conf '.services[$n].notAt | join("\n")')
 locks=$(conf '.deployLocks | join("\n")')
+# The login lives in this unit's own folder and goes with it.
+login() {
+  local logins registry user file
+  export DOCKER_CONFIG=${RUNTIME_DIRECTORY:?}
+  logins=$(conf '[.logins[] | [.registry, .username, .passwordFile] | @tsv] | join("\n")')
+  while IFS=$'\t' read -r registry user file; do
+    [ -n "$registry" ] || continue
+    docker login "$registry" --username "$user" --password-stdin <"$file" >/dev/null 2>&1 || refuse "the login at $registry doesn't work"
+  done <<<"$logins"
+}
 free_to_go() {
   local clock from to lock major minor inode
   clock=$(date +%H:%M)
@@ -298,6 +320,38 @@ free_to_go() {
     if grep -qF "$(printf ' %02x:%02x:%d ' "$major" "$minor" "$inode")" /proc/locks; then refuse "a switch or a deploy is running"; fi
   done <<<"$locks"
 }
+
+if [ "$command" = set ]; then
+  # Its script has stopped it, or not: that is its business. Only a switch or a deployment must not be under way.
+  quiet=""
+  free_to_go
+  live=$(image_of "$name")
+  new=$repository:$3
+  if ! docker image inspect -f ok "$new" >/dev/null 2>&1; then
+    login
+    docker pull -q "$new" || refuse "the image can't be fetched"
+  fi
+  trap '' INT TERM
+  if [ "$new" != "$live" ]; then
+    edit --arg n "$name" --arg base "$live" --arg i "$new" --arg since "$(date '+%F %T')" --arg by "${CONTAINER_VERSION_BY:-root}" '.[$n] |=
+      ((. // {now: {image: $base, since: "the configuration"}, before: []}) | {now: {image: $i, since: $since, by: $by}, before: ([.now] + .before)[0:3]})' ||
+      refuse "the record can't be written"
+  fi
+  images "$override" || {
+    say "LOOK NOW: $3 is written down, but compose's file can't be made"
+    exit 4
+  }
+  if [ "$only_write" = yes ]; then
+    say "written down: $name $3 (before: ${live#"$repository":}). It is not started: the switch does that"
+    exit
+  fi
+  up "$override" || {
+    say "LOOK NOW: $3 is written down, but compose could not start it"
+    exit 4
+  }
+  say "started: $name $3 (before: ${live#"$repository":}). Whether it is well, its own script asks"
+  exit
+fi
 free_to_go
 
 live=$(image_of "$name")
@@ -316,13 +370,7 @@ if [ "${new#*@}" = "${live#*@}" ]; then
   refuse "this version runs already and is well"
 fi
 
-# The login lives in this unit's own folder and goes with it.
-export DOCKER_CONFIG=${RUNTIME_DIRECTORY:?}
-logins=$(conf '[.logins[] | [.registry, .username, .passwordFile] | @tsv] | join("\n")')
-while IFS=$'\t' read -r registry user file; do
-  [ -n "$registry" ] || continue
-  docker login "$registry" --username "$user" --password-stdin <"$file" >/dev/null 2>&1 || refuse "the login at $registry doesn't work"
-done <<<"$logins"
+login
 # What an image says about itself: created, version, commit.
 facts() {
   local json

@@ -107,6 +107,12 @@ let
       number = 2;
       health = false;
     };
+    plain3 = image {
+      name = "plain";
+      number = 3;
+      mode = "broken";
+      health = false;
+    };
   };
   registry = "localhost:5000";
   put = name: "${lib.removeSuffix "\n" (builtins.readFile "${images.${name}}/digest")}";
@@ -190,7 +196,15 @@ pkgs.testers.runNixOSTest {
             "23:50-00:10"
           ];
         };
+        # Like a program that changes its database at the start: a script of its own asks, copies and decides.
+        versions.careful.handOver = true;
         spec.services = {
+          careful = {
+            image = "${registry}/plain:${ref "plain" 1}";
+            container_name = "careful";
+            restart = "unless-stopped";
+            stop_grace_period = "2s";
+          };
           show = {
             image = "${registry}/show:${ref "show" 1}";
             container_name = "show";
@@ -233,6 +247,7 @@ pkgs.testers.runNixOSTest {
         show9 = ref "show" 9;
         plain1 = ref "plain" 1;
         plain2 = ref "plain" 2;
+        plain3 = ref "plain" 3;
       }
     }""")
     RECORD = "/var/lib/container-versions/lab.json"
@@ -305,6 +320,31 @@ pkgs.testers.runNixOSTest {
         assert entry["now"]["version"] == "261202100000.0.0" and entry["before"][0]["image"].endswith(REF["show1"]), entry
         machine.fail("test -e /run/container-version/config.json")
         machine.fail("test -e /root/.docker/config.json")
+
+    with subtest("a program with a script of its own: only the one step in the middle"):
+        others = machine.succeed("docker ps --format '{{.ID}} {{.Names}}' | grep -v careful | sort")
+        assert "set NAME" in run(f"put careful {REF['plain2']}", 2)
+        run("back careful", 2)
+        run(f"set show {REF['show5']}", 2)
+        run(f"set careful {REF['plain2']} --more", 2)
+        assert "started: careful n2@" in run(f"set careful {REF['plain2']}", 0)
+        assert now("careful") == "plain2"
+        # Its script goes back to an older one, whatever this command would think of that.
+        machine.succeed("docker stop careful")
+        run(f"set careful {REF['plain1']}", 0)
+        assert now("careful") == "plain1"
+        # It does not work: nobody goes back by itself, and it is said.
+        run(f"set careful {REF['plain3']}", 0)
+        machine.wait_until_fails("systemctl start container-versions-check", timeout=60)
+        assert json.loads(machine.succeed(f"cat {RECORD}"))["careful"]["now"]["image"].endswith(REF["plain3"])
+        run(f"set careful {REF['plain2']}", 0)
+        machine.wait_until_succeeds("systemctl start container-versions-check", timeout=60)
+        # With new settings the switch starts it, once.
+        assert "not started" in run(f"set careful {REF['plain1']} --only-write", 0)
+        assert now("careful") == "plain2"
+        machine.succeed("systemctl restart compose-lab.service")
+        assert now("careful") == "plain1"
+        assert others == machine.succeed("docker ps --format '{{.ID}} {{.Names}}' | grep -v careful | sort")
 
     with subtest("a switch, the weekly update and a restart of the machine keep it"):
         before = ids()
