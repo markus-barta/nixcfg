@@ -179,10 +179,9 @@
     # OPS-1126: picture page for an e-paper frame and the pixel displays in this LAN. MQTT only to read values
     # (OPS-1159, below), without a login, hence no env file. RUNBOOK § pixdcon.
     pixdcon = {
-      # The pin; newer than hsb1's since PIXD-225. The weekly update can only fetch this digest again; a new
-      # image needs a PR. Way back: the previous generation, never an older image with the MQTT lines below.
-      # pixdcon main b365d1a (PIXD-235 an Ulanzi clock that restarted gets its page again; PIXD-209 web page
-      # cleanup); rollback: sha-80e227e, keeping the current store.
+      # OPS-1184: only the base image, for a host without a record. The running version is set by container-version
+      # and stands in /var/lib/container-versions/hsb8.json. An image from before PIXD-228 must never get here, because of
+      # the MQTT lines below; "accept" in ../configuration.nix keeps it away.
       image = "ghcr.io/markus-barta/pixdcon2:sha-b365d1a@sha256:250633e1d52274ee6c68775198cd2fa2beca8cc7d670cb938002a9e72eb2aeac";
       container_name = "pixdcon";
       restart = "unless-stopped";

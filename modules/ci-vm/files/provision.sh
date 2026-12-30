@@ -292,6 +292,20 @@ FIREWALL_UNIT
 systemctl daemon-reload
 systemctl enable ci-vm-firewall.service
 systemctl restart ci-vm-firewall.service
+# The Nix store only ever grew: min-free never triggers on this disk, and the Mac
+# that holds it ran short of space (OPS-1185). Runners start after this script,
+# so nothing here is between two steps of a job. A failure never stops the start.
+used_bytes=$(df --output=used -B1 / | tail -n 1 | tr -cd 0-9) || used_bytes=0
+if [ "${used_bytes:-0}" -ge 23622320128 ]; then # 22 GiB
+  if timeout -k 10 240 /nix/var/nix/profiles/default/bin/nix-collect-garbage >/dev/null 2>&1; then
+    printf 'ci-vm: Nix store cleared at %s bytes in use\n' "$used_bytes"
+  else
+    printf 'ci-vm: clearing the Nix store failed or took too long, starting anyway\n' >&2
+  fi
+fi
+# Gives freed blocks back to the Mac; the image of the disk is sparse.
+timeout -k 10 60 fstrim / || printf 'ci-vm: fstrim failed, starting anyway\n' >&2
+
 # Chromium/Playwright needs its unprivileged user-namespace sandbox in this
 # capped CI guest. Persist and reapply the policy on every provisioned boot.
 install -d -m 0755 /etc/sysctl.d

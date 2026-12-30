@@ -59,7 +59,7 @@
     };
     # NIX-457: JoeDesk owns the application; HostDash owns service navigation.
     joedesk = {
-      url = "github:markus-barta/joedesk/5d82f7b55a3b3870533a952e20cbdca1f31d28ab";
+      url = "github:markus-barta/joedesk/6de15a0fbf8d62e3f9c05f06afa87400844e2192";
       flake = false;
     };
     # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
@@ -77,7 +77,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=999b8406b82684b5806ed60112fe2a18b5faf7c5";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=e344acc9540b3f0e2b637c284de284e41e334175";
       flake = false;
     };
     # HNET pin 140: v261227122823.0.0 (sequence 213; hausnetz main 9c7ebf8e). Since 139: Topology brings a faulty device
@@ -93,10 +93,10 @@
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
     # It only gets a release that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 139: v261226125509.0.0 (hausnetz main d0f1b17d), from 138; no new option. Rollback: previous generation.
+    # Pin 140: v261227122823.0.0 (hausnetz main 9c7ebf8e), from 139; no new option. Rollback: previous generation.
     # hsb8 has no key for the private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d0f1b17dd6c7aa9f02b6bba66744bb443699f011";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=9c7ebf8ea8361f87247746cbe992094a70246079";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release

@@ -1058,13 +1058,16 @@ in
         "SD_ONLINE=1"
         "SD_ONLINE_EDIT=1"
         "SD_PUBLIC_ORIGIN=https://sd.barta.cm"
+        "SD_DIARY_DIR=/diary/live" # only together with SD_DIARY_OWNER, which is in the secret below
       ];
       env_file = [
-        "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id, a link
+        "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id (also as SD_DIARY_OWNER), a link
       ];
       volumes = [
         "/var/lib/csb1-docker/workshop/data:/data"
         "/var/lib/csb1-docker/workshop/backup:/backup"
+        # The folder above `live`, so that the program sees a new `live` without a restart (SPELD-583).
+        "/var/lib/workshop-diary:/diary:ro"
       ];
       healthcheck = {
         test = [

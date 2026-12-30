@@ -517,15 +517,15 @@ Picture page for an e-paper frame in this LAN: it mirrors one shared photo album
 and renders the pictures that the frame fetches. It also drives the pixel displays
 in this LAN.
 
-| Item             | Value                                                                            |
-| ---------------- | -------------------------------------------------------------------------------- |
-| **At home**      | <http://192.168.1.100:8080/> for every device in this LAN, no login              |
-| **On Tailscale** | <http://100.64.0.3:8080/>, only for the devices listed in `pixdcon-tailnet.nix`  |
-| **Data**         | `/var/lib/pixdcon`, `/data` in the container, root only                          |
-| **Outgoing**     | HTTPS to Apple, every 15 minutes; api.awattar.at once a day (power prices)       |
-| **MQTT**         | `mosquitto` on this host, no login; reads values, takes no commands (OPS-1159)   |
-| **Memory**       | limit 1 GB; it uses about 40 MB when idle                                        |
-| **Pin**          | tag and digest in `docker/compose-spec.nix`; the weekly update cannot replace it |
+| Item             | Value                                                                           |
+| ---------------- | ------------------------------------------------------------------------------- |
+| **At home**      | <http://192.168.1.100:8080/> for every device in this LAN, no login             |
+| **On Tailscale** | <http://100.64.0.3:8080/>, only for the devices listed in `pixdcon-tailnet.nix` |
+| **Data**         | `/var/lib/pixdcon`, `/data` in the container, root only                         |
+| **Outgoing**     | HTTPS to Apple, every 15 minutes; api.awattar.at once a day (power prices)      |
+| **MQTT**         | `mosquitto` on this host, no login; reads values, takes no commands (OPS-1159)  |
+| **Memory**       | limit 1 GB; it uses about 40 MB when idle                                       |
+| **Version**      | set by `container-version`, see below; the weekly update cannot replace it      |
 
 What is entered on the page is in two places under the data directory. `frames/`
 holds the album link (`album/source.json`), paired frames with their token hashes
@@ -534,10 +534,30 @@ nothing from there goes into Git, a ticket or a chat. `config.json` holds the pi
 displays, their scenes and the MQTT names. The system creates it when it is missing
 and never overwrites it. A complete restore needs both.
 
+**A new version (OPS-1184)** needs no pull request and no switch. CI builds the
+image, then:
+
+```bash
+ssh mba@100.64.0.3 sudo container-version put pixdcon TAG@sha256:DIGEST # about half a minute
+ssh mba@100.64.0.3 sudo container-version back pixdcon                  # the version before; --with-data also takes its data
+ssh mba@100.64.0.3 sudo container-version list
+```
+
+The command takes only newer images of the same repository, copies the data, replaces
+only this container and asks whether it is well. Otherwise the version and the data
+from before come back by themselves. Exit code 0: it runs, 2: nothing changed, 3: the
+version from before runs again, 4: somebody must look. Which version runs stands in
+`/var/lib/container-versions/hsb8.json`, with a log beside it and the copies under
+`data/`; all of it is in the backup, except the log. Nobody edits these files by hand.
+`container-versions-check.timer` compares them with what runs every 15 minutes, and
+repairs a change that a crash cut off. The image in `docker/compose-spec.nix` only
+counts on a host without this record.
+
 **MQTT (OPS-1159).** The broker has no login, so pixdcon must not take commands from
 it: `PIXDCON2_MQTT_CONTROL=0` belongs to the two lines that switch MQTT on, and
 `tests/hsb8-pixdcon.py` wants all three. An image from before PIXD-228 does not know
-that line and would take commands: go back by generation, never by the image alone.
+that line and would take commands. `container-version` looks into the image for it
+before it starts it, and refuses one without it.
 The solar values come from Home Assistant, automation `pixdcon_solar_status` in
 `/srv/hsb8/mounts/homeassistant/automations.yaml` (not in Git): every 30 seconds to
 `home/hsb8/solar/status`. Nothing else reads that topic.
