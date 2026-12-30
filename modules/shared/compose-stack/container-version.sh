@@ -5,16 +5,26 @@
 # While a change runs, the record also says "trying": who finds that and holds the lock knows that nobody is at work any
 # more, puts back the data from before and starts the version from before. "trying" without a copy means that the data is as it
 # was and only the start is missing. So a crash or a power cut is repaired by the next start, switch or check.
-# Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
+# Some programs need more care than this command knows, for example one that changes its database at the start. They are marked
+# `handOver` in the configuration: a script of their own does the backups, the questions and the way back, and takes from here
+# only the one step in the middle, "set": this version counts from now on, start it. There is no time limit, no question and no
+# way back in it. Cut off before the version is written down, the old one counts; after that the new one, and the next start of
+# the stack brings it. The image has to be on the host already. A script that keeps the stack still with the lock of the stack
+# says so with --lock-held; as long as that script lives, nobody can start the old version in between.
+# Exit code 0: it runs (after "set": it was started and is up, nothing more is known). 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
 usage() {
   echo "usage: sudo container-version put NAME TAG@sha256:DIGEST | back NAME [--with-data] | list | check" >&2
-  jq -r '"names here: " + (.services | keys | join(" "))' "$settings" >&2
+  jq -r '"names here: " + ([.services | to_entries[] | select(.value.handOver | not) | .key] | join(" "))' "$settings" >&2
+  jq -r '[.services | to_entries[] | select(.value.handOver) | .key] | select(. != []) |
+    "for a script: container-version set NAME TAG@sha256:DIGEST [--lock-held]; names: " + join(" ")' "$settings" >&2
   exit 2
 }
 [ "$(id -u)" = 0 ] || usage
 umask 077
-with_data=no
+with_data=no lock_held=no
 case "${1:-} $# ${!#}" in
+"set 3 "*) ;;
+"set 4 --lock-held") lock_held=yes ;;
 "put 3 "* | "back 2 "* | "list 1 list" | "check 1 check") ;;
 "back 3 --with-data") with_data=yes ;; # what the program wrote since that version came is set aside
 "compose "*) [ $# -gt 1 ] || usage ;;  # by the units of the stack, which hold the lock
@@ -58,6 +68,7 @@ load() { # NAME: what the configuration says about it, all of it or nothing
   local x
   name=$1
   repository=$(conf '.services[$n].repository') && wait=$(conf '.services[$n].wait') && question=$(conf '.services[$n].check') || return 1
+  hand_over=$(conf '.services[$n].handOver | tostring') || return 1
   x=$(conf '.services[$n] | [$n] + .with | join("\n")') && mapfile -t services <<<"$x" || return 1
   x=$(conf '.services[$n].containers | join("\n")') && mapfile -t containers <<<"$x" || return 1
   x=$(conf '.services[$n].data | join("\n")') || return 1
@@ -75,10 +86,17 @@ state_ok() {
   [[ $1 =~ ^Up\ (1[5-9]|[2-5][0-9])\ seconds$ || $1 =~ ^Up\ (About\ an?\ |[0-9]+\ )(minute|hour|day|week|month|year)s?$ ]]
 }
 seen() { docker ps -a --no-trunc --filter "name=^$1\$" --format '{{.Image}}|{{.Status}}'; }
-runs() { # IMAGE: each container of the name runs exactly this image and is well
+runs() { # IMAGE: each container of the name runs exactly this image and is well, or with handOver only up
   local c x
   for c in "${containers[@]}"; do
-    x=$(seen "$c") && [ "${x%%|*}" = "$1" ] && state_ok "${x#*|}" || return 1
+    x=$(seen "$c") && [ "${x%%|*}" = "$1" ] || return 1
+    # Whether a handed over program is well, its own script asks: its first start may take long. Up for less than four
+    # seconds doesn't count: one that dies at once is started again and again, and is up for a moment each time.
+    if [ "$hand_over" = true ]; then
+      [[ ${x#*|} == "Up "* && ${x#*|} != *"(Paused)" && ! ${x#*|} =~ ^Up\ (Less|[1-3]\ second) ]] || return 1
+    else
+      state_ok "${x#*|}" || return 1
+    fi
   done
 }
 well() { # IMAGE: runs, within the time it gets, and answers the question of the configuration
@@ -238,9 +256,12 @@ fi
 
 name=$2
 conf '.services[$n]' >/dev/null 2>&1 || usage
-if [ "$command" = put ]; then [[ $3 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$ ]] || usage; fi
-# In a unit of its own: a lost connection must not stop it halfway, and there is never a second one.
-if [ -z "${CONTAINER_VERSION_UNIT:-}" ]; then
+if [ "$command" != back ]; then [[ $3 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$ ]] || usage; fi
+if [ "$command" = set ]; then own=true; else own=false; fi
+[ "$(conf '.services[$n].handOver | tostring')" = "$own" ] || usage
+# In a unit of its own: a lost connection must not stop it halfway, and there is never a second one. Not "set": its script takes
+# care of that, and a unit has a time limit.
+if [ "$command" != set ] && [ -z "${CONTAINER_VERSION_UNIT:-}" ]; then
   if systemctl is-active -q container-version; then
     echo "nothing changed: another one is running" >&2
     exit 2
@@ -252,10 +273,17 @@ fi
 
 trap '' PIPE HUP
 exec 9>"$(conf .lock)"
-flock -w 240 9 || {
-  echo "nothing changed: a switch, an update or a backup holds the lock" >&2
-  exit 2
-}
+if [ "$lock_held" = yes ]; then
+  if flock -n 9; then
+    echo "nothing changed: nobody holds the lock, so somebody could have started the old version" >&2
+    exit 2
+  fi
+else
+  flock -w 240 9 || {
+    echo "nothing changed: a switch, an update or a backup holds the lock" >&2
+    exit 2
+  }
+fi
 current || {
   echo "nothing changed: a switch has just brought another configuration, start this again" >&2
   exit 2
@@ -275,12 +303,24 @@ tidy() {
   if [ -e "${home:?}/.work" ]; then rm -r "${home:?}/.work"; fi
   if [ -e "${RUNTIME_DIRECTORY:?}/config.json" ]; then rm "${RUNTIME_DIRECTORY:?}/config.json"; fi
 }
-trap tidy EXIT
-tidy
 load "$2" || refuse "the configuration is not readable"
-install -d -m 700 "$work" "$store"
+if [ "$command" != set ]; then
+  trap tidy EXIT
+  tidy
+  install -d -m 700 "$work" "$store"
+fi
 quiet=$(conf '.services[$n].notAt | join("\n")')
 locks=$(conf '.deployLocks | join("\n")')
+# The login lives in this unit's own folder and goes with it.
+login() {
+  local logins registry user file
+  export DOCKER_CONFIG=${RUNTIME_DIRECTORY:?}
+  logins=$(conf '[.logins[] | [.registry, .username, .passwordFile] | @tsv] | join("\n")')
+  while IFS=$'\t' read -r registry user file; do
+    [ -n "$registry" ] || continue
+    docker login "$registry" --username "$user" --password-stdin <"$file" >/dev/null 2>&1 || refuse "the login at $registry doesn't work"
+  done <<<"$logins"
+}
 free_to_go() {
   local clock from to lock major minor inode
   clock=$(date +%H:%M)
@@ -298,6 +338,43 @@ free_to_go() {
     if grep -qF "$(printf ' %02x:%02x:%d ' "$major" "$minor" "$inode")" /proc/locks; then refuse "a switch or a deploy is running"; fi
   done <<<"$locks"
 }
+
+if [ "$command" = set ]; then
+  quiet=""
+  free_to_go # only: no switch and no deployment is under way
+  live=$(image_of "$name")
+  new=$repository:$3
+  docker image inspect -f ok "$new" >/dev/null 2>&1 || refuse "the image is not on this host yet: docker pull $new"
+  trap '' INT TERM
+  # Also when it is the base image: written down, a later switch can't change it any more.
+  if [ "$new" != "$live" ] || ! jq -e --arg n "$name" 'has($n)' "$record" >/dev/null; then
+    if ! edit --arg n "$name" --arg base "$live" --arg i "$new" --arg since "$(date '+%F %T')" --arg by "${SUDO_USER:-root}" '.[$n] = ((.[$n]
+      // {now: {image: $base, since: "the configuration"}, before: []}) | {now: {image: $i, since: $since, by: $by},
+        before: (if .now.image == $i then .before else ([.now] + .before)[0:3] end)})'; then
+      # Only what is read again and still says the old version has not changed.
+      if good_record "$record" && was=$(jq -r --arg n "$name" '.[$n].now.image // ""' "$record") && [ "$was" != "$new" ]; then
+        refuse "the record can't be written"
+      fi
+      say "LOOK NOW: $3 may be written down, the disk doesn't confirm it. It is not started"
+      exit 4
+    fi
+  fi
+  { images "$override" && up "$override"; } || {
+    say "LOOK NOW: $3 is written down, but compose could not start it"
+    exit 4
+  }
+  # The lock may belong to the script: if that is gone meanwhile, somebody else can have been at the stack.
+  end=$((SECONDS + 15))
+  until runs "$new"; do
+    [ $SECONDS -lt $end ] || {
+      say "LOOK NOW: $3 is written down and was started, but nobody can confirm that it is up"
+      exit 4
+    }
+    sleep 1
+  done
+  say "started: $name $3 (before: ${live#"$repository":}). Whether it is well, its own script asks"
+  exit
+fi
 free_to_go
 
 live=$(image_of "$name")
@@ -316,13 +393,7 @@ if [ "${new#*@}" = "${live#*@}" ]; then
   refuse "this version runs already and is well"
 fi
 
-# The login lives in this unit's own folder and goes with it.
-export DOCKER_CONFIG=${RUNTIME_DIRECTORY:?}
-logins=$(conf '[.logins[] | [.registry, .username, .passwordFile] | @tsv] | join("\n")')
-while IFS=$'\t' read -r registry user file; do
-  [ -n "$registry" ] || continue
-  docker login "$registry" --username "$user" --password-stdin <"$file" >/dev/null 2>&1 || refuse "the login at $registry doesn't work"
-done <<<"$logins"
+login
 # What an image says about itself: created, version, commit.
 facts() {
   local json
