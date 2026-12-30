@@ -1059,6 +1059,9 @@ in
         "SD_ONLINE_EDIT=1"
         "SD_PUBLIC_ORIGIN=https://sd.barta.cm"
         "SD_DIARY_DIR=/diary/live" # only together with SD_DIARY_OWNER, which is in the secret below
+        # SPELD-629: with this key the program encrypts the OpenRouter key that is put in through its page. In a file, so that it is
+        # neither in the environment nor beside the data that it protects.
+        "SD_VAULT_KEY_FILE=/run/secrets/workshop-vault-key"
       ];
       env_file = [
         "/run/agenix/csb1-workshop-env" # the keys of the two ways in, the one admitted subject id (also as SD_DIARY_OWNER), a link
@@ -1068,6 +1071,7 @@ in
         "/var/lib/csb1-docker/workshop/backup:/backup"
         # The folder above `live`, so that the program sees a new `live` without a restart (SPELD-583).
         "/var/lib/workshop-diary:/diary:ro"
+        (privateBind "/run/agenix/csb1-workshop-vault-key" "/run/secrets/workshop-vault-key")
       ];
       healthcheck = {
         test = [
