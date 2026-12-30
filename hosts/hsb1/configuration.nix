@@ -797,7 +797,8 @@ in
     zfs.enable = true;
     zfs.hostId = "dabfdb01";
     # hokage default (1.5G) starves the dnode cache under 17 containers:
-    # arc_dnode_limit 161MB < ~229MB working set -> arc_prune spins (OPS outage 2026-08-07)
+    # arc_dnode_limit 161MB < ~229MB working set -> arc_prune spins (OPS outage 2026-08-07). 4G alone was not enough either:
+    # modules/shared/zfs-arc.nix (OPS-1186).
     zfs.arcMax = 4 * 1024 * 1024 * 1024; # 4 GiB
     audio.enable = true; # Required for VLC kiosk
     programs.git.enableUrlRewriting = false;

@@ -178,6 +178,8 @@ if [ -z "$(git -C "${repo}" status --porcelain 2>/dev/null)" ]; then
         profiles = service.profiles or [];
       }) cfg.nixcfg.composeStack.renderedSpec.services;
       exclusions = cfg.nixcfg.composeStack.autoUpdate.excludeFromPull;
+      versions = builtins.concatLists (builtins.attrValues (builtins.mapAttrs (name: version: [ name ] ++ version."with")
+        cfg.nixcfg.composeStack.versions));
       composeProfiles = cfg.systemd.services."compose-csb1-update".environment.COMPOSE_PROFILES or "";
       rejected = builtins.filter (a:
         !a.assertion && builtins.match "composeStack: autoUpdate.excludeFromPull.*" a.message != null
@@ -202,7 +204,8 @@ assert not [name for name in services if "janus" in name], "Janus is removed fro
 assert not {"minio", "hausv-org"}.intersection(targets), "inactive/excluded service pulled"
 expected = sorted(name for name, service in services.items()
                   if service["hasImage"] and not service["profiles"]
-                  and name not in contract["exclusions"])
+                  and name not in contract["exclusions"] + contract["versions"])
+assert sorted(contract["versions"]) == ["pharos-beacon", "pharosd"], "container-version owns Pharos on csb1 (OPS-1184)"
 assert expected and sorted(targets) == expected, "eligible image pull set changed"
 assert len(contract["rejected"]) == 1, "unknown exclusion did not fail its assertion"
 assert "ops297-unknown-service" in contract["rejected"][0]["message"]

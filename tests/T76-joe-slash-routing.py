@@ -100,7 +100,7 @@ def load_rendered_joe_contract() -> dict[str, Any]:
     attribute = f"{REPO}#nixosConfigurations.csb0.config"
     projection = (
         'config: { service = config.nixcfg.composeStack.renderedSpec.services."joe-board"; '
-        "excludeFromPull = config.nixcfg.composeStack.autoUpdate.excludeFromPull; }"
+        'data = config.nixcfg.composeStack.versions.joe-board.data; }'
     )
     contract = run_nix_json(
         ["--no-update-lock-file", attribute, "--apply", projection],
@@ -252,35 +252,24 @@ def verify_rendered_contract(labels: dict[str, str]) -> None:
         )
 
 
-def verify_pinned_build(contract: dict[str, Any], release: dict[str, Any] | None = None,
-                        lock_revision: str | None = None) -> None:
+def verify_image(contract: dict[str, Any], release: dict[str, Any] | None = None,
+                 lock_revision: str | None = None) -> None:
+    # OPS-1184: which version runs is set on the host with `container-version`. The image here is the base for a host
+    # without a record: from the registry, by digest, never built during a switch.
     service = contract.get("service")
     require(isinstance(service, dict), "rendered joe-board service must be an object")
     release = release or json.loads(RELEASE_SET.read_text())
-    active = release["sets"][release["active"]]
+    board = release["sets"][release["active"]]["board"]
     revision = lock_revision or json.loads(FLAKE_LOCK.read_text())["nodes"]["joedesk"]["locked"]["rev"]
-    require(active["board"]["rev"] == revision, "active release must match the locked source")
+    require(board["rev"] == revision, "active release must match the locked source")
+    require(service.get("image") == board["image"], "the board must start from the image of the active release")
     require(
-        service.get("image") == active["board"]["image"] == f"csb0-joe-board:source-{revision}",
-        "rendered image name must contain the full locked JoeDesk revision",
+        re.fullmatch(re.escape(f"ghcr.io/markus-barta/joedesk:{board['version']}") + "@sha256:[0-9a-f]{64}", board["image"]) is not None,
+        "the board's image must be the release's own, by digest",
     )
-    require(
-        service.get("pull_policy") == "never",
-        "JoeDesk must reuse the prestaged exact-source image (pull_policy never) in every release set",
-    )
-    build = service.get("build")
-    require(
-        isinstance(build, str) and build.startswith("/nix/store/"),
-        "JoeDesk build context must render as an immutable Nix store path",
-    )
-    require(
-        (pathlib.Path(build) / "Dockerfile").is_file(),
-        "rendered JoeDesk build context has no Dockerfile",
-    )
-    require(
-        contract.get("excludeFromPull") == ["joe-board"],
-        "weekly registry pulls must exclude the host-built JoeDesk image",
-    )
+    require(not {"build", "pull_policy"} & set(service), "a switch must not build the board")
+    require(service.get("container_name") == "joe-board", "container-version finds the board by its name")
+    require(contract.get("data") == ["/var/lib/joe-board"], "the board's data must be copied before a change")
 
 
 def request_without_redirects(opener: Any, url: str, method: str = "GET", extra_headers: dict[str, str] | None = None) -> tuple[int, Any]:
@@ -370,7 +359,7 @@ def main() -> int:
 
     verify_rendered_contract(load_joe_labels())
     if not arguments.labels_only:
-        verify_pinned_build(load_rendered_joe_contract())
+        verify_image(load_rendered_joe_contract())
     if arguments.live:
         if schema == "v2":
             verify_release_smoke(arguments.joedesk_source)
