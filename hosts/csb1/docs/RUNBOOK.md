@@ -275,9 +275,10 @@ Two ways in, and no published port:
   beside it as `next`, compared with its own list `files.json`, and then trades places with `live` in one step; the state before
   is kept as `before`. No switch, no restart. Way back, also in one step, and if there is no `before` it changes nothing:
   `sudo mv --exchange -T /var/lib/workshop-diary/before /var/lib/workshop-diary/live`.
-  `live` must be a folder, else the program doesn't start; `sudo systemctl restart workshop-folders` makes an empty one. The app
-  is healthy with an empty one too, and every page of the diary is then a 404: put the diary there again from the workstation
-  (on a new host as well), then open `/diary/` signed in.
+  `live` must be a plain folder, else the program doesn't start. If it is missing, `sudo systemctl restart workshop-folders` makes
+  an empty one; if something else has that name, move it aside first, the service won't touch it. The app is healthy with an
+  empty one too, and every page of the diary is then a 404: put the diary there again from the workstation (on a new host as
+  well). If pages are missing although the files are there: root:10061, folders 0750, files 0640. Then open `/diary/` signed in.
 - **Take access away at once:** empty `/var/lib/csb1-docker/workshop-auth/subjects`; the proxy checks it on every request.
 - **Recovery:** that list must exist before the proxy starts (root:65532 0640, one subject id per line); after creating it
   again, run `sudo systemctl restart workshop-folders`. Load the image first, see above.

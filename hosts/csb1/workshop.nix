@@ -189,8 +189,8 @@ in
       fi
       # The program reads the diary and never writes it. Without the folder `live` it would not start; an empty one is no diary.
       install -d -m 750 -o root -g 10061 ${diary}
-      if [ ! -e ${diary}/live ]; then install -d -m 750 -o root -g 10061 ${diary}/live; fi
-      [ -d ${diary}/live ] || { echo "${diary}/live is no folder, the program will not start" >&2; exit 1; }
+      if [ ! -e ${diary}/live ] && [ ! -L ${diary}/live ]; then install -d -m 750 -o root -g 10061 ${diary}/live; fi
+      if [ -L ${diary}/live ] || [ ! -d ${diary}/live ]; then echo "${diary}/live is no plain folder, the program will not start" >&2; exit 1; fi
     '';
   };
 
