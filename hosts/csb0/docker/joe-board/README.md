@@ -1,21 +1,20 @@
 # JoeDesk deployment (csb0)
 
-The application now lives in https://github.com/markus-barta/joedesk. The
-`joedesk` flake input pins its complete Docker build context; `configuration.nix`
-overrides only the existing `joe-board` service with that store source, a
-source-revision image name, and a build-only pull policy. The weekly updater
-also excludes this host-built image from registry pulls.
+The application lives in https://github.com/markus-barta/joedesk. Its CI publishes
+each release as a private image, and `container-version` on csb0 brings it live
+without a change here (OPS-1184, runbook: "A new version without a switch"). The
+image in `../../joedesk-release.json` is only the base for a host without a record;
+the weekly updater leaves the board out. The `joedesk` flake input stays as the
+source of the published contracts for the checks.
 The Compose spec retains OAuth, inbox routing, the push-token mount and real data
 volume. HostDash is independently pinned for service navigation.
 
-Do not edit application files here. Publish a reviewed JoeDesk release and
-update the `joedesk` input and the matching declarative release set in one reviewed commit. After merge, deploy on csb0 with a fast-forward
-Git pull followed by `just switch`. The existing compose unit owns
+Do not edit application files here. When the contracts for the hsb0 pusher and
+executor change, update the `joedesk` input and the matching declarative release
+set in one reviewed commit and switch csb0. The existing compose unit owns
 `/run/lock/compose-csb0.lock` and its configured post-recreate sequence; do not
-run raw Compose commands or wrap the switch in another `flock`. Keep the
-previous image and NixOS generation until browser/data checks pass. Rollback
-selects that previous generation and exact image; never overwrite the live
-history volume.
+run raw Compose commands or wrap the switch in another `flock`. Going back is
+`container-version back joe-board`; never overwrite the live history volume.
 
 See `SECURITY.md` for deployment trust boundaries and producer responsibilities.
 

@@ -807,11 +807,35 @@ the previous SSO policy; OPS owns execution and live verification.
 
 - URL: https://cs0.barta.cm/joe/ (oauth2-proxy)
 - Inbox: POST https://cs0.barta.cm/joe/inbox (Bearer; agenix `joe-board-push-token`)
-- Service: `joe-board` compose build `./joe-board`; data `/var/lib/joe-board`
+- Service: `joe-board`, version by `container-version` (see below); data `/var/lib/joe-board`
 - Backup: nightly restic (OPS-529), so up to 24 h of history can be lost. `data-state.json`, `results-state.json` and `feed-rejections.json` come back from hsb0's next push; history, account closes and fleet config do not rebuild.
 - Restore: to a new directory with the board stopped, then `prepare-data backup --offline RESTORED NEW v2` and `verify --offline NEW`, with the same or a newer board image.
 - Security: `hosts/csb0/docker/joe-board/SECURITY.md`
 - Producer: hsb0 `joe-board-pusher` every 30s (paper 4002 only)
+
+### A new version without a switch (OPS-1184)
+
+From release 97 on, JoeDesk's CI publishes each release as a private image and writes the whole line for csb0 into the
+summary of its `publish` job. Which version runs is not a matter of this configuration any more:
+
+```bash
+ssh -p 2222 mba@cs0.barta.cm sudo container-version put joe-board VERSION@sha256:DIGEST # about half a minute
+ssh -p 2222 mba@cs0.barta.cm sudo container-version back joe-board                      # the version before; --with-data also takes its data
+ssh -p 2222 mba@cs0.barta.cm sudo container-version list
+```
+
+The command loads the image first, stops the board, copies `/var/lib/joe-board`, starts the new one and asks
+`/joe/healthz`: it has to name the version of its image and a snapshot from hsb0 that is younger than two minutes.
+Otherwise version and data from before come back by themselves. Exit code 0: it runs, 2: nothing changed, 3: the version
+from before runs again, 4: somebody must look. It refuses between 15:10 and 15:50 and between 21:55 and 22:20.
+
+- The record is `/var/lib/container-versions/csb0.json`; nobody edits it by hand. `container-versions-check.timer`
+  compares it with what runs every 15 minutes.
+- The image in `joedesk-release.json` is the base and only counts on a host without this record. The set, the `joedesk`
+  flake input and T100 move only when the contracts for hsb0's helpers change, or once in a while to keep the base young.
+- csb0 no longer builds the board. What a release changes stands in JoeDesk's own repository, not here; the list below
+  ends with release 97.
+- The way back to release 96 and older is a generation of csb0 from before (240 is the last one with the image built there).
 
 ### OPS-354 routing gates (preparation only)
 
