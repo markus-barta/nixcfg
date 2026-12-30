@@ -120,7 +120,8 @@ in
               default = false;
               description = ''
                 A script of its own brings this program live: backups, questions and the way back are its business. `put` and
-                `back` refuse, only `container-version set` works, which writes the version down and starts it.
+                `back` refuse, only `container-version set` works, which writes the version down and starts it, together with
+                its `with`. New settings come before, with a switch: it starts the version that is written down with them.
               '';
             };
             accept = lib.mkOption {

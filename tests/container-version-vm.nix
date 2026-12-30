@@ -327,23 +327,34 @@ pkgs.testers.runNixOSTest {
         run("back careful", 2)
         run(f"set show {REF['show5']}", 2)
         run(f"set careful {REF['plain2']} --more", 2)
+        # The base image, written down: from now on the configuration can't change it.
+        run(f"set careful {REF['plain1']}", 0)
+        careful = json.loads(machine.succeed(f"cat {RECORD}"))["careful"]
+        assert careful["now"]["image"].endswith(REF["plain1"]) and careful["before"] == [], careful
+        assert "not on this host" in run(f"set careful {REF['plain2']}", 2)
+        machine.succeed("docker login -u tester -p test ${registry}")
+        for name in ["plain2", "plain3"]:
+            machine.succeed(f"docker pull -q ${registry}/plain:{REF[name]}")
+        machine.succeed("docker logout ${registry}")
         assert "started: careful n2@" in run(f"set careful {REF['plain2']}", 0)
         assert now("careful") == "plain2"
-        # Its script goes back to an older one, whatever this command would think of that.
+        # Its script keeps the stack still while the old one is stopped, and goes back to an older one.
+        assert "nobody holds" in run(f"set careful {REF['plain1']} --lock-held", 2)
+        machine.succeed("systemd-run --unit=barrier flock /run/lock/compose-lab.lock $(command -v sleep) 600")
+        machine.wait_until_fails("flock -n /run/lock/compose-lab.lock true")
         machine.succeed("docker stop careful")
-        run(f"set careful {REF['plain1']}", 0)
+        run(f"set careful {REF['plain1']} --lock-held", 0)
         assert now("careful") == "plain1"
+        machine.succeed("systemctl stop barrier")
         # It does not work: nobody goes back by itself, and it is said.
         run(f"set careful {REF['plain3']}", 0)
         machine.wait_until_fails("systemctl start container-versions-check", timeout=60)
         assert json.loads(machine.succeed(f"cat {RECORD}"))["careful"]["now"]["image"].endswith(REF["plain3"])
         run(f"set careful {REF['plain2']}", 0)
         machine.wait_until_succeeds("systemctl start container-versions-check", timeout=60)
-        # With new settings the switch starts it, once.
-        assert "not started" in run(f"set careful {REF['plain1']} --only-write", 0)
+        # Written down is what every later start of the stack brings.
+        machine.succeed("docker rm -f careful", "systemctl restart compose-lab.service")
         assert now("careful") == "plain2"
-        machine.succeed("systemctl restart compose-lab.service")
-        assert now("careful") == "plain1"
         assert others == machine.succeed("docker ps --format '{{.ID}} {{.Names}}' | grep -v careful | sort")
 
     with subtest("a switch, the weekly update and a restart of the machine keep it"):

@@ -7,21 +7,24 @@
 # was and only the start is missing. So a crash or a power cut is repaired by the next start, switch or check.
 # Some programs need more care than this command knows, for example one that changes its database at the start. They are marked
 # `handOver` in the configuration: a script of their own does the backups, the questions and the way back, and takes from here
-# only the one step in the middle, "set": this version counts from now on, start it.
+# only the one step in the middle, "set": this version counts from now on, start it. There is no time limit, no question and no
+# way back in it. Cut off before the version is written down, the old one counts; after that the new one, and the next start of
+# the stack brings it. The image has to be on the host already. A script that keeps the stack still with the lock of the stack
+# says so with --lock-held; then nobody can start the old version in between.
 # Exit code 0: it runs. 2: nothing changed. 3: the version from before runs again. 4, or any other: somebody must look.
 usage() {
   echo "usage: sudo container-version put NAME TAG@sha256:DIGEST | back NAME [--with-data] | list | check" >&2
   jq -r '"names here: " + ([.services | to_entries[] | select(.value.handOver | not) | .key] | join(" "))' "$settings" >&2
   jq -r '[.services | to_entries[] | select(.value.handOver) | .key] | select(. != []) |
-    "for a script: container-version set NAME TAG@sha256:DIGEST [--only-write]; names: " + join(" ")' "$settings" >&2
+    "for a script: container-version set NAME TAG@sha256:DIGEST [--lock-held]; names: " + join(" ")' "$settings" >&2
   exit 2
 }
 [ "$(id -u)" = 0 ] || usage
 umask 077
-with_data=no only_write=no
+with_data=no lock_held=no
 case "${1:-} $# ${!#}" in
 "set 3 "*) ;;
-"set 4 --only-write") only_write=yes ;; # the switch that follows starts it, together with new settings
+"set 4 --lock-held") lock_held=yes ;;
 "put 3 "* | "back 2 "* | "list 1 list" | "check 1 check") ;;
 "back 3 --with-data") with_data=yes ;; # what the program wrote since that version came is set aside
 "compose "*) [ $# -gt 1 ] || usage ;;  # by the units of the stack, which hold the lock
@@ -251,8 +254,9 @@ conf '.services[$n]' >/dev/null 2>&1 || usage
 if [ "$command" != back ]; then [[ $3 =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$ ]] || usage; fi
 if [ "$command" = set ]; then own=true; else own=false; fi
 [ "$(conf '.services[$n].handOver | tostring')" = "$own" ] || usage
-# In a unit of its own: a lost connection must not stop it halfway, and there is never a second one.
-if [ -z "${CONTAINER_VERSION_UNIT:-}" ]; then
+# In a unit of its own: a lost connection must not stop it halfway, and there is never a second one. Not "set": its script takes
+# care of that, and a unit has a time limit.
+if [ "$command" != set ] && [ -z "${CONTAINER_VERSION_UNIT:-}" ]; then
   if systemctl is-active -q container-version; then
     echo "nothing changed: another one is running" >&2
     exit 2
@@ -264,10 +268,17 @@ fi
 
 trap '' PIPE HUP
 exec 9>"$(conf .lock)"
-flock -w 240 9 || {
-  echo "nothing changed: a switch, an update or a backup holds the lock" >&2
-  exit 2
-}
+if [ "$lock_held" = yes ]; then
+  if flock -n 9; then
+    echo "nothing changed: nobody holds the lock, so somebody could have started the old version" >&2
+    exit 2
+  fi
+else
+  flock -w 240 9 || {
+    echo "nothing changed: a switch, an update or a backup holds the lock" >&2
+    exit 2
+  }
+fi
 current || {
   echo "nothing changed: a switch has just brought another configuration, start this again" >&2
   exit 2
@@ -287,8 +298,10 @@ tidy() {
   if [ -e "${home:?}/.work" ]; then rm -r "${home:?}/.work"; fi
   if [ -e "${RUNTIME_DIRECTORY:?}/config.json" ]; then rm "${RUNTIME_DIRECTORY:?}/config.json"; fi
 }
-trap tidy EXIT
-tidy
+if [ "$command" != set ]; then
+  trap tidy EXIT
+  tidy
+fi
 load "$2" || refuse "the configuration is not readable"
 install -d -m 700 "$work" "$store"
 quiet=$(conf '.services[$n].notAt | join("\n")')
@@ -322,30 +335,23 @@ free_to_go() {
 }
 
 if [ "$command" = set ]; then
-  # Its script has stopped it, or not: that is its business. Only a switch or a deployment must not be under way.
   quiet=""
-  free_to_go
+  free_to_go # only: no switch and no deployment is under way
   live=$(image_of "$name")
   new=$repository:$3
-  if ! docker image inspect -f ok "$new" >/dev/null 2>&1; then
-    login
-    docker pull -q "$new" || refuse "the image can't be fetched"
-  fi
+  docker image inspect -f ok "$new" >/dev/null 2>&1 || refuse "the image is not on this host yet: docker pull $new"
   trap '' INT TERM
-  if [ "$new" != "$live" ]; then
-    edit --arg n "$name" --arg base "$live" --arg i "$new" --arg since "$(date '+%F %T')" --arg by "${CONTAINER_VERSION_BY:-root}" '.[$n] |=
-      ((. // {now: {image: $base, since: "the configuration"}, before: []}) | {now: {image: $i, since: $since, by: $by}, before: ([.now] + .before)[0:3]})' ||
-      refuse "the record can't be written"
+  # Also when it is the base image: written down, a later switch can't change it any more.
+  if [ "$new" != "$live" ] || ! jq -e --arg n "$name" 'has($n)' "$record" >/dev/null; then
+    if ! edit --arg n "$name" --arg base "$live" --arg i "$new" --arg since "$(date '+%F %T')" --arg by "${SUDO_USER:-root}" '.[$n] = ((.[$n]
+      // {now: {image: $base, since: "the configuration"}, before: []}) | {now: {image: $i, since: $since, by: $by},
+        before: (if .now.image == $i then .before else ([.now] + .before)[0:3] end)})'; then
+      [ "$(image_of "$name")" = "$new" ] || refuse "the record can't be written"
+      say "LOOK NOW: $3 is written down and not started, and the disk doesn't confirm it"
+      exit 4
+    fi
   fi
-  images "$override" || {
-    say "LOOK NOW: $3 is written down, but compose's file can't be made"
-    exit 4
-  }
-  if [ "$only_write" = yes ]; then
-    say "written down: $name $3 (before: ${live#"$repository":}). It is not started: the switch does that"
-    exit
-  fi
-  up "$override" || {
+  { images "$override" && up "$override"; } || {
     say "LOOK NOW: $3 is written down, but compose could not start it"
     exit 4
   }
