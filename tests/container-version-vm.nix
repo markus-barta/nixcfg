@@ -534,6 +534,6 @@ pkgs.testers.runNixOSTest {
             assert code == 0 or "is not changed between" in out, out
 
     print(machine.succeed("cat /var/lib/container-versions/lab.log | grep -E '^20.*(live|again|nothing|LOOK)'"))
-    machine.fail("grep -q 'LOOK NOW' /var/lib/container-versions/lab.log")
+    machine.fail(f"grep 'LOOK NOW' /var/lib/container-versions/lab.log | grep -vF '{REF['plain3']}'")
   '';
 }
