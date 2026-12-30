@@ -367,24 +367,34 @@ print("ok guest userns: persistent and idempotent policy, immediate apply, fail-
 clearing = provision[provision.index("# The Nix store only ever grew"):provision.index("# Chromium/Playwright")]
 
 
+hang = '[ -z "${HANG:-}" ] || { trap "" TERM; for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done; }\n'
+
+
 def clearing_case(source, used, **fails):
     base = fixture()
-    for path, code in [("bin/df", f"printf ' Used\\n  {used}\\n'"), ("bin/fstrim", "exit ${TRIM_RC:-0}"),
-                       (adapt("/nix/var/nix/profiles/default/bin/nix-collect-garbage", base), "exit ${CLEAR_RC:-0}")]:
+    for path, code in [("bin/df", f"printf ' Used\\n  {used}\\n'"), ("bin/fstrim", hang.replace("HANG", "TRIM_HANG") + "exit ${TRIM_RC:-0}"),
+                       (adapt("/nix/var/nix/profiles/default/bin/nix-collect-garbage", base), hang.replace("HANG", "CLEAR_HANG") + "exit ${CLEAR_RC:-0}")]:
         write(base / path, f'#!{bash}\necho "{Path(path).name} $*" >>"$GUEST_FIXTURE/calls"\n{code}\n', 0o755)
     result = run("set -euo pipefail\n" + source + "echo started\n", base, **fails)
     return result.returncode == 0 and "started" in result.stdout, (base / "calls").read_text().splitlines()
 
 
-clear, look, trim = "nix-collect-garbage ", "df --output=used -B1G /", "fstrim /"
-for used, fails, expected in [("8", {}, [look, trim]), ("21", {}, [look, trim]), ("22", {}, [look, clear, trim]), ("140", {}, [look, clear, trim]),
-                              ("", {}, [look, trim]), ("33", {"CLEAR_RC": "1", "TRIM_RC": "1"}, [look, clear, trim])]:
+clear, look, trim = "nix-collect-garbage ", "df --output=used -B1 /", "fstrim /"
+limit = 22 * 1024 ** 3
+for used, fails, expected in [("8", {}, [look, trim]), (str(limit - 1), {}, [look, trim]), (str(limit), {}, [look, clear, trim]), (str(limit * 6), {}, [look, clear, trim]),
+                              ("", {}, [look, trim]), (str(limit * 2), {"CLEAR_RC": "1", "TRIM_RC": "1"}, [look, clear, trim])]:
     assert clearing_case(clearing, used, **fails) == (True, expected), (used, fails, clearing_case(clearing, used, **fails))
-for old, new, used, fails in [("-ge 22", "-ge 222", "33", {}), ("-ge 22", "-ge 0", "8", {}), ("if timeout 240", "timeout 240", "33", {"CLEAR_RC": "1"}),
+# A tool that ignores the first signal is ended too, so that the host's limit for the whole start is never reached.
+assert re.findall(r"timeout (?!-k 10 (?:240|60) )", clearing) == [] and clearing.count("timeout -k 10 ") == 2, "clear and trim need a hard end"
+stubborn = clearing.replace("timeout -k 10 240", "timeout -k 0.2 0.2").replace("timeout -k 10 60", "timeout -k 0.2 0.2")
+assert clearing_case(stubborn, str(limit), CLEAR_HANG="1", TRIM_HANG="1") == (True, [look, clear, trim]), "a tool that ignores SIGTERM stops the start"
+for old, new, used, fails in [("-ge 23622320128", "-ge 236223201280", str(limit), {}), ("-ge 23622320128", "-ge 0", "8", {}),
+                              ("  if timeout -k 10 240 /nix/var/nix/profiles/default/bin/nix-collect-garbage >/dev/null 2>&1; then\n",
+                               "  timeout -k 10 240 /nix/var/nix/profiles/default/bin/nix-collect-garbage >/dev/null 2>&1\n  if true; then\n", str(limit), {"CLEAR_RC": "1"}),
                               ("fstrim / ||", "fstrim / #", "8", {"TRIM_RC": "1"})]:
     mutant = clearing.replace(old, new)
-    assert mutant != clearing
-    assert clearing_case(mutant, used, **fails) != (True, [look, clear, trim] if used == "33" else [look, trim]), "store clearing mutant survived: " + new
+    assert mutant != clearing and subprocess.run([bash, "-n"], input=mutant, text=True).returncode == 0
+    assert clearing_case(mutant, used, **fails) != (True, [look, trim] if used == "8" else [look, clear, trim]), "store clearing mutant survived: " + new
 assert provision.index("systemctl enable \"ci-runner-$id.service\"") < provision.index("# The Nix store only ever grew") < provision.index(">/var/lib/ci-vm/ready\nprintf"), \
     "clear the store before this boot is marked ready"
 print("ok guest store: cleared from 22 GiB, trimmed at every start, failures don't stop the start; four mutants killed")
