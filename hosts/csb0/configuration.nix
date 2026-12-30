@@ -114,7 +114,8 @@ assert inputs.joedesk.rev == joeSet.board.rev;
         "21:50-22:20"
       ];
     };
-    # The image is a private package. The same read-only token as for the relay (OPS-528).
+    # The package is public, as its repository is. With the login it would also work if that changes; it is the same read-only
+    # token as for the relay (OPS-528).
     registryLogins = lib.mkIf (builtins.pathExists "${secretsDir}/csb1-inspr-site-ghcr-pull.age") [
       {
         registry = "ghcr.io";

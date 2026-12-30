@@ -37,12 +37,12 @@
     },
     "v2": {
       "board": {
-        "rev": "6de15a0fbf8d62e3f9c05f06afa87400844e2192",
+        "rev": "2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0",
         "version_scheme": "inspr-calver-3",
-        "version": "261229204934.0.0",
-        "release_sequence": 96,
+        "version": "261230084158.0.0",
+        "release_sequence": 97,
         "tag": null,
-        "image": "ghcr.io/markus-barta/joedesk:261229204934.0.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "image": "ghcr.io/markus-barta/joedesk:261230084158.0.0@sha256:e69361e2b8e20f842efc6a7c808961c2ceaa09d2db69d059df27e905c3ed03b4",
         "data_schema": "v2",
         "public_health": true
       },
