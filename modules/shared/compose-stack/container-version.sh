@@ -361,7 +361,7 @@ if [ "$command" = set ]; then
   # The lock may belong to the script: if that is gone meanwhile, somebody else can have been at the stack.
   sleep 2
   runs "$new" || {
-    say "LOOK NOW: $3 is written down and was started, but it is not up"
+    say "LOOK NOW: $3 is written down and was started, but nobody can confirm that it is up"
     exit 4
   }
   say "started: $name $3 (before: ${live#"$repository":}). Whether it is well, its own script asks"
