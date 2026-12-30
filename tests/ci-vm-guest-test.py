@@ -363,6 +363,32 @@ for settings in [{"USERNS_APPLY_FAIL": "1"}, {"USERNS_APPLY_IGNORED": "1"}]:
     assert result.returncode != 0 and not (base / "var/lib/ci-vm/ready").read_text(), "ineffective sysctl apply was called ready"
 print("ok guest userns: persistent and idempotent policy, immediate apply, fail-closed boot/readiness; missing/restricted/unapplied drop-in mutants killed")
 
+# OPS-1185: the store is cleared on a full disk only, the disk is always trimmed, and neither can stop the start.
+clearing = provision[provision.index("# The Nix store only ever grew"):provision.index("# Chromium/Playwright")]
+
+
+def clearing_case(source, used, **fails):
+    base = fixture()
+    for path, code in [("bin/df", f"printf ' Used\\n  {used}\\n'"), ("bin/fstrim", "exit ${TRIM_RC:-0}"),
+                       (adapt("/nix/var/nix/profiles/default/bin/nix-collect-garbage", base), "exit ${CLEAR_RC:-0}")]:
+        write(base / path, f'#!{bash}\necho "{Path(path).name} $*" >>"$GUEST_FIXTURE/calls"\n{code}\n', 0o755)
+    result = run("set -euo pipefail\n" + source + "echo started\n", base, **fails)
+    return result.returncode == 0 and "started" in result.stdout, (base / "calls").read_text().splitlines()
+
+
+clear, look, trim = "nix-collect-garbage ", "df --output=used -B1G /", "fstrim /"
+for used, fails, expected in [("8", {}, [look, trim]), ("21", {}, [look, trim]), ("22", {}, [look, clear, trim]), ("140", {}, [look, clear, trim]),
+                              ("", {}, [look, trim]), ("33", {"CLEAR_RC": "1", "TRIM_RC": "1"}, [look, clear, trim])]:
+    assert clearing_case(clearing, used, **fails) == (True, expected), (used, fails, clearing_case(clearing, used, **fails))
+for old, new, used, fails in [("-ge 22", "-ge 222", "33", {}), ("-ge 22", "-ge 0", "8", {}), ("if timeout 240", "timeout 240", "33", {"CLEAR_RC": "1"}),
+                              ("fstrim / ||", "fstrim / #", "8", {"TRIM_RC": "1"})]:
+    mutant = clearing.replace(old, new)
+    assert mutant != clearing
+    assert clearing_case(mutant, used, **fails) != (True, [look, clear, trim] if used == "33" else [look, trim]), "store clearing mutant survived: " + new
+assert provision.index("systemctl enable \"ci-runner-$id.service\"") < provision.index("# The Nix store only ever grew") < provision.index(">/var/lib/ci-vm/ready\nprintf"), \
+    "clear the store before this boot is marked ready"
+print("ok guest store: cleared from 22 GiB, trimmed at every start, failures don't stop the start; four mutants killed")
+
 for settings, expected in [({}, "drained"), ({"WORKER_RC": "0"}, "worker-busy"), ({"RACE_WORKER": "1"}, "worker-busy"), ({"WORKER_RC": "2"}, "unknown")]:
     base = fixture()
     result = run(control, base, "drain", **settings)
