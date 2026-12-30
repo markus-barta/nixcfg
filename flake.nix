@@ -80,15 +80,14 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=210934fc13d8fc43b1e8f76726fb1fcaa55e3f29";
       flake = false;
     };
-    # HNET pin 141: v261230095119.0.0 (sequence 214; hausnetz main b063a4d3). Since 140: smaller downloads, less data and a
-    # lighter start of the page, and fourteen smaller things. No new or changed option, listener or right, no changed data
-    # format, way back without a restore. Manual switch by MAC-OPS under standing approval (Desk 45df1430; HNET-951). nginx
-    # already waits 1 h. After a switch and after a way back: reload open hausnetz pages.
-    # Rollback: previous generation (pin 140).
+    # HNET pin 142: v261230162732.0.0 (sequence 215; hausnetz main 93287ee5). Since 141: dragging in Building lands where it should when the side panel is closed.
+    # No new or changed option, listener or right, no changed data format, way back without a restore. Manual switch by MAC-OPS
+    # under standing approval (Desk 45df1430; HNET-974). nginx already waits 1 h. After a switch and after a way back: reload open
+    # hausnetz pages. Rollback: previous generation (pin 141).
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b063a4d3e1206ab29024e2e19574139b6d63a9bf";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=93287ee5ebeb5a64582bde664384bc17c6d83797";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
