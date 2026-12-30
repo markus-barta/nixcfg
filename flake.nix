@@ -77,7 +77,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=999b8406b82684b5806ed60112fe2a18b5faf7c5";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=e344acc9540b3f0e2b637c284de284e41e334175";
       flake = false;
     };
     # HNET pin 140: v261227122823.0.0 (sequence 213; hausnetz main 9c7ebf8e). Since 139: Topology brings a faulty device
