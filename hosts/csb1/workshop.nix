@@ -139,13 +139,22 @@ let
   };
 in
 {
-  age.secrets = lib.genAttrs [ "csb1-workshop-env" "csb1-workshop-auth-env" ] (name: {
-    file = secretPath "${name}.age";
-    path = "/run/agenix/${name}";
-    owner = "root";
-    group = "root";
-    mode = "0400";
-  });
+  age.secrets =
+    lib.genAttrs [ "csb1-workshop-env" "csb1-workshop-auth-env" ] (name: {
+      file = secretPath "${name}.age";
+      path = "/run/agenix/${name}";
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    })
+    # Read by the program itself, from a file (SPELD-629). /run is in no backup.
+    // lib.genAttrs [ "csb1-workshop-vault-key" ] (name: {
+      file = secretPath "${name}.age";
+      path = "/run/agenix/${name}";
+      owner = "10061";
+      group = "10061";
+      mode = "0400";
+    });
 
   environment.etc."workshop-auth.yaml".source = ./docker/workshop/auth.yaml;
   environment.systemPackages = [
