@@ -205,10 +205,7 @@ in
 
   nixcfg.composeStack = {
     serviceRestartTriggers = {
-      workshop = [
-        config.age.secrets.csb1-workshop-env.file
-        config.age.secrets.csb1-workshop-vault-key.file
-      ];
+      workshop = [ config.age.secrets.csb1-workshop-env.file ];
       workshop-auth = [ config.age.secrets.csb1-workshop-auth-env.file ];
     };
     autoUpdate.excludeFromPull = [ "workshop" ]; # in no registry
