@@ -513,6 +513,11 @@ the value checks from `provision.sh` and `control.sh`. The guest disk persists,
 so also delete `/etc/sysctl.d/99-ci-vm-userns.conf` in the guest and restart
 `ci`, or recreate the VM.
 
+At every start, before runners take jobs, the guest clears its Nix store when 22 GiB
+or more of its disk are in use, and trims the disk so that the Mac gets the space back
+(OPS-1185). The next run then fetches its build inputs again. By hand, while no job runs:
+`nix-collect-garbage` and `fstrim /` as root in the guest.
+
 The launchd agent `org.nix-community.home.ci-vm-dispatcher` polls every 60 s.
 With `services.ciVm.githubApp.enable`, set `githubApp.appId` and
 `githubApp.installationId` for the installation limited to `inspr-at/hausnetz`.
