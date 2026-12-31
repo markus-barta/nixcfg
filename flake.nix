@@ -92,10 +92,10 @@
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
     # It only gets a release that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 142: v261230162732.0.0 (hausnetz main 93287ee5), from 141; no new option. Rollback: previous generation.
+    # Pin 143: v261230194003.0.0 (hausnetz main 798a99d4), from 142; no new option. Rollback: previous generation.
     # hsb8 has no key for the private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=93287ee5ebeb5a64582bde664384bc17c6d83797";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=798a99d429407f8b9a5ea510e8ecb4c936dd0153";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
