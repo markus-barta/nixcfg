@@ -80,14 +80,14 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 144: v261231215623.0.0 (sequence 217; hausnetz main 4a582e79). Since 143: hausnetz charges the car when power is cheap
+    # HNET pin 144: v261231220845.0.0 (sequence 217; hausnetz main 4b96611f). Since 143: hausnetz charges the car when power is cheap
     # (HNET-979, the go is on the ticket). New option services.hausnetz.car with a key of its own, so it comes through the
     # pin and not by command (OPS-1184). hsb8 stays without a car. After a change and after a way back: reload open hausnetz pages.
     # A re-pin below 144 must drop the car block first.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4a582e79b12ae6a761f67fb8a68a04e116ddd383";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4b96611fb521989f854406a8d4b3ce745a0c5f2b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
