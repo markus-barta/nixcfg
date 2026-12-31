@@ -77,17 +77,17 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=210934fc13d8fc43b1e8f76726fb1fcaa55e3f29";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 143: v261230194003.0.0 (sequence 216; hausnetz main 798a99d4). Since 142: the calm plan in Building, naming rooms in narrow windows, open pages notice a new release.
-    # No new or changed option, listener or right, no changed data format, way back without a restore. hsb0 got it by command
-    # (`hausnetz-version put`, OPS-1184; HNET-975); the pin follows it, so that hsb8 may take the release (T143) and a new hsb0 starts
-    # with it. After a change and after a way back: reload open hausnetz pages.
+    # HNET pin 144: v261231220845.0.0 (sequence 217; hausnetz main 4b96611f). Since 143: hausnetz charges the car when power is cheap
+    # (HNET-979, the go is on the ticket). New option services.hausnetz.car with a key of its own, so it comes through the
+    # pin and not by command (OPS-1184). hsb8 stays without a car. After a change and after a way back: reload open hausnetz pages.
+    # A re-pin below 144 must drop the car block first.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=798a99d429407f8b9a5ea510e8ecb4c936dd0153";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4b96611fb521989f854406a8d4b3ce745a0c5f2b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.

@@ -657,8 +657,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `798a99d429407f8b9a5ea510e8ecb4c936dd0153`
-(`v261230194003.0.0`, HNET pin 143, release sequence 216; OPS-1184).
+The private flake input is pinned to `4b96611fb521989f854406a8d4b3ce745a0c5f2b`
+(`v261231220845.0.0`, HNET pin 144, release sequence 217; OPS-1184).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the
@@ -709,6 +709,30 @@ curl -fsS -H "X-Hausnetz-Energy-Session: $(openssl rand -hex 16)" \
 
 Rollback: remove the option and switch; the folder stays. A re-pin below 122
 must remove the option in the same change (older modules lack it).
+
+`services.hausnetz.car` (since pin 144; the go is on HNET-979) lets
+hausnetz charge the car when power is cheap. It reads the car and the hourly
+prices with the reading token above. For its commands it has a token of its own:
+Home Assistant user `hausnetz-car` (no admin, `local_only`, no password), agenix
+`hsb0-hausnetz-car-control-token` (root 0400, LoadCredential only). Home Assistant
+has no finer rights, so that token could switch other devices too; the program
+sends four fixed commands only: charging on, charging off, charge limit 50 to 100,
+read the car again. After the installation the mode is "Aus", which sends nothing,
+until someone chooses another one on the Energy page. The page has no login, so
+anyone in the home network can choose it.
+
+- **Stop the automation at once:** choose "Aus" on the page. If the page is down, stop
+  the service (`sudo systemctl stop hausnetz`). Neither ends a charge that runs: the
+  car keeps its last limit and its last state.
+- **Stop a charge that runs:** in the Tesla app. It works as always, in every mode.
+- **Take its right away:** delete the user `hausnetz-car` in Home Assistant; the
+  token is dead at once, and the page says that it can only read. Or remove
+  `controlTokenFile` and switch.
+- **Way back:** choose "Aus", then the previous generation. A re-pin below 144
+  must drop the `car` block in the same change (older modules lack it).
+- **Picture:** `/var/lib/hausnetz-car/model-x.webp` (0644, at most 4 MiB), put there
+  by hand and read once at the start. Its licence is for private use only: never
+  into a repo or the store. Without the file the page draws a car.
 
 `services.hausnetz.sheetsDir = "/var/lib/hausnetz-sheets"` enables static HTML
 sheets in Smarthome (OPS-582 / HNET-469). The module creates the directory
