@@ -78,8 +78,8 @@ export function parseBrakeOverrides(raw = process.env.PAPER_DESK_BRAKES) {
   const extra = Object.keys(parsed).filter((key) => !BRAKE_TOP_FIELDS.includes(key));
   if (extra.length) fail(`PAPER_DESK_BRAKES has unsupported field(s): ${extra.join(", ")}`, "invalid_brakes");
   const fleetConcurrent = parsed.fleetConcurrent === undefined ? LIMITS.fleetConcurrent : positiveInt(parsed.fleetConcurrent, "fleetConcurrent");
-  // Counted at the order's own prices: a SELL that fills above its limit and
-  // later price moves are not part of this ceiling.
+  // Counted at the order's own prices: a SELL that fills above the price used for
+  // notional and later price moves are not part of this ceiling.
   if (fleetConcurrent * LARGEST_ORDER_EUR > LIMITS.possibleGrossEur) fail(`fleetConcurrent ${fleetConcurrent} allows more than EUR ${LIMITS.possibleGrossEur} in total`, "invalid_brakes");
   const fleetDailyRiskEur = parsed.fleetDailyRiskEur === undefined ? LIMITS.dailyRiskEur : positiveInt(parsed.fleetDailyRiskEur, "fleetDailyRiskEur");
   const desksIn = parsed.desks === undefined ? {} : parsed.desks;
