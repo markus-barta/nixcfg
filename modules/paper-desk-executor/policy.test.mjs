@@ -44,6 +44,10 @@ function valid(overrides = {}) {
   };
 }
 
+// EUR 25 risk and the 0.5% stop end every parsed order near EUR 5000, so only an
+// intent with a closer stop than parseIntent admits reaches the notional cap.
+const tooLarge = () => ({ ...parseIntent(valid()), order: { ...valid().order, quantity: 200, stopPrice: 99.9 } });
+
 const emptySnapshot = { positions: [], openOrders: [] };
 const emptyState = () => ({ initializedAt: new Date(Date.now() - 48 * 60 * 60_000).toISOString(), placements: [] });
 
@@ -137,8 +141,7 @@ test("host-side Stage-0 brakes reject HALT, ETF, risk, notional, daily and concu
   assert.throws(() => evaluatePlacement(intent, emptySnapshot, emptyState(), { stockType: "ETF", usdToEur: 0.9 }), /non-ETF/);
   const highRisk = parseIntent(valid({ order: { ...valid().order, quantity: 30 } }));
   assert.throws(() => evaluatePlacement(highRisk, emptySnapshot, emptyState(), { stockType: "COMMON", usdToEur: 0.9 }), /per-name risk|notional/);
-  const highNotional = parseIntent(valid({ order: { ...valid().order, limitPrice: 900, stopPrice: 895.5 } }));
-  assert.throws(() => evaluatePlacement(highNotional, emptySnapshot, emptyState(), { stockType: "COMMON", usdToEur: 0.9 }), /notional/);
+  assert.throws(() => evaluatePlacement(tooLarge(), emptySnapshot, emptyState(), { stockType: "COMMON", usdToEur: 0.9 }), /notional/);
   const day = newYorkDay();
   const placements = [
     { day, desk: "j", riskEur: 20, status: "submitted" },
@@ -190,7 +193,7 @@ test("OPS-816 every refusal names its rule and numbers, and no other data", () =
     ["halt", {}, at({}, {}, { halt: true })],
     ["contract_type", {}, at({}, {}, { stockType: "ETF" })],
     ["per_name_risk_eur", { value: 27.55, limit: 25, quantity: 30 }, at({}, {}, {}, { quantity: 30 })],
-    ["notional_eur", { value: 1028.73, limit: 1000, quantity: 18 }, at({}, {}, { usdToEur: 0.9205 }, incident)],
+    ["notional_eur", { value: 18360, limit: 15000, quantity: 200 }, () => evaluatePlacement(tooLarge(), emptySnapshot, emptyState(), { stockType: "COMMON", usdToEur: 0.9 })],
     ["init_day", {}, at({}, { initializedAt: new Date().toISOString() }, { blockOnInitDay: true })],
     ["new_per_day", { value: 2, limit: 2 }, at({}, placed(2, "j", 1))],
     ["desk_daily_risk_eur", { value: 50.84, limit: 50, quantity: 2 }, at({}, placed(1, "j", 49))],
@@ -498,7 +501,7 @@ test("STP-LMT budgets the worse fill and higher notional, retaining every placem
     assert.throws(() => evaluatePlacement(value, emptySnapshot, emptyState(), { ...opts, stockType: "ETF" }), /non-ETF/);
     assert.throws(() => evaluatePlacement(value, emptySnapshot, emptyState(), { ...opts, usdToEur: undefined }), /fresh IB/);
     assert.throws(() => evaluatePlacement({ ...value, order: { ...order, quantity: 13 } }, emptySnapshot, emptyState(), opts), /per-name risk/);
-    assert.throws(() => evaluatePlacement({ ...value, order: { ...order, quantity: 10 } }, emptySnapshot, emptyState(), opts), /notional/);
+    assert.throws(() => evaluatePlacement({ ...value, order: { ...order, quantity: 160, limitPrice: 100, stopPrice: side === "BUY" ? 99.9 : 100.1 } }, emptySnapshot, emptyState(), opts), /notional/);
     assert.throws(() => evaluatePlacement(value, emptySnapshot, { ...emptyState(), placements: [{ day: newYorkDay(), riskEur: 49 }] }, opts), /daily risk/);
     assert.throws(() => evaluatePlacement(value, emptySnapshot, { ...emptyState(), placements: [1, 2].map(() => ({ day: newYorkDay(), desk: "j", riskEur: 1 })) }, opts), /daily new-order/);
     const positions = ["MSFT", "NVDA", "META", "AMD", "KO", "IBM"].map((symbol) => ({ symbol, position: 1, desk: "joe", quantity: 1 }));
@@ -533,7 +536,7 @@ test("default brakes stay at the Stage-0 caps and the fleet ceiling preserves th
   assert.equal(usage.dailyRiskEur, 0);
   assert.equal(usage.dailyRiskEurLimit, 50);
   assert.equal(usage.perNameRiskEur, 25);
-  assert.equal(usage.notionalEur, 1000);
+  assert.equal(usage.notionalEur, 15000);
   for (const desk of DESKS) {
     assert.equal(usage.perDesk[desk].newPerDay, 2);
     assert.equal(usage.perDesk[desk].concurrentLimit, 3);
@@ -557,6 +560,18 @@ test("default brakes stay at the Stage-0 caps and the fleet ceiling preserves th
   );
 });
 
+test("OPS-1190 no order passes EUR 5000 and startup keeps every name together within EUR 400000", () => {
+  const opts = { stockType: "COMMON", usdToEur: 1 / LIMITS.fxSafetyBuffer };
+  const sized = (quantity, change = {}) => parseIntent(valid({ order: { ...valid().order, quantity, stopPrice: 99.5, ...change } }));
+  const largest = evaluatePlacement(sized(50), emptySnapshot, emptyState(), opts);
+  assert.deepEqual([largest.riskEur, largest.notionalEur], [25, 5000]);
+  assert.throws(() => evaluatePlacement(sized(51), emptySnapshot, emptyState(), opts), (error) => error.publicRule.rule === "per_name_risk_eur");
+  assert.throws(() => sized(50, { stopPrice: 99.51 }), (error) => error.publicRule.rule === "min_stop_fraction");
+  assert.equal(80 * largest.notionalEur, LIMITS.possibleGrossEur);
+  withBrakes('{"fleetConcurrent":80}', () => assert.equal(brakeUsage(emptyState()).fleetConcurrent, 80));
+  assert.throws(() => loadBrakeOverrides('{"fleetConcurrent":81}'), /more than EUR 400000 in total/);
+});
+
 test("malformed brake overrides are rejected and leave the Stage-0 caps in force", () => {
   const bad = [
     "{",
@@ -569,6 +584,7 @@ test("malformed brake overrides are rejected and leave the Stage-0 caps in force
     '{"fleetConcurrent":0}',
     '{"fleetConcurrent":1.5}',
     '{"fleetConcurrent":null}',
+    '{"fleetConcurrent":81}',
     '{"fleetDailyRiskEur":0}',
     '{"desks":[]}',
     '{"desks":{"ghost":{"newPerDay":25}}}',
@@ -620,7 +636,7 @@ test("raised desks admit 25 new orders, 10 names and EUR 300 while quiet desks a
     assert.equal(usage.dailyRiskEur, 30);
     assert.equal(usage.dailyRiskEurLimit, 1350);
     assert.equal(usage.perNameRiskEur, 25);
-    assert.equal(usage.notionalEur, 1000);
+    assert.equal(usage.notionalEur, 15000);
     assert.equal(usage.minStopFraction, LIMITS.minStopFraction);
     assert.deepEqual(usage.keep, ["SXR8", "TSLA"]);
     for (const desk of ["j", "j2", "j5", "joe"]) {

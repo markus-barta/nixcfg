@@ -416,6 +416,12 @@ in
         message = "paperDeskExecutor fleetConcurrent must be at least every desk concurrent limit (default 3)";
       }
       {
+        # policy.mjs refuses the same at startup: 80 names of at most EUR 5000
+        # (EUR 25 risk at the closest stop of 0.5%) are EUR 400000 (OPS-1190).
+        assertion = effectiveLimit cfg.brakes.fleetConcurrent 6 <= 80;
+        message = "paperDeskExecutor fleetConcurrent above 80 allows more than EUR 400000 in total";
+      }
+      {
         assertion =
           cfg.marketDataClientId != cfg.bookClientId
           && cfg.marketDataClientId != 708
