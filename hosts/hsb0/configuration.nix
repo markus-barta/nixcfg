@@ -306,7 +306,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
       localNetworks = [ "192.168.1.0/24" ];
       tokenFile = config.age.secrets.hsb0-hausnetz-ha-token.path;
     };
-    # HNET-979 (pin 144; Markus 2026-12-31 11:50, new capability: "hausnetz darf das echte auto starten"): charges
+    # HNET-979 (pin 144; new capability, the owner's go is on the ticket): charges
     # the car when power is cheap. hausnetz reads six values of the car and the hourly prices with the token above. With
     # controlTokenFile (HA user "hausnetz-car": no admin, local only) it sends four fixed commands: charging on, charging
     # off, charge limit 50 to 100, read again; only while the car is plugged in at home, and nothing in the mode "Aus",

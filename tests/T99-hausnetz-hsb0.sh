@@ -72,7 +72,7 @@ assert s["shellyHeal"] == {"mode": "heal", "interface": "wlp0s26f7u1u3", "addres
 assert c["healSecretModes"] == {n: "400" for n in ("wifi-psk", "mqtt-password", "telegram", "shelly-allow", "ha-token", "car-control-token")}, c["healSecretModes"]
 # OPS-703 (HNET pin 65; Markus go on HNET-556 2026-11-26): read-only HA reader, literal LAN IP inside localNetworks, token only as a runtime agenix path.
 assert s["homeAssistant"] == {"url": "http://192.168.1.101:8123", "localNetworks": ["192.168.1.0/24"], "tokenFile": "/run/agenix/hsb0-hausnetz-ha-token"}, s["homeAssistant"]
-# HNET-979 (HNET pin 144; Markus 2026-12-31 11:50): the car. Its own token only as a runtime agenix path, never the reading one; the picture as text, so it never gets into the store.
+# HNET-979 (HNET pin 144; go on the ticket): the car. Its own token only as a runtime agenix path, never the reading one; the picture as text, so it never gets into the store.
 car = s["car"]
 assert {k: car[k] for k in car if k != "credits"} == {"name": "Model X", "entities": "model_x_markus", "price": "sensor.epex_spot_data_total_price", "batteryKWh": 86, "wallKW": 11,
     "picture": "/var/lib/hausnetz-car/model-x.webp", "controlTokenFile": "/run/agenix/hsb0-hausnetz-car-control-token"}, car

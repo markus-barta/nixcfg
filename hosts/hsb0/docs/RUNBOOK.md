@@ -710,7 +710,7 @@ curl -fsS -H "X-Hausnetz-Energy-Session: $(openssl rand -hex 16)" \
 Rollback: remove the option and switch; the folder stays. A re-pin below 122
 must remove the option in the same change (older modules lack it).
 
-`services.hausnetz.car` (since pin 144, HNET-979; Markus's go of 2026-12-31) lets
+`services.hausnetz.car` (since pin 144; the go is on HNET-979) lets
 hausnetz charge the car when power is cheap. It reads the car and the hourly
 prices with the reading token above. For its commands it has a token of its own:
 Home Assistant user `hausnetz-car` (no admin, `local_only`, no password), agenix
@@ -721,9 +721,10 @@ read the car again. After the installation the mode is "Aus", which sends nothin
 until someone chooses another one on the Energy page. The page has no login, so
 anyone in the home network can choose it.
 
-- **Stop it at once:** choose "Aus" on the page. If the page is down, stop the service
-  (`sudo systemctl stop hausnetz`); the car then keeps its last limit and its last
-  state, and the Tesla app works as always.
+- **Stop the automation at once:** choose "Aus" on the page. If the page is down, stop
+  the service (`sudo systemctl stop hausnetz`). Neither ends a charge that runs: the
+  car keeps its last limit and its last state.
+- **Stop a charge that runs:** in the Tesla app. It works as always, in every mode.
 - **Take its right away:** delete the user `hausnetz-car` in Home Assistant; the
   token is dead at once, and the page says that it can only read. Or remove
   `controlTokenFile` and switch.
