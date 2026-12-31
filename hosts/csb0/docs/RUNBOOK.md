@@ -844,6 +844,9 @@ them); before the first `put` there is none. With
   ends with release 97.
 - The way back to release 96 is generation 240 of csb0. Its image was built there and is in no registry, so it only works
   as long as that image is still on the host.
+- Never start a generation of csb0 from 190 to 234: the board images they name were removed on 2026-12-31 (OPS-1184) and
+  are in no registry. The board is part of the stack `csb0` there and may not be pulled, so the start of the whole stack
+  fails. Still complete are 235 to 240 (releases 91 to 96, images `csb0-joe-board:source-…`: keep them) and 241 onwards.
 
 ### OPS-354 routing gates (preparation only)
 
