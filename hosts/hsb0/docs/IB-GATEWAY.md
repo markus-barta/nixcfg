@@ -659,8 +659,9 @@ KEEP, never sell, flatten, or close: **SXR8** (1401 shares) and **TSLA**
 (1 share). Brakes: EUR 25 per name and EUR 15000 notional stay global. The stop is
 at least 0.5% away, so EUR 25 of risk end an order near EUR 5000, before the
 notional limit. The executor refuses to start when `fleetConcurrent` times that
-size is above EUR 400000 (at most 80 names; entry size, without later price
-moves); it does not add up open positions (OPS-1190). Daily
+size is above EUR 400000 (at most 80 names). Both sizes count the prices in the
+order: a SELL that fills above its limit is larger, and later price moves are not
+included. It does not add up open positions (OPS-1190). Daily
 risk, new orders and concurrent names are per desk. Stage-0 defaults, used by
 j3, j4, joel and any desk without an override, are EUR 50, 2 new names and 3
 concurrent names, with a fleet ceiling of EUR 50 and 6 concurrent names. hsb0
