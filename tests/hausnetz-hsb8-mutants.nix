@@ -18,10 +18,15 @@ let
       );
   host = evaluated.nixosConfigurations.hsb8;
   hsb8 = host.extendModules {
-    # HNET-842: an inert file for the new secret so T143 can run before it is sealed.
+    # HNET-842, HNET-837: an inert file for the two secrets so T143 can run without them.
     specialArgs.secretPath =
       name:
-      if name == "hsb8-hausnetz-ha-token.age" then
+      if
+        lib.elem name [
+          "hsb8-hausnetz-ha-token.age"
+          "hsb8-hausnetz-car-control-token.age"
+        ]
+      then
         ../flake.nix
       else
         host._module.specialArgs.secretPath name;
@@ -98,15 +103,15 @@ let
       { age.secrets.hsb8-hausnetz-ha-token.file = mkForce ../flake.lock; }
     ];
     carDisplay = [ (hausnetz { car.name = mkForce (if withCar then null else "Model Y"); }) ];
-    noCarControl = [
-      (hausnetz { car.controlTokenFile = "/run/agenix/example"; })
-      {
-        systemd.services.hausnetz.serviceConfig.LoadCredential = [
-          "hausnetz-car-control-token:/run/agenix/example"
-        ];
-      }
-      (hausnetz { extraArgs = [ "--car-control-token-file=/run/agenix/example" ]; })
-    ];
+    carControlOwnKey =
+      if withCar then
+        [
+          (hausnetz { car.controlTokenFile = mkForce null; })
+          (hausnetz { car.controlTokenFile = mkForce "/run/agenix/example"; })
+          { age.secrets.hsb8-hausnetz-car-control-token.file = mkForce ../flake.lock; }
+        ]
+      else
+        [ (hausnetz { extraArgs = [ "--car-control-token-file=/run/agenix/example" ]; }) ];
     releaseCommand = [
       { nixcfg.hausnetzVersion.enable = mkForce false; }
       (hausnetz { package = mkForce hsb8.pkgs.hello; })
