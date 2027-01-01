@@ -94,11 +94,11 @@
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
     # that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 152: v270101135040.0.0 (hausnetz e7ae921c), from 150 over 151: draggable marks on the charging bar, electricity page with months,
-    # years, invoices and public market prices (energy.marketPrices). Rollback: previous generation.
+    # Pin 153: v270101154058.0.0 (hausnetz 0ab650b8). New since 152: the whole page in English or German, English is the standard
+    # (HNET-999). Rollback: previous generation.
     # Neither host has a key for the private repository: seed the source before building there.
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=e7ae921c07120a71806607c72cf06e208db64a97";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0ab650b8540ee126e053830b480a50f6cdd9769a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
