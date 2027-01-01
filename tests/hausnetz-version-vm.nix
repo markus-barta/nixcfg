@@ -185,6 +185,10 @@ pkgs.testers.runNixOSTest {
       options.services.hausnetz = {
         package = lib.mkOption { type = lib.types.package; };
         energy.enable = lib.mkEnableOption "the invoice reader";
+        # HNET-842: the fake host has both companion services below.
+        discovery.leasesFile = lib.mkOption { default = "/run/fixture-leases.json"; };
+        shellyHeal.interface = lib.mkOption { default = "fixture-radio"; };
+        shellyHeal.mode = lib.mkOption { default = "inspect"; };
       };
       config = {
         virtualisation = {

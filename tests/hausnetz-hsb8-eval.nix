@@ -5,11 +5,15 @@
 unchanged:
 let
   inherit (unchanged) lib;
-  inherit (unchanged._module.specialArgs) inputs;
+  inherit (unchanged._module.specialArgs) inputs secretPath;
+  # HNET-842: the car comes with its own pull request; what it may do is already checked here.
+  withCar = unchanged.config.services.hausnetz.car.name != null;
   # The same host without hausnetz. What exists there must stay as it is, and nothing private is copied here.
-  reference =
+  without =
+    extra:
     (unchanged.extendModules {
       modules = [
+        extra
         {
           # The host is imported from the flake source, or from this checkout while it has local edits.
           disabledModules = [
@@ -19,6 +23,12 @@ let
         }
       ];
     }).config;
+  plain = without { };
+  # HNET-842: the release command is one more package for everybody, so the shared package path differs, and with it
+  # every unit and file that names it. Compared with the same packages here; packagesUnchanged looks at the list.
+  reference = without {
+    environment.systemPackages = lib.mkForce unchanged.config.environment.systemPackages;
+  };
 in
 assert lib.assertMsg (!(reference.services ? hausnetz)) "the reference host still has hausnetz";
 system:
@@ -29,6 +39,9 @@ let
   units = config.systemd.services;
   unit = units.hausnetz.serviceConfig;
   exec = unit.ExecStart;
+  version = config.nixcfg.hausnetzVersion;
+  haSecret = "hsb8-hausnetz-ha-token";
+  carDir = "d /var/lib/hausnetz-car 0755 root root - -";
   stack = config.nixcfg.composeStack;
   home = stack.renderedSpec.services.hsb8-home;
   triggers = map toString stack.extraRestartTriggers;
@@ -79,13 +92,111 @@ in
   leasesCopied =
     toString cfg.discovery.leasesFile == "/var/lib/AdGuardHome/data/leases.json"
     && lib.hasInfix ''"--leases-file" "/run/hausnetz-leases/leases.json"'' exec
-    && unit.SupplementaryGroups == [ "hausnetz-leases" ];
+    &&
+      unit.SupplementaryGroups == [
+        "hausnetz-leases"
+        "hausnetz-invoice"
+      ];
   listenersOnLanOnly =
     openOn "UDP" 5353 == [ "enp2s0f0" ]
     && openOn "UDP" 1901 == [ "enp2s0f0" ]
     && lib.hasInfix ''"--mdns-interfaces" "enp2s0f0"'' exec
     && lib.hasInfix ''"--ssdp-interfaces" "enp2s0f0"'' exec
     && lib.hasInfix ''"--ssdp-port" "1901"'' exec;
+
+  # HNET-842: Energy and one confined invoice reader per socket connection.
+  energyOn =
+    cfg.energy.enable
+    && lib.hasInfix ''"--energy" "--energy-reader-socket" "/run/hausnetz-invoice-reader.sock"'' exec;
+  invoiceSocketPrivate =
+    let
+      socket = config.systemd.sockets.hausnetz-invoice-reader;
+    in
+    socket.listenStreams == [ "/run/hausnetz-invoice-reader.sock" ]
+    && socket.listenDatagrams == [ ]
+    && !(builtins.any (lib.hasPrefix "Listen") (builtins.attrNames socket.socketConfig))
+    && socket.socketConfig.SocketUser == "root"
+    && socket.socketConfig.SocketGroup == "hausnetz-invoice"
+    && socket.socketConfig.SocketMode == "0660"
+    && socket.socketConfig.Accept
+    && socket.socketConfig.MaxConnections == 1;
+  invoiceReaderIsolated =
+    let
+      reader = units."hausnetz-invoice-reader@";
+    in
+    reader.confinement.enable
+    && reader.serviceConfig.StandardInput == "socket"
+    && reader.serviceConfig.PrivateNetwork
+    && reader.serviceConfig.RestrictAddressFamilies == [ "AF_UNIX" ]
+    && reader.serviceConfig.DynamicUser
+    && reader.serviceConfig.NoNewPrivileges
+    && lib.hasInfix (builtins.unsafeDiscardStringContext (
+      lib.getExe inputs.hausnetz-hsb8.packages.${config.nixpkgs.hostPlatform.system}.default
+    )) (builtins.unsafeDiscardStringContext (toString reader.serviceConfig.ExecStart));
+
+  # HNET-842: only local reads, with the credential handed to the unit by systemd.
+  homeAssistantReadOnly =
+    !(unit ? EnvironmentFile)
+    && cfg.homeAssistant.localNetworks == [ ]
+    &&
+      builtins.filter (lib.hasInfix "hausnetz") (builtins.attrNames config.age.secrets)
+      == lib.optional withCar haSecret
+    && (
+      if withCar then
+        let
+          secret = config.age.secrets.${haSecret};
+        in
+        cfg.homeAssistant.url == "http://127.0.0.1:8123"
+        && lib.hasInfix ''"--ha-url" "http://127.0.0.1:8123"'' exec
+        && cfg.homeAssistant.tokenFile == secret.path
+        && unit.LoadCredential == [ "hausnetz-ha-token:${secret.path}" ]
+        &&
+          secretFacts secret == {
+            inherit (secret) path;
+            file = toString (secretPath "${haSecret}.age");
+            mode = "400";
+            owner = "root";
+            group = "root";
+          }
+      else
+        cfg.homeAssistant.url == null
+        && cfg.homeAssistant.tokenFile == null
+        && !(flag "--ha-url")
+        && unit.LoadCredential == [ ]
+    );
+  carDisplay =
+    if withCar then
+      cfg.car.name == "Model Y"
+      && cfg.car.entities == "my"
+      && cfg.car.price == "sensor.epex_spot_data_total_price"
+      && cfg.car.batteryKWh == 75
+      && cfg.car.wallKW == 11
+      && cfg.car.picture == "/var/lib/hausnetz-car/model-y.webp"
+      && cfg.car.model == "/var/lib/hausnetz-car/model-y.glb"
+      && flag "--car-file"
+      && has carDir config.systemd.tmpfiles.rules
+    else
+      cfg.car.name == null && !(flag "--car-file") && !(has carDir config.systemd.tmpfiles.rules);
+  noCarControl =
+    cfg.car.controlTokenFile == null
+    && !(builtins.any (lib.hasPrefix "hausnetz-car-control-token:") unit.LoadCredential)
+    && !(flag "--car-control-token-file");
+
+  # HNET-842: the local bundle is for the command. The pin still comes from the flake.
+  releaseCommand =
+    version.enable
+    && version.source.outPath == inputs.hausnetz-hsb8.outPath
+    && version.nixpkgs.outPath == inputs.nixpkgs.outPath
+    && version.repository == "/home/mba/hausnetz-version/hausnetz.bundle"
+    && version.address == "http://127.0.0.1:8377"
+    && version.deployLock == "/run/hsb8-deploy.lock"
+    && config.system.activationScripts ? hausnetz-version
+    # The unit starts the link that the command moves, not the pinned program.
+    && cfg.package.name == "hausnetz-link"
+    && lib.hasInfix (builtins.unsafeDiscardStringContext (lib.getExe cfg.package)) (
+      builtins.unsafeDiscardStringContext exec
+    )
+    && builtins.any (pkg: (pkg.name or "") == "hausnetz-version") config.environment.systemPackages;
 
   # --- 8378 through hsb8-home, front page untouched -----------------------
   publishedAddresses =
@@ -186,17 +297,43 @@ in
       "firewall.service"
       "systemd-sysctl.service"
       "systemd-tmpfiles-resetup.service"
-    ] (unit: unit.text) reference.systemd.units config.systemd.units == [ ];
+    ] (unit: unit.text) reference.systemd.units config.systemd.units == [ ]
+    # Units of users: none changed, none new, none gone.
+    && (
+      let
+        texts = lib.mapAttrs (_: unit: unit.text);
+      in
+      texts config.systemd.user.units == texts reference.systemd.user.units
+    );
   filesUnchanged =
     changed
       [
         "sysctl.d/60-nixos.conf"
+        # Each of these five is built from all unit packages, and the invoice reader brings one (packagesUnchanged).
         "systemd/system"
+        "systemd/system-generators"
+        "systemd/system-shutdown"
+        "systemd/user"
+        "systemd/user-generators"
         "tmpfiles.d"
       ]
       (file: if file.enable then toString file.source else null)
       reference.environment.etc
       config.environment.etc == [ ];
+  packagesUnchanged =
+    let
+      paths = list: sorted (map (p: builtins.unsafeDiscardStringContext (toString p)) list);
+      no = name: builtins.filter (p: (p.name or "") != name);
+      one = name: list: builtins.length (builtins.filter (p: (p.name or "") == name) list) == 1;
+    in
+    one "hausnetz-version" config.environment.systemPackages
+    && one "hausnetz-invoice-reader--chroot-paths" config.systemd.packages
+    &&
+      paths (no "hausnetz-version" config.environment.systemPackages)
+      == paths plain.environment.systemPackages
+    &&
+      paths (no "hausnetz-invoice-reader--chroot-paths" config.systemd.packages)
+      == paths plain.systemd.packages;
   noNewName =
     !(lib.hasInfix "hausnetz" (builtins.toJSON config.services.adguardhome.settings))
     && !(lib.hasInfix "hausnetz" (builtins.toJSON config.networking.hosts));
@@ -236,23 +373,15 @@ in
     && !(has "AF_PACKET" unit.RestrictAddressFamilies)
     && unit.CapabilityBoundingSet == [ "" ]
     && !(unit ? AmbientCapabilities);
-  offEnergy = !cfg.energy.enable && !(flag "--energy");
-  offInvoiceReader = noUnit "hausnetz-invoice-reader" && !(config.users.groups ? hausnetz-invoice);
   offSheets = cfg.sheetsDir == null && !(flag "--sheets-dir");
   offShareOrigin = cfg.shareOrigin == null && !(flag "--share-origin");
   offFarbspiel =
     cfg.lights.farbspiel == null && cfg.lights.farbspielLabel == "" && !(flag "--lights-farbspiel");
   offOtherSources =
-    cfg.homeAssistant.url == null
-    && cfg.smarthomeFile == null
+    cfg.smarthomeFile == null
     && !cfg.pictures.enable
     && cfg.extraArgs == [ ]
-    && !(flag "--ha-url")
     && !(flag "--smarthome-file");
-  noSecrets =
-    unit.LoadCredential == [ ]
-    && !(unit ? EnvironmentFile)
-    && !(builtins.any (lib.hasInfix "hausnetz") (builtins.attrNames config.age.secrets));
   # hsb0, hsb1 and hsb0's host name, in the command line and in the proxy file.
   noHsb0Address =
     let
@@ -270,10 +399,14 @@ in
     sorted (builtins.filter (lib.hasPrefix "hausnetz") unitNames) == [
       "hausnetz-export.service"
       "hausnetz-export.timer"
+      "hausnetz-invoice-reader.socket"
+      "hausnetz-invoice-reader@.service"
       "hausnetz-leases.path"
       "hausnetz-leases.service"
       "hausnetz-leases.timer"
       "hausnetz-tailnet-guard.service"
+      "hausnetz-version-check.service"
+      "hausnetz-version-check.timer"
       "hausnetz.service"
     ];
 

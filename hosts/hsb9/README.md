@@ -26,7 +26,7 @@
 
 ## Scope
 
-Lighter than hsb8. Just home automation, no DNS/DHCP for the host network:
+Lighter than hsb8, with no DNS/DHCP for the host network:
 
 - MQTT broker (mosquitto)
 - Zigbee2MQTT (SONOFF Zigbee 3.0 USB dongle migrated from existing Pi 3 setup)
@@ -35,6 +35,31 @@ Lighter than hsb8. Just home automation, no DNS/DHCP for the host network:
 - Fernsehaufnahmen (`hsb9-media`, reached through the same nginx)
 - HomeKit bridge
 - A handful of light automations
+
+## hausnetz
+
+HNET-842. `hausnetz.service` keeps this site's network map and energy data in
+`/var/lib/private/hausnetz`, with mDNS and SSDP on `enp0s10`. Drop invoices on the
+energy page. Open `http://hsb9.lan:8378/` or `http://192.168.1.200:8378/` on LAN,
+and `http://100.64.0.12:8378/` on the tailnet. nginx proxies to port 8377.
+
+**Update by command.** In the workstation checkout with current `main` and tags, set
+`commit` to the reviewed tag's commit and `nixpkgs` to nixcfg's pinned Nixpkgs store path.
+Run `nix build --print-out-paths --no-write-lock-file --override-input nixpkgs "path:$nixpkgs"`
+with `"git+file://$PWD?ref=refs/tags/vVERSION&rev=$commit#packages.x86_64-linux.default"` on a Linux builder.
+
+1. Copy the resulting store path with `nix copy --no-check-sigs --to ssh-ng://mba@100.64.0.12 "$program"`.
+2. Make `git bundle create hausnetz.bundle refs/heads/main --tags` and copy it to
+   `/home/mba/hausnetz-version/hausnetz.bundle` on hsb9. Create the directory first.
+3. On hsb9, run `sudo hausnetz-version put vVERSION`, then `sudo hausnetz-version check`.
+
+**Update through the pin.** Follow the [hsb8 pin procedure](../hsb8/docs/RUNBOOK.md#hausnetz-ops-506)
+for the shared `hausnetz-hsb8` input. Seed the source with `nix copy --no-check-sigs`
+to `ssh-ng://mba@100.64.0.12` before switching hsb9. The pin covers both hosts.
+
+**Way back.** After a command update, run `sudo hausnetz-version back`. It uses
+the current data and keeps the pre-update copy under `/var/lib/hausnetz-version/data/`.
+For a pin update, switch back to the previous NixOS generation.
 
 ---
 
