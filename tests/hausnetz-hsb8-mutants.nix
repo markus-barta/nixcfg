@@ -109,6 +109,7 @@ let
     ];
     releaseCommand = [
       { nixcfg.hausnetzVersion.enable = mkForce false; }
+      (hausnetz { package = mkForce hsb8.pkgs.hello; })
       { nixcfg.hausnetzVersion.repository = mkForce "ssh://git@example.invalid/hausnetz"; }
     ];
 
@@ -210,7 +211,10 @@ let
       { networking.firewall.allowedTCPPorts = [ 9999 ]; }
     ];
     # One case each: these two compare every unit and every file of the host.
-    unitsUnchanged = [ { systemd.services.docker.serviceConfig.Nice = 5; } ];
+    unitsUnchanged = [
+      { systemd.services.docker.serviceConfig.Nice = 5; }
+      { systemd.user.services.probe.script = "true"; }
+    ];
     filesUnchanged = [ { environment.etc."hsb8-home-strom.conf".enable = mkForce false; } ];
     packagesUnchanged = [
       { environment.systemPackages = [ hsb8.pkgs.hello ]; }

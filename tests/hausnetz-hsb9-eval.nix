@@ -139,6 +139,8 @@ in
     && lib.hasInfix "build --offline" command.text
     && !(lib.hasInfix "hausnetz-leases.service" command.text)
     && !(lib.hasInfix "hausnetz-shelly-radio.service" command.text)
+    # The unit starts the link that the command moves, not the pinned program.
+    && cfg.package.name == "hausnetz-link"
     && names cfg.package unit.ExecStart
     && lib.hasPrefix "!/run/hausnetz-version/" units.hausnetz.unitConfig.ConditionPathExists;
 }

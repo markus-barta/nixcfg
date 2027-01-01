@@ -191,6 +191,11 @@ in
     && version.address == "http://127.0.0.1:8377"
     && version.deployLock == "/run/hsb8-deploy.lock"
     && config.system.activationScripts ? hausnetz-version
+    # The unit starts the link that the command moves, not the pinned program.
+    && cfg.package.name == "hausnetz-link"
+    && lib.hasInfix (builtins.unsafeDiscardStringContext (lib.getExe cfg.package)) (
+      builtins.unsafeDiscardStringContext exec
+    )
     && builtins.any (pkg: (pkg.name or "") == "hausnetz-version") config.environment.systemPackages;
 
   # --- 8378 through hsb8-home, front page untouched -----------------------
@@ -292,7 +297,14 @@ in
       "firewall.service"
       "systemd-sysctl.service"
       "systemd-tmpfiles-resetup.service"
-    ] (unit: unit.text) reference.systemd.units config.systemd.units == [ ];
+    ] (unit: unit.text) reference.systemd.units config.systemd.units == [ ]
+    # Units of users: none changed, none new, none gone.
+    && (
+      let
+        texts = lib.mapAttrs (_: unit: unit.text);
+      in
+      texts config.systemd.user.units == texts reference.systemd.user.units
+    );
   filesUnchanged =
     changed
       [
@@ -312,9 +324,13 @@ in
     let
       paths = list: sorted (map (p: builtins.unsafeDiscardStringContext (toString p)) list);
       no = name: builtins.filter (p: (p.name or "") != name);
+      one = name: list: builtins.length (builtins.filter (p: (p.name or "") == name) list) == 1;
     in
-    paths (no "hausnetz-version" config.environment.systemPackages)
-    == paths plain.environment.systemPackages
+    one "hausnetz-version" config.environment.systemPackages
+    && one "hausnetz-invoice-reader--chroot-paths" config.systemd.packages
+    &&
+      paths (no "hausnetz-version" config.environment.systemPackages)
+      == paths plain.environment.systemPackages
     &&
       paths (no "hausnetz-invoice-reader--chroot-paths" config.systemd.packages)
       == paths plain.systemd.packages;
