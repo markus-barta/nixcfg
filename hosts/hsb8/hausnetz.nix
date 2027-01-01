@@ -10,9 +10,21 @@ let
   };
 in
 {
-  imports = [ inputs.hausnetz-hsb8.nixosModules.default ];
+  imports = [
+    inputs.hausnetz-hsb8.nixosModules.default
+    ../../modules/hausnetz-version
+  ];
 
-  # Options: hausnetz@798a99d4 nix/module.nix. No login, as on hsb0; seed stays null (empty site).
+  # HNET-842: the workstation supplies the bundle for releases by command.
+  nixcfg.hausnetzVersion = {
+    enable = true;
+    source = inputs.hausnetz-hsb8;
+    inherit (inputs) nixpkgs;
+    repository = "/home/mba/hausnetz-version/hausnetz.bundle";
+    deployLock = "/run/hsb8-deploy.lock";
+  };
+
+  # Options: hausnetz@4fdb7781 nix/module.nix. No login, as on hsb0; seed stays null (empty site).
   services.hausnetz = {
     enable = true;
     listen = "0.0.0.0:8377";
@@ -39,10 +51,10 @@ in
       mdnsInterfaces = [ "enp2s0f0" ];
       passive = false; # no ARP/DHCP capture, so no CAP_NET_RAW
     };
-    # Off here (tests/hausnetz-hsb8-eval.nix checks each one). Not listed because the module default is
-    # already off: sheets, share origin, Smarthome file, Farbspiel, Home Assistant, pictures.
+    # HNET-842: Energy and the confined invoice reader on its own Unix socket.
+    energy.enable = true;
+    # Off here (T143 also checks sheets, share origin, Smarthome, Farbspiel and pictures).
     starlink = false; # DSL through the Fritz!Box, no dish
-    energy.enable = false;
     shellyHeal = {
       mode = "off";
       mqttPresence = false;

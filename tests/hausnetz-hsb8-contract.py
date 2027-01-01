@@ -22,9 +22,11 @@ assert data["assertions"] == [], data["assertions"]
 assert data["uncovered"] == [], f"checks without a must-fail case: {data['uncovered']}"
 assert data["survivors"] == [], f"must-fail cases that passed: {data['survivors']}"
 assert data["count"] >= 100, data["count"]
-print(f"OPS-506 merged hsb8 configuration, {data['count']} must-fail variants: OK", flush=True)
+car = "display only" if data["withCar"] else "omitted"
+print(f"HNET-842 merged hsb8 configuration with Energy, car {car}, and {data['count']} must-fail variants: OK",
+      flush=True)
 
-# --- pin ------------------------------------------------------------------
+# --- pin (HNET-842: releases by command have their own rules) --------------
 # hsb8 only gets a release that hsb0 already had, so hsb0's pin must be in an older commit than hsb8's. The same
 # release on both is fine then. Only the first-parent line of origin/main counts, as far as HEAD contains it: there a
 # pull request is one commit, so it cannot give one release to both. Before the merge, neither its merge commit nor
@@ -156,8 +158,9 @@ assert block.split("\n") == [
     f'      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev={rev}";',
     '      inputs.nixpkgs.follows = "nixpkgs";',
 ]
-importers = [str(p) for p in Path("hosts").rglob("*.nix") if "inputs.hausnetz-hsb8" in p.read_text()]
-assert importers == ["hosts/hsb8/hausnetz.nix"], importers
+# HNET-842: both family houses use this pin.
+importers = {str(p) for p in Path("hosts").rglob("*.nix") if "inputs.hausnetz-hsb8" in p.read_text()}
+assert importers == {"hosts/hsb8/hausnetz.nix", "hosts/hsb9/hausnetz.nix"}, importers
 
 # --- export ---------------------------------------------------------------
 # T37 runs hsb0's export script against good, broken and login-bearing archives. hsb8 has the same script,

@@ -15,8 +15,8 @@ nix-instantiate --eval --strict --json --expr '
   let
     # HNET-45: the Shelly recovery credentials are agenix runtime paths.
     healSecrets = [ "wifi-psk" "mqtt-password" "telegram" "shelly-allow" ];
-    # OPS-703: the read-only Home Assistant token is one more runtime agenix path.
-    runtimeSecrets = healSecrets ++ [ "ha-token" ];
+    # OPS-703: the read-only Home Assistant token is one more runtime agenix path. HNET-979: so is the one that switches the car.
+    runtimeSecrets = healSecrets ++ [ "ha-token" "car-control-token" ];
     host = import ./hosts/hsb0/configuration.nix {
       config.age.secrets = builtins.listToAttrs (map (n: {
         name = "hsb0-hausnetz-" + n;
@@ -69,9 +69,14 @@ assert s["shellyHeal"] == {"mode": "heal", "interface": "wlp0s26f7u1u3", "addres
     "wifiPskFile": "/run/agenix/hsb0-hausnetz-wifi-psk", "mqttServer": "192.168.1.101:1883", "mqttUser": "smarthome",
     "mqttPasswordFile": "/run/agenix/hsb0-hausnetz-mqtt-password", "telegramCredentialFile": "/run/agenix/hsb0-hausnetz-telegram",
     "allowMacsFile": "/run/agenix/hsb0-hausnetz-shelly-allow", "mqttPresence": True}, s["shellyHeal"]  # HNET-44: Desk b12218e9
-assert c["healSecretModes"] == {n: "400" for n in ("wifi-psk", "mqtt-password", "telegram", "shelly-allow", "ha-token")}, c["healSecretModes"]
+assert c["healSecretModes"] == {n: "400" for n in ("wifi-psk", "mqtt-password", "telegram", "shelly-allow", "ha-token", "car-control-token")}, c["healSecretModes"]
 # OPS-703 (HNET pin 65; Markus go on HNET-556 2026-11-26): read-only HA reader, literal LAN IP inside localNetworks, token only as a runtime agenix path.
 assert s["homeAssistant"] == {"url": "http://192.168.1.101:8123", "localNetworks": ["192.168.1.0/24"], "tokenFile": "/run/agenix/hsb0-hausnetz-ha-token"}, s["homeAssistant"]
+# HNET-979 (HNET pin 144; go on the ticket): the car. Its own token only as a runtime agenix path, never the reading one; the picture as text, so it never gets into the store.
+car = s["car"]
+assert {k: car[k] for k in car if k != "credits"} == {"name": "Model X", "entities": "model_x_markus", "price": "sensor.epex_spot_data_total_price", "batteryKWh": 86, "wallKW": 11,
+    "picture": "/var/lib/hausnetz-car/model-x.webp", "model": "/var/lib/hausnetz-car/model-x.glb", "modelTurn": 132, "controlTokenFile": "/run/agenix/hsb0-hausnetz-car-control-token"}, car
+assert [c2["link"].startswith("https://sketchfab.com/3d-models/") for c2 in car["credits"]] == [True, True], car["credits"]
 assert fw["enable"] and 8377 not in fw["allowedTCPPorts"] and all(p not in fw["allowedUDPPorts"] for p in (5353, 1901))
 assert c["limits"] == {"MemoryMax": "512M", "CPUQuota": "50%", "Nice": 10}
 assert home.get("network_mode", "bridge") == "bridge"
@@ -280,7 +285,7 @@ for location in (app, archive):
         assert directive in location, directive
 # OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
-pin = '798a99d429407f8b9a5ea510e8ecb4c936dd0153'  # HNET pin 143 (v261230194003.0.0); repo in inspr-at
+pin = 'b198fdeec5d33a2aba06f08587717992a038f070'  # HNET pin 148 (v270101091859.0.0); repo in inspr-at
 # hsb8's input may name the same release, so only the hausnetz block counts.
 block = Path('flake.nix').read_text().split('\n    hausnetz = {\n', 1)[1].split('\n    };\n', 1)[0]
 assert f'      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}";' in block.split('\n'), block
@@ -291,9 +296,9 @@ assert node['inputs'] == {'nixpkgs': ['nixpkgs']}
 for source in ('locked', 'original'):
     assert node[source]['type'] == 'git' and node[source]['rev'] == pin
     assert node[source]['url'] == 'ssh://git@github.com/inspr-at/hausnetz'
-assert node['locked']['narHash'] == 'sha256-6UJmKpCOhUdV/9fRZvdhJF436uDM3JlH3/OelP8K0gA='
-assert node['locked']['lastModified'] == 1798669614
-assert node['locked']['revCount'] == 3750  # git rev-list --count of the pin (pin 142: 3730 + 20)
+assert node['locked']['narHash'] == 'sha256-wgHmwXNbS/+Hwo5pmIZVwVIr+XCHhblzDTgEL61nGa4='
+assert node['locked']['lastModified'] == 1798797150
+assert node['locked']['revCount'] == 3875  # git rev-list --count of the pin (pin 146: 3819 + 56)
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
@@ -328,7 +333,7 @@ for name in workflows:
         jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', text.split('jobs:', 1)[1], re.M | re.S))
         assert 'secrets.NIXCFG_AUTOMATION_APP_' not in text
         assert 'secrets.INSPR_RELEASE_READER_APP_' not in text
-        assert "if: matrix.host == 'hsb0' || matrix.host == 'hsb8'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
+        assert "if: matrix.host == 'hsb0' || matrix.host == 'hsb8' || matrix.host == 'hsb9'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
         private_shards = [name for name, job in jobs.items()
                           if name.startswith('pharos-contracts-') and 'uses: ./.github/actions/hausnetz-input' in job]
         assert len(private_shards) == 2, private_shards

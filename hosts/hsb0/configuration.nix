@@ -306,6 +306,35 @@ assert joeSet.pusher != null && joeSet.executor != null;
       localNetworks = [ "192.168.1.0/24" ];
       tokenFile = config.age.secrets.hsb0-hausnetz-ha-token.path;
     };
+    # HNET-979 (pin 144; new capability, the owner's go is on the ticket): charges
+    # the car when power is cheap. hausnetz reads seven values of the car and the hourly prices with the token above. With
+    # controlTokenFile (HA user "hausnetz-car": no admin, local only) it sends four fixed commands: charging on, charging
+    # off, charge limit 50 to 100, read again; only while the car is plugged in at home, and nothing in the mode "Aus",
+    # which is how it starts. Rollback: previous generation, or drop controlTokenFile to only read. Before a re-pin
+    # below 146 drop model and modelTurn; below 144 choose "Aus" and drop this block (older modules lack the options).
+    car = {
+      name = "Model X";
+      entities = "model_x_markus";
+      price = "sensor.epex_spot_data_total_price";
+      batteryKWh = 86;
+      wallKW = 11;
+      # A path on the server, as text: the licence is for private use only, so the file stays out of this repo and the store.
+      picture = "/var/lib/hausnetz-car/model-x.webp";
+      # HNET-983: the same model in 3D (GLB, at most 4 MiB), same place, same licence. modelTurn brings its front to the left.
+      model = "/var/lib/hausnetz-car/model-x.glb";
+      modelTurn = 132;
+      credits = [
+        {
+          text = "3D-Modell: geyges, angepasst";
+          link = "https://sketchfab.com/3d-models/tesla-model-x-plaid-2021-10e3e02cb14e40419e54151d2144c01a";
+        }
+        {
+          text = "Räder: BloxBloger, CC BY-NC 4.0, angepasst";
+          link = "https://sketchfab.com/3d-models/2025-tesla-model-y-619601e7800d418da5922c4fa7833f74";
+        }
+      ];
+      controlTokenFile = config.age.secrets.hsb0-hausnetz-car-control-token.path;
+    };
   };
   # HNET-431 / OPS-582: mba publishes the Smarthome automations file and static sheets above.
   users.users.mba.extraGroups = [
@@ -396,6 +425,12 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # through LoadCredential (hausnetz-ha-token); never in the store.
   age.secrets.hsb0-hausnetz-ha-token = {
     file = secretPath "hsb0-hausnetz-ha-token.age";
+    mode = "400";
+  };
+  # HNET-979: HA token of the non-admin user "hausnetz-car", the only one that may switch the car. Same handling
+  # (LoadCredential hausnetz-car-control-token).
+  age.secrets.hsb0-hausnetz-car-control-token = {
+    file = secretPath "hsb0-hausnetz-car-control-token.age";
     mode = "400";
   };
 
@@ -1562,6 +1597,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
   # live hosts already have these (set once, persisted on-disk).
   systemd.tmpfiles.rules = [
     "d /var/lib/hausnetz-export 0700 root root - -"
+    # HNET-979: the picture of the car for the Energy page (services.hausnetz.car.picture), put there by hand.
+    "d /var/lib/hausnetz-car 0755 root root - -"
     "d /var/lib/ncps    0700 994 992 - -"
     "d /var/lib/ncps-db 0755 994 992 - -"
     # Official node:22-alpine runs the Dockerfile's USER node as uid/gid 1000.

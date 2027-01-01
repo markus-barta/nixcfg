@@ -766,8 +766,11 @@ own pin and its own data and shares nothing with hsb0.
 | **Nightly copy** | 01:50 to `/var/lib/hausnetz-export`, 7 kept; Restic follows at 02:30   |
 
 Off on purpose, each with a test in T143: Shelly healing, MQTT presence,
-Starlink, passive ARP/DHCP capture, energy, invoice reader, sheets, share
-origin, Farbspiel, automatic deployment.
+Starlink, passive ARP/DHCP capture, sheets, share origin, Farbspiel, automatic
+deployment.
+
+The Energy page (HNET-842) takes invoice PDFs. A root-owned Unix socket starts a
+confined reader for each of them. The data is in hausnetz's own state directory.
 
 The browser talks to nginx in `hsb8-home` on 8378, nginx to `hausnetz.service`
 on 8377. Port 8377 is open for the container bridge only. Tailscale accepts its
@@ -788,6 +791,12 @@ front page on port 80 does not depend on it.
 `net.ipv4.ip_nonlocal_bind = 1` lets Docker publish 100.64.0.3:8378 at boot
 before Tailscale has set the address. Without it `hsb8-home` would come up with
 no network at all, front page included (OPS-521).
+
+**Release by command (HNET-842).** From the workstation, copy a full Git bundle
+with `main` and the release tags to `/home/mba/hausnetz-version/hausnetz.bundle`
+on hsb8. Run `sudo hausnetz-version put vVERSION` for a release reviewed for the
+running version and compatible with the pin. Use `sudo hausnetz-version back`
+to undo it. Run `put` and `back` separately from a host switch.
 
 **Update the pin.** Take only a release that hsb0 has already accepted. It may
 be the one hsb0 runs now. hsb0's pin must be on `main` before the pull request
@@ -811,9 +820,9 @@ key for the private repository, so copy the source there before the build.
    collection does not remove it. A build that asks GitHub for
    `inspr-at/hausnetz` means that step 2 is missing.
 
-**Way back.** Roll back to the previous generation: the previous release runs on
-the same data. A generation from before hausnetz stops it, removes its firewall
-rules and recreates `hsb8-home` without 8378. The data stays.
+**Way back from a pin change.** Roll back to the previous generation to restore
+its pin and version profile. A generation from before hausnetz stops it,
+removes its firewall rules and recreates `hsb8-home` without 8378. The data stays.
 `ip_nonlocal_bind` stays 1 until the next reboot, which is harmless.
 
 ### Nightly Restic backup (OPS-1057)

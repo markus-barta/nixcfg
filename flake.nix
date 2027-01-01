@@ -77,25 +77,27 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=210934fc13d8fc43b1e8f76726fb1fcaa55e3f29";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 143: v261230194003.0.0 (sequence 216; hausnetz main 798a99d4). Since 142: the calm plan in Building, naming rooms in narrow windows, open pages notice a new release.
-    # No new or changed option, listener or right, no changed data format, way back without a restore. hsb0 got it by command
-    # (`hausnetz-version put`, OPS-1184; HNET-975); the pin follows it, so that hsb8 may take the release (T143) and a new hsb0 starts
-    # with it. After a change and after a way back: reload open hausnetz pages.
+    # HNET pin 148: v270101091859.0.0 (sequence 220; hausnetz b198fdee, main from pull request 757). Since 146: the charge keeps to the
+    # limit chosen here (HNET-982), a help page on charging (HNET-981), a charge at once for one time and another hour for the minimum
+    # level (HNET-983, HNET-985), Laden has a page of its own (HNET-987). Texts of the capabilities changed, so it comes through the
+    # pin and not by command (OPS-1184). Way back: 146, as long as neither "once" nor another hour was chosen; else over 147, whose
+    # next write leaves both out of car.json. Afterwards reload open hausnetz pages.
+    # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=798a99d429407f8b9a5ea510e8ecb4c936dd0153";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b198fdeec5d33a2aba06f08587717992a038f070";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
-    # It only gets a release that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 143: v261230194003.0.0 (hausnetz main 798a99d4), from 142; no new option. Rollback: previous generation.
-    # hsb8 has no key for the private repository: seed the source before a build there (hsb8 RUNBOOK, "hausnetz").
+    # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
+    # that hsb0 already had on main, in a pull request of its own (T143).
+    # Pin 146: v270101041140.0.0 (hausnetz main 4fdb7781), from 143; no new option in use (no car here). Rollback: previous generation.
+    # Neither host has a key for the private repository: seed the source before building there.
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=798a99d429407f8b9a5ea510e8ecb4c936dd0153";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4fdb77813be237290b8093b524ed62347cd9c43a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
