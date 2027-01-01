@@ -93,12 +93,12 @@
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
     # that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 154: v270101164014.0.0 (hausnetz c04ed287). New since 152: the map of the house in live 3D with zoom and a menu for other maps,
+    # Pin 154: v270101164530.0.0 (hausnetz b55f526d). New since 152: the map of the house in live 3D with zoom and a menu for other maps,
     # its colour is a setting (HNET-1009), a car beside a wall box without a sign-in at its maker (HNET-1013). The folder placeDir holds
     # three more files for the map. Rollback: previous generation.
     # Neither host has a key for the private repository: seed the source before building there.
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=c04ed28740dbc1d25f45bdd302c1f6ddca8cb518";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b55f526dfeb17b3afcf8854a3e6f1ae4c71cde05";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
