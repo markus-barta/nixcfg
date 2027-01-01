@@ -1,5 +1,11 @@
 # HNET-842: local Hausnetz instance. hsb9-home proxies 8378 to this service on 8377.
-{ pkgs, inputs, ... }:
+{
+  config,
+  pkgs,
+  inputs,
+  secretPath,
+  ...
+}:
 let
   guard = pkgs.writeShellApplication {
     name = "hausnetz-tailnet-guard";
@@ -11,6 +17,7 @@ in
   imports = [
     inputs.hausnetz-hsb8.nixosModules.default
     ../../modules/hausnetz-version
+    ./hausnetz-energy.nix
   ];
 
   services.hausnetz = {
@@ -39,6 +46,16 @@ in
       mqttPresence = false;
     };
     energy.enable = true;
+    # Home Assistant on this host, to read values. Without car.controlTokenFile hausnetz has no way to send a command (T152).
+    homeAssistant = {
+      url = "http://127.0.0.1:8123";
+      tokenFile = config.age.secrets.hsb9-hausnetz-ha-token.path;
+    };
+  };
+
+  age.secrets.hsb9-hausnetz-ha-token = {
+    file = secretPath "hsb9-hausnetz-ha-token.age";
+    mode = "400";
   };
 
   nixcfg.hausnetzVersion = {

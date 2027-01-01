@@ -475,16 +475,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798776740,
-        "narHash": "sha256-5/ufsb5/N/5FraYnDhsuQuaLK3mXVxLakEd+XzF/mtU=",
+        "lastModified": 1798806703,
+        "narHash": "sha256-Iffcd/8qfR5zBXPxrFU8/CH43/XPTmz4oH009EC1B5w=",
         "ref": "refs/heads/main",
-        "rev": "4fdb77813be237290b8093b524ed62347cd9c43a",
-        "revCount": 3819,
+        "rev": "43a952af4efc02096d1fe4f41e5a3008eece4406",
+        "revCount": 3943,
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       },
       "original": {
-        "rev": "4fdb77813be237290b8093b524ed62347cd9c43a",
+        "rev": "43a952af4efc02096d1fe4f41e5a3008eece4406",
         "type": "git",
         "url": "ssh://git@github.com/inspr-at/hausnetz"
       }
@@ -803,16 +803,16 @@
     "nixcfg-secrets": {
       "flake": false,
       "locked": {
-        "lastModified": 1798714655,
-        "narHash": "sha256-44mkJjRrIAW/+9idaIz6sKzOt+gX22W+AzDLcGfnGyY=",
+        "lastModified": 1798798731,
+        "narHash": "sha256-kJdvCxTpwoju8LrCtmGCRBRRiG2+I2DVom6i5q0dWi8=",
         "ref": "refs/heads/main",
-        "rev": "edb072f25bded53194aebf6960f2c184c2ca467b",
-        "revCount": 206,
+        "rev": "eb9ee4c338b2052c7093a094f5ecf65cf013365c",
+        "revCount": 209,
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       },
       "original": {
-        "rev": "edb072f25bded53194aebf6960f2c184c2ca467b",
+        "rev": "eb9ee4c338b2052c7093a094f5ecf65cf013365c",
         "type": "git",
         "url": "ssh://git@github.com/markus-barta/nixcfg-secrets"
       }
