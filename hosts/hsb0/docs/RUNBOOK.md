@@ -725,7 +725,7 @@ anyone in the home network can choose it.
   the service (`sudo systemctl stop hausnetz`). Neither ends a charge that runs: the
   car keeps its last limit and its last state.
 - **Stop a charge that runs:** choose "Aus" first, then stop it in the Tesla app. In
-  another mode hausnetz starts it again within minutes while its plan says charge.
+  another mode hausnetz sends the start command again while its plan says charge.
 - **Take its right away:** delete the user `hausnetz-car` in Home Assistant; the
   token is dead at once, and the page says that it can only read. Or remove
   `controlTokenFile` and switch.
