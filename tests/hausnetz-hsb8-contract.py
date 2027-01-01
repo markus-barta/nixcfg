@@ -22,7 +22,7 @@ assert data["assertions"] == [], data["assertions"]
 assert data["uncovered"] == [], f"checks without a must-fail case: {data['uncovered']}"
 assert data["survivors"] == [], f"must-fail cases that passed: {data['survivors']}"
 assert data["count"] >= 100, data["count"]
-car = "display only" if data["withCar"] else "omitted"
+car = "steered with its own key" if data["withCar"] else "omitted"
 print(f"HNET-842 merged hsb8 configuration with Energy, car {car}, and {data['count']} must-fail variants: OK",
       flush=True)
 
