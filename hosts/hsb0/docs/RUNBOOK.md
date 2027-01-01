@@ -657,8 +657,8 @@ hausnetz reads only that copy via a supplementary group. Limits: 512M memory, 50
 The `br-+` iptables wildcard intentionally covers every user-defined Docker
 bridge, not only hsb0-home's bridge; this round leaves that rule unchanged.
 
-The private flake input is pinned to `e7ae921c07120a71806607c72cf06e208db64a97`
-(`v270101135040.0.0`, HNET pin 152, release sequence 224; OPS-1184).
+The private flake input is pinned to `c7fe5fb4d6183f8692e6f3435c938a4549759b78`
+(`v270101151517.0.0`, HNET pin 153, release sequence 225; OPS-1184).
 Since pin 65, hausnetz reads floors, areas and devices from Home Assistant on
 hsb1 (`services.hausnetz.homeAssistant`, http to the literal LAN IP inside
 `localNetworks`; Markus's go recorded on HNET-556). It authenticates as the

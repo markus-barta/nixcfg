@@ -80,17 +80,15 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=15042edfef88ae1539396a371254dc1af95a6749";
       flake = false;
     };
-    # HNET pin 152: v270101135040.0.0 (sequence 224; hausnetz e7ae921c, branch release-152, pull request 774). Since 150: the two marks on the
-    # charging bar can be dragged (HNET-1005, release 151, came by command), electricity page with months, years, invoices and prices
-    # for all houses (HNET-1000), the car's model as a download (HNET-1008). New right: reads public hourly prices from
-    # api.awattar.at (energy.marketPrices) and two more files on this host; so it comes through the pin (OPS-1184).
+    # HNET pin 153: v270101151517.0.0 (sequence 225; hausnetz c7fe5fb4, branch release-153b, pull request 776). New since 152: the whole
+    # page in English or German, English is the standard (HNET-999).
     # Way back: the previous generation. A re-pin below 152 must drop energy.marketPrices, yearsDir and guestFile and go back to
     # live.json first, below 150 also placeDir, below 149 also energy.liveFile. Then reload open hausnetz pages.
     # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=e7ae921c07120a71806607c72cf06e208db64a97";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=c7fe5fb4d6183f8692e6f3435c938a4549759b78";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
