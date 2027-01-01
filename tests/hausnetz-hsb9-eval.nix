@@ -117,7 +117,6 @@ in
     && !cfg.starlink
     && cfg.shellyHeal.mode == "off"
     && !cfg.shellyHeal.mqttPresence
-    && cfg.car.name == null
     && cfg.hostdashSources == { }
     && cfg.sheetsDir == null
     && cfg.shareOrigin == null
@@ -128,6 +127,14 @@ in
     && !config.services.adguardhome.enable
     && !(units ? hausnetz-leases)
     && !(units ? hausnetz-shelly-radio);
+  # HNET-1013: the car is a picture beside the wall box. It reads no entity of a car and has no way to send a command.
+  carOnlyShown =
+    cfg.car.name == "Model Y"
+    && cfg.car.entities == null
+    && cfg.car.ids == null
+    && cfg.car.price == null
+    && cfg.car.controlTokenFile == null
+    && cfg.energy.live.charger.power != null;
   # Reads the Home Assistant on this host and can send nothing to it.
   homeAssistantReadOnly =
     cfg.homeAssistant.url == "http://127.0.0.1:8123"
