@@ -134,6 +134,7 @@ in
     && cfg.car.ids == null
     && cfg.car.price == null
     && cfg.car.controlTokenFile == null
+    && (cfg.energy.live.car or null) == null
     && cfg.energy.live.charger.power != null;
   # Reads the Home Assistant on this host and can send nothing to it.
   homeAssistantReadOnly =
