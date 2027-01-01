@@ -80,15 +80,16 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 147: v270101080042.0.0 (sequence 219; hausnetz main d15a5cfa). Since 146: the charge keeps to the limit chosen here (a lower
-    # limit is set before the start, and the charge stops as soon as it is reached; HNET-982), and a help page on charging (HNET-981).
-    # No new option, listener or right; one sentence of the capabilities changed, so it comes through the pin and not by command
-    # (OPS-1184). hsb8 stays without a car. After a change and after a way back: reload open hausnetz pages.
+    # HNET pin 148: v270101091859.0.0 (sequence 220; hausnetz 106841ae, main from pull request 757). Since 146: the charge keeps to the
+    # limit chosen here (HNET-982), a help page on charging (HNET-981), a charge at once for one time and another hour for the minimum
+    # level (HNET-983, HNET-985), Laden has a page and a menu entry of its own (HNET-987), new option car.ids (HNET-991, not used here).
+    # No new listener or right; texts of the capabilities changed, so it comes through the pin and not by command (OPS-1184). Way back:
+    # to 147 first, its next write leaves the new settings out of car.json. Afterwards reload open hausnetz pages.
     # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=d15a5cfa847161f20c9a0633781759cbc5279865";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=106841aec817397dde5aa913de398bef2c955862";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
