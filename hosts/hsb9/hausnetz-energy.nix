@@ -14,6 +14,7 @@
       power = "sensor.gx_device_dc_batterie_leistung";
       positive = "charge";
       level = "sensor.dyness_l_battery_id_512_ladestand";
+      hold_below = "sensor.carport_gx_device_aktiver_soc_grenzwert"; # below this the system keeps the battery
       "in" = "sensor.gx_device_dc_batterie_ladeenergie";
       out = "sensor.gx_device_dc_batterie_entladeenergie";
     };
