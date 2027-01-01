@@ -9,51 +9,61 @@
       devices = [
         {
           name = "Warmwasser-Wärmepumpe";
+          icon = "heatpump";
           power = "sensor.gs8_energy_power";
           energy = "sensor.gs8_energy_total";
         }
         {
           name = "Heizkessel";
+          icon = "heater";
           power = "sensor.sh1pm_hk_leistung";
           energy = "sensor.sh1pm_hk_energie";
         }
         {
           name = "Gefrierschränke";
+          icon = "freezer";
           power = "sensor.gs35_energy_power";
           energy = "sensor.gs35_energy_total";
         }
         {
           name = "Gefrierschrank";
+          icon = "freezer";
           power = "sensor.gs3_energy_power";
           energy = "sensor.gs3_energy_total";
         }
         {
           name = "Waschmaschine";
+          icon = "washer";
           power = "sensor.gs6_energy_power";
           energy = "sensor.gs6_energy_total";
         }
         {
           name = "3D-Drucker";
+          icon = "printer";
           power = "sensor.gs7_energy_power";
           energy = "sensor.gs7_energy_total";
         }
         {
           name = "Akku-Ladegerät";
+          icon = "plug";
           power = "sensor.gs34_energy_power";
           energy = "sensor.gs34_energy_total";
         }
         {
           name = "Rasierapparate";
+          icon = "plug";
           power = "sensor.gs5_energy_power";
           energy = "sensor.gs5_energy_total";
         }
         {
           name = "Heizungsmessung";
+          icon = "heater";
           power = "sensor.gs4_energy_power";
           energy = "sensor.gs4_energy_total";
         }
         {
           name = "Arbeitsplatzlampe";
+          icon = "light";
           power = "sensor.arbeitsplatzlampe_power";
           energy = "sensor.arbeitsplatzlampe_energy";
         }
@@ -61,6 +71,8 @@
     };
     # Years before the recorder: brought by hand, root-owned, readable by the service.
     energy.longFile = "/var/lib/hausnetz-energy/long.json";
+    # HNET-1000: hourly market prices from api.awattar.at (public data, the request names only a month)
+    energy.marketPrices = true;
     # HNET-994: map, film and tab icon of this house; the files lie on the host only
     placeDir = "/var/lib/hausnetz-place";
     homes = [

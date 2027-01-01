@@ -14,6 +14,7 @@
       power = "sensor.gx_device_dc_batterie_leistung";
       positive = "charge";
       level = "sensor.dyness_l_battery_id_512_ladestand";
+      hold_below = "sensor.carport_gx_device_aktiver_soc_grenzwert"; # below this the system keeps the battery
       "in" = "sensor.gx_device_dc_batterie_ladeenergie";
       out = "sensor.gx_device_dc_batterie_entladeenergie";
     };
@@ -33,4 +34,6 @@
   };
   # HNET-994: map, film and tab icon of this house; the files lie on the host only
   services.hausnetz.placeDir = "/var/lib/hausnetz-place";
+  # HNET-1000: hourly market prices from api.awattar.at (public data, the request names only a month)
+  services.hausnetz.energy.marketPrices = true;
 }
