@@ -80,16 +80,17 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 148: v270101091859.0.0 (sequence 220; hausnetz b198fdee, main from pull request 757). Since 146: the charge keeps to the
-    # limit chosen here (HNET-982), a help page on charging (HNET-981), a charge at once for one time and another hour for the minimum
-    # level (HNET-983, HNET-985), Laden has a page of its own (HNET-987). Texts of the capabilities changed, so it comes through the
-    # pin and not by command (OPS-1184). Way back: 146, as long as neither "once" nor another hour was chosen; else over 147, whose
-    # next write leaves both out of car.json. Afterwards reload open hausnetz pages.
+    # HNET pin 150: v270101123115.0.0 (sequence 222; hausnetz 43a952af, branch release-150-b7, pull request 770). Since 148: live values,
+    # devices and links to the other houses from a file on this host (energy.liveFile, HNET-988 to HNET-990); map, film and tab icon
+    # of the house from a folder on this host (placeDir, HNET-994); the car's view can stand still, sway or turn (HNET-997), the time
+    # left in large letters (HNET-998), the light in the cable no longer stops (HNET-996). New rights: reads those two places and
+    # the sensors named in the file from Home Assistant with the key it has; so it comes through the pin and not by command (OPS-1184).
+    # Way back: 148. A re-pin below 150 must drop placeDir first, below 149 also energy.liveFile. Then reload open hausnetz pages.
     # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b198fdeec5d33a2aba06f08587717992a038f070";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=43a952af4efc02096d1fe4f41e5a3008eece4406";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
