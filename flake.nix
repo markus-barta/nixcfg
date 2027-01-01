@@ -80,17 +80,17 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=eb9ee4c338b2052c7093a094f5ecf65cf013365c";
       flake = false;
     };
-    # HNET pin 150: v270101123115.0.0 (sequence 222; hausnetz 43a952af, branch release-150-b7, pull request 770). Since 148: live values,
-    # devices and links to the other houses from a file on this host (energy.liveFile, HNET-988 to HNET-990); map, film and tab icon
-    # of the house from a folder on this host (placeDir, HNET-994); the car's view can stand still, sway or turn (HNET-997), the time
-    # left in large letters (HNET-998), the light in the cable no longer stops (HNET-996). New rights: reads those two places and
-    # the sensors named in the file from Home Assistant with the key it has; so it comes through the pin and not by command (OPS-1184).
-    # Way back: 148. A re-pin below 150 must drop placeDir first, below 149 also energy.liveFile. Then reload open hausnetz pages.
+    # HNET pin 152: v270101135040.0.0 (sequence 224; hausnetz e7ae921c, branch release-152, pull request 774). Since 150: the two marks on the
+    # charging bar can be dragged (HNET-1005, release 151, came by command), electricity page with months, years, invoices and prices
+    # for all houses (HNET-1000), the car's model as a download (HNET-1008). New right: reads public hourly prices from
+    # api.awattar.at (energy.marketPrices) and two more files on this host; so it comes through the pin (OPS-1184).
+    # Way back: the previous generation. A re-pin below 152 must drop energy.marketPrices, yearsDir and guestFile and go back to
+    # live.json first, below 150 also placeDir, below 149 also energy.liveFile. Then reload open hausnetz pages.
     # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=43a952af4efc02096d1fe4f41e5a3008eece4406";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=e7ae921c07120a71806607c72cf06e208db64a97";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
