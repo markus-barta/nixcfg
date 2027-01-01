@@ -156,8 +156,9 @@ assert block.split("\n") == [
     f'      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev={rev}";',
     '      inputs.nixpkgs.follows = "nixpkgs";',
 ]
-importers = [str(p) for p in Path("hosts").rglob("*.nix") if "inputs.hausnetz-hsb8" in p.read_text()]
-assert importers == ["hosts/hsb8/hausnetz.nix"], importers
+# HNET-842: both family houses use this pin.
+importers = {str(p) for p in Path("hosts").rglob("*.nix") if "inputs.hausnetz-hsb8" in p.read_text()}
+assert importers == {"hosts/hsb8/hausnetz.nix", "hosts/hsb9/hausnetz.nix"}, importers
 
 # --- export ---------------------------------------------------------------
 # T37 runs hsb0's export script against good, broken and login-bearing archives. hsb8 has the same script,
