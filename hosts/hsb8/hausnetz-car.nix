@@ -32,8 +32,8 @@
       modelTurn = 132;
       credits = [
         {
-          text = "3D-Modell: BloxBloger, CC BY-NC 4.0, angepasst";
-          link = "https://sketchfab.com/3d-models/2025-tesla-model-y-619601e7800d418da5922c4fa7833f74";
+          text = "3D-Modell: joyemeng, CC BY 4.0, angepasst";
+          link = "https://sketchfab.com/3d-models/tesla-model-y-2025-a66f7673a09d4fcb84d37111433f05a9";
         }
       ];
     };
