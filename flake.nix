@@ -95,11 +95,11 @@
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
     # that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 153: v270101154058.0.0 (hausnetz c9b4e9e4). New since 152: the whole page in English or German, English is the standard
+    # Pin 153: v270101154058.0.0 (hausnetz 0ab650b8). New since 152: the whole page in English or German, English is the standard
     # (HNET-999). Rollback: previous generation.
     # Neither host has a key for the private repository: seed the source before building there.
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=c9b4e9e4292ee51b3ebbfdae1b9069696019a80f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0ab650b8540ee126e053830b480a50f6cdd9769a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
