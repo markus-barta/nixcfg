@@ -61,6 +61,8 @@
     };
     # Years before the recorder: brought by hand, root-owned, readable by the service.
     energy.longFile = "/var/lib/hausnetz-energy/long.json";
+    # HNET-994: map, film and tab icon of this house; the files lie on the host only
+    placeDir = "/var/lib/hausnetz-place";
     homes = [
       {
         name = "JHW22";

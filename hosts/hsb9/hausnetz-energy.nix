@@ -31,4 +31,6 @@
       energy = "sensor.tesla_wall_connector_energie";
     };
   };
+  # HNET-994: map, film and tab icon of this house; the files lie on the host only
+  services.hausnetz.placeDir = "/var/lib/hausnetz-place";
 }
