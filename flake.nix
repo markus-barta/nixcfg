@@ -80,16 +80,16 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 148: v270101091859.0.0 (sequence 220; hausnetz b198fdee, main from pull request 757). Since 146: the charge keeps to the
-    # limit chosen here (HNET-982), a help page on charging (HNET-981), a charge at once for one time and another hour for the minimum
-    # level (HNET-983, HNET-985), Laden has a page of its own (HNET-987). Texts of the capabilities changed, so it comes through the
-    # pin and not by command (OPS-1184). Way back: 146, as long as neither "once" nor another hour was chosen; else over 147, whose
-    # next write leaves both out of car.json. Afterwards reload open hausnetz pages.
+    # HNET pin 149: v270101104312.0.0 (sequence 221; hausnetz 26aacf08, branch release-149-b4, pull request 761). Since 148: live values,
+    # devices and links to the other houses from a file on this host (energy.liveFile, HNET-988 to HNET-990), the house first in the
+    # browser title (HNET-994), the light in the cable no longer stops (HNET-996). New: reads the sensors in that file from Home
+    # Assistant with the key it has; texts of the capabilities changed, so it comes through the pin and not by command (OPS-1184).
+    # Way back: 148. A re-pin below 149 must drop energy.liveFile first. Afterwards reload open hausnetz pages.
     # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b198fdeec5d33a2aba06f08587717992a038f070";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=26aacf082aeb556642526962144dee8cc361de0b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
