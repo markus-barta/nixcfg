@@ -80,7 +80,7 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=15042edfef88ae1539396a371254dc1af95a6749";
       flake = false;
     };
-    # HNET pin 153: v270101154058.0.0 (sequence 225; hausnetz c9b4e9e4, branch release-153d, pull request 778). New since 152: the whole
+    # HNET pin 153: v270101154058.0.0 (sequence 225; hausnetz 0ab650b8, branch release-153d, pull request 778). New since 152: the whole
     # page in English or German, English is the standard (HNET-999).
     # Way back: the previous generation. A re-pin below 152 must drop energy.marketPrices, yearsDir and guestFile and go back to
     # live.json first, below 150 also placeDir, below 149 also energy.liveFile. Then reload open hausnetz pages.
@@ -88,7 +88,7 @@
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=c9b4e9e4292ee51b3ebbfdae1b9069696019a80f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0ab650b8540ee126e053830b480a50f6cdd9769a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
