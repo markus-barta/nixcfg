@@ -117,8 +117,6 @@ in
     && !cfg.starlink
     && cfg.shellyHeal.mode == "off"
     && !cfg.shellyHeal.mqttPresence
-    && cfg.homeAssistant.url == null
-    && cfg.car.name == null
     && cfg.hostdashSources == { }
     && cfg.sheetsDir == null
     && cfg.shareOrigin == null
@@ -127,9 +125,26 @@ in
     && cfg.lights.farbspiel == null
     && cfg.extraArgs == [ ]
     && !config.services.adguardhome.enable
-    && unit.LoadCredential == [ ]
     && !(units ? hausnetz-leases)
     && !(units ? hausnetz-shelly-radio);
+  # HNET-1013: the car is a picture beside the wall box. It reads no entity of a car and has no way to send a command.
+  carOnlyShown =
+    cfg.car.name == "Tesla"
+    && cfg.car.entities == null
+    && cfg.car.ids == null
+    && cfg.car.price == null
+    && cfg.car.controlTokenFile == null
+    && (cfg.energy.live.car or null) == null
+    && cfg.energy.live.charger.power != null;
+  # Reads the Home Assistant on this host and can send nothing to it.
+  homeAssistantReadOnly =
+    cfg.homeAssistant.url == "http://127.0.0.1:8123"
+    && cfg.homeAssistant.localNetworks == [ ]
+    && cfg.homeAssistant.tokenFile == config.age.secrets.hsb9-hausnetz-ha-token.path
+    && config.age.secrets.hsb9-hausnetz-ha-token.mode == "400"
+    && unit.LoadCredential == [ "hausnetz-ha-token:${cfg.homeAssistant.tokenFile}" ]
+    && cfg.car.controlTokenFile == null
+    && !(flag "--car-control-token-file");
   versionCommand =
     version.enable
     && version.repository == "/home/mba/hausnetz-version/hausnetz.bundle"

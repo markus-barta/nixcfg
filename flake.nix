@@ -77,27 +77,27 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=15042edfef88ae1539396a371254dc1af95a6749";
       flake = false;
     };
-    # HNET pin 148: v270101091859.0.0 (sequence 220; hausnetz b198fdee, main from pull request 757). Since 146: the charge keeps to the
-    # limit chosen here (HNET-982), a help page on charging (HNET-981), a charge at once for one time and another hour for the minimum
-    # level (HNET-983, HNET-985), Laden has a page of its own (HNET-987). Texts of the capabilities changed, so it comes through the
-    # pin and not by command (OPS-1184). Way back: 146, as long as neither "once" nor another hour was chosen; else over 147, whose
-    # next write leaves both out of car.json. Afterwards reload open hausnetz pages.
+    # HNET pin 155: v270101184227.0.0 (sequence 227; hausnetz 0cc98650, branch release-155e, pull request 788). New since 154: the colour
+    # of the house is a calm frame around the small map, chosen in the map's own menu (HNET-1014).
+    # Way back: the previous generation. A re-pin below 152 must drop energy.marketPrices, yearsDir and guestFile and go back to
+    # live.json first, below 150 also placeDir, below 149 also energy.liveFile. Then reload open hausnetz pages.
     # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=b198fdeec5d33a2aba06f08587717992a038f070";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0cc986507b20d4bd9fb234be6a6b79862d44a70f";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
     # that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 146: v270101041140.0.0 (hausnetz main 4fdb7781), from 143; no new option in use (no car here). Rollback: previous generation.
+    # Pin 155: v270101184227.0.0 (hausnetz 0cc98650). New since 154: the colour of the house is a calm frame around the small map, chosen
+    # in the map's own menu (HNET-1014). Rollback: previous generation.
     # Neither host has a key for the private repository: seed the source before building there.
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4fdb77813be237290b8093b524ed62347cd9c43a";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0cc986507b20d4bd9fb234be6a6b79862d44a70f";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release
