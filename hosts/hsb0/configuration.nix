@@ -311,7 +311,7 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # controlTokenFile (HA user "hausnetz-car": no admin, local only) it sends four fixed commands: charging on, charging
     # off, charge limit 50 to 100, read again; only while the car is plugged in at home, and nothing in the mode "Aus",
     # which is how it starts. Rollback: previous generation, or drop controlTokenFile to only read. Before a re-pin
-    # below 144 choose "Aus" and drop this block (older modules lack the option).
+    # below 146 drop model and modelTurn; below 144 choose "Aus" and drop this block (older modules lack the options).
     car = {
       name = "Model X";
       entities = "model_x_markus";
@@ -320,6 +320,9 @@ assert joeSet.pusher != null && joeSet.executor != null;
       wallKW = 11;
       # A path on the server, as text: the licence is for private use only, so the file stays out of this repo and the store.
       picture = "/var/lib/hausnetz-car/model-x.webp";
+      # HNET-983: the same model in 3D (GLB, at most 4 MiB), same place, same licence. modelTurn brings its front to the left.
+      model = "/var/lib/hausnetz-car/model-x.glb";
+      modelTurn = 132;
       credits = [
         {
           text = "3D-Modell: geyges, angepasst";
