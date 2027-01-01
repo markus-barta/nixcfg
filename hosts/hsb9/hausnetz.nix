@@ -34,7 +34,10 @@ in
       passive = false;
     };
     starlink = false;
-    shellyHeal.mode = "off";
+    shellyHeal = {
+      mode = "off";
+      mqttPresence = false;
+    };
     energy.enable = true;
   };
 
