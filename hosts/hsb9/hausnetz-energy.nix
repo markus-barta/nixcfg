@@ -33,4 +33,6 @@
   };
   # HNET-994: map, film and tab icon of this house; the files lie on the host only
   services.hausnetz.placeDir = "/var/lib/hausnetz-place";
+  # HNET-1000: hourly market prices from api.awattar.at (public data, the request names only a month)
+  services.hausnetz.energy.marketPrices = true;
 }
