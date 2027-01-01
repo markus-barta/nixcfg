@@ -1,6 +1,8 @@
 #!/bin/sh
 set -u
 
+before=${1:-}
+
 RESTIC_BIN="${RESTIC_BIN:-/usr/local/bin/restic}"
 JQ_BIN="${JQ_BIN:-jq}"
 SSMTP_BIN="${SSMTP_BIN:-ssmtp}"
@@ -106,10 +108,6 @@ send_report() {
   } | "$SSMTP_BIN" "$MAIL_TO"
 }
 
-message_file="$(mktemp)" || exit 70
-trap 'rm -f "$message_file"' EXIT
-
-echo 'Starting hsb0 backup.'
 # Restic prunes excluded directories. Skip Docker's other children so the
 # volumes dataset stays reachable, even when Docker adds new storage drivers.
 set -- --exclude '/backup/var/lib/docker/.*'
@@ -200,12 +198,7 @@ set -- "$@" \
   --exclude '/backup/var/lib/hausnetz-smarthome/automations.json.tmp' \
   --exclude '/backup/var/lib/hausnetz-smarthome/automations.json.bak.tmp'
 
-# The 01:50 export should be fresh at 02:00. Allow late starts and clock
-# changes, but never let yesterday's archive mask a missed run.
-recent_export=$(find /backup/var/lib/hausnetz-export -type f \
-  -name 'hausnetz-export-*.zip' -mmin -720 -print 2>/dev/null) || recent_export=""
-
-"$RESTIC_BIN" backup --host hsb0 "$@" \
+set -- "$@" \
   --exclude '/backup/**/cache/*' \
   --exclude '/backup/**/*.log' --exclude '/backup/**/*.log.[0-9]*' --exclude '/backup/**/*.log.gz' \
   --exclude '/backup/var/lib/ncps' \
@@ -214,7 +207,23 @@ recent_export=$(find /backup/var/lib/hausnetz-export -type f \
   --exclude '/backup/var/lib/systemd/coredump' \
   --exclude '/backup/var/lib/containerd' \
   --exclude '/backup/var/lib/hausnetz-export/.partial.*' \
-  --exclude '/backup/var/lib/hausnetz-sheets-backup/strom-elternhaus-*' \
+  --exclude '/backup/var/lib/hausnetz-sheets-backup/strom-elternhaus-*'
+
+if [ -n "$before" ]; then
+  exec "$RESTIC_BIN" backup --host hsb0 "$@" --json --tag before-update --tag "$before" \
+    --exclude '*.env' --exclude '*.age' --files-from-raw /dev/stdin
+fi
+
+message_file="$(mktemp)" || exit 70
+trap 'rm -f "$message_file"' EXIT
+
+echo 'Starting hsb0 backup.'
+# The 01:50 export should be fresh at 02:00. Allow late starts and clock
+# changes, but never let yesterday's archive mask a missed run.
+recent_export=$(find /backup/var/lib/hausnetz-export -type f \
+  -name 'hausnetz-export-*.zip' -mmin -720 -print 2>/dev/null) || recent_export=""
+
+"$RESTIC_BIN" backup --host hsb0 "$@" \
   /backup/etc /backup/var/lib /backup/home /backup/root \
   >"$message_file" 2>&1
 restic_status="$?"

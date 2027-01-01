@@ -108,6 +108,7 @@ in
     # OPS-125: the one updater — weekly pull+up through compose replaces
     # watchtower. Same Saturday cadence.
     autoUpdate.enable = true;
+    autoUpdate.backup.enable = true;
     # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
     # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
     hostRootCertificates.services = [ "restic-cron-hetzner" ];

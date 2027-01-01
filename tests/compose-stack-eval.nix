@@ -27,6 +27,10 @@ builtins.mapAttrs (
   in
   {
     inherit (host.config.nixcfg.composeStack) spec renderedSpec;
+    beforeUpdate = {
+      inherit (host.config.nixcfg.composeStack.before) enabled;
+      resticVolumes = lib.optionals host.config.nixcfg.composeStack.before.enabled host.config.nixcfg.composeStack.before.resticVolumes;
+    };
     # With the folder those services must get, made from this host's own bundle and not read from the spec.
     hostRootCertificates = host.config.nixcfg.composeStack.hostRootCertificates // {
       folder = toString (

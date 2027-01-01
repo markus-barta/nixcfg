@@ -85,11 +85,11 @@ let
     SSL_CERT_FILE = "${rootsPath}/ca-certificates.crt";
   };
   addEnvironment =
-    environment:
+    environment: additions:
     if lib.isList environment then
-      environment ++ lib.mapAttrsToList (name: value: "${name}=${value}") nodeRoots
+      environment ++ lib.mapAttrsToList (name: value: "${name}=${value}") additions
     else
-      environment // nodeRoots;
+      environment // additions;
   environmentNames =
     service:
     let
@@ -107,13 +107,24 @@ let
       volumes = (service.volumes or [ ]) ++ [ "${hostRoots}:${rootsPath}:ro" ];
     }
     // lib.optionalAttrs (lib.elem name cfg.hostRootCertificates.nodeServices) {
-      environment = addEnvironment (service.environment or [ ]);
+      environment = addEnvironment (service.environment or [ ]) nodeRoots;
+    };
+
+  withBeforeRestic =
+    name: service:
+    service
+    // lib.optionalAttrs ((cfg.before.enabled or false) && name == "restic-cron-hetzner") {
+      environment = addEnvironment (service.environment or { }) {
+        RESTIC_BIN = "/usr/local/bin/compose-before-restic";
+      };
+      volumes = (service.volumes or [ ]) ++ cfg.before.resticVolumes;
+      tmpfs = (service.tmpfs or [ ]) ++ [ "/run/compose-before:mode=0700" ];
     };
 
   renderedSpec = cfg.spec // {
-    services = lib.mapAttrs (name: service: withHostRoots name (withHostDns service)) (
-      cfg.spec.services or { }
-    );
+    services = lib.mapAttrs (
+      name: service: withBeforeRestic name (withHostRoots name (withHostDns service))
+    ) (cfg.spec.services or { });
   };
 
   # Compose reads JSON — YAML is a superset — so the spec never round-trips
@@ -148,15 +159,24 @@ let
   # so the reconcile and the autoUpdate timer — and anything else that adopts
   # this lock — serialize here instead of racing on transitional container
   # names, which is exactly how the hsb1 cutover failed its first attempt.
-  compose = file: "${if cfg.versions == { } then locked else cfg.versionsPrefix} ${composeWith file}";
+  beforePrefix = lib.optionalString cfg.before.enabled "${cfg.before.command} compose ";
+  beforeFlag = lib.optionalString cfg.before.enabled "-f ${cfg.before.override} ";
+  composeLock = if cfg.before.enabled then "" else locked + " ";
+  compose =
+    file:
+    beforePrefix
+    + (if cfg.versions == { } then composeLock else cfg.versionsPrefix + " ")
+    + composeWith file;
   # What is active right now, so that nothing in it changes with the spec.
   composeActive =
-    (if cfg.versions == { } then locked else "/run/current-system/sw/bin/container-version compose")
-    + " "
+    lib.optionalString cfg.before.enabled "/run/current-system/sw/bin/container-before compose "
+    + (
+      if cfg.versions == { } then composeLock else "/run/current-system/sw/bin/container-version compose "
+    )
     + composeWith "/etc/compose/${cfg.stackName}/docker-compose.yml";
   composeWith =
     file:
-    "${pkgs.docker-compose}/bin/docker-compose -p ${lib.escapeShellArg cfg.project} -f ${file} ${versionsFlag}${projectDirFlag}";
+    "${pkgs.docker-compose}/bin/docker-compose -p ${lib.escapeShellArg cfg.project} -f ${file} ${versionsFlag}${beforeFlag}${projectDirFlag}";
   locked = "${pkgs.util-linux}/bin/flock -w 570 /run/lock/compose-${cfg.stackName}.lock";
 
   # OPS-1184: the versions of some services stand in a record on the host, see ./versions.nix. The command there takes the
@@ -229,6 +249,7 @@ in
   # Apart from the config below, because these unit names are computed as a set.
   imports = [
     ./versions.nix
+    ./before.nix
     ./pharos.nix
     {
       systemd.services = lib.mkIf (cfg.enable && cfg.reconcile) (
@@ -689,7 +710,11 @@ in
                     ${lib.escapeShellArg composeFile} \
                     ${lib.escapeShellArg "/run/lock/compose-${cfg.stackName}.lock"} \
                     1770 \
-                    ${lib.escapeShellArg "${pkgs.docker-compose}/bin/docker-compose"} \
+                    ${
+                      lib.escapeShellArg (
+                        if cfg.before.enabled then "${cfg.before.update}" else "${pkgs.docker-compose}/bin/docker-compose"
+                      )
+                    } \
                     ${lib.escapeShellArg cfg.project} \
                     ${lib.escapeShellArg projectDirectory} \
                     ${pullMode} \

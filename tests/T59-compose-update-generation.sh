@@ -295,3 +295,226 @@ run_update
 unset FAIL_ON FAIL_TEXT
 
 echo "T59 compose update generation guard OK"
+
+# --- OPS-1191: checkpoint only services whose image changed -------------------
+export BEFORE_FIXTURE=$work/before
+mkdir "$BEFORE_FIXTURE"
+before=$work/bin/container-before
+before_update=$work/bin/compose-before-update
+before_compose=$work/bin/compose-fixture
+
+printf '#!%s\nsettings=%q\n' "$BASH" "$BEFORE_FIXTURE/settings" >"$before"
+cat "${helper%/*}/container-before.sh" >>"$before"
+printf '#!%s\nexec %q update "$@"\n' "$BASH" "$before" >"$before_update"
+printf '#!%s\nprintf "0\\n"\n' "$BASH" >"$work/bin/id"
+cat >"$work/bin/docker" <<'PY'
+#!/usr/bin/env python3
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+case = Path(os.environ["BEFORE_CASE"])
+state = case / "docker.json"
+data = json.loads(state.read_text())
+args = sys.argv[1:]
+command = Path(sys.argv[0]).name
+scenario = os.environ.get("BEFORE_SCENARIO", "")
+source = case / "data with spaces"
+volume = case / "volume"
+mounts = [{"Type": "bind", "Source": str(source), "RW": True},
+          {"Type": "volume", "Source": str(volume), "Name": "fixture_db", "RW": True},
+          {"Type": "bind", "Source": str(case / "readonly"), "RW": False},
+          {"Type": "bind", "Source": str(case / "shared"), "RW": True}]
+
+def log(line):
+    with (case / "calls").open("a") as out:
+        print(line, file=out)
+
+def save():
+    state.write_text(json.dumps(data))
+
+def image(ref):
+    return data["tags"].get(ref, "")
+
+if command == "compose-fixture":
+    log("compose " + " ".join(args))
+    if "pull" in args and scenario != "same":
+        data["tags"]["db:latest"] = "sha256:new"
+        if scenario in ("fail", "slow", "missing", "busy"):
+            data["tags"]["web:latest"] = "sha256:webnew"
+        save()
+    elif "config" in args:
+        print(json.dumps({"services": {
+            "db": {"image": "db:latest"}, "web": {"image": "web:latest"},
+            "restic-cron-hetzner": {"volumes": [
+                {"type": "bind", "source": str(case), "target": "/backup/fixture", "read_only": True},
+                {"type": "bind", "source": str(source), "target": "/backup/data", "read_only": True},
+            ]}}, "volumes": {"db": {"name": "fixture_db"}}}))
+    elif "stop" in args:
+        data["running"][args[-1]] = False
+        save()
+    elif "up" in args:
+        try:
+            overrides = json.loads(Path(args[args.index("up") - 1]).read_text())["services"]
+        except (ValueError, KeyError, json.JSONDecodeError):
+            overrides = {}
+        selected = [args[-1]] if "--no-deps" in args else list(data["running"])
+        for name in selected:
+            ref = overrides.get(name, {}).get("image", name + ":latest")
+            data["images"][name] = image(ref)
+            assert data["images"][name], ref
+            data["running"][name] = True
+        save()
+        if "--wait" in args:
+            log("health check " + selected[0])
+elif command == "restic-fixture":
+    log("restic " + " ".join(args))
+    if args[0] == "idle":
+        sys.exit(75 if scenario == "busy" else 0)
+    if args[0] == "cancel":
+        sys.exit(0)
+    if args[0] == "snapshots":
+        print('[{"id":"0123456789abcdef"}]')
+    elif args[0] == "restore":
+        target = case / "state/restore" / Path(args[-1]).name
+        for folder in ("data", "fixture/volume"):
+            restored = target / "backup" / folder
+            restored.mkdir(parents=True)
+            (restored / "value").write_text("before")
+    else:
+        assert args == ["sh", "/usr/local/bin/run_backup.sh", "db"], args
+        assert set(sys.stdin.buffer.read().split(b"\0")) == {b"/backup/data", b"/backup/fixture/volume", b""}
+        assert not data["running"]["db"]
+        if scenario == "slow":
+            time.sleep(20)
+        if scenario == "fail":
+            sys.exit(3)
+        print('{"message_type":"summary","snapshot_id":"0123456789abcdef"}')
+elif args[0] == "ps":
+    if any("service=restic-cron-hetzner" in a for a in args):
+        if scenario != "missing":
+            print("restic")
+    else:
+        for name, running in data["running"].items():
+            if (running or "-a" in args) and (len(args) == 3 or any("service=" + name == a.split("compose.")[-1] for a in args)):
+                print(name)
+elif args[0] == "inspect":
+    for name in args[args.index("--format") + 2:]:
+        print(json.dumps({"id": name, "name": name + ":latest", "image": data["images"][name],
+                          "project": "fixture", "service": name, "oneoff": "False",
+                          "mounts": mounts if name == "db" else [mounts[-1]]}))
+elif args[:2] == ["image", "inspect"]:
+    ref = args[-1]
+    if ".RepoDigests" in args[-2]:
+        print(json.dumps(["db@" + ref]))
+    else:
+        found = image(ref)
+        if found:
+            print(found)
+        else:
+            sys.exit(1)
+elif args[:2] == ["image", "tag"]:
+    data["tags"][args[-1]] = args[-2]
+    save()
+elif args[:2] == ["image", "rm"]:
+    data["tags"].pop(args[-1], None)
+    save()
+elif args[:2] == ["image", "prune"]:
+    # A default prune removes only untagged images without a container.
+    protected = set(data["images"].values()) | {
+        value for tag, value in data["tags"].items() if "@" not in tag
+    }
+    data["tags"] = {tag: value for tag, value in data["tags"].items() if value in protected}
+    save()
+elif args[0] in ("stop", "start"):
+    log("docker " + " ".join(args))
+    for name in args[1:]:
+        data["running"][name] = args[0] == "start"
+    save()
+    if args[0] == "stop" and scenario == "killed":
+        os.kill(os.getppid(), signal.SIGKILL)
+elif args[0] == "exec":
+    env = [args[i + 1] for i, arg in enumerate(args) if arg == "-e"]
+    timeout = int(next(item.split("=")[1] for item in env if item.startswith("COMPOSE_BEFORE_TIMEOUT=")))
+    cmd = args[args.index("restic") + 1:]
+    if cmd[0].endswith("compose-before-restic"):
+        cmd = cmd[1:]
+    sys.exit(subprocess.call(["timeout", str(timeout), "restic-fixture", *cmd]))
+else:
+    raise AssertionError(args)
+PY
+ln -s docker "$before_compose"
+ln -s docker "$work/bin/restic-fixture"
+chmod +x "$before" "$before_update" "$work/bin/docker" "$work/bin/id"
+
+before_case() {
+  export BEFORE_SCENARIO=$1 BEFORE_CASE=$BEFORE_FIXTURE/$1
+  export STATE_DIRECTORY=$BEFORE_CASE/state
+  mkdir -p "$STATE_DIRECTORY/restore" "$BEFORE_CASE/"{readonly,shared,volume,"data with spaces"}
+  printf 'current' >"$BEFORE_CASE/data with spaces/value"
+  printf 'current' >"$BEFORE_CASE/volume/value"
+  cat >"$BEFORE_CASE/docker.json" <<'JSON'
+{"running":{"db":true,"web":true},"images":{"db":"sha256:old","web":"sha256:webold"},
+ "tags":{"db:latest":"sha256:old","web:latest":"sha256:webold","db@sha256:old":"sha256:old","db@sha256:new":"sha256:new"}}
+JSON
+  jq -n --arg active "$active" --arg lock "$lock" --arg state "$STATE_DIRECTORY" \
+    --arg override "$BEFORE_CASE/override.json" --arg compose "$before_compose" '{
+      active:$active, state:$state, lock:$lock, override:$override, project:"fixture",
+      stack:"fixture", timeout:1, eligible:["db","web"], managed:[], restic:"restic-cron-hetzner",
+      versions:[], compose:[$compose,"-p","fixture","-f",$active]
+    }' >"$BEFORE_FIXTURE/settings"
+}
+before_run() {
+  local result=0
+  bash "$helper" "$active" "$expected_a" "$lock" 5 "$before_update" fixture "" all || result=$?
+  [[ $result == "$1" ]]
+}
+
+before_case same
+before_run 0
+[[ $(wc -l <"$BEFORE_CASE/calls") -eq 3 ]]
+[[ $(tail -n1 "$BEFORE_CASE/calls") == "compose -p fixture -f $expected_a up -d" ]]
+[[ ! -e $STATE_DIRECTORY/before.json ]]
+
+before_case success
+before_run 0
+jq -e '.services.db.previous | .snapshot == "0123456789abcdef" and .digest == "db@sha256:old"' "$STATE_DIRECTORY/before.json" >/dev/null
+jq -e '.images.db == "sha256:new" and .running.db' "$BEFORE_CASE/docker.json" >/dev/null
+docker image prune -f
+[[ $(docker image inspect --format '{{.Id}}' db@sha256:old) == sha256:old ]]
+listing=$("$before" list)
+grep -q $'db\t.*available' <<<"$listing"
+"$before" back db
+grep -qx 'health check db' "$BEFORE_CASE/calls"
+[[ $(cat "$BEFORE_CASE/data with spaces/value") == before ]]
+[[ $(cat "$BEFORE_CASE/data with spaces".container-before-*/value) == current ]]
+[[ $(cat "$BEFORE_CASE/volume/value") == before ]]
+[[ $(cat "$BEFORE_CASE/volume".container-before-*/value) == current ]]
+before_run 0
+jq -e '.images.db == "sha256:old" and .running.db' "$BEFORE_CASE/docker.json" >/dev/null
+"$before" release db
+before_run 0
+jq -e '.images.db == "sha256:new" and .running.db' "$BEFORE_CASE/docker.json" >/dev/null
+
+for case in fail slow missing busy; do
+  before_case "$case"
+  before_run 1
+  jq -e '.running.db and .images.db == "sha256:old" and .images.web == "sha256:webnew"' "$BEFORE_CASE/docker.json" >/dev/null
+  jq -e '.pending == null and .services.db.hold.kind == "retry" and .services.db.previous == null' "$STATE_DIRECTORY/before.json" >/dev/null
+  if [[ $case == missing || $case == busy ]]; then
+    if grep -q '^docker stop db$' "$BEFORE_CASE/calls"; then exit 1; fi
+  fi
+done
+
+before_case killed
+before_run 137
+jq -e '.running.db == false' "$BEFORE_CASE/docker.json" >/dev/null
+"$before" recover
+jq -e '.running.db and .images.db == "sha256:old"' "$BEFORE_CASE/docker.json" >/dev/null
+jq -e '.pending == null and .services.db.hold.kind == "retry"' "$STATE_DIRECTORY/before.json" >/dev/null
+
+echo "T59 compose pre-update checkpoints OK"

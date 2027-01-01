@@ -185,6 +185,13 @@ def diff_paths(expected, actual, path: str = "") -> list[str]:
 
 def check(host: str) -> bool:
     expected = original_spec(host)
+    restic = expected.get("services", {}).get("restic-cron-hetzner")
+    if restic is not None:
+        before = compose_option(host, "beforeUpdate")
+        if before["enabled"]:
+            restic["environment"]["RESTIC_BIN"] = "/usr/local/bin/compose-before-restic"
+            restic["volumes"] += before["resticVolumes"]
+            restic.setdefault("tmpfs", []).append("/run/compose-before:mode=0700")
     actual_full = rendered_spec(host)
     actual = json.loads(json.dumps(actual_full))  # deep copy
 

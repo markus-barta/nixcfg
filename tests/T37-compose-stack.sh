@@ -65,6 +65,14 @@ grep -Fq 'duplication returning' "${module}"
 # files carry no `name:` key, so compose derived the project from the containing
 # directory. hsb1's docker_opus-stream-app volume rides on it. Verified against
 # the live hosts 2026-08-01.
+for host in hsb0 hsb1 hsb8 hsb9 csb0; do
+  grep -Fq 'autoUpdate.backup.enable = true;' "${repo}/hosts/${host}/configuration.nix"
+done
+if grep -Fq 'autoUpdate.backup.enable = true;' "${repo}/hosts/csb1/configuration.nix"; then exit 1; fi
+for host in hsb0 hsb8; do
+  grep -Fq 'image prune -f"' "${repo}/hosts/${host}/configuration.nix"
+done
+
 for host in hsb0 hsb1 hsb8 hsb9; do
   spec="${repo}/hosts/${host}/configuration.nix"
   grep -Fq 'modules/shared/compose-stack' "${spec}"
@@ -407,6 +415,23 @@ def check_backup(work, host, apps, backup, check):
         options = args[3:-len(roots)]
         assert len(options) % 2 == 0 and all(flag == "--exclude" for flag in options[::2])
         excludes = set(options[1::2])
+        if not interrupted:
+            capture = work / "capture"
+            capture.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > before-args\ncat > before-paths\n')
+            capture.chmod(0o700)
+            paths = b"/backup/fixture/data with spaces\0"
+            result = subprocess.run(
+                ["sh", "-c", backup, "run_backup.sh", "fixture"], cwd=work,
+                env={"PATH": os.environ["PATH"], "RESTIC_BIN": str(capture)},
+                input=paths, check=True, capture_output=True,
+            )
+            assert result.stdout == b"", result.stdout
+            assert (work / "before-paths").read_bytes() == paths
+            before = (work / "before-args").read_text().splitlines()
+            assert before == args[:-len(roots)] + [
+                "--json", "--tag", "before-update", "--tag", "fixture",
+                "--exclude", "*.env", "--exclude", "*.age", "--files-from-raw", "/dev/stdin",
+            ]
         for base in [data, root + "/hausnetz"]:
             for pattern in ["fritzbox-source.json*", "ai-assist.json*", ".fritzbox-source-*",
                             ".ai-assist-*", "*.lock", "*.tmp", ".mesh-follow-*", ".leases-*"]:
