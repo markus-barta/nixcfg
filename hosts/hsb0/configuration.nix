@@ -298,6 +298,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # HNET-837: the sensors for the live values and the links to the other houses. In a file on this host, because it holds
     # the addresses of devices; root-owned, readable by the service, read at the start of hausnetz.
     energy.liveFile = "/var/lib/hausnetz-energy/live.json";
+    # HNET-994: map, film and tab icon of this house; the files lie on the host only
+    placeDir = "/var/lib/hausnetz-place";
     # OPS-703 / HNET-556 (pin 65; Markus 2026-11-26 07:10Z, go record on HNET-556): read-only link to
     # Home Assistant on hsb1 for floors, areas and devices. The client sends only the auth message and
     # three registry list commands (module :344-375). HA user "hausnetz" is non-admin (system-read-only,

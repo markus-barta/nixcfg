@@ -63,6 +63,7 @@ assert s["firewallInterfaces"] == ["br-+", "docker0"]
 assert s["discovery"] == {"openFirewallMdns": True, "openFirewallSsdp": True, "mdnsInterfaces": ["enp2s0f0"], "passive": True}
 assert s["smarthomeFile"] == "/var/lib/hausnetz-smarthome/automations.json"  # HNET-431: Markus 2026-11-02 17:30, one file, nothing wider
 assert s["energy"] == {"enable": True, "liveFile": "/var/lib/hausnetz-energy/live.json"}, s["energy"]  # OPS-1089 (HNET-871): Markus 2026-12-17 11:16
+assert s["placeDir"] == "/var/lib/hausnetz-place", s["placeDir"]  # HNET-994
 assert "seed" not in s and "leasesFile" not in s["discovery"] and "extraArgs" not in s and "starlink" not in s
 # HNET-45 (OPS-470): Shelly recovery in heal mode on the USB stick (rtl8192cu, path-based name); credentials only as runtime agenix paths.
 assert s["shellyHeal"] == {"mode": "heal", "interface": "wlp0s26f7u1u3", "addressing": "static", "address": "192.168.33.2/24", "scanInterval": "1m", "wifiSsid": "JHW2211-2.4",
@@ -285,7 +286,7 @@ for location in (app, archive):
         assert directive in location, directive
 # OPS-774: the rendered nginx servers and redirect CSP are checked below.
 
-pin = '26aacf082aeb556642526962144dee8cc361de0b'  # HNET pin 149 (v270101104312.0.0); repo in inspr-at
+pin = '80a540e3353cd5ef804e4fea14af4c1e91a6ae31'  # HNET pin 150 (v270101112747.0.0); repo in inspr-at
 # hsb8's input may name the same release, so only the hausnetz block counts.
 block = Path('flake.nix').read_text().split('\n    hausnetz = {\n', 1)[1].split('\n    };\n', 1)[0]
 assert f'      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev={pin}";' in block.split('\n'), block
@@ -296,9 +297,9 @@ assert node['inputs'] == {'nixpkgs': ['nixpkgs']}
 for source in ('locked', 'original'):
     assert node[source]['type'] == 'git' and node[source]['rev'] == pin
     assert node[source]['url'] == 'ssh://git@github.com/inspr-at/hausnetz'
-assert node['locked']['narHash'] == 'sha256-5XQARbhGUH5K085FqeA5IASijx+o+TuRfVHLMnkaJkk='
-assert node['locked']['lastModified'] == 1798800199
-assert node['locked']['revCount'] == 3900  # git rev-list --count of the pin (pin 146: 3819 + 81)
+assert node['locked']['narHash'] == 'sha256-/gUjOWy+4vlTfsgYUNyI5hi3K7lkoD8LTGHkHOIqZ9k='
+assert node['locked']['lastModified'] == 1798802937
+assert node['locked']['revCount'] == 3920  # git rev-list --count of the pin (pin 146: 3819 + 101)
 imports = [p for p in Path('hosts').rglob('*.nix') if 'inputs.hausnetz.nixosModules.default' in p.read_text()]
 assert imports == [Path('hosts/hsb0/configuration.nix')], imports
 
