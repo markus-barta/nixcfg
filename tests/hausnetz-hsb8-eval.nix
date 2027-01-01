@@ -155,8 +155,8 @@ in
             inherit (secret) path;
             file = toString (secretPath "${haSecret}.age");
             mode = "400";
-            owner = "root";
-            group = "root";
+            owner = "0";
+            group = "0";
           }
       else
         cfg.homeAssistant.url == null
