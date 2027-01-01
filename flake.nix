@@ -80,14 +80,14 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 144: v261231220845.0.0 (sequence 217; hausnetz main 4b96611f). Since 143: hausnetz charges the car when power is cheap
-    # (HNET-979, the go is on the ticket). New option services.hausnetz.car with a key of its own, so it comes through the
-    # pin and not by command (OPS-1184). hsb8 stays without a car. After a change and after a way back: reload open hausnetz pages.
-    # A re-pin below 144 must drop the car block first.
+    # HNET pin 146: v270101041140.0.0 (sequence 218; hausnetz main 4fdb7781). Since 144: the car stands on a stage in 3D and the ways to
+    # charge say what they would mean (HNET-983, HNET-980). New options car.model and car.modelTurn, so it comes through the pin
+    # and not by command (OPS-1184). hsb8 stays without a car. After a change and after a way back: reload open hausnetz pages.
+    # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4b96611fb521989f854406a8d4b3ce745a0c5f2b";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=4fdb77813be237290b8093b524ed62347cd9c43a";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506: hausnetz on hsb8 (the parents' network) has its own pin, so a bump of the pin above never changes hsb8.
