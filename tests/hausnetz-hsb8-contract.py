@@ -22,9 +22,11 @@ assert data["assertions"] == [], data["assertions"]
 assert data["uncovered"] == [], f"checks without a must-fail case: {data['uncovered']}"
 assert data["survivors"] == [], f"must-fail cases that passed: {data['survivors']}"
 assert data["count"] >= 100, data["count"]
-print(f"OPS-506 merged hsb8 configuration, {data['count']} must-fail variants: OK", flush=True)
+car = "display only" if data["withCar"] else "omitted"
+print(f"HNET-842 merged hsb8 configuration with Energy, car {car}, and {data['count']} must-fail variants: OK",
+      flush=True)
 
-# --- pin ------------------------------------------------------------------
+# --- pin (HNET-842: releases by command have their own rules) --------------
 # hsb8 only gets a release that hsb0 already had, so hsb0's pin must be in an older commit than hsb8's. The same
 # release on both is fine then. Only the first-parent line of origin/main counts, as far as HEAD contains it: there a
 # pull request is one commit, so it cannot give one release to both. Before the merge, neither its merge commit nor

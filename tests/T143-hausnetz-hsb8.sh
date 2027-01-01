@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-for source in hosts/hsb8/hausnetz.nix tests/hausnetz-hsb8-eval.nix tests/hausnetz-hsb8-mutants.nix; do
+for source in hosts/hsb8/hausnetz.nix tests/hausnetz-hsb8-{eval,mutants}.nix; do
   nix-instantiate --parse "$source" >/dev/null
 done
 nix eval --impure --json --no-update-lock-file --file tests/hausnetz-hsb8-mutants.nix |
