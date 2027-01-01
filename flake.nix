@@ -95,7 +95,7 @@
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
     # that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 149: v270101123115.0.0 (hausnetz 43a952af), from 146 over 148: Laden and Strom as menu entries, car.ids, live values, earlier
+    # Pin 150: v270101123115.0.0 (hausnetz 43a952af), from 146 over 148: Laden and Strom as menu entries, car.ids, live values, earlier
     # years, links to other houses, the house first in the browser title. Rollback: previous generation.
     # Neither host has a key for the private repository: seed the source before building there.
     hausnetz-hsb8 = {
