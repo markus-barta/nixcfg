@@ -80,7 +80,7 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
       flake = false;
     };
-    # HNET pin 150: v270101122154.0.0 (sequence 222; hausnetz e2f87894, branch release-150-b5, pull request 768). Since 148: live values,
+    # HNET pin 150: v270101122829.0.0 (sequence 222; hausnetz 56f5c261, branch release-150-b6, pull request 769). Since 148: live values,
     # devices and links to the other houses from a file on this host (energy.liveFile, HNET-988 to HNET-990); map, film and tab icon
     # of the house from a folder on this host (placeDir, HNET-994); the car's view can stand still, sway or turn (HNET-997), the time
     # left in large letters (HNET-998), the light in the cable no longer stops (HNET-996). New rights: reads those two places and
@@ -90,7 +90,7 @@
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=e2f878947d43975904589ee1c86d651a3055fe11";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=56f5c2617f6bdc6480b5ddc76e5d4eaec3ca0f36";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
