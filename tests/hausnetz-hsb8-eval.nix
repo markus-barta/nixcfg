@@ -203,7 +203,8 @@ in
       in
       cfg.car.controlTokenFile == secret.path
       && secret.path != config.age.secrets.${haSecret}.path
-      && flag "--car-control-token-file"
+      # The module hands it over by LoadCredential (homeAssistantReadOnly has the exact list), never by a flag.
+      && !(flag "--car-control-token-file")
       &&
         secretFacts secret == {
           inherit (secret) path;

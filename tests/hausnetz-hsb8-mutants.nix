@@ -18,16 +18,13 @@ let
       );
   host = evaluated.nixosConfigurations.hsb8;
   hsb8 = host.extendModules {
-    # HNET-842, HNET-837: an inert file for the two secrets so T143 can run without them.
+    # HNET-842, HNET-837: one inert file each for the two secrets, so T143 runs without them and sees a swap.
     specialArgs.secretPath =
       name:
-      if
-        lib.elem name [
-          "hsb8-hausnetz-ha-token.age"
-          "hsb8-hausnetz-car-control-token.age"
-        ]
-      then
+      if name == "hsb8-hausnetz-ha-token.age" then
         ../flake.nix
+      else if name == "hsb8-hausnetz-car-control-token.age" then
+        ../README.md
       else
         host._module.specialArgs.secretPath name;
   };
@@ -83,7 +80,7 @@ let
       { networking.firewall.allowedUDPPorts = [ 5353 ]; }
       { networking.firewall.interfaces.tailscale0.allowedUDPPorts = [ 1901 ]; }
     ];
-    # HNET-842: Energy, the invoice reader, read-only car and releases by command.
+    # HNET-842: Energy, the invoice reader, the car and releases by command.
     energyOn = [ (hausnetz { energy.enable = mkForce false; }) ];
     invoiceSocketPrivate = [
       { systemd.sockets.hausnetz-invoice-reader.socketConfig.Accept = mkForce false; }
@@ -109,6 +106,11 @@ let
           (hausnetz { car.controlTokenFile = mkForce null; })
           (hausnetz { car.controlTokenFile = mkForce "/run/agenix/example"; })
           { age.secrets.hsb8-hausnetz-car-control-token.file = mkForce ../flake.lock; }
+          {
+            age.secrets.hsb8-hausnetz-car-control-token.file = mkForce ../flake.nix;
+            age.secrets.hsb8-hausnetz-ha-token.file = mkForce ../README.md;
+          }
+          (hausnetz { extraArgs = [ "--car-control-token-file=/run/agenix/example" ]; })
         ]
       else
         [ (hausnetz { extraArgs = [ "--car-control-token-file=/run/agenix/example" ]; }) ];

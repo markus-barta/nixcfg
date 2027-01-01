@@ -1,6 +1,7 @@
 # HNET-842: reads the Home Assistant on this host and shows the car. HNET-837: it also steers the charging, with a user of
 # its own ("hausnetz-car": no administrator, local only). What it may send is fixed in hausnetz: charging on, charging off,
-# the charge limit, read again. Rollback: drop controlTokenFile, then it only shows (T143 checks both users).
+# the charge limit, read again. Rollback: drop controlTokenFile, then it only shows. T143 checks that the two
+# keys are wired apart; that the users are ordinary ones was checked when the keys were made.
 { config, secretPath, ... }:
 {
   age.secrets.hsb8-hausnetz-ha-token = {
