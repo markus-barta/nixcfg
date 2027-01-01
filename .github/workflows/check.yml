@@ -400,7 +400,7 @@ jobs:
         run: python3 tests/T111-inspr-media.py
 
       # T38 evaluates deployment evidence for every host, including hsb0 and hsb8.
-      # Later evaluations of both (T64/T54/T68/T99/T143) reuse the locked hausnetz
+      # Later evaluations (including T99/T143/T152) reuse the locked hausnetz
       # sources T38 stores in Nix; they have no SSH override or private key.
       - name: Read private hsb0 and hsb8 inputs (OPS-207, OPS-506)
         id: hausnetz-input
@@ -520,6 +520,10 @@ jobs:
       - name: Verify hsb8 hausnetz isolation, proxy and disabled features (OPS-506)
         if: steps.pin.outputs.pin_only != 'true'
         run: nix-shell -p python3 nginx jq --run "bash tests/T143-hausnetz-hsb8.sh"
+
+      - name: Verify hsb9 hausnetz isolation, proxy and bundle updates (HNET-842)
+        if: steps.pin.outputs.pin_only != 'true'
+        run: bash tests/T152-hausnetz-hsb9.sh
 
       - name: Verify CI guest nix-daemon delegates no cpuset (OPS-719)
         if: steps.pin.outputs.pin_only != 'true'
@@ -1499,7 +1503,8 @@ jobs:
           trusted: ${{ github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
 
       - name: Read private hsb0 and hsb8 inputs (OPS-207, OPS-506)
-        if: matrix.host == 'hsb0' || matrix.host == 'hsb8'
+        # HNET-842: hsb9 also uses the hausnetz-hsb8 pin.
+        if: matrix.host == 'hsb0' || matrix.host == 'hsb8' || matrix.host == 'hsb9'
         uses: ./.github/actions/hausnetz-input
         with:
           deploy-key: ${{ secrets.HAUSNETZ_DEPLOY_KEY }}

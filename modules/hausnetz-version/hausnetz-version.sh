@@ -90,9 +90,7 @@ well() {
   while [ $SECONDS -lt $end ]; do
     if [ "$(running)" = "$1/bin/hausnetz" ] &&
       answer=$(curl -fsS -m 5 "$(conf .address)/readyz" 2>/dev/null) &&
-      jq -e --arg v "$2" '.ok == true and .version == $v and (.checks | length > 0 and all(. == true))' <<<"$answer" >/dev/null 2>&1 &&
-      { [ "$radio" != active ] || systemctl is-active -q hausnetz-shelly-radio.service; } &&
-      [ "$(systemctl show hausnetz-leases.service -P Result)" = success ]; then
+      jq -e --arg v "$2" '.ok == true and .version == $v and (.checks | length > 0 and all(. == true))' <<<"$answer" >/dev/null 2>&1@radioReady@@leasesReady@; then
       return 0
     fi
     sleep 1
@@ -136,7 +134,7 @@ came_in() {
 }
 # Stopped before the link moves, so what runs at the stop is still the program that ran; nothing starts until start() says so.
 # The copy of the leases as well: one that is still under way would count as the next program's.
-stop() { : >"$hold" && systemctl stop hausnetz.service hausnetz-leases.service; }
+stop() { : >"$hold" && systemctl stop hausnetz.service@leasesStop@; }
 start() { start_next "$1" && rm -f -- "${hold:?}" && systemctl restart hausnetz.service && well "$1" "$(version_of "$1")"; }
 # Whatever happened: what counts runs again.
 undo() {
@@ -187,7 +185,7 @@ exchange() { # PATH
   version=$(version_of "$path")
   nobody_else
   as_expected
-  radio=$(systemctl is-active hausnetz-shelly-radio.service || true)
+  radio=@radioState@
   find "${home:?}/data" -mindepth 1 -maxdepth 1 -name '*.part' | while read -r copy; do rm -r -- "${copy:?}"; done
   find "${home:?}/data" -mindepth 1 -maxdepth 1 -type d | sort | head -n -4 | while read -r copy; do rm -r -- "${copy:?}"; done
   copied=
@@ -242,7 +240,7 @@ git -C "$repo" diff --quiet "$base" "$commit" -- "${frame[@]}" ||
 words=" $(git -C "$repo" cat-file tag "refs/tags/$tag" 2>/dev/null | sed -n 's/^By command: from //p') "
 [[ $words == *" v$oldversion "* ]] || refuse "$tag does not say 'By command: from v$oldversion'"
 say "building ${tag#v} (${commit:0:9})"
-path=$(nice -n 10 nix --extra-experimental-features 'nix-command flakes' build --no-write-lock-file --print-out-paths --out-link "$home/next" \
+path=$(nice -n 10 nix --extra-experimental-features 'nix-command flakes' build@buildFlags@ --no-write-lock-file --print-out-paths --out-link "$home/next" \
   --override-input nixpkgs "path:$(conf .nixpkgs)" "git+file://$repo?ref=refs/tags/$tag&rev=$commit#default" 2>>"$home/log") || {
   tail -n 12 "$home/log" >&3 || true
   refuse "it can't be built"

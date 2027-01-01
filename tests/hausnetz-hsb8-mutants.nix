@@ -16,7 +16,17 @@ let
           };
         }
       );
-  hsb8 = evaluated.nixosConfigurations.hsb8;
+  host = evaluated.nixosConfigurations.hsb8;
+  hsb8 = host.extendModules {
+    # HNET-842: an inert file for the new secret so T143 can run before it is sealed.
+    specialArgs.secretPath =
+      name:
+      if name == "hsb8-hausnetz-ha-token.age" then
+        ../flake.nix
+      else
+        host._module.specialArgs.secretPath name;
+  };
+  withCar = hsb8.config.services.hausnetz.car.name != null;
   checksOf = import ./hausnetz-hsb8-eval.nix hsb8;
   inherit (lib) mkForce;
 
@@ -67,6 +77,40 @@ let
       (hausnetz { discovery.openFirewallSsdp = mkForce false; })
       { networking.firewall.allowedUDPPorts = [ 5353 ]; }
       { networking.firewall.interfaces.tailscale0.allowedUDPPorts = [ 1901 ]; }
+    ];
+    # HNET-842: Energy, the invoice reader, read-only car and releases by command.
+    energyOn = [ (hausnetz { energy.enable = mkForce false; }) ];
+    invoiceSocketPrivate = [
+      { systemd.sockets.hausnetz-invoice-reader.socketConfig.Accept = mkForce false; }
+      { systemd.sockets.hausnetz-invoice-reader.socketConfig.SocketMode = mkForce "0666"; }
+    ];
+    invoiceReaderIsolated = [
+      { systemd.services."hausnetz-invoice-reader@".serviceConfig.PrivateNetwork = mkForce false; }
+      { systemd.services."hausnetz-invoice-reader@".confinement.enable = mkForce false; }
+    ];
+    homeAssistantReadOnly = [
+      (hausnetz { homeAssistant.url = mkForce "http://192.168.1.100:8123"; })
+      { age.secrets.hsb0-hausnetz-ha-token.file = ../flake.nix; }
+      { systemd.services.hausnetz.serviceConfig.EnvironmentFile = "/run/agenix/example"; }
+    ]
+    ++ lib.optionals withCar [
+      (hausnetz { homeAssistant.tokenFile = mkForce "/run/agenix/example"; })
+      { age.secrets.hsb8-hausnetz-ha-token.file = mkForce ../flake.lock; }
+    ];
+    carDisplay = [ (hausnetz { car.name = mkForce (if withCar then null else "Model Y"); }) ];
+    noCarControl = [
+      (hausnetz { car.controlTokenFile = "/run/agenix/example"; })
+      {
+        systemd.services.hausnetz.serviceConfig.LoadCredential = [
+          "hausnetz-car-control-token:/run/agenix/example"
+        ];
+      }
+      (hausnetz { extraArgs = [ "--car-control-token-file=/run/agenix/example" ]; })
+    ];
+    releaseCommand = [
+      { nixcfg.hausnetzVersion.enable = mkForce false; }
+      (hausnetz { package = mkForce hsb8.pkgs.hello; })
+      { nixcfg.hausnetzVersion.repository = mkForce "ssh://git@example.invalid/hausnetz"; }
     ];
 
     # Point 2: LAN and tailnet address only, and neither may take the front page down.
@@ -167,8 +211,15 @@ let
       { networking.firewall.allowedTCPPorts = [ 9999 ]; }
     ];
     # One case each: these two compare every unit and every file of the host.
-    unitsUnchanged = [ { systemd.services.docker.serviceConfig.Nice = 5; } ];
+    unitsUnchanged = [
+      { systemd.services.docker.serviceConfig.Nice = 5; }
+      { systemd.user.services.probe.script = "true"; }
+    ];
     filesUnchanged = [ { environment.etc."hsb8-home-strom.conf".enable = mkForce false; } ];
+    packagesUnchanged = [
+      { environment.systemPackages = [ hsb8.pkgs.hello ]; }
+      { systemd.packages = [ hsb8.pkgs.hello ]; }
+    ];
     noNewName = [
       {
         services.adguardhome.settings.user_rules = [ "||hausnetz.lan^$dnsrewrite=NOERROR;A;192.168.1.100" ];
@@ -235,8 +286,6 @@ let
         unprivilegedPing = false;
       })
     ];
-    offEnergy = [ (hausnetz { energy.enable = mkForce true; }) ];
-    offInvoiceReader = [ (hausnetz { energy.enable = mkForce true; }) ];
     offSheets = [ (hausnetz { sheetsDir = "/var/lib/hausnetz-sheets"; }) ];
     offShareOrigin = [ (hausnetz { shareOrigin = "http://100.64.0.3:8378"; }) ];
     offFarbspiel = [
@@ -244,20 +293,9 @@ let
       (hausnetz { lights.farbspielLabel = "lamp"; })
     ];
     offOtherSources = [
-      (hausnetz { homeAssistant.url = "http://192.168.1.100:8123"; })
       (hausnetz { smarthomeFile = "/var/lib/hausnetz-smarthome/automations.json"; })
       (hausnetz { pictures.enable = true; })
       (hausnetz { extraArgs = [ "--energy" ]; })
-    ];
-    noSecrets = [
-      { age.secrets.hsb0-hausnetz-ha-token.file = ../flake.nix; }
-      (hausnetz {
-        homeAssistant = {
-          url = "http://192.168.1.100:8123";
-          tokenFile = "/run/agenix/example";
-        };
-      })
-      { systemd.services.hausnetz.serviceConfig.EnvironmentFile = "/run/agenix/example"; }
     ];
     noHsb0Address = [
       (hausnetz { hostdashSources."hsb0" = "http://192.168.1.99/"; })
@@ -295,6 +333,7 @@ let
       "${check} #${toString index}";
 in
 {
+  inherit withCar;
   # The unchanged configuration passes every check and every module assertion.
   baseline = builtins.attrNames (lib.filterAttrs (_: passed: !passed) (checksOf hsb8));
   assertions = map (a: a.message) (builtins.filter (a: !a.assertion) hsb8.config.assertions);

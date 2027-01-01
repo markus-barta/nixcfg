@@ -333,7 +333,7 @@ for name in workflows:
         jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', text.split('jobs:', 1)[1], re.M | re.S))
         assert 'secrets.NIXCFG_AUTOMATION_APP_' not in text
         assert 'secrets.INSPR_RELEASE_READER_APP_' not in text
-        assert "if: matrix.host == 'hsb0' || matrix.host == 'hsb8'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
+        assert "if: matrix.host == 'hsb0' || matrix.host == 'hsb8' || matrix.host == 'hsb9'\n        uses: ./.github/actions/hausnetz-input" in jobs['check']
         private_shards = [name for name, job in jobs.items()
                           if name.startswith('pharos-contracts-') and 'uses: ./.github/actions/hausnetz-input' in job]
         assert len(private_shards) == 2, private_shards

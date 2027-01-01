@@ -66,6 +66,7 @@ in
     ../../modules/shared/pq-age-identity.nix # OPS-841 — post-quantum hybrid age identity (phase C0)
     ../../modules/shared/smartd.nix # OPS-485 — SMART disk-health monitoring (bare metal)
     ./hardware-configuration.nix
+    ./hausnetz.nix # HNET-842 — local network map and energy store
     ../../modules/uzumaki
 
     # INSPR-73: System-side ssh-authorized — mba-only with mkForce to
@@ -122,13 +123,28 @@ in
       in
       s
       // {
-        services = s.services // {
-          homeassistant = s.services.homeassistant // {
-            volumes = s.services.homeassistant.volumes ++ [
-              "${caBundle}:/usr/local/lib/python3.14/site-packages/certifi/cacert.pem:ro"
-            ];
+        services =
+          s.services
+          // {
+            homeassistant = s.services.homeassistant // {
+              volumes = s.services.homeassistant.volumes ++ [
+                "${caBundle}:/usr/local/lib/python3.14/site-packages/certifi/cacert.pem:ro"
+              ];
+            };
+          }
+          // lib.optionalAttrs (config.services.hausnetz.enable or false) {
+            # HNET-842: keep the front page and add a separate proxy on LAN and tailnet.
+            hsb9-home = s.services.hsb9-home // {
+              ports = s.services.hsb9-home.ports ++ [
+                "192.168.1.200:8378:8378"
+                "100.64.0.12:8378:8378"
+              ];
+              extra_hosts = [ "host.docker.internal:host-gateway" ];
+              volumes = s.services.hsb9-home.volumes ++ [
+                "/etc/hsb9-home-hausnetz.conf:/etc/nginx/conf.d/hausnetz.conf:ro"
+              ];
+            };
           };
-        };
       };
   };
 

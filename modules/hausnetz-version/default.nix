@@ -17,6 +17,24 @@ let
   profile = "/nix/var/nix/profiles/${name}";
   link = "/run/hausnetz-version/${name}";
   home = "/var/lib/hausnetz-version";
+  # HNET-842: only manage companion units the host starts with Hausnetz.
+  hausnetz = config.services.hausnetz;
+  leases = hausnetz.discovery.leasesFile != null;
+  radio = hausnetz.shellyHeal.interface != null && hausnetz.shellyHeal.mode != "off";
+  localRepository = lib.hasPrefix "/" cfg.repository;
+  substitutions = {
+    "@radioReady@" = lib.optionalString radio (
+      " &&\n      "
+      + ''{ [ "$radio" != active ] || systemctl is-active -q hausnetz-shelly-radio.service; }''
+    );
+    "@leasesReady@" = lib.optionalString leases (
+      " &&\n      " + ''[ "$(systemctl show hausnetz-leases.service -P Result)" = success ]''
+    );
+    "@radioState@" =
+      lib.optionalString radio "$(systemctl is-active hausnetz-shelly-radio.service || true)";
+    "@leasesStop@" = lib.optionalString leases " hausnetz-leases.service";
+    "@buildFlags@" = lib.optionalString localRepository " --offline";
+  };
   # What the module takes for its package. The link leads out of the store on purpose.
   follow = pkgs.runCommandLocal "hausnetz-link" { meta.mainProgram = "hausnetz"; } ''
     mkdir -p "$out/bin"
@@ -62,10 +80,14 @@ let
       pkgs.gnugrep
       pkgs.gnused
       pkgs.jq
-      pkgs.openssh
-      pkgs.util-linux
-    ];
-    text = "settings=${settings}\n" + builtins.readFile ./hausnetz-version.sh;
+    ]
+    ++ lib.optional (!localRepository) pkgs.openssh
+    ++ [ pkgs.util-linux ];
+    text =
+      "settings=${settings}\n"
+      + lib.replaceStrings (builtins.attrNames substitutions) (builtins.attrValues substitutions) (
+        builtins.readFile ./hausnetz-version.sh
+      );
   };
 in
 {
@@ -82,7 +104,7 @@ in
     repository = lib.mkOption {
       type = lib.types.str;
       default = "ssh://git@github.com/inspr-at/hausnetz";
-      description = "Where releases come from. Root on this host needs read access.";
+      description = "Git remote URL or absolute path to a local bundle. Root needs read access.";
     };
     address = lib.mkOption {
       type = lib.types.str;
@@ -92,7 +114,7 @@ in
     deployLock = lib.mkOption {
       type = lib.types.str;
       default = "/run/hausnetz-deploy.lock";
-      description = "Lock file that every deployment on this host takes. Held during a change.";
+      description = "Lock shared with host deployments, if configured. The default uses a dedicated lock in /run.";
     };
   };
 
@@ -113,7 +135,9 @@ in
       unitConfig.ConditionPathExists = "!${link}.hold";
     };
     # Asked for together with hausnetz, so the same: a copy by the program before must not pass for one by the next.
-    systemd.services.hausnetz-leases.unitConfig.ConditionPathExists = "!${link}.hold";
+    systemd.services.hausnetz-leases = lib.mkIf leases {
+      unitConfig.ConditionPathExists = "!${link}.hold";
+    };
     # Whether what runs is what counts. A failed unit is what the daily look at the hosts reports.
     systemd.services.hausnetz-version-check = {
       description = "Look whether the hausnetz that runs is the one that counts (OPS-1184)";
