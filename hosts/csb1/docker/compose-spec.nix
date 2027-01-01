@@ -286,7 +286,7 @@ in
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
     aeon = {
-      image = "ghcr.io/inspr-at/aeon:261231054710.0.0-cli@sha256:eb43b5258faac26016c9d11866afd1502571c450933b61d60e0b434ff005346b"; # release 173 Haptic Harmony (AEON-3295), CLI-enabled image (serves the matching paimos CLI): see the release notes
+      image = "ghcr.io/inspr-at/aeon:270101065540.0.0-cli@sha256:15b5288eb84c7a38a15121b1ebf217c2ae93cbe8b870d9ef52b86de27f0d8879"; # release 174 Ideal Imager (AEON-3295), CLI-enabled image (serves the matching paimos CLI): see the release notes
       container_name = "aeon";
       restart = "unless-stopped";
       # OPS-809 / AEON-2675: the app drains on SIGTERM for up to 25 s (its
@@ -297,8 +297,8 @@ in
         "AEON_ADDR=:8080"
         "AEON_FILES_DIR=/data/files"
         "AEON_PUBLIC_URL=https://aeon.barta.cm"
-        # AEON-3295 (release 173): the workspace that runs this instance. A wrong ID stops the server at startup.
-        # Releases before 173 ignore both settings.
+        # AEON-3295 (release 174): the workspace that runs this instance. A wrong ID stops the server at startup.
+        # Release 172 ignores both settings.
         "AEON_OPERATOR_TENANT_ID=5d32191b-252c-4ef4-a406-788316a5ccb7"
         # Traefik reaches aeon from the csb1_traefik network. Without this, all visitors share one sign-in limit.
         "AEON_TRUSTED_PROXIES=172.18.0.0/16"
