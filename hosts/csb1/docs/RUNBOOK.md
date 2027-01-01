@@ -218,10 +218,12 @@ Two ways in, and no published port:
 - **The person:** Zitadel project Workshop with the role `workshop:user`, then the list of subject ids on the host, then the
   app's own list `SD_OWNERS`. All three hold the same one subject id, never an address. The proxy sets the headers
   `X-Workshop-Key` and `X-Workshop-User` and drops them from outside; without that key the app answers 401.
-- **Two programs,** each with a bearer key of its own: `GET /api/game/set`, `GET /api/game/level`, `GET /api/game/bestiary` and `POST /api/game/nights` (at most 8 KiB), and
-  `POST /api/helpers/status`, `POST /api/helpers/version`, `GET /api/helpers/asks`, `POST /api/helpers/asks/<id>` and
-  `GET /api/helpers/wishes` (at most 16 KiB; asks and wishes since SPELD-629: a helper on the workstation fetches a question for
-  ideas and brings the answer). For each of the two and each caller 60 requests a minute on average with a burst of 30, and at most 8 in flight. Traefik also drops the two headers there. Like
+- **Two programs,** each with a bearer key of its own: `GET /api/game/set`, `GET /api/game/level`, `GET /api/game/bestiary`, `POST /api/game/nights` (at most 8 KiB),
+  `POST /api/game/here` (at most 512 bytes; where the player is, once a second while the game runs, SPELD-758) and
+  `GET /api/game/signs`, `GET /api/game/signs/missing`, `GET /api/game/sign/<id>.png` (also `.colour.png`), and
+  `POST /api/helpers/status`, `POST /api/helpers/version`, `GET /api/helpers/asks`, `POST /api/helpers/asks/<id>`,
+  `GET /api/helpers/wishes` and `GET /api/helpers/here` (at most 16 KiB; asks and wishes since SPELD-629: a helper on the workstation fetches a question for
+  ideas and brings the answer). For each of the two and each caller 60 requests a minute on average with a burst of 30 (`/api/game/here` and the signs have a rate of their own, 120 a minute each), and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
 - **New version:** only this container changes, no switch. The spec names the local image `workshop:live`, and the command
