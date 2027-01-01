@@ -223,7 +223,7 @@ Two ways in, and no published port:
   `GET /api/game/signs`, `GET /api/game/signs/missing`, `GET /api/game/sign/<id>.png` (also `.colour.png`), and
   `POST /api/helpers/status`, `POST /api/helpers/version`, `GET /api/helpers/asks`, `POST /api/helpers/asks/<id>`,
   `GET /api/helpers/wishes` and `GET /api/helpers/here` (at most 16 KiB; asks and wishes since SPELD-629: a helper on the workstation fetches a question for
-  ideas and brings the answer). For each of the two and each caller 60 requests a minute on average with a burst of 30 (`/api/game/here` and the signs have a rate of their own, 120 a minute each), and at most 8 in flight. Traefik also drops the two headers there. Like
+  ideas and brings the answer). For each caller, requests a minute on average (burst): the game 120 (60), `/api/game/here` 120 (30) and the signs 240 (60) apart from it, the helpers 60 (30); and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
 - **New version:** only this container changes, no switch. The spec names the local image `workshop:live`, and the command

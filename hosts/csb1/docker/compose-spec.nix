@@ -1101,9 +1101,10 @@ in
         "traefik.http.routers.workshop-api.priority=1000"
         "traefik.http.routers.workshop-api.service=workshop-api"
         "traefik.http.routers.workshop-api.middlewares=workshop-api-headers@docker,workshop-api-rate@docker,workshop-api-parallel@docker,workshop-api-size@docker"
-        "traefik.http.middlewares.workshop-api-rate.ratelimit.average=60"
+        # The running game asks for its level once a second (live light), so 60 a minute would leave nothing for the rest.
+        "traefik.http.middlewares.workshop-api-rate.ratelimit.average=120"
         "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m"
-        "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=30"
+        "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=60"
         "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192"
         # SPELD-758: once a second while the game runs, so with a rate of its own; it cannot use up the one above.
         "traefik.http.routers.workshop-here.rule=Host(`sd.barta.cm`) && Method(`POST`) && Path(`/api/game/here`)"
@@ -1125,7 +1126,7 @@ in
         "traefik.http.routers.workshop-signs.priority=1000"
         "traefik.http.routers.workshop-signs.service=workshop-api"
         "traefik.http.routers.workshop-signs.middlewares=workshop-api-headers@docker,workshop-signs-rate@docker,workshop-api-parallel@docker,workshop-api-size@docker"
-        "traefik.http.middlewares.workshop-signs-rate.ratelimit.average=120"
+        "traefik.http.middlewares.workshop-signs-rate.ratelimit.average=240"
         "traefik.http.middlewares.workshop-signs-rate.ratelimit.period=1m"
         "traefik.http.middlewares.workshop-signs-rate.ratelimit.burst=60"
         "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`) || PathRegexp(`^/api/helpers/asks/[a-f0-9-]{36}$`))) || (Method(`GET`) && (Path(`/api/helpers/asks`) || Path(`/api/helpers/wishes`) || Path(`/api/helpers/here`))))"
