@@ -295,9 +295,6 @@ assert joeSet.pusher != null && joeSet.executor != null;
     # connection or credential. The page has no login yet (HNET-840). Rollback: remove this line; the energy
     # folder stays. A re-pin below 122 must remove it too (older modules lack the option).
     energy.enable = true;
-    # HNET-837: the sensors for the live values and the links to the other houses. In a file on this host, because it holds
-    # the addresses of devices; root-owned, readable by the service, read at the start of hausnetz.
-    energy.liveFile = "/var/lib/hausnetz-energy/live.json";
     # OPS-703 / HNET-556 (pin 65; Markus 2026-11-26 07:10Z, go record on HNET-556): read-only link to
     # Home Assistant on hsb1 for floors, areas and devices. The client sends only the auth message and
     # three registry list commands (module :344-375). HA user "hausnetz" is non-admin (system-read-only,
