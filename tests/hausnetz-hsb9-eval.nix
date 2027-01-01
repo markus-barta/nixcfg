@@ -129,7 +129,7 @@ in
     && !(units ? hausnetz-shelly-radio);
   # HNET-1013: the car is a picture beside the wall box. It reads no entity of a car and has no way to send a command.
   carOnlyShown =
-    cfg.car.name == "Model Y"
+    cfg.car.name == "Tesla"
     && cfg.car.entities == null
     && cfg.car.ids == null
     && cfg.car.price == null
