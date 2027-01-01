@@ -62,7 +62,7 @@ assert s["allowFrom"] == ["127.0.0.1/32", "::1/128", "172.18.0.0/16"]  # HNET-41
 assert s["firewallInterfaces"] == ["br-+", "docker0"]
 assert s["discovery"] == {"openFirewallMdns": True, "openFirewallSsdp": True, "mdnsInterfaces": ["enp2s0f0"], "passive": True}
 assert s["smarthomeFile"] == "/var/lib/hausnetz-smarthome/automations.json"  # HNET-431: Markus 2026-11-02 17:30, one file, nothing wider
-assert s["energy"] == {"enable": True, "liveFile": "/var/lib/hausnetz-energy/live.json"}, s["energy"]  # OPS-1089, HNET-837
+assert s["energy"] == {"enable": True, "liveFile": "/var/lib/hausnetz-energy/live-2027.json", "marketPrices": True, "yearsDir": "/var/lib/hausnetz-energy/years", "guestFile": "/var/lib/hausnetz-energy/guest.json"}, s["energy"]  # OPS-1089, HNET-837
 assert s["placeDir"] == "/var/lib/hausnetz-place", s["placeDir"]  # HNET-994
 assert "seed" not in s and "leasesFile" not in s["discovery"] and "extraArgs" not in s and "starlink" not in s
 # HNET-45 (OPS-470): Shelly recovery in heal mode on the USB stick (rtl8192cu, path-based name); credentials only as runtime agenix paths.
