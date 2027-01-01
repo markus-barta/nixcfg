@@ -1036,7 +1036,7 @@ in
     };
     # ============================================
     # Workshop (NIX-615): a small tool for ONE person. Secrets, folders and the nightly copy: ../workshop.nix.
-    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly nine addresses for two programs,
+    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly fourteen addresses for two programs,
     # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
@@ -1087,7 +1087,7 @@ in
         start_interval = "2s";
       };
       networks = [
-        "traefik" # for the nine addresses below only
+        "traefik" # for the fourteen addresses below only
         "workshop"
       ];
       labels = [
@@ -1101,11 +1101,35 @@ in
         "traefik.http.routers.workshop-api.priority=1000"
         "traefik.http.routers.workshop-api.service=workshop-api"
         "traefik.http.routers.workshop-api.middlewares=workshop-api-headers@docker,workshop-api-rate@docker,workshop-api-parallel@docker,workshop-api-size@docker"
-        "traefik.http.middlewares.workshop-api-rate.ratelimit.average=60"
+        # The running game asks for its level once a second (live light), so 60 a minute would leave nothing for the rest.
+        "traefik.http.middlewares.workshop-api-rate.ratelimit.average=120"
         "traefik.http.middlewares.workshop-api-rate.ratelimit.period=1m"
-        "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=30"
+        "traefik.http.middlewares.workshop-api-rate.ratelimit.burst=60"
         "traefik.http.middlewares.workshop-api-size.buffering.maxRequestBodyBytes=8192"
-        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`) || PathRegexp(`^/api/helpers/asks/[a-f0-9-]{36}$`))) || (Method(`GET`) && (Path(`/api/helpers/asks`) || Path(`/api/helpers/wishes`))))"
+        # SPELD-758: once a second while the game runs, so with a rate of its own; it cannot use up the one above.
+        "traefik.http.routers.workshop-here.rule=Host(`sd.barta.cm`) && Method(`POST`) && Path(`/api/game/here`)"
+        "traefik.http.routers.workshop-here.entrypoints=web-secure"
+        "traefik.http.routers.workshop-here.tls=true"
+        "traefik.http.routers.workshop-here.tls.certresolver=default"
+        "traefik.http.routers.workshop-here.priority=1000"
+        "traefik.http.routers.workshop-here.service=workshop-api"
+        "traefik.http.routers.workshop-here.middlewares=workshop-api-headers@docker,workshop-here-rate@docker,workshop-api-parallel@docker,workshop-here-size@docker"
+        "traefik.http.middlewares.workshop-here-rate.ratelimit.average=120"
+        "traefik.http.middlewares.workshop-here-rate.ratelimit.period=1m"
+        "traefik.http.middlewares.workshop-here-rate.ratelimit.burst=30"
+        "traefik.http.middlewares.workshop-here-size.buffering.maxRequestBodyBytes=512"
+        # The pictures of the signs: a few dozen at once when the game starts.
+        "traefik.http.routers.workshop-signs.rule=Host(`sd.barta.cm`) && Method(`GET`) && (Path(`/api/game/signs`) || Path(`/api/game/signs/missing`) || PathRegexp(`^/api/game/sign/[0-9a-f]{16}([.]colour)?[.]png$`))"
+        "traefik.http.routers.workshop-signs.entrypoints=web-secure"
+        "traefik.http.routers.workshop-signs.tls=true"
+        "traefik.http.routers.workshop-signs.tls.certresolver=default"
+        "traefik.http.routers.workshop-signs.priority=1000"
+        "traefik.http.routers.workshop-signs.service=workshop-api"
+        "traefik.http.routers.workshop-signs.middlewares=workshop-api-headers@docker,workshop-signs-rate@docker,workshop-api-parallel@docker,workshop-api-size@docker"
+        "traefik.http.middlewares.workshop-signs-rate.ratelimit.average=240"
+        "traefik.http.middlewares.workshop-signs-rate.ratelimit.period=1m"
+        "traefik.http.middlewares.workshop-signs-rate.ratelimit.burst=60"
+        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`) || PathRegexp(`^/api/helpers/asks/[a-f0-9-]{36}$`))) || (Method(`GET`) && (Path(`/api/helpers/asks`) || Path(`/api/helpers/wishes`) || Path(`/api/helpers/here`))))"
         "traefik.http.routers.workshop-helpers.entrypoints=web-secure"
         "traefik.http.routers.workshop-helpers.tls=true"
         "traefik.http.routers.workshop-helpers.tls.certresolver=default"
