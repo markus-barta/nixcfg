@@ -1,9 +1,15 @@
-# HNET-842: reads the Home Assistant on this host and shows the car. Display only: the user is an ordinary one, and without
-# car.controlTokenFile hausnetz has no way to send a command (T143 checks that).
+# HNET-842: reads the Home Assistant on this host and shows the car. HNET-837: it also steers the charging, with a user of
+# its own ("hausnetz-car": no administrator, local only). What it may send is fixed in hausnetz: charging on, charging off,
+# the charge limit, read again. Rollback: drop controlTokenFile, then it only shows. T143 checks that the two
+# keys are wired apart; that the users are ordinary ones was checked when the keys were made.
 { config, secretPath, ... }:
 {
   age.secrets.hsb8-hausnetz-ha-token = {
     file = secretPath "hsb8-hausnetz-ha-token.age";
+    mode = "400";
+  };
+  age.secrets.hsb8-hausnetz-car-control-token = {
+    file = secretPath "hsb8-hausnetz-car-control-token.age";
     mode = "400";
   };
 
@@ -25,6 +31,7 @@
         location = "device_tracker.my_standort";
       };
       price = "sensor.epex_spot_data_total_price";
+      controlTokenFile = config.age.secrets.hsb8-hausnetz-car-control-token.path;
       batteryKWh = 75;
       wallKW = 11;
       picture = "/var/lib/hausnetz-car/model-y.webp";

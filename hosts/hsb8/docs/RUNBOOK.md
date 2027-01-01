@@ -780,6 +780,18 @@ own traffic before the NixOS firewall is asked, so
 The other containers on that bridge (Mosquitto, Restic) can reach 8377 too. That
 is accepted: hausnetz has no login, and every device in the house may open 8378.
 
+`services.hausnetz.car` shows the car and steers its charging (HNET-837). It reads
+with the Home Assistant user `hausnetz`; its commands go with a user of their own,
+`hausnetz-car` (ordinary user, `local_only`), agenix `hsb8-hausnetz-car-control-token`
+(root 0400, LoadCredential only). The program sends four fixed commands only: charging
+on, charging off, charge limit 50 to 100, read the car again. After the first switch
+the mode is "Aus", which sends nothing. Everybody who may open 8378 can choose another.
+
+- **Stop the automation at once:** choose "Aus" on the page, or stop the service. Neither
+  ends a charge that runs; that is done in the Tesla app, after "Aus".
+- **Take its right away:** delete the user `hausnetz-car` in Home Assistant, or remove
+  `controlTokenFile` and switch. The page then only shows.
+
 For mDNS answers the LAN firewall now lets UDP 5353 in. Home Assistant listens
 on the same port, hears them too and may offer newly found devices.
 
