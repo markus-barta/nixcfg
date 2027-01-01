@@ -41,6 +41,7 @@ let
   exec = unit.ExecStart;
   version = config.nixcfg.hausnetzVersion;
   haSecret = "hsb8-hausnetz-ha-token";
+  carSecret = "hsb8-hausnetz-car-control-token";
   carDir = "d /var/lib/hausnetz-car 0755 root root - -";
   stack = config.nixcfg.composeStack;
   home = stack.renderedSpec.services.hsb8-home;
@@ -140,7 +141,10 @@ in
     && cfg.homeAssistant.localNetworks == [ ]
     &&
       builtins.filter (lib.hasInfix "hausnetz") (builtins.attrNames config.age.secrets)
-      == lib.optional withCar haSecret
+      == lib.optionals withCar [
+        carSecret
+        haSecret
+      ]
     && (
       if withCar then
         let
@@ -149,7 +153,11 @@ in
         cfg.homeAssistant.url == "http://127.0.0.1:8123"
         && lib.hasInfix ''"--ha-url" "http://127.0.0.1:8123"'' exec
         && cfg.homeAssistant.tokenFile == secret.path
-        && unit.LoadCredential == [ "hausnetz-ha-token:${secret.path}" ]
+        &&
+          sorted unit.LoadCredential == [
+            "hausnetz-car-control-token:${config.age.secrets.${carSecret}.path}"
+            "hausnetz-ha-token:${secret.path}"
+          ]
         &&
           secretFacts secret == {
             inherit (secret) path;
@@ -187,10 +195,26 @@ in
       && has carDir config.systemd.tmpfiles.rules
     else
       cfg.car.name == null && !(flag "--car-file") && !(has carDir config.systemd.tmpfiles.rules);
-  noCarControl =
-    cfg.car.controlTokenFile == null
-    && !(builtins.any (lib.hasPrefix "hausnetz-car-control-token:") unit.LoadCredential)
-    && !(flag "--car-control-token-file");
+  # HNET-837: the car is steered with a key of its own, never with the one that reads.
+  carControlOwnKey =
+    if withCar then
+      let
+        secret = config.age.secrets.${carSecret};
+      in
+      cfg.car.controlTokenFile == secret.path
+      && secret.path != config.age.secrets.${haSecret}.path
+      # The module hands it over by LoadCredential (homeAssistantReadOnly has the exact list), never by a flag.
+      && !(flag "--car-control-token-file")
+      &&
+        secretFacts secret == {
+          inherit (secret) path;
+          file = toString (secretPath "${carSecret}.age");
+          mode = "400";
+          owner = "0";
+          group = "0";
+        }
+    else
+      cfg.car.controlTokenFile == null && !(flag "--car-control-token-file");
 
   # HNET-842: the local bundle is for the command. The pin still comes from the flake.
   releaseCommand =
