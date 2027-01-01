@@ -13,6 +13,7 @@ in
   imports = [
     inputs.hausnetz-hsb8.nixosModules.default
     ../../modules/hausnetz-version
+    ./hausnetz-energy.nix
   ];
 
   # HNET-842: the workstation supplies the bundle for releases by command.
