@@ -77,7 +77,7 @@
     # Consumers get it as the module arguments `secretPath` / `secretsDir` (commonArgs below).
     # Bump: commit in nixcfg-secrets, then pin + lock here.
     nixcfg-secrets = {
-      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=edb072f25bded53194aebf6960f2c184c2ca467b";
+      url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=eb9ee4c338b2052c7093a094f5ecf65cf013365c";
       flake = false;
     };
     # HNET pin 146: v270101041140.0.0 (sequence 218; hausnetz main 4fdb7781). Since 144: the car stands on a stage in 3D and the ways to
@@ -92,11 +92,11 @@
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
     # that hsb0 already had on main, in a pull request of its own (T143).
-    # Pin 149: v270101100721.0.0 (hausnetz a486948c), from 146 over 148: Laden and Strom as menu entries, car.ids, live values, earlier
+    # Pin 149: v270101101648.0.0 (hausnetz 869abfdd), from 146 over 148: Laden and Strom as menu entries, car.ids, live values, earlier
     # years, links to other houses, the house first in the browser title. Rollback: previous generation.
     # Neither host has a key for the private repository: seed the source before building there.
     hausnetz-hsb8 = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=a486948c1df9f1f1d0ac53431c176fa2999b8692";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=869abfdd6972936c55260900872d3721f24fb615";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Aeon — PAIMOS successor (AEON-43 cutover, NIX-584). Pinned release

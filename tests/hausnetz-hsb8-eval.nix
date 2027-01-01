@@ -167,7 +167,17 @@ in
   carDisplay =
     if withCar then
       cfg.car.name == "Model Y"
-      && cfg.car.entities == "my"
+      && cfg.car.entities == null
+      &&
+        cfg.car.ids == {
+          switch = "switch.my_aufladung";
+          limit = "number.my_ladelimit";
+          charging = "sensor.my_ladestatus";
+          level = "sensor.my_batteriestand";
+          cable = "binary_sensor.my_ladekabel";
+          status = "binary_sensor.my_status";
+          location = "device_tracker.my_standort";
+        }
       && cfg.car.price == "sensor.epex_spot_data_total_price"
       && cfg.car.batteryKWh == 75
       && cfg.car.wallKW == 11
