@@ -6,11 +6,12 @@
 #
 # Per user, all in GiB (binary), so `zfs set …G` and Samba's `…G` mean the
 # same bytes:
-#   refquotaG — what Time Machine may *reference*: TM's own cap. Samba must
-#               advertise LESS than this (maxSizeG), so TM thins its old
-#               backups while ZFS still accepts writes. TM fills whatever it
-#               is given by design; referenced ≈ refquota is steady state.
-#   quotaG    — hard cap INCLUDING sanoid snapshots. quota − refquota is the
+#   imageG    — the limit Time Machine really meets: the size of the APFS
+#               container in the Mac's image, see below. TM fills what it is
+#               given by design, so referenced near imageG is steady state.
+#   refquotaG — what the image may take up at most on ZFS. Samba must
+#               advertise LESS than this (maxSizeG).
+#   quotaG    — hard cap INCLUDING sanoid snapshots. quota − imageG is the
 #               snapshot budget; tm-watch prunes autosnap_* (oldest first, the
 #               newest last) when the headroom under quota drops below 150G.
 #               Limits: pruning frees only blocks no remaining snapshot holds,
@@ -19,7 +20,7 @@
 #               raised by hand (there is pool slop for that).
 #   maxSizeG  — Samba `fruit:time machine max size`. ≥ 32G under refquotaG
 #               (asserted): Samba's free-space arithmetic is approximate
-#               (max size − bands × band size) and a band is 625 MiB here.
+#               (max size − bands × band size). ≥ 250G above imageG (asserted).
 #
 # SIZING RULE (OPS-228): Time Machine's own cap must be ≥ 2× the Mac's data.
 # TM never deletes the latest backup, and now and then it decides on a full
@@ -38,11 +39,10 @@
 # lowered one AFTER it (RUNBOOK, "Changing caps"); for OPS-1166 that is:
 #   zfs set refquota=1364G quota=1600G tm/mailina     # raised: before
 #   zfs set refquota=3300G quota=3600G tm/markus      # lowered: after
-# and for OPS-1181 (2027-01-02), after both images got their own limit (below):
-#   zfs set refquota=3500G quota=3900G tm/markus      # raised: before
-#   zfs set refquota=1364G quota=1400G tm/mailina     # lowered: after
+# and for OPS-1181 (2027-01-02, only a raised refquota, before):
+#   zfs set refquota=3500G tm/markus
 #
-# 3900G + 1400G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
+# 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
 # of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away.
 #
 # THE LIMIT THAT COUNTS IS INSIDE THE IMAGE (OPS-1181, 2027-01-02): imageG is
@@ -51,10 +51,11 @@
 # any band gets empty, so Samba goes on reporting the same little room and Time
 # Machine deletes the next one, and the next (2026-12-29: every backup but the
 # newest). `hdiutil compact` gives almost nothing back. A container that ends
-# well below Samba's cap can never fill it with bands, and the smaller number,
-# the one Time Machine goes by, is then the free room inside, which rises with
-# each deleted backup. Small model, same number of backups: 1 of 40 left without the limit,
-# 56 of 60 with it. Set on the Mac, once, as root, with the backup mounted:
+# at least 250G below Samba's cap can never fill it with bands. Time Machine
+# goes by the smaller of the two numbers, and that is then the free room
+# inside, which rises with each deleted backup. Small model: after 40 backups
+# 1 was left without this limit; with it, 56 were left after 60.
+# Set on the Mac, once, as root, with the backup mounted and no backup running:
 #   diskutil apfs resizeContainer <physical store> <imageG * 1073741824>B    (0 = back to the whole image)
 # The store is the image's whole disk, it has no partition map; diskutil's own
 # "g" would be 10^9 bytes. Tried on an encrypted image of the same make: the
@@ -64,7 +65,7 @@
     dataset = "tm/markus";
     path = "/srv/tm/markus";
     refquotaG = 3500; # ≥ 2× the Mac's ~1.6T of data
-    quotaG = 3900; # 400G snapshot budget → sanoid keeps 3 dailies (tm-pool.nix)
+    quotaG = 3700; # 500G above the image for snapshots → sanoid keeps 3 dailies (tm-pool.nix)
     maxSizeG = 3460;
     imageG = 3200; # the data reached up to 3157G on 2027-01-02, so nothing had to move
   };
@@ -72,7 +73,7 @@
     dataset = "tm/mailina";
     path = "/srv/tm/mailina";
     refquotaG = 1364; # 1300G Samba cap + 64G margin
-    quotaG = 1400; # with 1050G in the image that leaves 350G for 7 dailies
+    quotaG = 1600; # 550G above the image for snapshots → 7 dailies
     maxSizeG = 1300;
     imageG = 1050; # the data reached up to 906G on 2027-01-02
   };

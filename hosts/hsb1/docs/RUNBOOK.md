@@ -3357,10 +3357,10 @@ ssh mba@192.168.1.101 "docker exec plex curl -s 'http://localhost:32400/library/
 Two datasets, `tm/markus` and `tm/mailina`, each with **two caps** (OPS-226,
 after "Das Backup-Volume ist voll" on 2026-09-22):
 
-| dataset      | refquota (= TM's cap, mirrored by Samba `max size`) | quota (hard, incl. snapshots) |
-| ------------ | --------------------------------------------------- | ----------------------------- |
-| `tm/markus`  | 3500G (Samba `3460G`, image `3200G`)                | 3900G                         |
-| `tm/mailina` | 1364G (Samba `1300G`, image `1050G`)                | 1400G                         |
+| dataset      | refquota (above Samba `max size`, above the image) | quota (hard, incl. snapshots) |
+| ------------ | -------------------------------------------------- | ----------------------------- |
+| `tm/markus`  | 3500G (Samba `3460G`, image `3200G`)               | 3700G                         |
+| `tm/mailina` | 1364G (Samba `1300G`, image `1050G`)               | 1600G                         |
 
 **Sizing rule (OPS-228): TM's cap ≥ 2× the Mac's data.** TM never deletes the
 latest backup and now and then insists on a full re-copy (interrupted session,
@@ -3373,15 +3373,17 @@ data grows past half its cap, resize (tm-caps.nix) or the message returns.
 counts band files, and a deleted backup hardly ever empties a whole band: the
 reported room stays small and Time Machine deletes one backup after the other
 (2026-12-29: all but the newest). So the APFS container inside each sparsebundle
-ends 250G below Samba's cap (`imageG`); Time Machine then goes by the free room
-inside, which rises with each deleted backup. It is set once on the Mac. After a
-backup is made anew (a new sparsebundle) it is missing and has to be set again.
+ends at `imageG`, at least 250G below Samba's cap; Time Machine then goes by the
+free room inside, which rises with each deleted backup. It is set once on the Mac
+(command in `tm-caps.nix`). When a backup is started anew (a new sparsebundle),
+it is missing and has to be set again. To look: `diskutil apfs list` on the Mac
+while a backup runs, "Capacity Ceiling" of the container "Backups von …".
 
 All numbers live in `hosts/hsb1/tm-caps.nix`; `tm-pool.nix` asserts at eval
-time that Samba's cap sits ≥ 32G under the refquota. Time Machine only ever
-sees the Samba cap, so it thins its own old backups before ZFS can refuse a
-write (it fills that space by design — `referenced ≈ refquota` is normal).
-The refquota→quota gap is the budget for sanoid's daily snapshots (3 for
+time that the image ends ≥ 250G under Samba's cap and that cap sits ≥ 32G under
+the refquota. So Time Machine thins its own old backups before Samba or ZFS can
+refuse a write (it fills the image by design — `referenced` near `imageG` is
+normal). What the quota has above the image is the budget for sanoid's daily snapshots (3 for
 `tm/markus`, 7 for `tm/mailina`) of the churning sparsebundle — and because
 TM deleting a backup does **not** free
 blocks a snapshot still holds, `tm-watch` (every 10 min) prunes this dataset's
@@ -3395,8 +3397,8 @@ a number in `tm-caps.nix` requires the matching live command:
 
 ```bash
 # a cap that is RAISED: before the switch; a cap that is LOWERED: after it (order below)
-ssh mba@192.168.1.101 "sudo zfs set refquota=1364G quota=1400G tm/mailina"
-ssh mba@192.168.1.101 "sudo zfs set refquota=3500G quota=3900G tm/markus"
+ssh mba@192.168.1.101 "sudo zfs set refquota=1364G quota=1600G tm/mailina"
+ssh mba@192.168.1.101 "sudo zfs set refquota=3500G quota=3700G tm/markus"
 ```
 
 `tm-watch.timer` (10 min, Telegram, two-run confirmation) pages when the live

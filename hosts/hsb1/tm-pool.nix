@@ -6,8 +6,8 @@
 #   zfs set compression=zstd tm
 #   zfs create tm/markus
 #   zfs create tm/mailina
-#   zfs set refquota=3500G quota=3900G tm/markus     # numbers: ./tm-caps.nix
-#   zfs set refquota=1364G quota=1400G tm/mailina
+#   zfs set refquota=3500G quota=3700G tm/markus     # numbers: ./tm-caps.nix
+#   zfs set refquota=1364G quota=1600G tm/mailina
 #   zfs create -o quota=150G tm/agm2
 #
 # tm/agm2 is no Time Machine target (OPS-1182): one encrypted backup packet of another server, brought by hand. Only root
@@ -33,7 +33,7 @@ let
   caps = import ./tm-caps.nix;
 in
 {
-  # 250G between the image's own limit and Samba's cap: below about 100G of reported room Time Machine starts to delete (OPS-1181).
+  # 250G between the image's own limit and Samba's cap: when Samba reports less than about 100G, Time Machine starts to delete (OPS-1181).
   assertions = lib.mapAttrsToList (user: cap: {
     assertion =
       cap.imageG + 250 <= cap.maxSizeG
