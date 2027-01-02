@@ -6,8 +6,8 @@
 #   zfs set compression=zstd tm
 #   zfs create tm/markus
 #   zfs create tm/mailina
-#   zfs set refquota=3300G quota=3700G tm/markus     # numbers: ./tm-caps.nix
-#   zfs set refquota=1364G quota=1600G tm/mailina
+#   zfs set refquota=3640G quota=3700G tm/markus     # for a new, empty pool; the running one: ./tm-caps.nix
+#   zfs set refquota=1500G quota=1600G tm/mailina
 #   zfs create -o quota=150G tm/agm2
 #
 # tm/agm2 is no Time Machine target (OPS-1182): one encrypted backup packet of another server, brought by hand. Only root
@@ -33,9 +33,13 @@ let
   caps = import ./tm-caps.nix;
 in
 {
+  # 250G between the image's own limit and Samba's cap: when Samba reports less than about 100G, Time Machine starts to delete (OPS-1181).
   assertions = lib.mapAttrsToList (user: cap: {
-    assertion = cap.maxSizeG + 32 <= cap.refquotaG && cap.refquotaG < cap.quotaG;
-    message = "tm-caps.nix ${user}: need maxSizeG + 32G <= refquotaG < quotaG (got ${toString cap.maxSizeG}/${toString cap.refquotaG}/${toString cap.quotaG})";
+    assertion =
+      cap.imageG + 250 <= cap.maxSizeG
+      && cap.maxSizeG + 32 <= cap.refquotaG
+      && cap.refquotaG < cap.quotaG;
+    message = "tm-caps.nix ${user}: need imageG + 250G <= maxSizeG, maxSizeG + 32G <= refquotaG < quotaG (got ${toString cap.imageG}/${toString cap.maxSizeG}/${toString cap.refquotaG}/${toString cap.quotaG})";
   }) caps;
 
   # Best-effort import at boot — an absent/unplugged USB drive must never hang
