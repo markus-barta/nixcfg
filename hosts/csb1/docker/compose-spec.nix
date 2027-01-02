@@ -280,8 +280,8 @@ in
         "traefik.http.middlewares.hausv-pause-https.redirectscheme.scheme=https"
       ];
     };
-    # AEON-13: PAIMOS AEON app (https://aeon.barta.cm). The release is the image pin below;
-    # a release pin changes that one line only (NIX-591 fast lane).
+    # AEON-13: PAIMOS AEON app (https://aeon.barta.cm). Which release runs is written down on the host (`container-version
+    # list`, OPS-1184); the image pin below is the base until the first `set`, and for a host without a record.
     # Database password, session key, messaging key and the AEON-319 doctrine guard key are
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.

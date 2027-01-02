@@ -371,6 +371,8 @@ pkgs.testers.runNixOSTest {
         assert ids() == before
         machine.shutdown()
         boot()
+        # Scripts that people start hold this lock too.
+        machine.succeed("su nobody -s /bin/sh -c 'flock -n -s /run/lock/compose-lab.lock true'")
         expect("show2", "plain1")
 
     with subtest("what must not come is refused and changes nothing"):

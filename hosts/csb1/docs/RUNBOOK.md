@@ -668,6 +668,17 @@ the data; with `--with-data` the copy from before comes back too. The record is
 `/var/lib/container-versions/csb1.json`; if `container-versions-check` fails, look
 there and into `csb1.log` beside it.
 
+### New PAIMOS version (OPS-1184)
+
+DEVOPS brings a release live with the release's own script, without a switch of
+csb1. Between its second dump and its checks the script runs `sudo container-version
+set aeon TAG@sha256:DIGEST --lock-held`: that writes the version down and starts this
+one container. `put` and `back` refuse for `aeon`; the way back is the script of the
+release. `sudo container-version list` shows what counts. From the first `set` on
+the image line in `hosts/csb1/docker/compose-spec.nix` is only the base for a host
+without a record, and a switch never brings an older PAIMOS. A release with new
+settings, or a new `aeon-db` image, still needs a switch before.
+
 ### Pharos 2 cutover (PHAROS-345)
 
 Pharos 2 is read-only: CVEs, updates and reachability. It sends no alerts and
@@ -833,7 +844,7 @@ State 2026-12-22, release 166. This section must stand alone: the detailed proce
 
 | What             | Where                                                                                                                  |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| App              | container `aeon`; the release is one line, the image pin of `aeon` in `docker/compose-spec.nix`                        |
+| App              | container `aeon`; the release that counts: `sudo container-version list` (see "New PAIMOS version")                    |
 | Database         | container `aeon-db` (Postgres 18, pgvector), volume `csb1_aeon_db_data`, 9.8 GB, database and role `aeon`              |
 | Uploaded files   | `/var/lib/csb1-docker/aeon-files`; not in any database dump                                                            |
 | Release dumps    | `/home/mba/aeon-pre-<version>-<time>.dump`, written by the release kit before each switch (0.95 GB)                    |

@@ -289,6 +289,9 @@ in
       "hostdash-auth"
       "hostdash"
     ];
+    # OPS-1184: PAIMOS comes live with DEVOPS's own script (two dumps, barrier, memory check, exact migrations), without a
+    # switch of this host. In its middle stands `container-version set aeon`; the image line in the spec is only the base.
+    versions.aeon.handOver = true;
     # 🔴 removeOrphans stays FALSE on csb1, permanently-until-audited: project
     # csb1 also holds containers the closure does not declare (leftovers).
     # Profile-gated services are exempt from orphan handling (QA-2 verified),
