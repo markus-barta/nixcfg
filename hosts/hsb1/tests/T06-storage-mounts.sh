@@ -136,6 +136,7 @@ fi
 print_test "T06.5 - Time Machine datasets (OPS-226)"
 # Declared caps (GiB) per user — must match hosts/hsb1/tm-caps.nix.
 declare -A WANT_REFQUOTA=([markus]=3640 [mailina]=1500)
+# markus: a live quota of 4330G is no defect until two held snapshots are gone and less than 3300G is used (tm-caps.nix).
 declare -A WANT_QUOTA=([markus]=3700 [mailina]=1600)
 for user in markus mailina; do
   ds="tm/${user}"

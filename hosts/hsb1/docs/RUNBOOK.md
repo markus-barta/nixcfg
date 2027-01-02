@@ -3357,10 +3357,10 @@ ssh mba@192.168.1.101 "docker exec plex curl -s 'http://localhost:32400/library/
 Two datasets, `tm/markus` and `tm/mailina`, each with **two caps** (OPS-226,
 after "Das Backup-Volume ist voll" on 2026-09-22):
 
-| dataset      | refquota (above Samba `max size`, above the image) | quota (hard, incl. snapshots)                      |
-| ------------ | -------------------------------------------------- | -------------------------------------------------- |
-| `tm/markus`  | 3640G (Samba `3600G`, image `3350G`)               | 3700G (live 4330G while two held snapshots remain) |
-| `tm/mailina` | 1500G (Samba `1460G`, image `1200G`)               | 1600G                                              |
+| dataset      | refquota (above Samba `max size`, above the image) | quota (hard, incl. snapshots)                                                    |
+| ------------ | -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `tm/markus`  | 3640G (Samba `3600G`, image `3350G`)               | 3700G (live 4330G until two held snapshots are gone and less than 3300G is used) |
+| `tm/mailina` | 1500G (Samba `1460G`, image `1200G`)               | 1600G                                                                            |
 
 **Sizing rule (OPS-228): TM's cap ≥ 2× the Mac's data.** TM never deletes the
 latest backup and now and then insists on a full re-copy (interrupted session,
@@ -3398,7 +3398,9 @@ a number in `tm-caps.nix` requires the matching live command:
 ```bash
 # a cap that is RAISED: before the switch; a cap that is LOWERED: after it (order below)
 ssh mba@192.168.1.101 "sudo zfs set refquota=1500G quota=1600G tm/mailina"
-ssh mba@192.168.1.101 "sudo zfs set refquota=3640G quota=3700G tm/markus"   # quota only when less than 3300G is used (zfs list tm/markus)
+ssh mba@192.168.1.101 "sudo zfs set refquota=3640G tm/markus"
+# NOT YET (2027-01-02): first the two held snapshots must be gone AND `zfs list tm/markus` must show less than 3300G used
+# ssh mba@192.168.1.101 "sudo zfs set quota=3700G tm/markus"
 ```
 
 `tm-watch.timer` (10 min, Telegram, two-run confirmation) pages when the live
