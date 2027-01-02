@@ -222,8 +222,9 @@ Two ways in, and no published port:
   `POST /api/game/here` (at most 512 bytes; where the player is, once a second while the game runs, SPELD-758) and
   `GET /api/game/signs`, `GET /api/game/signs/missing`, `GET /api/game/sign/<id>.png` (also `.colour.png`), and
   `POST /api/helpers/status`, `POST /api/helpers/version`, `GET /api/helpers/asks`, `POST /api/helpers/asks/<id>`,
-  `GET /api/helpers/wishes`, `GET /api/helpers/here` (at most 16 KiB; asks and wishes since SPELD-629: a helper on the workstation fetches a question for
-  ideas and brings the answer), and `GET` and `POST /api/helpers/surprises/<level>` (at most 64 KiB; SPELD-830: a helper always sends the whole sheet). For each caller, requests a minute on average (burst): the game 120 (60), `/api/game/here` 120 (30) and the signs 240 (60) apart from it, the helpers 60 (30); and at most 8 in flight. Traefik also drops the two headers there. Like
+  `GET /api/helpers/wishes` and `GET /api/helpers/here` (each at most 16 KiB), and
+  `GET` and `POST /api/helpers/surprises/<level>` (at most 64 KiB, because a helper always sends the whole sheet; SPELD-830).
+  With asks and wishes (SPELD-629) a helper on the workstation fetches a question for ideas and brings the answer. For each caller, requests a minute on average (burst): the game 120 (60), `/api/game/here` 120 (30) and the signs 240 (60) apart from it, the helpers 60 (30); and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
 - **New version:** only this container changes, no switch. The spec names the local image `workshop:live`, and the command
