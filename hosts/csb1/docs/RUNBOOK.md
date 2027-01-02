@@ -222,8 +222,9 @@ Two ways in, and no published port:
   `POST /api/game/here` (at most 512 bytes; where the player is, once a second while the game runs, SPELD-758) and
   `GET /api/game/signs`, `GET /api/game/signs/missing`, `GET /api/game/sign/<id>.png` (also `.colour.png`), and
   `POST /api/helpers/status`, `POST /api/helpers/version`, `GET /api/helpers/asks`, `POST /api/helpers/asks/<id>`,
-  `GET /api/helpers/wishes` and `GET /api/helpers/here` (at most 16 KiB; asks and wishes since SPELD-629: a helper on the workstation fetches a question for
-  ideas and brings the answer). For each caller, requests a minute on average (burst): the game 120 (60), `/api/game/here` 120 (30) and the signs 240 (60) apart from it, the helpers 60 (30); and at most 8 in flight. Traefik also drops the two headers there. Like
+  `GET /api/helpers/wishes` and `GET /api/helpers/here` (each at most 16 KiB), and
+  `GET` and `POST /api/helpers/surprises/<level>` (at most 64 KiB, because a helper always sends the whole sheet; SPELD-830).
+  With asks and wishes (SPELD-629) a helper on the workstation fetches a question for ideas and brings the answer. For each caller, requests a minute on average (burst): the game 120 (60), `/api/game/here` 120 (30) and the signs 240 (60) apart from it, the helpers 60 (30); and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
 - **New version:** only this container changes, no switch. The spec names the local image `workshop:live`, and the command
@@ -668,6 +669,18 @@ the data; with `--with-data` the copy from before comes back too. The record is
 `/var/lib/container-versions/csb1.json`; if `container-versions-check` fails, look
 there and into `csb1.log` beside it.
 
+### New PAIMOS version (OPS-1184)
+
+DEVOPS brings a release live with the release's own script, without a switch of
+csb1. Between its second dump and its checks the script runs `sudo container-version
+set aeon TAG@sha256:DIGEST --lock-held`: that writes the version down and starts this
+one container. `put` and `back` refuse for `aeon`; the way back is the script of the
+release. `sudo container-version list` shows what counts. From the first `set` on
+the image line in `hosts/csb1/docker/compose-spec.nix` is only the base for a host
+without a record, and a switch changes nothing about the
+version that runs, in either direction. A release with new
+settings, or a new `aeon-db` image, still needs a switch before.
+
 ### Pharos 2 cutover (PHAROS-345)
 
 Pharos 2 is read-only: CVEs, updates and reachability. It sends no alerts and
@@ -833,16 +846,21 @@ State 2026-12-22, release 166. This section must stand alone: the detailed proce
 
 | What             | Where                                                                                                                  |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| App              | container `aeon`; the release is one line, the image pin of `aeon` in `docker/compose-spec.nix`                        |
+| App              | container `aeon`; from release 175 on `sudo container-version list` says which; before, the image line                 |
 | Database         | container `aeon-db` (Postgres 18, pgvector), volume `csb1_aeon_db_data`, 9.8 GB, database and role `aeon`              |
 | Uploaded files   | `/var/lib/csb1-docker/aeon-files`; not in any database dump                                                            |
-| Release dumps    | `/home/mba/aeon-pre-<version>-<time>.dump`, written by the release kit before each switch (0.95 GB)                    |
+| Release dumps    | `/home/mba/aeon-pre-<version>-<time>.dump`, written by the release's script before each new version (0.95 GB)          |
 | Nightly dump     | `/var/lib/csb1-docker/aeon-postgres-backup-snapshot/aeon.dump` (root), 00:50, then in the 01:30 Restic backup          |
 | Releases on file | `/var/lib/docker-image-gc/keep.d/aeon-live.refs` and `aeon-previous.refs` (see the release baseline under Maintenance) |
 
 There is no `aeon-rollout` unit and no automatic lane. Both were planned (NIX-592, NIX-596) and not built; the release kit below does the work.
 
 ### Deploy a release
+
+From release 175 on the way without a switch counts: "New PAIMOS version (OPS-1184)"
+above. Once `sudo container-version list` names a version for `aeon`, a new image line
+and a switch (steps 2 and 3 here) no longer change what runs. The steps below describe
+the kits up to release 174.
 
 1. **Rehearse the migrations** on a lab machine with a fresh dump of this database (see "Restore drill" below).
 2. **Pin PR:** change only the `aeon` image line to `ghcr.io/inspr-at/aeon:<version>-cli@sha256:<digest>`. The check `aeon-pin-gate` must say `verified` and name this digest. ⚠️ `not_applicable` means it compared nothing, as it did for every `-cli` tag from release 155 until NIX-614: then compare the digest with the published release by hand.

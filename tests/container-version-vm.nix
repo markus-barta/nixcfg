@@ -366,11 +366,17 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a switch, the weekly update and a restart of the machine keep it"):
         before = ids()
+        # The unit allows three starts in five minutes; the cases above have used them up on a fast machine.
+        machine.succeed("systemctl reset-failed compose-lab.service")
         machine.succeed("systemctl restart compose-lab.service")
         machine.succeed("systemctl start compose-lab-update.service")
         assert ids() == before
         machine.shutdown()
         boot()
+        # Scripts that people start hold this lock too, also where an older command has left it closed to them.
+        for _ in range(2):
+            machine.succeed("su nobody -s /bin/sh -c 'flock -n /run/lock/compose-lab.lock true'")
+            machine.succeed("chmod 600 /run/lock/compose-lab.lock && systemd-tmpfiles --create")
         expect("show2", "plain1")
 
     with subtest("what must not come is refused and changes nothing"):

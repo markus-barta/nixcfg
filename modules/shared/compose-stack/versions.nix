@@ -212,6 +212,8 @@ in
     ];
     environment.systemPackages = [ command ];
     environment.etc."container-versions/${stackName}.json".source = settings;
+    # The command writes with umask 077. Were it the first after a boot, a script run by a person could not open the lock.
+    systemd.tmpfiles.rules = [ "f /run/lock/compose-${stackName}.lock 0644 root root -" ];
     # Whether what runs is what is written down. A failed unit is what the daily look at the hosts reports.
     systemd.services.container-versions-check = {
       description = "Compare the running container versions with the record (OPS-1184)";
