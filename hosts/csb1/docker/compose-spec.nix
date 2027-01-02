@@ -280,8 +280,8 @@ in
         "traefik.http.middlewares.hausv-pause-https.redirectscheme.scheme=https"
       ];
     };
-    # AEON-13: PAIMOS AEON app (https://aeon.barta.cm). The release is the image pin below;
-    # a release pin changes that one line only (NIX-591 fast lane).
+    # AEON-13: PAIMOS AEON app (https://aeon.barta.cm). Which release runs is written down on the host (`container-version
+    # list`, OPS-1184); the image pin below is the base until the first `set`, and for a host without a record.
     # Database password, session key, messaging key and the AEON-319 doctrine guard key are
     # host-generated files (aeon-secrets.service);
     # the OIDC client is public (PKCE), so its ID is plain config like PPM's.
@@ -1145,6 +1145,15 @@ in
         "traefik.http.middlewares.workshop-helpers-rate.ratelimit.period=1m"
         "traefik.http.middlewares.workshop-helpers-rate.ratelimit.burst=30"
         "traefik.http.middlewares.workshop-helpers-size.buffering.maxRequestBodyBytes=16384"
+        # A helper reads and writes the surprises of one level; it always sends the whole sheet (SPELD-830).
+        "traefik.http.routers.workshop-surprises.rule=Host(`sd.barta.cm`) && (Method(`GET`) || Method(`POST`)) && PathRegexp(`^/api/helpers/surprises/[A-Za-z0-9]{12}$`)"
+        "traefik.http.routers.workshop-surprises.entrypoints=web-secure"
+        "traefik.http.routers.workshop-surprises.tls=true"
+        "traefik.http.routers.workshop-surprises.tls.certresolver=default"
+        "traefik.http.routers.workshop-surprises.priority=1000"
+        "traefik.http.routers.workshop-surprises.service=workshop-api"
+        "traefik.http.routers.workshop-surprises.middlewares=workshop-api-headers@docker,workshop-helpers-rate@docker,workshop-api-parallel@docker,workshop-surprises-size@docker"
+        "traefik.http.middlewares.workshop-surprises-size.buffering.maxRequestBodyBytes=65536"
         "traefik.http.middlewares.workshop-api-parallel.inflightreq.amount=8"
         # An empty value takes the header off: nobody gets past the sign-in with these from outside.
         "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-Key="
