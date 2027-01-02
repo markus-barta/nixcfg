@@ -80,15 +80,16 @@
       url = "git+ssh://git@github.com/markus-barta/nixcfg-secrets?rev=15042edfef88ae1539396a371254dc1af95a6749";
       flake = false;
     };
-    # HNET pin 155: v270101184227.0.0 (sequence 227; hausnetz 0cc98650, branch release-155e, pull request 788). New since 154: the colour
-    # of the house is a calm frame around the small map, chosen in the map's own menu (HNET-1014).
+    # HNET pin 156: v270102001709.0.0 (sequence 228; hausnetz 94d88f29, branch release-156, pull request 789). New since 155: two new
+    # panels on the page Strom, 'Now' and 'Today', that can be moved and resized (HNET-1006, 1010); the map and the 3D car turn once and
+    # run out softly (HNET-1017); two texts that were still English in the German page (HNET-999).
     # Way back: the previous generation. A re-pin below 152 must drop energy.marketPrices, yearsDir and guestFile and go back to
     # live.json first, below 150 also placeDir, below 149 also energy.liveFile. Then reload open hausnetz pages.
     # A re-pin below 146 must drop car.model and car.modelTurn first, below 144 the whole car block.
     # A re-pin below 104 must drop lights.farbspielLabel first, below 99 also lights.farbspiel and allowedHosts, below
     # 65 also homeAssistant.
     hausnetz = {
-      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=0cc986507b20d4bd9fb234be6a6b79862d44a70f";
+      url = "git+ssh://git@github.com/inspr-at/hausnetz?rev=94d88f29d83cb62dcb97d5b7b64f8dfc6ef8bafb";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-506 / HNET-842: hsb8 and hsb9 share a pin separate from hsb0. It only gets a release
