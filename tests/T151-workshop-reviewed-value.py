@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 SPEC = Path(__file__).resolve().parents[1] / "hosts/csb1/docker/compose-spec.nix"
-REVIEWED = "f90329ad4e97324134ead70c0057af6f4843cd0b7f6d8383a648f1b3bcd6c611"
+REVIEWED = "8e56c374540c368f08b5b857037db46d7d1d956f857dd98f7bf6a5c64eb79349"
 
 
 def load() -> list[dict]:

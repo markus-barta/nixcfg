@@ -223,8 +223,11 @@ Two ways in, and no published port:
   `GET /api/game/signs`, `GET /api/game/signs/missing`, `GET /api/game/sign/<id>.png` (also `.colour.png`), and
   `POST /api/helpers/status`, `POST /api/helpers/version`, `GET /api/helpers/asks`, `POST /api/helpers/asks/<id>`,
   `GET /api/helpers/wishes` and `GET /api/helpers/here` (each at most 16 KiB), and
-  `GET` and `POST /api/helpers/surprises/<level>` (at most 64 KiB, because a helper always sends the whole sheet; SPELD-830).
-  With asks and wishes (SPELD-629) a helper on the workstation fetches a question for ideas and brings the answer. For each caller, requests a minute on average (burst): the game 120 (60), `/api/game/here` 120 (30) and the signs 240 (60) apart from it, the helpers 60 (30); and at most 8 in flight. Traefik also drops the two headers there. Like
+  `GET` and `POST /api/helpers/surprises/<level>` (at most 64 KiB, because a helper always sends the whole sheet; SPELD-830), and
+  for the release page `POST /api/helpers/release`, `POST /api/helpers/live`, `GET /api/helpers/answers`, `POST /api/helpers/answers/<id>` and
+  `GET /api/helpers/answers/picture/<id>` (at most 64 KiB; SPELD-845), and for the level editor `GET` and `POST` on `/api/helpers/pictures`
+  and `/api/helpers/show`, up to three parts deep (at most 4 MiB; SPELD-857).
+  With asks and wishes (SPELD-629) a helper on the workstation fetches a question for ideas and brings the answer. For each caller, requests a minute on average (burst): the game 120 (60), `/api/game/here` 120 (30) and the signs 240 (60) apart from it, the helpers 60 (30), the release page and the pictures 120 (60) together; and at most 8 in flight. Traefik also drops the two headers there. Like
   every service behind Traefik, the app can be reached from the other containers of that network; the same keys apply.
 
 - **New version:** only this container changes, no switch. The spec names the local image `workshop:live`, and the command
@@ -258,6 +261,8 @@ Two ways in, and no published port:
   Under `/var/lib/csb1-docker/workshop/`, `data/` is the live one. `workshop-backup.timer` writes a complete, checked copy to
   `backup/workshop-<time>/` at 01:05 (up to three more tries, normally done long before restic), restic takes everything at
   01:30; the copies stay about 14 days. By hand: `sudo systemctl start workshop-backup`.
+  `pictures/` (in the container `/pictures`) holds pictures that come in through the pages, one file each (SPELD-861). Restic
+  takes the folder along; the copies above, a new version, a way back and a restore leave it alone.
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>`, one of the folders
   `before-restore-<time>`, `before-version-<time>` or `failed-version-<time>`, or such a folder out of restic under the same name. It never takes the live folder: its last changes can be in the `-wal` files. The command checks a copy
   of the given folder, stops the app, puts the live folder aside as `before-restore-<time>/` and makes the checked copy the live
