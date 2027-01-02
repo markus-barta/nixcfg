@@ -1,6 +1,9 @@
 # Text of the status generator (modules/hostdash-status.nix) for test_hostdash_status.py. Only the
 # module and <nixpkgs/lib>: writeShellApplication hands its text through, so nothing is built.
-{ envFile }:
+{
+  envFile,
+  lab ? "/nowhere",
+}:
 let
   lib = import <nixpkgs/lib>;
   evaluated = lib.evalModules {
@@ -27,6 +30,16 @@ let
             "stopping.service"
             "watch.timer"
           ];
+          # The names say what the supervisor's file holds, see test_hostdash_status.py.
+          plannedPauses = lib.genAttrs [
+            "off"
+            "ready"
+            "incident"
+            "halted"
+            "words"
+            "broken"
+            "missing"
+          ] (name: "${lab}/${name}.json");
           mqttEnvFile = envFile;
           mqttExtras.babycam = "home/lab/babycam/health";
         };

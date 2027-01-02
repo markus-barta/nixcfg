@@ -368,14 +368,14 @@ decision by Markus, who must know that no halt holds there.
 
 ### Who else sees the gateway as down at night
 
-| Who                                        | What it shows while planned off                                                            | Where                                                             |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| JoeDesk board (csb0)                       | `gateway: false` and stale broker data from the pusher, no difference to an outage         | `hosts/hsb0/docker/joe-board-pusher/pusher.mjs`                   |
-| Paper desk executor                        | `gatewayReachable: false` in health; quotes, bars and order calls return 503               | `modules/paper-desk-executor/server.mjs`                          |
-| JoeDesk Results producer                   | executor `degraded` because the gateway is not reachable                                   | `modules/joe-results-producer/producer.mjs`                       |
-| HostDash and its Pharos export             | container `ib-gateway` not running; the supervisor row shows only its timer, which is fine | `modules/hostdash-status.nix`, `hosts/hsb0/config.js` in hostdash |
-| Uptime Kuma                                | any monitor on 100.64.0.6:4002; monitors live in its database, not here                    | `uptime-kuma.service` on hsb0                                     |
-| ops-alerts (csb0), fleet-drift, peer-watch | nothing, they do not look at the gateway or at failed units on hsb0                        | `hosts/csb0/ops-alerts.nix`, `hosts/csb1/`                        |
+| Who                                        | What it shows while planned off                                                                                                                                                                          | Where                                            |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| JoeDesk board (csb0)                       | `gateway: false` and stale broker data from the pusher, no difference to an outage                                                                                                                       | `hosts/hsb0/docker/joe-board-pusher/pusher.mjs`  |
+| Paper desk executor                        | `gatewayReachable: false` in health; quotes, bars and order calls return 503                                                                                                                             | `modules/paper-desk-executor/server.mjs`         |
+| JoeDesk Results producer                   | executor `degraded` because the gateway is not reachable                                                                                                                                                 | `modules/joe-results-producer/producer.mjs`      |
+| HostDash and its Pharos export             | "Off as planned, back Mon 08:00" (Pharos: muted), no failure. Down as before when `status.json` says anything but `planned_off`, is older than 15 minutes, or 5 minutes after `next_opening` (HOSTD-100) | `plannedPauses` in `modules/hostdash-status.nix` |
+| Uptime Kuma                                | any monitor on 100.64.0.6:4002; monitors live in its database, not here                                                                                                                                  | `uptime-kuma.service` on hsb0                    |
+| ops-alerts (csb0), fleet-drift, peer-watch | nothing, they do not look at the gateway or at failed units on hsb0                                                                                                                                      | `hosts/csb0/ops-alerts.nix`, `hosts/csb1/`       |
 
 A failed unit used to be the second sign of a halt or an outage, next to the page. In this
 repository only the hausnetz deploy reads failed units on hsb0

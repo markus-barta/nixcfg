@@ -62,11 +62,11 @@
       url = "github:markus-barta/joedesk/2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0";
       flake = false;
     };
-    # HOSTD-97: bounded service-snapshot exporter package for Pharos beacons (#42; NIX-612).
-    # Before: HOSTD-95 push relay and Joe stager cards (#40), HOSTD-96 hsb1 Farbspiel card (#39), HOSTD-93 sign-in expired and cs1 probes (#38), HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
+    # HOSTD-100: a service switched off on a schedule is calm, not a failure (#43).
+    # Before: HOSTD-97 service-snapshot exporter for Pharos beacons (#42; NIX-612), HOSTD-95 push relay and Joe stager cards (#40), HOSTD-96 hsb1 Farbspiel card (#39), HOSTD-93 sign-in expired and cs1 probes (#38), HOSTD-92 hsb0 bookmark forward (#37), HOSTD-91 hsb1 Nachtlicht card (#35), HOSTD-90 csb1 pause-page card (#36),
     # HOSTD-89 (#34), HOSTD-85/86/87 (#31-#33), HOSTD-83 glass-LED board (#30).
     hostdash = {
-      url = "github:markus-barta/hostdash/57f58aa0ad2274984f11e39078a0fe10df2ed780";
+      url = "github:markus-barta/hostdash/2ae3addb7b342a5d2a59e9c820fd8cd297b0c7cf";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # OPS-859: tailscale >= 1.106 (post-quantum WireGuard handshakes) needs Go >= 1.27.4, which the

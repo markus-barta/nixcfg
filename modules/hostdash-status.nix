@@ -172,6 +172,28 @@ let
         fi
       done
 
+      # --- planned pauses (HOSTD-100) -----------------------------------------
+      # A service that its own supervisor switches off on a schedule is stopped, not broken.
+      # The supervisor's file says so: its state, the next opening and the time of its last
+      # look. Only a complete "planned_off" without an incident is passed on, and of that only
+      # the two times. How old the word may be is decided where it is shown.
+      planned_json="{}"
+      ${lib.concatStringsSep "\n" (
+        lib.mapAttrsToList (name: file: ''
+          if word="$(jq -er '
+              select(.state == "planned_off" and .incident == null)
+              | [.next_opening, .updated_at]
+              | select(all(type == "string"
+                  and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$")))
+              | join(" ")' ${lib.escapeShellArg file} 2>/dev/null)" &&
+            back="$(date -d "''${word% *}" +%s 2>/dev/null)" &&
+            looked="$(date -d "''${word#* }" +%s 2>/dev/null)"; then
+            planned_json="$(jq -c --arg k ${lib.escapeShellArg name} --argjson until "$back" --argjson seen "$looked" \
+              '. + {($k): {until: $until, seen: $seen}}' <<<"$planned_json")"
+          fi
+        '') cfg.plannedPauses
+      )}
+
       # --- extras: retained MQTT topics ---------------------------------------
       # Richer, service-specific health than any socket poke — e.g. hsb1's babycam
       # publishes decoder counters proving frames and audio are genuinely MOVING.
@@ -206,6 +228,7 @@ let
         --argjson jobs "$jobs_json" \
         --argjson extras "$extras" \
         --argjson http "$http_json" \
+        --argjson planned "$planned_json" \
         --arg host "${cfg.host}" \
         --argjson generated "$(date +%s)" \
         '({
@@ -217,6 +240,7 @@ let
            units: $units,
            extras: $extras
          } + (if ($jobs | length) > 0 then { jobs: $jobs } else { } end)
+           + (if ($planned | length) > 0 then { planned: $planned } else { } end)
            + (if ($http | length) > 0 then { http: $http } else { } end))' > "$TMP"
 
       # Atomic swap — nginx must never serve a half-written file.
@@ -272,6 +296,20 @@ in
       };
     };
 
+    plannedPauses = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = ''
+        Services that a supervisor switches off on a schedule, as container or unit name to
+        the supervisor's JSON file with `state`, `incident`, `next_opening` and `updated_at`.
+        While its state is `planned_off`, HostDash shows a stopped service as off as planned
+        instead of down; without fresh word it stays down.
+      '';
+      example = {
+        ib-gateway = "/run/ib-gateway-session/status.json";
+      };
+    };
+
     httpProbes = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -288,18 +326,23 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = lib.concatLists (
-      lib.mapAttrsToList (key: url: [
-        {
-          assertion = builtins.match "^[A-Za-z0-9_.-]+$" key != null;
-          message = "services.hostdash.status.httpProbes keys must be container or unit names";
-        }
-        {
-          assertion = builtins.match "^https?://127\\.0\\.0\\.1(:[0-9]+)?(/.*)?$" url != null;
-          message = "services.hostdash.status.httpProbes.${key} must use an http://127.0.0.1 or https://127.0.0.1 URL";
-        }
-      ]) cfg.httpProbes
-    );
+    assertions =
+      lib.mapAttrsToList (key: _: {
+        assertion = builtins.match "^[A-Za-z0-9_.-]+$" key != null;
+        message = "services.hostdash.status.plannedPauses keys must be container or unit names";
+      }) cfg.plannedPauses
+      ++ lib.concatLists (
+        lib.mapAttrsToList (key: url: [
+          {
+            assertion = builtins.match "^[A-Za-z0-9_.-]+$" key != null;
+            message = "services.hostdash.status.httpProbes keys must be container or unit names";
+          }
+          {
+            assertion = builtins.match "^https?://127\\.0\\.0\\.1(:[0-9]+)?(/.*)?$" url != null;
+            message = "services.hostdash.status.httpProbes.${key} must use an http://127.0.0.1 or https://127.0.0.1 URL";
+          }
+        ]) cfg.httpProbes
+      );
 
     # NIX-612: pre-create the directory before Compose can create a root-owned
     # bind source. The login-less writer has no Docker or telemetry credentials.

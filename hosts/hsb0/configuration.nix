@@ -1786,6 +1786,8 @@ assert joeSet.pusher != null && joeSet.executor != null;
     enable = true;
     pharosExporter = hostdashPharos.exporter;
     host = "hsb0";
+    # Off every night and at weekends (OPS-1127): the board shows that as planned, not as a fault.
+    plannedPauses.ib-gateway = "/run/ib-gateway-session/status.json";
     # In flight is a static alias served by hsb0-home, not a systemd service.
     httpProbes = {
       "adguardhome.service" = "http://127.0.0.1:3000/";

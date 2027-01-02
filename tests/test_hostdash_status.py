@@ -56,7 +56,7 @@ class StatusTest(unittest.TestCase):
 
     def generate(self):
         script = json.loads(subprocess.check_output(
-            ["nix-instantiate", "--eval", "--strict", "--json", "--argstr", "envFile", str(self.lab / "env"),
+            ["nix-instantiate", "--eval", "--strict", "--json", "--argstr", "envFile", str(self.lab / "env"), "--argstr", "lab", str(self.lab),
              str(ROOT / "tests/hostdash-status-eval.nix")], text=True))
         script = script.replace("/var/lib/hostdash-status", str(self.lab / "out"))
         (self.lab / "out").mkdir()
@@ -93,6 +93,24 @@ class StatusTest(unittest.TestCase):
             "finished.service": {"ok": True, "last": 1786200000},
             "failed.service": {"ok": False, "last": 1786200000},
         })
+
+    def test_only_a_planned_pause_without_incident_is_passed_on(self):
+        word = {"state": "planned_off", "incident": None,
+                "next_opening": "2027-01-04T08:00:00+01:00", "updated_at": "2027-01-02T14:15:00+00:00"}
+        for name, more in {
+            "off": {},
+            "ready": {"state": "api_ready"},
+            "incident": {"incident": "stop"},
+            "halted": {"next_opening": None},
+            "words": {"next_opening": "tomorrow", "updated_at": "now"},
+        }.items():
+            (self.lab / f"{name}.json").write_text(json.dumps({**word, **more}))
+        (self.lab / "broken.json").write_text("{")
+        status = self.generate()
+        self.assertEqual(status["planned"], {"off": {"until": 1799046000, "seen": 1798899300}})
+
+    def test_without_word_of_a_pause_the_section_is_absent(self):
+        self.assertNotIn("planned", self.generate())
 
 
 if __name__ == "__main__":
