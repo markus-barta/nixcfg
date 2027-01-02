@@ -181,7 +181,7 @@ let
       ${lib.concatStringsSep "\n" (
         lib.mapAttrsToList (name: file: ''
           if word="$(jq -er '
-              select(.state == "planned_off" and .incident == null)
+              select(.state == "planned_off" and has("incident") and .incident == null)
               | [.next_opening, .updated_at]
               | select(all(type == "string"
                   and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$")))

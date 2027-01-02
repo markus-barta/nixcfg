@@ -105,6 +105,7 @@ class StatusTest(unittest.TestCase):
             "words": {"next_opening": "tomorrow", "updated_at": "now"},
         }.items():
             (self.lab / f"{name}.json").write_text(json.dumps({**word, **more}))
+        (self.lab / "silent.json").write_text(json.dumps({k: v for k, v in word.items() if k != "incident"}))
         (self.lab / "broken.json").write_text("{")
         status = self.generate()
         self.assertEqual(status["planned"], {"off": {"until": 1799046000, "seen": 1798899300}})

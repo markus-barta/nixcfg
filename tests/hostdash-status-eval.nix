@@ -35,6 +35,7 @@ let
             "off"
             "ready"
             "incident"
+            "silent"
             "halted"
             "words"
             "broken"
