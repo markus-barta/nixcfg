@@ -190,7 +190,7 @@ in
       exec 9>/run/lock/compose-csb1.lock
       flock -w 240 9 || { echo "a new version, an update, a backup or a restore holds the lock" >&2; exit 1; }
       install -d -m 700 ${root}
-      install -d -m 700 -o 10061 -g 10061 ${root}/data ${root}/backup
+      install -d -m 700 -o 10061 -g 10061 ${root}/data ${root}/backup ${root}/pictures
       # A list that was created again by hand must stay readable for the proxy.
       if [ -e ${dockerRoot}/workshop-auth/subjects ]; then
         chown 0:65532 ${dockerRoot}/workshop-auth/subjects
