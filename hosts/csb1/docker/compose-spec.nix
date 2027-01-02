@@ -1074,6 +1074,8 @@ in
       volumes = [
         "/var/lib/csb1-docker/workshop/data:/data"
         "/var/lib/csb1-docker/workshop/backup:/backup"
+        # Pictures that come in through the pages, as files beside the database: no copy of the data takes them along (SPELD-861).
+        "/var/lib/csb1-docker/workshop/pictures:/pictures"
         # The folder above `live`, so that the program sees a new `live` without a restart (SPELD-583).
         "/var/lib/workshop-diary:/diary:ro"
         (privateBind "/run/agenix/csb1-workshop-vault-key" "/run/secrets/workshop-vault-key")
@@ -1092,7 +1094,7 @@ in
         start_interval = "2s";
       };
       networks = [
-        "traefik" # for the fourteen addresses below only
+        "traefik" # for the addresses below only
         "workshop"
       ];
       labels = [

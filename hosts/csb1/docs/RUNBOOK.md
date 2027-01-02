@@ -261,6 +261,8 @@ Two ways in, and no published port:
   Under `/var/lib/csb1-docker/workshop/`, `data/` is the live one. `workshop-backup.timer` writes a complete, checked copy to
   `backup/workshop-<time>/` at 01:05 (up to three more tries, normally done long before restic), restic takes everything at
   01:30; the copies stay about 14 days. By hand: `sudo systemctl start workshop-backup`.
+  `pictures/` (in the container `/pictures`) holds pictures that come in through the pages, one file each (SPELD-861). Restic
+  takes the folder along; the copies above, a new version, a way back and a restore leave it alone.
 - **Restore:** `sudo workshop-restore /var/lib/csb1-docker/workshop/backup/workshop-<time>`, one of the folders
   `before-restore-<time>`, `before-version-<time>` or `failed-version-<time>`, or such a folder out of restic under the same name. It never takes the live folder: its last changes can be in the `-wal` files. The command checks a copy
   of the given folder, stops the app, puts the live folder aside as `before-restore-<time>/` and makes the checked copy the live
