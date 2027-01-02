@@ -852,7 +852,16 @@ release_stopped_residue() {
   fi
 }
 
+# A game on this Mac: its watcher touches this file while the game runs, so an
+# old one counts as over. Macs without the file never see a pause (OPS-1192).
+game_on() {
+  [ -n "$(find "${CI_VM_GAME_FILE:-$HOME/.aeon/gaming-hold}" -prune -type f -mmin -5 2>/dev/null)" ]
+}
 runtime_allowed() {
+  if game_on; then
+    log 'a game runs on this Mac; ci stays off until it is over'
+    return 1
+  fi
   if [ -e "$state/disabled" ] || [ -L "$state/disabled" ]; then
     log 'runtime disabled; clear with ci-vm enable'
     return 1
@@ -905,7 +914,10 @@ if { [ "$action" = start ] || [ "$action" = tick ]; } && ! runtime_allowed; then
   vm_status
   if [ "$running" = true ]; then
     heavy_retain || log "ERROR: heavy lock retain failed: $heavy_retain_error"
-    if stop_if_idle 'runtime switch/interlock: draining ci'; then :; else
+    # The game comes first: no drain, a job under way ends with the VM.
+    force=false
+    if game_on; then force=true; fi
+    if stop_if_idle 'runtime switch/interlock: draining ci' "$force"; then :; else
       rc=$?
       [ "$rc" -eq 3 ] || exit "$rc"
     fi

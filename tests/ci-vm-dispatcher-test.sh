@@ -2060,6 +2060,29 @@ for dispatch_mode in on-demand always-on; do
 done
 echo 'ok runtime off switch: both modes refuse explicit/automatic starts, retain active workers and stop after drain'
 
+# While a game runs (its file is renewed every minute) nothing starts, and a
+# running ci stops at once, also in the middle of a job. An old file is no game.
+for dispatch_mode in on-demand always-on; do
+  new_case
+  export CI_VM_MODE=$dispatch_mode CI_TEST_SCENARIO=queued
+  mkdir -p "$HOME/.aeon"
+  touch "$HOME/.aeon/gaming-hold"
+  run_tick
+  unchanged && [[ "$(calls 'GET\|POST')" == 0 ]] || fail 'a tick during a game started or polled GitHub'
+  if /bin/bash "$dispatcher" start >"$case_dir/out" 2>&1; then fail 'explicit start during a game succeeded'; fi
+  unchanged || fail 'explicit start during a game booted ci'
+  touch -t 202001010000 "$HOME/.aeon/gaming-hold"
+  run_tick
+  started || fail 'an old game file kept ci off'
+  export CI_TEST_WORKER=0
+  touch "$HOME/.aeon/gaming-hold"
+  run_tick
+  [[ "$(calls 'colima stop')" == 1 && "$(<"$case_dir/vm")" == stopped ]] || fail 'a game did not stop the busy ci'
+  run_tick
+  [[ "$(calls 'colima start')" == 1 && "$(calls 'colima stop')" == 1 ]] || fail 'ci restarted during a game'
+done
+echo 'ok game: both modes start nothing, stop a busy ci at once and go on when the file is old'
+
 new_case
 python3 - "$CI_VM_STATE_DIR" "$dispatcher" <<'SWITCH_CONTENTION'
 import fcntl
