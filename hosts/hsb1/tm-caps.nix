@@ -38,25 +38,42 @@
 # lowered one AFTER it (RUNBOOK, "Changing caps"); for OPS-1166 that is:
 #   zfs set refquota=1364G quota=1600G tm/mailina     # raised: before
 #   zfs set refquota=3300G quota=3600G tm/markus      # lowered: after
-# and for OPS-1181 (only a raised quota, before):
-#   zfs set refquota=3300G quota=3700G tm/markus
+# and for OPS-1181 (2027-01-02), after both images got their own limit (below):
+#   zfs set refquota=3500G quota=3900G tm/markus      # raised: before
+#   zfs set refquota=1364G quota=1400G tm/mailina     # lowered: after
 #
-# 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
-# of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away. tm/markus got its last
-# 100G on 2026-12-30 (OPS-1181), because one large old snapshot ate the headroom.
+# 3900G + 1400G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
+# of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away.
+#
+# THE LIMIT THAT COUNTS IS INSIDE THE IMAGE (OPS-1181, 2027-01-02): imageG is
+# the size of the APFS container in the Mac's sparsebundle. Samba counts band
+# files; when Time Machine deletes a backup, blocks inside get free, but hardly
+# any band gets empty, so Samba goes on reporting the same little room and Time
+# Machine deletes the next one, and the next (2026-12-29: every backup but the
+# newest). `hdiutil compact` gives almost nothing back. A container that ends
+# well below Samba's cap can never fill it with bands, and the smaller number,
+# the one Time Machine goes by, is then the free room inside, which rises with
+# each deleted backup. Small model, same number of backups: 1 of 40 left without the limit,
+# 56 of 60 with it. Set on the Mac, once, as root, with the backup mounted:
+#   diskutil apfs resizeContainer <physical store> <imageG * 1073741824>B    (0 = back to the whole image)
+# The store is the image's whole disk, it has no partition map; diskutil's own
+# "g" would be 10^9 bytes. Tried on an encrypted image of the same make: the
+# limit survives opening it again, and the way back works.
 {
   markus = {
     dataset = "tm/markus";
     path = "/srv/tm/markus";
-    refquotaG = 3300; # ≥ 2× the Mac's ~1.6T of data
-    quotaG = 3700; # 400G snapshot budget → sanoid keeps 3 dailies (tm-pool.nix)
-    maxSizeG = 3250;
+    refquotaG = 3500; # ≥ 2× the Mac's ~1.6T of data
+    quotaG = 3900; # 400G snapshot budget → sanoid keeps 3 dailies (tm-pool.nix)
+    maxSizeG = 3460;
+    imageG = 3200; # the data reached up to 3157G on 2027-01-02, so nothing had to move
   };
   mailina = {
     dataset = "tm/mailina";
     path = "/srv/tm/mailina";
     refquotaG = 1364; # 1300G Samba cap + 64G margin
-    quotaG = 1600; # 236G snapshot budget → 7 dailies
+    quotaG = 1400; # with 1050G in the image that leaves 350G for 7 dailies
     maxSizeG = 1300;
+    imageG = 1050; # the data reached up to 906G on 2027-01-02
   };
 }

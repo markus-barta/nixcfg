@@ -3359,15 +3359,23 @@ after "Das Backup-Volume ist voll" on 2026-09-22):
 
 | dataset      | refquota (= TM's cap, mirrored by Samba `max size`) | quota (hard, incl. snapshots) |
 | ------------ | --------------------------------------------------- | ----------------------------- |
-| `tm/markus`  | 3300G (Samba `3250G`)                               | 3700G                         |
-| `tm/mailina` | 1364G (Samba `1300G`)                               | 1600G                         |
+| `tm/markus`  | 3500G (Samba `3460G`, image `3200G`)                | 3900G                         |
+| `tm/mailina` | 1364G (Samba `1300G`, image `1050G`)                | 1400G                         |
 
 **Sizing rule (OPS-228): TM's cap ≥ 2× the Mac's data.** TM never deletes the
 latest backup and now and then insists on a full re-copy (interrupted session,
 periodic verification); a 1.6T Mac on a 2.2T cap then needs 1.6T free next to
 a 1.5T latest backup → "Backup-Volume ist voll" (2026-09-22 15:42, after the
-OPS-226 fix). mbp2607 ≈ 1.6T → 3250G cap; mbp2606 up to 0.65T → 1300G cap (OPS-1166). If a Mac's
+OPS-226 fix). mbp2607 ≈ 1.6T → 3200G image; mbp2606 up to 0.5T → 1050G image (OPS-1166, OPS-1181). If a Mac's
 data grows past half its cap, resize (tm-caps.nix) or the message returns.
+
+**The limit that counts is inside the image (OPS-1181, 2027-01-02).** Samba
+counts band files, and a deleted backup hardly ever empties a whole band: the
+reported room stays small and Time Machine deletes one backup after the other
+(2026-12-29: all but the newest). So the APFS container inside each sparsebundle
+ends 250G below Samba's cap (`imageG`); Time Machine then goes by the free room
+inside, which rises with each deleted backup. It is set once on the Mac. After a
+backup is made anew (a new sparsebundle) it is missing and has to be set again.
 
 All numbers live in `hosts/hsb1/tm-caps.nix`; `tm-pool.nix` asserts at eval
 time that Samba's cap sits ≥ 32G under the refquota. Time Machine only ever
@@ -3387,8 +3395,8 @@ a number in `tm-caps.nix` requires the matching live command:
 
 ```bash
 # a cap that is RAISED: before the switch; a cap that is LOWERED: after it (order below)
-ssh mba@192.168.1.101 "sudo zfs set refquota=1364G quota=1600G tm/mailina"
-ssh mba@192.168.1.101 "sudo zfs set refquota=3300G quota=3700G tm/markus"
+ssh mba@192.168.1.101 "sudo zfs set refquota=1364G quota=1400G tm/mailina"
+ssh mba@192.168.1.101 "sudo zfs set refquota=3500G quota=3900G tm/markus"
 ```
 
 `tm-watch.timer` (10 min, Telegram, two-run confirmation) pages when the live
@@ -3425,7 +3433,7 @@ space than ZFS grants:
    `/srv/tm/mailina/mbp2606.sparsebundle/com.apple.TimeMachine.SnapshotHistory.plist`.
 8. Measure one full backup of each Mac from its own log, without mounting the
    backup: `/usr/bin/log show --last 6h --info --predicate 'process == "backupd"' | grep 'Total Items in Backup'`.
-   The value after `p:` (used on disk, in GB of 10^9 bytes) must stay under half the Samba cap (mbp2607 1625G, mbp2606 650G); if not,
+   The value after `p:` (used on disk, in GB of 10^9 bytes) must stay under half the limit (mbp2607 1600G, mbp2606 525G: half the image); if not,
    raise that cap or exclude more. (2026-12-28: 1.03 TB and 381 GB.)
 
 **Every backup of a Mac fails within a second, `BACKUP_FAILED_DISCONNECTED_NETWORK (26)`, "no volume mounted at this path"** — first rule out hsb1: the other Mac backs up, `systemctl is-active samba-smbd` says active, and the Mac reaches hsb1. Then the Mac's own `backupd` hangs on a mount that is gone (OPS-1166, 2026-12-28, mbp2606: no backup from 03:54 to 11:26). Suspected trigger: `tmutil listbackups` mounted the backup for browsing, and a minute later the running backup was stopped. `tmutil startbackup` did not help, and `backupd` stayed alive after a plain `killall`. With `Running = 0` in `tmutil status`: `sudo killall -9 backupd` on the Mac; macOS starts it again by itself. Then `tmutil startbackup`, check that `tmutil status` reaches `Copying`, and later that the backup finished. Scripts that stop backups must not call `tmutil listbackups` or `tmutil latestbackup`; the dates of the finished backups are also in the settings: `defaults read /Library/Preferences/com.apple.TimeMachine Destinations`, block `SnapshotDates`.
