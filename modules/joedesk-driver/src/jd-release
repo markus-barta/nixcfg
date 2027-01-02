@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# JD_JOEDESK_DIR, JD_GH, JD_TMP_ROOT, JD_STATE_DIR. Bootstrap with the verified
+# JD_LIVE_VERSION and JD_LIVE_AT (RFC 3339). JD_REPLAY_TIME requires --dry-run --base.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+usage() {
+  echo 'Usage: jd-release [--dry-run [--base SHA] [--print-diff]]'
+  echo 'Reserve a stable UTC coordinate on green main and prepare a two-commit PR.'
+}
+options "$@"
+((${#args[@]} == 0)) || stop "jd-release takes no PR numbers"
+repo=$APP clone=$JOE
+base_for "$clone" "$repo"
+previous=$(git -C "$JOE" log --first-parent -1 --format=%H "$base" -- release.json)
+prior=$(git -C "$JOE" show -s --format=%s "$previous")
+[[ $prior =~ ^Merge\ pull\ request\ #([0-9]+)\ .*work/joed-r([0-9]+)-release$ ]] ||
+  stop "could not identify last release PR on first-parent main"
+prior_pr=${BASH_REMATCH[1]} prior_seq=${BASH_REMATCH[2]}
+if [[ $previous == "$base" ]]; then
+  log "no new merged changes"
+  echo "https://github.com/$repo/pull/$prior_pr"
+  exit 0
+fi
+seq=$((prior_seq + 1))
+branch=work/joed-r$seq-release
+files=(README.md docs/adr/0001-joedesk-architecture.md package.json public/joe/{index.html,joe-version.js}
+  release.json release/preparation.json scripts/browser-p6.mjs test/{account-hero,preview-capture,release}.mjs)
+prepare_branch
+if [[ -n $remote ]]; then
+  [[ $(git -C "$JOE" rev-parse "$remote~2") == "$base" &&
+    $(git -C "$JOE" show -s --format=%s "$remote") == "Reseal the release closure for sequence $seq" ]] ||
+    stop "existing coordinate is based on another main or has unexpected commits"
+  reuse "${files[@]}" release/closure.json scripts/check-release.mjs
+fi
+main_ci "$base"
+tempdir
+worktree "$clone" "$base"
+[[ $(jq -r .release_sequence release.json) == "$prior_seq" ]] || stop "sequence mismatch"
+git diff --quiet "$previous" "$base" -- contracts/ release/contracts.json || stop "contract change needs coordinated review"
+check node scripts/check-release.mjs
+
+record_change() {
+  local item
+  item=$(pr "$repo" "$1")
+  jq -ce --arg sha "$2" 'select(.state=="MERGED" and .headRefOid==$sha) | {number,title,headRefOid}' <<<"$item" >>"$scratch/changes" ||
+    stop "cannot verify merged PR #$1 at $2"
+}
+# Main uses merge commits. For an integration, expand its reseal subject and
+# verify each feature number against the ordered octopus parents.
+git rev-list --first-parent --reverse "$previous..$base" >"$scratch/merges"
+while read -r sha; do
+  subject=$(git show -s --format=%s "$sha")
+  [[ $subject =~ ^Merge\ pull\ request\ #([0-9]+)\  ]] || stop "unexpected direct commit $sha on main"
+  number=${BASH_REMATCH[1]}
+  feature=$(git rev-parse "$sha^2")
+  if [[ $subject == *"/work/joed-r$seq-integration" ]]; then
+    data=$(pr "$repo" "$number")
+    jq -e --arg sha "$feature" '.state=="MERGED" and .headRefOid==$sha' <<<"$data" >/dev/null ||
+      stop "unverified integration #$number"
+    read -ra parents <<<"$(git show -s --format=%P "$feature^")"
+    ids=$(git show -s --format=%s "$feature" | grep -oE '#[0-9]+' | tr -d '#')
+    mapfile -t numbers <<<"$ids"
+    ((${#numbers[@]} + 1 == ${#parents[@]})) || stop "integration parent count mismatch"
+    for i in "${!numbers[@]}"; do record_change "${numbers[i]}" "${parents[i + 1]}"; done
+  else
+    record_change "$number" "$feature"
+  fi
+done <"$scratch/merges"
+
+evidence=$STATE/live.json
+if [[ ! -s $evidence || $replay ]]; then
+  [[ -n ${JD_LIVE_VERSION:-} && -n ${JD_LIVE_AT:-} ]] || stop "supply JD_LIVE_VERSION and JD_LIVE_AT from verified healthz evidence"
+  evidence=$scratch/live.json
+  jq -n --arg version "$JD_LIVE_VERSION" --arg at "$JD_LIVE_AT" '{version:$version,at:$at}' >"$evidence"
+fi
+utc=${JD_REPLAY_TIME:-$(date -u +%FT%TZ)}
+if [[ -n $remote ]]; then utc=$(git show "$remote:release/preparation.json" | jq -er .reservation.reserved_at); fi
+node "$BIN/lib/coordinate.mjs" "$scratch" "$previous" "$prior_pr" "$utc" "$evidence"
+version=$(jq -er .version release.json)
+expect_files "$base" "${files[@]}"
+commit "New release coordinate (sequence $seq)"
+reseal
+expect_files HEAD release/closure.json scripts/check-release.mjs
+commit "Reseal the release closure for sequence $seq"
+expect_files "$base" "${files[@]}" release/closure.json scripts/check-release.mjs
+quick_checks
+check npm run test:release
+check env TZ=UTC node --test test/release.mjs
+check node --test test/account-hero.mjs test/preview-capture.mjs
+check node --test test/adoption.mjs
+check npm run test:contracts
+# These two CPU-heavy runs cover overlapping fixtures. Keep both historical
+# invocations, but run them concurrently and collect both exit statuses.
+check node --test test/signed-out-presentation.mjs test/signed-out-pages.mjs &
+signed=$!
+check npm run test:ui &
+ui=$!
+wait_checks "$signed" "$ui"
+title="New release coordinate (sequence $seq: $version)"
+body="Reserved $version at $utc from $base (green main CI $run). Ticket is null.
+$(jq -r .note release.json)
+
+Previous and last deployed release $(jq -r '.previous_release | .version + " at " + .source_commit + ", " + .note' release/preparation.json).
+Coordinate and closure reseal in separate commits. Package, release, UTC, presentation, adoption, contracts and UI checks passed."
+publish

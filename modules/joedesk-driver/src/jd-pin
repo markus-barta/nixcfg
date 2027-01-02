@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# JD_JOEDESK_DIR, JD_NIXCFG_DIR, JD_GH, JD_TMP_ROOT. Nix needs nix-command and flakes.
+# JD_EXPECT_SOURCE binds a driver request to the merged coordinate.
+set -euo pipefail
+# shellcheck source=lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+usage() {
+  echo 'Usage: jd-pin [--dry-run [--base NIXCFG_SHA] [--print-diff]] VERSION'
+  echo 'Verify JoeDesk main CI evidence, prefetch Nix and prepare a seven-file board pin.'
+}
+options "$@"
+[[ ${#args[@]} == 1 && ${args[0]:-} =~ ^[0-9]{12}\.0\.0$ ]] || stop "expected one CalVer3 version"
+version=${args[0]}
+repo=$CFG clone=$NIX
+base_for "$clone" "$repo"
+tip=$(main_sha "$APP")
+object "$JOE" "$tip"
+tempdir
+git -C "$JOE" log --first-parent --format='%H' "$tip" -- release.json >"$scratch/releases"
+source_sha=''
+while read -r sha; do
+  release=$(git -C "$JOE" show "$sha:release.json" 2>/dev/null) || continue
+  if [[ $(jq -r .version <<<"$release") == "$version" ]]; then
+    source_sha=$sha; break
+  fi
+done <"$scratch/releases"
+[[ -n $source_sha && ${JD_EXPECT_SOURCE:-$source_sha} == "$source_sha" ]] || stop "no matching main release for $version"
+seq=$(jq -er .release_sequence <<<"$release")
+[[ $seq =~ ^[1-9][0-9]*$ ]] || stop "invalid release sequence"
+prior=$((seq - 1))
+branch=work/joed-r$seq-pin
+files=(flake.lock flake.nix hosts/csb0/{docker/joe-board/README.md,docs/RUNBOOK.md,joedesk-release.json}
+  scripts/rehearse-joedesk.mjs tests/T100-joedesk-release.py)
+prepare_branch
+if [[ -n $remote ]]; then
+  [[ $(git -C "$NIX" show "$remote:hosts/csb0/joedesk-release.json" | jq -r .sets.v2.board.rev) == "$source_sha" ]] ||
+    stop "existing pin targets a different source"
+  reuse "${files[@]}"
+  [[ $(git -C "$NIX" rev-parse "$remote^") == "$base" ]] || stop "orphan pin has a different base"
+fi
+worktree "$JOE" "$source_sha"
+subject=$(git show -s --format=%s HEAD)
+[[ $subject =~ ^Merge\ pull\ request\ #([0-9]+)\ .*/work/joed-r$seq-release$ ]] || stop "source is not a main coordinate merge"
+coordinate=${BASH_REMATCH[1]}
+integration=''
+subject=$(git show -s --format=%s HEAD^)
+if [[ $subject =~ ^Merge\ pull\ request\ #([0-9]+)\ .*/work/joed-r$seq-integration$ ]]; then integration=${BASH_REMATCH[1]}; fi
+main_ci "$source_sha"
+timeout -k 10 180 "$GH" run download "$run" -R "$APP" -n joedesk-release-set -D "$scratch/set" 2>/dev/null ||
+  retry "could not download joedesk-release-set from run $run"
+manifest=$scratch/set/release-set.json
+[[ -s $manifest && -s $manifest.sha256 && ! -L $manifest && ! -L $manifest.sha256 ]] || stop "missing release-set files"
+digest=$(sha256sum "$manifest")
+digest=${digest%% *}
+[[ $(<"$manifest.sha256") == "$digest  release-set.json" ]] || stop "release-set SHA256 mismatch"
+log "release-set SHA256 $digest"
+node scripts/verify-release-set.mjs "$manifest" --commit "$source_sha" >&2
+jq -e --arg run "$run" --arg attempt "$attempt" --arg version "$version" --arg app "$APP" '
+    .source.repository==$app and .source.ref=="refs/heads/main" and .source.event=="push" and
+    .version==$version and .validation_run.id==$run and .validation_run.attempt==$attempt and
+    .validation_run.workflow=="ci" and .reproducible.checked==true and .reproducible.identical==true' "$manifest" >/dev/null ||
+  stop "unexpected release evidence or CI identity"
+# A rerun may have started while the artifact was being fetched.
+selected=$run/$attempt
+main_ci "$source_sha"
+[[ $run/$attempt == "$selected" ]] || retry "main CI changed during artifact download"
+modified=$(git show -s --format=%ct HEAD)
+check node scripts/check-release.mjs
+worktree "$clone" "$base"
+[[ $(jq -r .sets.v2.board.release_sequence hosts/csb0/joedesk-release.json) == "$prior" ]] ||
+  stop "main must pin release $prior"
+nar=$(nix --extra-experimental-features 'nix-command flakes' flake prefetch --json "github:$APP/$source_sha" |
+  jq -er .hash) || stop "Nix flake prefetch failed"
+log "NAR $nar"
+node "$BIN/lib/pin.mjs" "$scratch" "$nar" "$modified" "$coordinate" "$integration"
+expect_files "$base" "${files[@]}"
+check node --check scripts/rehearse-joedesk.mjs
+check python3 tests/T100-joedesk-release.py
+check python3 tests/T100-joedesk-release.py --joedesk-source "$scratch/joe"
+check python3 tests/T76-joe-slash-routing.py --labels-only
+expect_files "$base" "${files[@]}"
+title="csb0: joedesk board pin release $prior -> $seq ($version)"
+commit "$title"
+body="JoeDesk #$coordinate, $source_sha from main CI $run attempt $attempt.
+Release-set SHA256 $digest. NAR $nar.
+$(jq -r '"Image " + .image.digest + ", closure " + .closure_sha256 + ", contract set " + .contracts.contract_set_sha256' "$manifest")
+Rollback source $(jq -r .previous_release.source_commit "$scratch/joe/release/preparation.json").
+T100 plain and with exact source and T76 labels passed. Downstream pins unchanged."
+publish
