@@ -78,6 +78,7 @@ for options, needle in [
     ("{ brakes.desks.nope.newPerDay = 25; }", "does not exist"),
     ("{ brakes.desks.j.perNameRiskEur = 100; }", "does not exist"),
     ("{ brakes.fleetConcurrent = 0; }", "positive"),
+    ("{ brakes.fleetConcurrent = 81; }", "more than EUR 400000 in total"),
 ]:
     rejected = evaluate(options)
     assert rejected.returncode != 0, options

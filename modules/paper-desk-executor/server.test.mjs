@@ -150,7 +150,7 @@ test("peer allowlist rejects every source that is not listed", async (t) => {
   assert.equal(body.brakes.newPerDay, 2);
   assert.equal(body.brakes.concurrent, 3);
   assert.equal(body.brakes.fleetConcurrent, 6);
-  assert.equal(body.brakes.notionalEur, 1000);
+  assert.equal(body.brakes.notionalEur, 15000);
   assert.equal(body.brakes.dailyRiskEur, 0);
   assert.equal(body.brakes.dailyRiskEurLimit, 50);
   assert.equal(body.brakes.placementBlockedOnInitDay, false);
@@ -916,8 +916,8 @@ test("OPS-816 the 422 answer, its replay and the 400 answer name the rule with i
   t.mock.method(console, "error", () => {});
   const execute = async (intent) => evaluatePlacement(intent, { positions: [], openOrders: [] }, { placements: [] }, { stockType: "COMMON", usdToEur: 0.9205 });
   const ctx = await start(t, { execute });
-  const intent = valid({ order: { ...valid().order, quantity: 18, limitPrice: 60.87, stopPrice: 60.4 } });
-  const refusal = { code: "invalid_intent", reason: "intent validation failed", rule: "notional_eur", detail: "notional 1028.73 exceeds EUR 1000", value: 1028.73, limit: 1000, quantity: 18 };
+  const intent = valid({ order: { ...valid().order, quantity: 60, limitPrice: 60.87, stopPrice: 60.4 } });
+  const refusal = { code: "invalid_intent", reason: "intent validation failed", rule: "per_name_risk_eur", detail: "per-name risk 26.48 exceeds EUR 25", value: 26.48, limit: 25, quantity: 60 };
   for (const replay of [{}, { idempotentReplay: true }]) {
     const { status, body } = await post(ctx.url, intent);
     assert.equal(status, 422);

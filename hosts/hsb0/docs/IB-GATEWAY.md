@@ -451,8 +451,8 @@ order reference thesis IDs). Server exceptions return a stable `code` and
 
 A refused order rule (`code: "invalid_intent"`) also names itself: `rule` and
 `detail`, and for the caps `value`, `limit` and, where it counts, `quantity`,
-for example `"rule": "notional_eur", "detail": "notional 1028.73 exceeds EUR
-1000", "value": 1028.73, "limit": 1000, "quantity": 18` (OPS-816). EUR values
+for example `"rule": "per_name_risk_eur", "detail": "per-name risk 26.48 exceeds
+EUR 25", "value": 26.48, "limit": 25, "quantity": 60` (OPS-816). EUR values
 include the 2% FX buffer. Rules: `side`, `quantity`, `trigger_side`,
 `stop_side`, `min_stop_fraction`, `fx_rate`, `halt`, `contract_type`,
 `per_name_risk_eur`, `notional_eur`, `init_day`, `new_per_day`,
@@ -656,7 +656,12 @@ or incomplete evidence, a remaining working order, or a fill leaves the
 cancel outcome uncertain and requires reconciliation before retry.
 
 KEEP, never sell, flatten, or close: **SXR8** (1401 shares) and **TSLA**
-(1 share). Brakes: EUR 25 per name and EUR 1000 notional stay global. Daily
+(1 share). Brakes: EUR 25 per name and EUR 15000 notional stay global. The stop is
+at least 0.5% away, so EUR 25 of risk end an order near EUR 5000, before the
+notional limit. The executor refuses to start when `fleetConcurrent` times that
+size is above EUR 400000 (at most 80 names). Both sizes count the prices in the
+order: a SELL that fills above the price used for notional is larger, and later
+price moves are not included. It does not add up open positions (OPS-1190). Daily
 risk, new orders and concurrent names are per desk. Stage-0 defaults, used by
 j3, j4, joel and any desk without an override, are EUR 50, 2 new names and 3
 concurrent names, with a fleet ceiling of EUR 50 and 6 concurrent names. hsb0

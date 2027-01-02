@@ -19,7 +19,9 @@ export const FOREIGN_ALERT_SINCE = "2026-10-12T00:00:00Z";
 export const LIMITS = Object.freeze({
   perNameRiskEur: 25,
   dailyRiskEur: 50,
-  notionalEur: 1000,
+  notionalEur: 15000,
+  // Ceiling for all names together, checked at startup and not per order (OPS-1190).
+  possibleGrossEur: 400000,
   newPerDay: 2,
   concurrent: 3,
   fleetConcurrent: 6,
@@ -39,6 +41,10 @@ function fail(message, publicCode = "invalid_intent") {
 function refuse(rule, detail, numbers = {}) {
   throw Object.assign(new Error(detail), { publicCode: "invalid_intent", publicRule: { rule, detail, ...numbers } });
 }
+
+// The per-name risk and the closest stop bound an order more tightly than
+// notionalEur, at the order's own prices and up to the cent rounding.
+const LARGEST_ORDER_EUR = Math.min(LIMITS.notionalEur, LIMITS.perNameRiskEur / LIMITS.minStopFraction);
 
 const BRAKE_TOP_FIELDS = Object.freeze(["fleetConcurrent", "fleetDailyRiskEur", "desks"]);
 const BRAKE_DESK_FIELDS = Object.freeze(["newPerDay", "concurrent", "dailyRiskEur"]);
@@ -72,6 +78,9 @@ export function parseBrakeOverrides(raw = process.env.PAPER_DESK_BRAKES) {
   const extra = Object.keys(parsed).filter((key) => !BRAKE_TOP_FIELDS.includes(key));
   if (extra.length) fail(`PAPER_DESK_BRAKES has unsupported field(s): ${extra.join(", ")}`, "invalid_brakes");
   const fleetConcurrent = parsed.fleetConcurrent === undefined ? LIMITS.fleetConcurrent : positiveInt(parsed.fleetConcurrent, "fleetConcurrent");
+  // Counted at the order's own prices: a SELL that fills above the price used for
+  // notional and later price moves are not part of this ceiling.
+  if (fleetConcurrent * LARGEST_ORDER_EUR > LIMITS.possibleGrossEur) fail(`fleetConcurrent ${fleetConcurrent} allows more than EUR ${LIMITS.possibleGrossEur} in total`, "invalid_brakes");
   const fleetDailyRiskEur = parsed.fleetDailyRiskEur === undefined ? LIMITS.dailyRiskEur : positiveInt(parsed.fleetDailyRiskEur, "fleetDailyRiskEur");
   const desksIn = parsed.desks === undefined ? {} : parsed.desks;
   if (!desksIn || typeof desksIn !== "object" || Array.isArray(desksIn)) fail("PAPER_DESK_BRAKES desks must be an object", "invalid_brakes");
