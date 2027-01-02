@@ -1041,7 +1041,7 @@ in
     };
     # ============================================
     # Workshop (NIX-615): a small tool for ONE person. Secrets, folders and the nightly copy: ../workshop.nix.
-    # Two ways in, nothing else: workshop-auth after a sign-in, and exactly fourteen addresses for two programs,
+    # Two ways in, nothing else: workshop-auth after a sign-in, and the addresses listed below for two programs,
     # each with a bearer key of its own. Every other request without the proxy's key gets 401 from the app itself.
     # ============================================
     workshop = {
@@ -1154,6 +1154,26 @@ in
         "traefik.http.routers.workshop-surprises.service=workshop-api"
         "traefik.http.routers.workshop-surprises.middlewares=workshop-api-headers@docker,workshop-helpers-rate@docker,workshop-api-parallel@docker,workshop-surprises-size@docker"
         "traefik.http.middlewares.workshop-surprises-size.buffering.maxRequestBodyBytes=65536"
+        # The release page beside the game (SPELD-845): its content, a sign of life every 3 seconds, and the answers.
+        "traefik.http.routers.workshop-release.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/release`) || Path(`/api/helpers/live`) || PathRegexp(`^/api/helpers/answers/[A-Za-z0-9_-]{1,64}$`))) || (Method(`GET`) && (Path(`/api/helpers/answers`) || PathRegexp(`^/api/helpers/answers/picture/[A-Za-z0-9_-]{1,64}([.][a-z0-9]{2,5})?$`))))"
+        "traefik.http.routers.workshop-release.entrypoints=web-secure"
+        "traefik.http.routers.workshop-release.tls=true"
+        "traefik.http.routers.workshop-release.tls.certresolver=default"
+        "traefik.http.routers.workshop-release.priority=1000"
+        "traefik.http.routers.workshop-release.service=workshop-api"
+        "traefik.http.routers.workshop-release.middlewares=workshop-api-headers@docker,workshop-release-rate@docker,workshop-api-parallel@docker,workshop-surprises-size@docker"
+        "traefik.http.middlewares.workshop-release-rate.ratelimit.average=120"
+        "traefik.http.middlewares.workshop-release-rate.ratelimit.period=1m"
+        "traefik.http.middlewares.workshop-release-rate.ratelimit.burst=60"
+        # Pictures of the things for the level editor, and what it shows (SPELD-857).
+        "traefik.http.routers.workshop-pictures.rule=Host(`sd.barta.cm`) && (Method(`GET`) || Method(`POST`)) && PathRegexp(`^/api/helpers/(pictures|show)(/[A-Za-z0-9_-]{1,64}([.][a-z0-9]{2,5})?){0,3}$`)"
+        "traefik.http.routers.workshop-pictures.entrypoints=web-secure"
+        "traefik.http.routers.workshop-pictures.tls=true"
+        "traefik.http.routers.workshop-pictures.tls.certresolver=default"
+        "traefik.http.routers.workshop-pictures.priority=1000"
+        "traefik.http.routers.workshop-pictures.service=workshop-api"
+        "traefik.http.routers.workshop-pictures.middlewares=workshop-api-headers@docker,workshop-release-rate@docker,workshop-api-parallel@docker,workshop-pictures-size@docker"
+        "traefik.http.middlewares.workshop-pictures-size.buffering.maxRequestBodyBytes=4194304"
         "traefik.http.middlewares.workshop-api-parallel.inflightreq.amount=8"
         # An empty value takes the header off: nobody gets past the sign-in with these from outside.
         "traefik.http.middlewares.workshop-api-headers.headers.customrequestheaders.X-Workshop-Key="
