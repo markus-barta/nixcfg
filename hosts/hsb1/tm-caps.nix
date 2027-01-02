@@ -40,12 +40,14 @@
 #   zfs set refquota=1364G quota=1600G tm/mailina     # raised: before
 #   zfs set refquota=3300G quota=3600G tm/markus      # lowered: after
 # and for OPS-1181 (2027-01-02):
-#   zfs set refquota=3640G quota=4330G tm/markus      # raised: before
+#   zfs set refquota=3640G tm/markus                  # raised: before
 #   zfs set refquota=1500G quota=1600G tm/mailina     # raised: before
-# tm/markus keeps 4330G while two held snapshots of December stay. They go by
-# hand; only when the dataset uses less than 3300G: quota=3700G, here and live.
+# tm/markus stays at quota=4330G live while two held snapshots of December need
+# it. They go by hand; only when the dataset uses less than 3300G:
+#   zfs set quota=3700G tm/markus
+# Until then tm-watch names the difference, and it is right to.
 #
-# Then 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
+# 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
 # of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away.
 #
 # THE LIMIT THAT COUNTS IS INSIDE THE IMAGE (OPS-1181, 2027-01-02): imageG is
@@ -69,7 +71,7 @@
     dataset = "tm/markus";
     path = "/srv/tm/markus";
     refquotaG = 3640; # ≥ 2× the Mac's ~1.6T of data
-    quotaG = 4330; # for now, see above; then 3700 → sanoid keeps 3 dailies (tm-pool.nix)
+    quotaG = 3700; # 350G above the image, of which tm-watch keeps 150G free → 3 dailies (tm-pool.nix)
     maxSizeG = 3600;
     imageG = 3350; # macOS allowed no less than 3319G on 2027-01-02 (the data reach up to 3157G)
   };
