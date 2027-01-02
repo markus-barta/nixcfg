@@ -205,7 +205,7 @@ assert not {"minio", "hausv-org"}.intersection(targets), "inactive/excluded serv
 expected = sorted(name for name, service in services.items()
                   if service["hasImage"] and not service["profiles"]
                   and name not in contract["exclusions"] + contract["versions"])
-assert sorted(contract["versions"]) == ["pharos-beacon", "pharosd"], "container-version owns Pharos on csb1 (OPS-1184)"
+assert sorted(contract["versions"]) == ["aeon", "pharos-beacon", "pharosd"], "container-version owns Pharos and PAIMOS on csb1 (OPS-1184)"
 assert expected and sorted(targets) == expected, "eligible image pull set changed"
 assert len(contract["rejected"]) == 1, "unknown exclusion did not fail its assertion"
 assert "ops297-unknown-service" in contract["rejected"][0]["message"]
