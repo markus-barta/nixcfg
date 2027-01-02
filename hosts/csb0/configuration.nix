@@ -82,6 +82,7 @@ assert inputs.joedesk.rev == joeSet.board.rev;
     # (verified live) — reaps the retired watchtower container.
     removeOrphans = true;
     autoUpdate.enable = true;
+    autoUpdate.backup.enable = true;
     # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
     # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
     hostRootCertificates.services = [

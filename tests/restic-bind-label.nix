@@ -27,6 +27,7 @@ let
         config = {
           nixcfg.composeStack = {
             inherit spec;
+            before = if publicOnly then { enabled = false; } else host.config.nixcfg.composeStack.before;
             # OPS-430: the host's list, so that the result is the host's own.
             hostRootCertificates =
               if publicOnly then

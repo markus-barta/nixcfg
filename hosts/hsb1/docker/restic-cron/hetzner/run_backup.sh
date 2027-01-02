@@ -1,6 +1,8 @@
 #!/bin/sh
 set -u
 
+before=${1:-}
+
 RESTIC_BIN="${RESTIC_BIN:-/usr/local/bin/restic}"
 JQ_BIN="${JQ_BIN:-jq}"
 SSMTP_BIN="${SSMTP_BIN:-ssmtp}"
@@ -100,10 +102,6 @@ send_report() {
   } | "$SSMTP_BIN" "$MAIL_TO"
 }
 
-message_file="$(mktemp)" || exit 70
-trap 'rm -f "$message_file"' EXIT
-
-echo 'Starting hsb1 backup.'
 # Restic prunes excluded directories. Skip Docker's other children so the
 # volumes dataset stays reachable, even when Docker adds new storage drivers.
 set -- --exclude '/backup/var/lib/docker/.*'
@@ -121,7 +119,7 @@ done
 
 # Keep Plex databases, Media and Metadata. Re-claim the server after restore.
 plex='/backup/var/lib/docker/volumes/plex-config/Library/Application Support/Plex Media Server'
-"$RESTIC_BIN" backup --host hsb1 "$@" \
+set -- "$@" \
   --exclude "$plex/Cache" --exclude "$plex/Logs" \
   --exclude "$plex/Preferences.xml" \
   --exclude '/backup/var/lib/nixcfg-secrets-access' \
@@ -134,7 +132,18 @@ plex='/backup/var/lib/docker/volumes/plex-config/Library/Application Support/Ple
   --exclude '/backup/var/lib/ncps-db' \
   --exclude '/backup/var/lib/systemd/coredump' \
   --exclude '/backup/var/lib/containerd' \
-  --exclude "${RESTIC_EXCLUDE_NIGHTLIGHT_KEYS:-*/aqara-nightlight/desk-keys}" \
+  --exclude "${RESTIC_EXCLUDE_NIGHTLIGHT_KEYS:-*/aqara-nightlight/desk-keys}"
+
+if [ -n "$before" ]; then
+  exec "$RESTIC_BIN" backup --host hsb1 "$@" --json --tag before-update --tag "$before" \
+    --exclude '*.env' --exclude '*.age' --files-from-raw /dev/stdin
+fi
+
+message_file="$(mktemp)" || exit 70
+trap 'rm -f "$message_file"' EXIT
+
+echo 'Starting hsb1 backup.'
+"$RESTIC_BIN" backup --host hsb1 "$@" \
   /backup/etc /backup/var/lib /backup/home /backup/root \
   >"$message_file" 2>&1
 restic_status="$?"

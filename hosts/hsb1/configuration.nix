@@ -336,6 +336,7 @@ in
     # the stopped v1 pixdcon container; its bind-mounted data stays on disk.
     removeOrphans = true;
     autoUpdate.enable = true;
+    autoUpdate.backup.enable = true;
     # OPS-430: these images still trust a root that was withdrawn after they were built. Drop a name
     # once its image is newer; scripts/container-root-check.py in the ops repository looks into images.
     hostRootCertificates.services = [

@@ -1,6 +1,9 @@
 #!/bin/sh
 set -u
 
+before=${1:-}
+set --
+
 RESTIC_BIN="${RESTIC_BIN:-/usr/local/bin/restic}"
 JQ_BIN="${JQ_BIN:-jq}"
 SSMTP_BIN="${SSMTP_BIN:-ssmtp}"
@@ -98,13 +101,19 @@ send_report() {
   } | "$SSMTP_BIN" "$MAIL_TO"
 }
 
+set -- "$@" \
+  --exclude '*/cache/*' --exclude '*.log*' \
+  --exclude '/backup/var/lib/joe-board/*.next'
+
+if [ -n "$before" ]; then
+  exec "$RESTIC_BIN" backup --host csb0 "$@" --json --tag before-update --tag "$before" \
+    --exclude '*.env' --exclude '*.age' --files-from-raw /dev/stdin
+fi
+
 message_file="$(mktemp)" || exit 70
 trap 'rm -f "$message_file"' EXIT
-
 echo 'Starting csb0 backup.'
-"$RESTIC_BIN" backup --host csb0 \
-  --exclude '*/cache/*' --exclude '*.log*' \
-  --exclude '/backup/var/lib/joe-board/*.next' \
+"$RESTIC_BIN" backup --host csb0 "$@" \
   /backup/var/lib/docker/volumes /backup/var/lib/joe-board /backup/var/lib/csb0-docker \
   /backup/home /backup/root /backup/etc \
   >"$message_file" 2>&1

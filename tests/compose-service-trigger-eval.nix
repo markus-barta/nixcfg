@@ -23,6 +23,7 @@ let
             spec.services = {
               home.image = "home";
               smtp.image = image;
+              restic-cron-hetzner.build = ".";
             };
           };
         }
@@ -43,7 +44,33 @@ let
     reconcile = false;
     serviceRestartTriggers.smtp = [ "/secret/one" ];
   };
+  updater = evaluate "relay:1" { autoUpdate.enable = true; };
+  disabled = evaluate "relay:1" {
+    autoUpdate = {
+      enable = true;
+      backup.enable = false;
+    };
+  };
+  enabled = evaluate "relay:1" {
+    autoUpdate = {
+      enable = true;
+      backup.enable = true;
+    };
+  };
+  before = enabled.systemd.services.compose-lab-update;
 in
+assert
+  updater.systemd.units."compose-lab-update.service".unit
+  == disabled.systemd.units."compose-lab-update.service".unit;
+assert builtins.match ".*compose-before-update.*" before.script != null;
+assert builtins.match ".*/bin/container-before recover" before.postStop != null;
+assert
+  enabled.systemd.timers.compose-lab-update.timerConfig
+  == updater.systemd.timers.compose-lab-update.timerConfig;
+assert
+  enabled.nixcfg.composeStack.renderedSpec.services.restic-cron-hetzner.environment.RESTIC_BIN
+  == "/usr/local/bin/compose-before-restic";
+assert enabled.nixcfg.composeStack.autoUpdate.backup.timeout == 600;
 assert changed (stack "/secret/two" "relay:1") == [ "compose-lab-smtp.service" ];
 assert changed (stack "/secret/one" "relay:2") == [ "compose-lab.service" ];
 assert

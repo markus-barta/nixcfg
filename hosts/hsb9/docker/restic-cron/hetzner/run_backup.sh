@@ -1,6 +1,8 @@
 #!/bin/sh
 set -u
 
+before=${1:-}
+
 RESTIC_BIN="${RESTIC_BIN:-/usr/local/bin/restic}"
 JQ_BIN="${JQ_BIN:-jq}"
 SSMTP_BIN="${SSMTP_BIN:-ssmtp}"
@@ -100,10 +102,6 @@ send_report() {
   } | "$SSMTP_BIN" "$MAIL_TO"
 }
 
-message_file="$(mktemp)" || exit 70
-trap 'rm -f "$message_file"' EXIT
-
-echo 'Starting hsb9 backup.'
 # Restic prunes excluded directories. Skip Docker's other children so the
 # volumes dataset stays reachable, even when Docker adds new storage drivers.
 set -- --exclude '/backup/var/lib/docker/.*'
@@ -187,11 +185,22 @@ for app in homeassistant mosquitto; do
   done
 done
 
-"$RESTIC_BIN" backup --host hsb9 "$@" \
+set -- "$@" \
   --exclude '/backup/**/cache/*' \
   --exclude '/backup/**/*.log' --exclude '/backup/**/*.log.[0-9]*' --exclude '/backup/**/*.log.gz' \
   --exclude '/backup/var/lib/systemd/coredump' \
-  --exclude '/backup/var/lib/containerd' \
+  --exclude '/backup/var/lib/containerd'
+
+if [ -n "$before" ]; then
+  exec "$RESTIC_BIN" backup --host hsb9 "$@" --json --tag before-update --tag "$before" \
+    --exclude '*.env' --exclude '*.age' --files-from-raw /dev/stdin
+fi
+
+message_file="$(mktemp)" || exit 70
+trap 'rm -f "$message_file"' EXIT
+
+echo 'Starting hsb9 backup.'
+"$RESTIC_BIN" backup --host hsb9 "$@" \
   /backup/mounts/homeassistant /backup/mounts/mosquitto /backup/etc \
   /backup/var/lib /backup/home /backup/root \
   >"$message_file" 2>&1
