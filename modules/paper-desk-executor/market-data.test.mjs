@@ -318,13 +318,14 @@ test("legacy finished rows complete history without an exported historicalDataEn
 test("bars default to 24, allow 78 and choose a duration including session gaps", async () => {
   const standard = fixture({ broker: { bars: bars(90) } });
   const result = await standard.request("/v1/bars?symbol=AAPL&desk=j");
-  assert.equal(result.body.bars.length, 24); assert.equal(standard.broker.histories[0].duration, "7200 S");
+  // Every request fetches the maximum 78 bars so one IB request serves any count.
+  assert.equal(result.body.bars.length, 24); assert.equal(standard.broker.histories[0].duration, "3 D");
   const fullSession = fixture({ broker: { bars: bars(90) } });
   assert.equal((await fullSession.request(barsUrl("AAPL", 78))).body.bars.length, 78);
   assert.equal(fullSession.broker.histories[0].duration, "3 D"); // Monday needs Friday's remaining bars.
   const weekend = fixture({ time: Date.parse("2026-10-11T18:00:00Z") });
   assert.equal((await weekend.request(barsUrl("AAPL", 24))).status, 200);
-  assert.equal(weekend.broker.histories[0].duration, "2 D");
+  assert.equal(weekend.broker.histories[0].duration, "3 D");
 });
 
 test("IB can return fewer bars without inventing any", async () => {
@@ -407,7 +408,7 @@ test("global bucket protects both endpoints; cache hits do not consume tokens", 
   const h = fixture();
   for (const symbol of ["AAPL", "MSFT", "IBM"]) assert.equal((await h.request(quoteUrl(symbol))).status, 200);
   const denied = await h.request(barsUrl("NVDA"));
-  assert.deepEqual(denied, { status: 429, body: { status: "rate_limited", retry_after_s: 1 } });
+  assert.deepEqual(denied, { status: 429, body: { status: "rate_limited", retry_after_s: 1, scope: "fleet", limit: "data_tokens" } });
   assert.equal(h.broker.connections.length, 3);
   assert.equal((await h.request(quoteUrl())).body.cached, true);
   h.advance(2000);
@@ -426,26 +427,29 @@ test("a denied contract-lookup reservation refunds its first data token", async 
   assert.equal(h.broker.connections.length, 4); assert.equal(h.broker.lookups.length, 2);
 });
 
-test("historical budget enforces a rolling 60 requests per ten minutes", async () => {
+test("historical budget enforces a rolling 150 requests per ten minutes with fleet-scoped 429s", async () => {
   const h = fixture({ broker: { bars: bars(1) } });
-  for (let index = 0; index < 60; index += 1) {
+  for (let index = 0; index < 150; index += 1) {
     assert.equal((await h.request(barsUrl(`S${index}`, 1))).status, 200, String(index));
-    h.advance(9000);
+    h.advance(3000);
   }
+  // 150 requests spread over 450 s: the window is full, the oldest ages out in 150 s.
   const limit = await h.request(barsUrl("NEW", 1));
-  assert.deepEqual(limit, { status: 429, body: { status: "rate_limited", retry_after_s: 60 } });
-  assert.equal(h.broker.histories.length, 60);
-  assert.equal(h.broker.connections.length, 60); assert.equal(h.broker.lookups.length, 60);
-  h.advance(60_000);
+  assert.deepEqual(limit, { status: 429, body: { status: "rate_limited", retry_after_s: 150, scope: "fleet", limit: "bars_budget" } });
+  assert.equal(h.broker.histories.length, 150);
+  assert.equal(h.broker.connections.length, 150); assert.equal(h.broker.lookups.length, 150);
+  const health = (await h.request("/v1/health")).body.marketData.bars;
+  assert.equal(health.budget.used, 150); assert.equal(health.budget.remaining, 0); assert.equal(health.limited.fleet, 1);
+  h.advance(150_000);
   assert.equal((await h.request(barsUrl("NEW", 1))).status, 200);
-  assert.equal(h.broker.histories.length, 61);
+  assert.equal(h.broker.histories.length, 151);
 });
 
 test("failed historical requests cannot repeat for 15 seconds, across counts and desks", async () => {
   const h = fixture({ broker: { historyError: 162 } });
   assert.equal((await h.request(barsUrl())).status, 503);
   h.broker.historyError = null;
-  assert.deepEqual(await h.request(barsUrl("AAPL", 25, "joe")), { status: 429, body: { status: "rate_limited", retry_after_s: 15 } });
+  assert.deepEqual(await h.request(barsUrl("AAPL", 25, "joe")), { status: 429, body: { status: "rate_limited", retry_after_s: 15, scope: "fleet", limit: "contract_spacing" } });
   h.advance(14_000);
   assert.equal((await h.request(barsUrl())).body.retry_after_s, 1);
   assert.equal(h.broker.connections.length, 1); assert.equal(h.broker.lookups.length, 1);
@@ -454,14 +458,16 @@ test("failed historical requests cannot repeat for 15 seconds, across counts and
   assert.equal(h.broker.lookups.length, 1);
 });
 
-test("increasing a cached bar count cannot bypass contract pacing", async () => {
-  const h = fixture();
-  await h.request(barsUrl("AAPL", 2));
-  assert.equal((await h.request(barsUrl("AAPL", 3))).status, 429);
-  assert.equal((await h.request(barsUrl("AAPL", 1))).body.cached, true);
-  assert.equal(h.broker.connections.length, 1); assert.equal(h.broker.lookups.length, 1);
+test("one IB request serves every bar count, in either order", async () => {
+  const h = fixture({ broker: { bars: bars(90) } });
+  const small = await h.request(barsUrl("AAPL", 2));
+  assert.equal(small.body.bars.length, 2); assert.equal(small.body.cached, false);
+  const large = await h.request(barsUrl("AAPL", 78, "joe"));
+  assert.equal(large.status, 200); assert.equal(large.body.bars.length, 78); assert.equal(large.body.cached, true);
+  assert.equal(h.broker.histories.length, 1); assert.equal(h.broker.connections.length, 1);
+  assert.deepEqual(large.body.bars.slice(-2), small.body.bars);
   h.advance(15_000);
-  assert.equal((await h.request(barsUrl("AAPL", 3))).status, 200);
+  assert.equal((await h.request(barsUrl("AAPL", 3))).body.cached, true);
 });
 
 test("invalid symbols, desks and counts fail before connecting, including on a cache hit", async () => {
@@ -800,7 +806,7 @@ test("queue-full retry hints cap at one request budget and round to integers of 
     await flushMicrotasks();
     const queued = Array.from({ length: 15 }, () => h.request(quoteUrl("AAPL", "joe")));
     const full = await h.request(quoteUrl("OVERFLOW"));
-    assert.deepEqual(full, { status: 429, body: { status: "rate_limited", retry_after_s: expected } });
+    assert.deepEqual(full, { status: 429, body: { status: "rate_limited", retry_after_s: expected, scope: "fleet", limit: "queue" } });
     assert.ok(Number.isInteger(full.body.retry_after_s) && full.body.retry_after_s >= 1);
     assert.equal(h.broker.connections.length, 1);
     for (const [field, value] of defaults) held.api.emit(events.tickPrice, held.id, field, value);
@@ -841,7 +847,7 @@ test("queue waits expire after one request budget plus 100ms and retry hints sta
   await flushMicrotasks();
   const queued = Array.from({ length: 15 }, (_, index) => h.request(quoteUrl(`S${index}`)));
   const full = await h.request(quoteUrl("OVERFLOW"));
-  assert.deepEqual(full, { status: 429, body: { status: "rate_limited", retry_after_s: 2 } });
+  assert.deepEqual(full, { status: 429, body: { status: "rate_limited", retry_after_s: 2, scope: "fleet", limit: "queue" } });
   t.mock.timers.tick(1999);
   await flushMicrotasks();
   assert.equal(activeFinished, false);
@@ -855,7 +861,7 @@ test("queue waits expire after one request budget plus 100ms and retry hints sta
   assert.equal(h.audit.filter((row) => row.outcome === "rate_limited").length, 1);
   t.mock.timers.tick(1);
   for (const result of await Promise.all(queued.slice(1))) {
-    assert.deepEqual(result, { status: 429, body: { status: "rate_limited", retry_after_s: 2 } });
+    assert.deepEqual(result, { status: 429, body: { status: "rate_limited", retry_after_s: 2, scope: "fleet", limit: "queue" } });
   }
   for (const [field, value] of defaults) held[1].api.emit(events.tickPrice, held[1].id, field, value);
   assert.equal((await queued[0]).status, 200);
@@ -1092,4 +1098,152 @@ test("order stock resolution uses a real ten-second timer and fails fast on erro
   const missingApi = new missing.runtime.IBApi({ host: "100.64.0.6", port: 4002, clientId: 707 });
   await assert.rejects(resolveStock({ ...session, api: missingApi }, "AAPL"), { code: "contract_not_found" });
   assert.deepEqual(timed.broker.forbidden, []); assert.deepEqual(missing.broker.forbidden, []);
+});
+
+// ---- Shared bars cache, coalescing and per-desk fair share ----
+async function until(check) {
+  for (let index = 0; index < 500 && !check(); index += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.ok(check(), "condition not reached");
+}
+function finishHistory(held, rows = bars(30)) {
+  for (const row of rows) held.api.emit(events.historicalData, held.id, ...row);
+  held.api.emit(events.historicalDataEnd, held.id, "start", "end");
+}
+const healthBars = async (h) => (await h.request("/v1/health")).body.marketData.bars;
+
+test("simultaneous identical bars requests from several desks share one IB request", async () => {
+  let held;
+  const h = fixture({ broker: { noHistoryEnd: true, onHistory: (api, id) => { held = { api, id }; } } });
+  const leader = h.request(barsUrl("AAPL", 24, "j"));
+  await until(() => held);
+  const joiners = [h.request(barsUrl("AAPL", 2, "j2")), h.request(barsUrl("AAPL", 78, "joel")), h.request(barsUrl("AAPL", 24, "joe"))];
+  await flushMicrotasks();
+  finishHistory(held);
+  const results = await Promise.all([leader, ...joiners]);
+  assert.deepEqual(results.map((row) => row.status), [200, 200, 200, 200]);
+  assert.deepEqual(results.map((row) => row.body.bars.length), [24, 2, 30, 24]);
+  assert.equal(results[0].body.cached, false); assert.equal(results[0].body.coalesced, undefined);
+  for (const row of results.slice(1)) { assert.equal(row.body.cached, true); assert.equal(row.body.coalesced, true); }
+  assert.equal(h.broker.histories.length, 1); assert.equal(h.broker.connections.length, 1);
+  const hit = await h.request(barsUrl("AAPL", 5, "j3"));
+  assert.equal(hit.body.cached, true); assert.equal(hit.body.coalesced, undefined);
+  const health = await healthBars(h);
+  assert.deepEqual({ ...health.cache, entries: 0 }, { hits: 1, misses: 1, coalesced: 3, entries: 0, ttlSeconds: 60, fetchCount: 78 });
+  assert.equal(health.cache.entries, 1);
+  // Only the desk whose request reached IB is charged.
+  assert.equal(health.budget.used, 1); assert.equal(health.budget.byDesk.j, 1); assert.equal(health.budget.byDesk.j2, 0);
+  assert.equal(h.audit.filter((row) => row.cached).length, 4);
+});
+
+test("a shared bars request survives its first client disconnecting but is cancelled when all leave", async () => {
+  let held; let response;
+  const h = fixture({ broker: { noHistoryEnd: true, onHistory: (api, id) => { held = { api, id }; } } });
+  const leader = h.request(barsUrl("AAPL", 24, "j"), { onResponse: (res) => { response = res; } });
+  await until(() => held);
+  const joiner = h.request(barsUrl("AAPL", 24, "joe"));
+  await flushMicrotasks();
+  response.destroyed = true; response.emit("close");
+  assert.deepEqual(await leader, { status: undefined, body: undefined });
+  assert.deepEqual(h.broker.cancelledHistories, []);
+  finishHistory(held);
+  assert.equal((await joiner).status, 200);
+  assert.equal(h.broker.histories.length, 1);
+
+  let solo; let gone;
+  const h2 = fixture({ broker: { noHistoryEnd: true, onHistory: (api, id) => { solo = { api, id }; } } });
+  const only = h2.request(barsUrl("MSFT", 24, "j"), { onResponse: (res) => { gone = res; } });
+  await until(() => solo);
+  gone.destroyed = true; gone.emit("close");
+  assert.deepEqual(await only, { status: undefined, body: undefined });
+  await until(() => h2.broker.cancelledHistories.length === 1);
+  assert.equal(h2.broker.live.size, 0);
+  assert.equal((await healthBars(h2)).cache.coalesced, 0);
+});
+
+test("a failed shared bars request fails every waiting desk the same way", async () => {
+  let held;
+  const h = fixture({ broker: { noHistoryEnd: true, onHistory: (api, id) => { held = { api, id }; } } });
+  const leader = h.request(barsUrl("AAPL", 24, "j"));
+  await until(() => held);
+  const joiner = h.request(barsUrl("AAPL", 24, "joe"));
+  await flushMicrotasks();
+  held.api.emit(events.error, new Error("historical data unavailable"), 162, held.id);
+  const [first, second] = await Promise.all([leader, joiner]);
+  assert.equal(first.status, 503); assert.deepEqual(second, first);
+  assert.equal(h.broker.histories.length, 1);
+});
+
+test("fair share: a sweeping desk cannot starve the others and 429s name the scope", async () => {
+  const h = fixture({ broker: { bars: bars(1) }, marketData: { historyBudget: 10 } });
+  const step = async (symbol, desk) => { h.advance(3000); return h.request(barsUrl(symbol, 1, desk)); };
+  assert.equal((await step("J0", "j")).status, 200);
+  for (let index = 0; index < 4; index += 1) assert.equal((await step(`W${index}`, "joe")).status, 200, String(index));
+  // joe has used 4 of its share of 5; its fifth request is still inside the share.
+  assert.equal((await step("W4", "joe")).status, 200);
+  // Past its share, joe may only use what is left after j's unused share (4 of 5).
+  const refused = await step("W5", "joe");
+  assert.equal(refused.status, 429);
+  assert.equal(refused.body.scope, "desk"); assert.equal(refused.body.limit, "bars_desk_share"); assert.equal(refused.body.desk, "joe");
+  assert.ok(Number.isInteger(refused.body.retry_after_s) && refused.body.retry_after_s >= 1 && refused.body.retry_after_s <= 600);
+  // The refused desk stays active and keeps its share; j still gets its own.
+  for (let index = 1; index < 5; index += 1) assert.equal((await step(`J${index}`, "j")).status, 200, `J${index}`);
+  const full = await step("J5", "j");
+  assert.equal(full.status, 429); assert.equal(full.body.scope, "fleet"); assert.equal(full.body.limit, "bars_budget");
+  assert.equal(h.broker.histories.length, 10);
+  const health = await healthBars(h);
+  assert.deepEqual(health.limited, { fleet: 1, desk: 1 });
+  assert.equal(health.budget.limit, 10); assert.equal(health.budget.used, 10); assert.equal(health.budget.remaining, 0);
+  assert.deepEqual(health.budget.byDesk, { j: 5, j2: 0, j3: 0, j4: 0, j5: 0, joe: 5, joel: 0 });
+  assert.deepEqual(health.budget.activeDesks, ["j", "joe"]);
+  // Once the window rolls over, the refused desk is served again.
+  h.advance(600_000);
+  assert.equal((await step("W5", "joe")).status, 200);
+});
+
+test("a joiner is not refused for another desk's share and runs its own request", async () => {
+  let held;
+  const h = fixture({ broker: { bars: bars(1), hungQuote: true, onQuote: (api, id) => { held = { api, id }; } }, marketData: { historyBudget: 4 } });
+  const step = async (symbol, desk) => { h.advance(3000); return h.request(barsUrl(symbol, 1, desk)); };
+  assert.equal((await step("S0", "joe")).status, 200);
+  assert.equal((await step("A1", "j")).status, 200);
+  assert.equal((await step("A2", "j")).status, 200);
+  const refused = await step("A3", "j");
+  assert.equal(refused.body.scope, "desk");
+  h.advance(3000);
+  const blocker = h.request(quoteUrl("Q", "j2"));
+  await until(() => held);
+  const jRequest = h.request(barsUrl("X", 1, "j"));
+  await flushMicrotasks();
+  const joeRequest = h.request(barsUrl("X", 1, "joe"));
+  await flushMicrotasks();
+  for (const [field, value] of defaults) held.api.emit(events.tickPrice, held.id, field, value);
+  held.api.emit(events.tickSnapshotEnd, held.id);
+  assert.equal((await blocker).status, 200);
+  const [jResult, joeResult] = await Promise.all([jRequest, joeRequest]);
+  assert.equal(jResult.status, 429); assert.equal(jResult.body.scope, "desk"); assert.equal(jResult.body.desk, "j");
+  assert.equal(joeResult.status, 200); assert.equal(joeResult.body.cached, false);
+});
+
+test("429 responses carry a Retry-After header matching retry_after_s", async () => {
+  let sent;
+  const capture = { onResponse: (res) => { const writeHead = res.writeHead; res.writeHead = (code, headers) => { sent = headers; writeHead.call(res, code); }; } };
+  const h = fixture({ broker: { bars: bars(1) }, marketData: { historyBudget: 1 } });
+  assert.equal((await h.request(barsUrl("AAPL", 1), capture)).status, 200);
+  assert.equal(sent["retry-after"], undefined);
+  const denied = await h.request(barsUrl("MSFT", 1, "joe"), capture);
+  assert.equal(denied.status, 429); assert.equal(denied.body.scope, "fleet");
+  assert.equal(sent["retry-after"], String(denied.body.retry_after_s));
+});
+
+test("health exposes bars cache counters and the budget without secrets", async () => {
+  const h = fixture({ broker: { bars: bars(3) } });
+  await h.request(barsUrl("AAPL", 3)); await h.request(barsUrl("AAPL", 3, "joe")); await h.request(barsUrl("MSFT", 3, "joe"));
+  const body = (await h.request("/v1/health")).body.marketData;
+  assert.deepEqual(Object.keys(body), ["bars"]);
+  assert.deepEqual(Object.keys(body.bars), ["cache", "budget", "limited"]);
+  assert.deepEqual({ ...body.bars.cache }, { hits: 1, misses: 2, coalesced: 0, entries: 2, ttlSeconds: 60, fetchCount: 78 });
+  assert.deepEqual(body.bars.budget, {
+    limit: 150, windowSeconds: 600, used: 2, remaining: 148, contractSpacingSeconds: 15, activeDesks: ["j", "joe"], fairShare: 75,
+    byDesk: { j: 1, j2: 0, j3: 0, j4: 0, j5: 0, joe: 1, joel: 0 }, cooldownSeconds: 0,
+  });
 });

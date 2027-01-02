@@ -5,11 +5,26 @@ export const MARKET_DATA_CLIENT_ID = 707;
 const QUOTE_TTL = 15_000;
 // Allow staggered price callbacks to settle without waiting for IB's ~12s end.
 const QUOTE_SETTLE_MS = 1500;
+// Bars are five-minute candles, so the newest forming bar moves slowly: one
+// minute is a fifth of a bar and still lets desks that scan within a minute of
+// each other share a single IB request.
 const BARS_TTL = 60_000;
+// Every bars request fetches this many bars (the API maximum). One IB request
+// then serves any count 1..78, so a desk asking for more bars than an earlier
+// desk never needs a second request for the same symbol.
+const BARS_FETCH_COUNT = 78;
 const CONTRACT_TTL = 3_600_000;
 const RECONNECT_DELAY = 1000;
 const HISTORY_WINDOW = 600_000;
 const HISTORY_SPACING = 15_000;
+// Fleet-wide budget of IB historical requests per rolling HISTORY_WINDOW.
+// IB's published 60 per ten minutes (plus the 6 per 2 s and identical-request
+// 15 s rules) are "pacing violations for small bars (30 secs or less)"; IB has
+// lifted the hard limits for bar sizes of one minute and above, leaving only
+// soft load balancing. This executor only requests 5-minute bars, one request
+// at a time (IB allows 50 open), so 150 per ten minutes is 2.5x the old
+// self-imposed 60 and still a modest 15 requests a minute.
+const HISTORY_BUDGET = 150;
 const TOKEN_CAPACITY = 6;
 const TOKEN_INTERVAL = 1000;
 const MAX_PENDING = 16;
@@ -309,15 +324,27 @@ export function createMarketData(options = {}) {
   // A request can wait for the previous disconnect and for one 326 retry.
   const requestBudgetMs = timeoutMs + 2 * reconnectDelayMs;
   const queueWaitMs = requestBudgetMs + QUEUE_MARGIN_MS;
-  const rateLimited = (ms) => new DataError(429, {
-    status: "rate_limited", retry_after_s: Math.max(1, Math.ceil(ms / 1000)),
-  });
-  const queueLimited = (ms) => rateLimited(Math.min(ms, requestBudgetMs));
+  // scope "desk": this desk used up its fair share of the shared budget while
+  // other desks still hold theirs; waiting or lowering its own rate helps.
+  // scope "fleet": every desk is affected (shared budget, pacing, queue).
+  const rateLimited = (ms, limit = "data_tokens", scope = "fleet", desk = null) => {
+    const error = new DataError(429, {
+      status: "rate_limited", retry_after_s: Math.max(1, Math.ceil(ms / 1000)), scope, limit,
+      ...(scope === "desk" ? { desk } : {}),
+    });
+    error.deskScoped = scope === "desk"; error.desk = desk;
+    return error;
+  };
+  const queueLimited = (ms) => rateLimited(Math.min(ms, requestBudgetMs), "queue");
   const runtime = options.runtime || {};
   const cache = { quote: new Map(), bars: new Map() };
   const contracts = new Map();
-  const historicalTimes = [];
+  const historicalTimes = []; // { t, desk } of every IB historical request in the window
+  const deskDemand = new Map(); // desk -> last time it needed an IB bars request, even if refused
   const lastHistorical = new Map();
+  const flights = new Map(); // bars cache key -> request already on its way to IB
+  const budget = options.historyBudget ?? HISTORY_BUDGET;
+  const barsStats = { hits: 0, misses: 0, coalesced: 0, limited: { fleet: 0, desk: 0 } };
   let tokens = TOKEN_CAPACITY;
   let tokenTime = now();
   let chain = Promise.resolve();
@@ -328,27 +355,77 @@ export function createMarketData(options = {}) {
 
   function takeToken() {
     const time = now();
-    if (time < cooldownUntil) throw rateLimited(cooldownUntil - time);
+    if (time < cooldownUntil) throw rateLimited(cooldownUntil - time, "pacing_cooldown");
     tokens = Math.min(TOKEN_CAPACITY, tokens + Math.max(0, time - tokenTime) / TOKEN_INTERVAL);
     tokenTime = time;
-    if (tokens < 1) throw rateLimited((1 - tokens) * TOKEN_INTERVAL);
+    if (tokens < 1) throw rateLimited((1 - tokens) * TOKEN_INTERVAL, "data_tokens");
     tokens -= 1;
   }
-  function checkHistory(conId) {
+  // Budget decision at time t for a request from `desk`. Desks that asked for
+  // bars in the last window are "active"; each active desk is guaranteed an
+  // equal share of the budget (floor(budget / active)). A desk past its share
+  // may only use what is left after reserving the unused share of every other
+  // active desk, so a sweep by one desk cannot starve the rest, while a lone
+  // desk may use the whole budget.
+  function budgetDecision(desk, t) {
+    const live = historicalTimes.filter((row) => row.t > t - HISTORY_WINDOW);
+    const used = new Map();
+    for (const row of live) used.set(row.desk, (used.get(row.desk) || 0) + 1);
+    const active = new Set([desk]);
+    for (const [other, stamp] of deskDemand) if (stamp > t - HISTORY_WINDOW) active.add(other);
+    const share = Math.max(1, Math.floor(budget / active.size));
+    let reserved = 0;
+    for (const other of active) if (other !== desk) reserved += Math.max(0, share - (used.get(other) || 0));
+    const mine = used.get(desk) || 0;
+    if (live.length >= budget) return { ok: false, scope: "fleet", limit: "bars_budget" };
+    if (mine < share || live.length + 1 + reserved <= budget) return { ok: true };
+    return { ok: false, scope: "desk", limit: "bars_desk_share" };
+  }
+  function checkHistory(conId, desk) {
     const time = now();
-    while (historicalTimes.length && historicalTimes[0] <= time - HISTORY_WINDOW) historicalTimes.shift();
+    while (historicalTimes.length && historicalTimes[0].t <= time - HISTORY_WINDOW) historicalTimes.shift();
     for (const [key, stamp] of lastHistorical) if (stamp <= time - HISTORY_SPACING) lastHistorical.delete(key);
+    for (const [key, stamp] of deskDemand) if (stamp <= time - HISTORY_WINDOW) deskDemand.delete(key);
     const prior = lastHistorical.get(conId);
     // Stronger than identical-request pacing: all counts/desks for a contract
     // share this interval, including failed or timed-out historical requests.
-    if (prior !== undefined) throw rateLimited(prior + HISTORY_SPACING - time);
-    if (historicalTimes.length >= 60) throw rateLimited(historicalTimes[0] + HISTORY_WINDOW - time);
+    if (prior !== undefined) throw rateLimited(prior + HISTORY_SPACING - time, "contract_spacing");
+    // A refused desk still counts as active, so its share is held for it while
+    // older requests age out of the window.
+    deskDemand.set(desk, time);
+    const decision = budgetDecision(desk, time);
+    if (decision.ok) return;
+    // Retry hint: the first moment, as requests and other desks' demand age
+    // out, at which this desk would be admitted.
+    const moments = [...historicalTimes.map((row) => row.t), ...[...deskDemand].filter(([other]) => other !== desk).map(([, stamp]) => stamp)]
+      .map((stamp) => stamp + HISTORY_WINDOW).filter((stamp) => stamp > time).sort((a, b) => a - b);
+    let wait = HISTORY_WINDOW;
+    for (const moment of moments) if (budgetDecision(desk, moment).ok) { wait = moment - time; break; }
+    throw rateLimited(wait, decision.limit, decision.scope, desk);
   }
-  function takeHistory(conId) {
-    checkHistory(conId);
+  function takeHistory(conId, desk) {
+    checkHistory(conId, desk);
     const time = now();
-    historicalTimes.push(time);
+    historicalTimes.push({ t: time, desk });
     lastHistorical.set(conId, time);
+  }
+  function stats() {
+    const time = now();
+    const live = historicalTimes.filter((row) => row.t > time - HISTORY_WINDOW);
+    const byDesk = Object.fromEntries(DESKS.map((name) => [name, live.filter((row) => row.desk === name).length]));
+    const active = DESKS.filter((name) => (deskDemand.get(name) ?? -Infinity) > time - HISTORY_WINDOW);
+    const entries = [...cache.bars.values()].filter((item) => item.expiresAt > time).length;
+    return {
+      bars: {
+        cache: { hits: barsStats.hits, misses: barsStats.misses, coalesced: barsStats.coalesced, entries, ttlSeconds: BARS_TTL / 1000, fetchCount: BARS_FETCH_COUNT },
+        budget: {
+          limit: budget, windowSeconds: HISTORY_WINDOW / 1000, used: live.length, remaining: Math.max(0, budget - live.length),
+          contractSpacingSeconds: HISTORY_SPACING / 1000, activeDesks: active, fairShare: Math.floor(budget / Math.max(1, active.length)), byDesk,
+          cooldownSeconds: Math.max(0, Math.ceil((cooldownUntil - time) / 1000)),
+        },
+        limited: { ...barsStats.limited },
+      },
+    };
   }
   function cachedContract(symbol) {
     const item = contracts.get(symbol);
@@ -375,30 +452,73 @@ export function createMarketData(options = {}) {
       }
     }
   }
+  // Bars cache and in-flight key: everything that shapes the IB request.
+  // barSize, whatToShow, useRTH and the fetched bar count are constants of this
+  // executor today; keeping them in the key keeps a future variant from being
+  // served the wrong series.
+  const barsKey = (symbol) => [symbol, "5 mins", "TRADES", "rth", BARS_FETCH_COUNT].join("|");
+  const cacheKey = (endpoint, symbol) => (endpoint === "bars" ? barsKey(symbol) : symbol);
+  // Wait for a shared IB request. The request is abandoned only when every
+  // desk waiting for it has disconnected.
+  async function waitFor(flight, clientSignal) {
+    flight.waiters += 1;
+    let onAbort;
+    const gone = new Promise((_resolve, reject) => {
+      onAbort = () => reject(unavailable("IB market data client disconnected"));
+      if (clientSignal?.aborted) onAbort(); else clientSignal?.addEventListener("abort", onAbort, { once: true });
+    });
+    gone.catch(() => {});
+    try { return await Promise.race([flight.promise, gone]); }
+    finally {
+      clientSignal?.removeEventListener("abort", onAbort);
+      flight.waiters -= 1;
+      if (flight.waiters === 0 && !flight.done) flight.controller.abort(unavailable("IB market data client disconnected"));
+    }
+  }
   function cached(endpoint, symbol, count) {
-    const item = cache[endpoint].get(symbol);
+    const item = cache[endpoint].get(cacheKey(endpoint, symbol));
     if (!item || item.expiresAt <= now() || (endpoint === "bars" && item.count < count)) return null;
     return { ...item.body, ...(endpoint === "bars" ? { bars: item.body.bars.slice(-count) } : {}), cached: true };
   }
   function remember(endpoint, symbol, count, body) {
     const entries = cache[endpoint];
-    entries.delete(symbol);
+    const key = cacheKey(endpoint, symbol);
+    entries.delete(key);
     if (entries.size >= MAX_CACHE_SYMBOLS) entries.delete(entries.keys().next().value);
-    entries.set(symbol, { count, body, expiresAt: now() + (endpoint === "quote" ? QUOTE_TTL : BARS_TTL) });
+    entries.set(key, { count, body, expiresAt: now() + (endpoint === "quote" ? QUOTE_TTL : BARS_TTL) });
   }
   async function read(endpoint, params, { signal: clientSignal } = {}) {
     let warningCode;
     try {
-      const { symbol, count } = query(endpoint, params);
+      const { symbol, desk, count } = query(endpoint, params);
+      const fetchCount = endpoint === "bars" ? BARS_FETCH_COUNT : count;
       if (clientSignal?.aborted) throw unavailable("IB market data client disconnected");
       const hit = cached(endpoint, symbol, count);
-      if (hit) return { statusCode: 200, body: hit };
+      if (hit) { if (endpoint === "bars") barsStats.hits += 1; return { statusCode: 200, body: hit }; }
+      if (endpoint === "bars") {
+        // Identical requests from several desks share one IB request. Joining
+        // costs no queue slot, token or budget.
+        for (let attempt = 0; attempt < 3 && flights.has(barsKey(symbol)); attempt += 1) {
+          barsStats.coalesced += 1;
+          try {
+            const body = await waitFor(flights.get(barsKey(symbol)), clientSignal);
+            return { statusCode: 200, body: { ...body, bars: body.bars.slice(-count), cached: true, coalesced: true } };
+          } catch (error) {
+            // A refusal charged to another desk's share says nothing about this desk.
+            if (!error?.deskScoped || error.desk === desk || clientSignal?.aborted) throw error;
+            barsStats.coalesced -= 1;
+            const late = cached(endpoint, symbol, count);
+            if (late) { barsStats.hits += 1; return { statusCode: 200, body: late }; }
+          }
+        }
+      }
       if (pending >= MAX_PENDING) throw queueLimited(requestBudgetMs);
       pending += 1;
       const controller = new AbortController();
       const { signal } = controller;
       const disconnected = () => controller.abort(unavailable("IB market data client disconnected"));
-      clientSignal?.addEventListener("abort", disconnected, { once: true });
+      // Bars requests are shared; waitFor() ties them to their waiters instead.
+      if (endpoint !== "bars") clientSignal?.addEventListener("abort", disconnected, { once: true });
       const queuedAt = elapsed();
       let queueTimer; let queueAbort;
       const queueFailure = new Promise((_resolve, reject) => {
@@ -414,13 +534,13 @@ export function createMarketData(options = {}) {
         signal.throwIfAborted();
         if (elapsed() - queuedAt >= queueWaitMs) throw queueLimited(requestBudgetMs);
         stopQueueWait();
-        const reused = cached(endpoint, symbol, count);
+        const reused = cached(endpoint, symbol, fetchCount);
         if (reused) return reused;
         const known = cachedContract(symbol);
         // Refuse history pacing before any connection or contract lookup.
         // A first lookup supplies the conId; check it again before dispatch
         // in case another symbol resolved to the same contract.
-        if (endpoint === "bars") checkHistory(known?.contract.conId);
+        if (endpoint === "bars") checkHistory(known?.contract.conId, desk);
         takeToken(); // Reserve the data call before opening a socket.
         if (!known) {
           try { takeToken(); } // An uncached contract lookup also costs a token.
@@ -455,19 +575,19 @@ export function createMarketData(options = {}) {
           const resolved = known || await resolveStock(session, symbol, ++requestId, { readOnly: true, signal });
           if (!known) rememberContract(symbol, resolved);
           checkDeadline();
-          const clock = marketClock(resolved, now(), count);
+          const clock = marketClock(resolved, now(), fetchCount);
           let body;
           if (endpoint === "quote") {
             const onWarning = (code) => { warningCode = code; };
             const quote = await snapshot(session, resolved.contract, clock.closed ? 4 : 3, ++requestId, signal, onWarning);
             body = { symbol, conId: resolved.contract.conId, ...quote, observedAt: new Date(now()).toISOString(), source: "ib", cached: false };
           } else {
-            takeHistory(resolved.contract.conId);
-            const bars = await history(session, resolved.contract, clock.duration, count, ++requestId, signal, now);
+            takeHistory(resolved.contract.conId, desk);
+            const bars = await history(session, resolved.contract, clock.duration, fetchCount, ++requestId, signal, now);
             body = { symbol, conId: resolved.contract.conId, barSize: "5m", bars, observedAt: new Date(now()).toISOString(), cached: false };
           }
           checkDeadline(endpoint === "quote");
-          remember(endpoint, symbol, count, body);
+          remember(endpoint, symbol, fetchCount, body);
           return body;
         } finally {
           clearTimeout(timer);
@@ -482,20 +602,39 @@ export function createMarketData(options = {}) {
       // retain the lock until cancellation and disconnect have both finished.
       const run = chain.then(work, work);
       chain = run.then(() => {}, () => {});
-      try { return { statusCode: 200, body: await Promise.race([run, queueFailure]) }; }
-      finally {
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
         stopQueueWait();
         clientSignal?.removeEventListener("abort", disconnected);
         pending -= 1;
+      };
+      if (endpoint === "bars") {
+        barsStats.misses += 1;
+        const flight = { controller, waiters: 0, done: false, promise: Promise.race([run, queueFailure]) };
+        flights.set(barsKey(symbol), flight);
+        flight.promise.catch(() => {});
+        const settled = () => {
+          flight.done = true;
+          if (flights.get(barsKey(symbol)) === flight) flights.delete(barsKey(symbol));
+          release();
+        };
+        flight.promise.then(settled, settled);
+        const body = await waitFor(flight, clientSignal);
+        return { statusCode: 200, body: { ...body, bars: body.bars.slice(-count) } };
       }
+      try { return { statusCode: 200, body: await Promise.race([run, queueFailure]) }; }
+      finally { release(); }
     } catch (error) {
       if (error?.code === "contract_not_found") return { statusCode: 404, body: { status: "not_found", reason: "symbol has no unique USD stock contract" } };
       if (error?.code === "market_data_timeout") error = unavailable("IB contract lookup timed out");
       if (error?.ibCode) error = brokerFailure(error.ibCode);
       if (!(error instanceof DataError)) error = unavailable("IB market data request failed");
       if (/IB .*pacing limit/.test(error.body.reason || "")) cooldownUntil = now() + HISTORY_WINDOW;
+      if (endpoint === "bars" && error.statusCode === 429 && error.body.scope in barsStats.limited) barsStats.limited[error.body.scope] += 1;
       return { statusCode: error.statusCode, body: error.body };
     }
   }
-  return { clientId, read };
+  return { clientId, read, stats };
 }
