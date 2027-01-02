@@ -1134,7 +1134,7 @@ in
         "traefik.http.middlewares.workshop-signs-rate.ratelimit.average=240"
         "traefik.http.middlewares.workshop-signs-rate.ratelimit.period=1m"
         "traefik.http.middlewares.workshop-signs-rate.ratelimit.burst=60"
-        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`) || PathRegexp(`^/api/helpers/asks/[a-f0-9-]{36}$`))) || (Method(`GET`) && (Path(`/api/helpers/asks`) || Path(`/api/helpers/wishes`) || Path(`/api/helpers/here`))))"
+        "traefik.http.routers.workshop-helpers.rule=Host(`sd.barta.cm`) && ((Method(`POST`) && (Path(`/api/helpers/status`) || Path(`/api/helpers/version`) || PathRegexp(`^/api/helpers/asks/[a-f0-9-]{36}$`))) || (Method(`GET`) && (Path(`/api/helpers/asks`) || Path(`/api/helpers/wishes`) || Path(`/api/helpers/here`))) || ((Method(`GET`) || Method(`POST`)) && PathRegexp(`^/api/helpers/surprises/[a-z]{12}$`)))"
         "traefik.http.routers.workshop-helpers.entrypoints=web-secure"
         "traefik.http.routers.workshop-helpers.tls=true"
         "traefik.http.routers.workshop-helpers.tls.certresolver=default"
