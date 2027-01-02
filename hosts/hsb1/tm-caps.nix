@@ -27,22 +27,24 @@
 # re-copy (interrupted session, periodic verification); with 1.6T of data on
 # a 2.2T cap that re-copy needs 1.6T free next to a 1.5T latest backup —
 # impossible → "Backup-Volume ist voll" on 2026-09-22 15:42 despite OPS-226.
-# mbp2607 holds ~1.6T on disk, less in its backup → 3250G cap. mbp2606 held
+# mbp2607 holds ~1.6T on disk, less in its backup → 3250G cap then. mbp2606 held
 # ~0.4T when it got 1000G; since agent and build work moved there it holds more.
 # Time Machine saw under 100G free on 2026-12-27 and began to delete → 1300G
 # (OPS-1166), which fits the rule up to 650G per full backup. All its backups
-# together took 691G on 2026-12-28; measure one after the next complete run.
-# The 300G come from mbp2607's cap, so the sum of both quotas stays the same.
+# together took 691G on 2026-12-28, 794G on 2027-01-02. Since then the image's
+# own limit is the cap this rule is about (imageG): 3200G and 1200G.
 #
 # Live commands after changing a number (both caps are imperative, never
 # disko-declared — see tm-pool.nix). A raised cap goes in BEFORE the switch, a
 # lowered one AFTER it (RUNBOOK, "Changing caps"); for OPS-1166 that is:
 #   zfs set refquota=1364G quota=1600G tm/mailina     # raised: before
 #   zfs set refquota=3300G quota=3600G tm/markus      # lowered: after
-# and for OPS-1181 (2027-01-02, only a raised refquota, before):
-#   zfs set refquota=3500G tm/markus
+# and for OPS-1181 (2027-01-02):
+#   zfs set refquota=3500G tm/markus                  # raised: before
+#   zfs set refquota=1500G quota=1700G tm/mailina     # raised: before
+#   zfs set quota=3600G tm/markus                     # lowered: after
 #
-# 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
+# 3600G + 1700G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
 # of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away.
 #
 # THE LIMIT THAT COUNTS IS INSIDE THE IMAGE (OPS-1181, 2027-01-02): imageG is
@@ -65,16 +67,16 @@
     dataset = "tm/markus";
     path = "/srv/tm/markus";
     refquotaG = 3500; # ≥ 2× the Mac's ~1.6T of data
-    quotaG = 3700; # 500G above the image for snapshots → sanoid keeps 3 dailies (tm-pool.nix)
+    quotaG = 3600; # 400G above the image for snapshots → sanoid keeps 3 dailies (tm-pool.nix)
     maxSizeG = 3460;
     imageG = 3200; # the data reached up to 3157G on 2027-01-02, so nothing had to move
   };
   mailina = {
     dataset = "tm/mailina";
     path = "/srv/tm/mailina";
-    refquotaG = 1364; # 1300G Samba cap + 64G margin
-    quotaG = 1600; # 550G above the image for snapshots → 7 dailies
-    maxSizeG = 1300;
-    imageG = 1050; # the data reached up to 906G on 2027-01-02
+    refquotaG = 1500;
+    quotaG = 1700; # 500G above the image for snapshots → 7 dailies
+    maxSizeG = 1460;
+    imageG = 1200; # 794G in use and data up to 906G on 2027-01-02
   };
 }

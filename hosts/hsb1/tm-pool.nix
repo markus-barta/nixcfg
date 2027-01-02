@@ -6,8 +6,8 @@
 #   zfs set compression=zstd tm
 #   zfs create tm/markus
 #   zfs create tm/mailina
-#   zfs set refquota=3500G quota=3700G tm/markus     # numbers: ./tm-caps.nix
-#   zfs set refquota=1364G quota=1600G tm/mailina
+#   zfs set refquota=3500G quota=3600G tm/markus     # numbers: ./tm-caps.nix
+#   zfs set refquota=1500G quota=1700G tm/mailina
 #   zfs create -o quota=150G tm/agm2
 #
 # tm/agm2 is no Time Machine target (OPS-1182): one encrypted backup packet of another server, brought by hand. Only root
