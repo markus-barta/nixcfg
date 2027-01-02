@@ -32,7 +32,7 @@
 # Time Machine saw under 100G free on 2026-12-27 and began to delete → 1300G
 # (OPS-1166), which fits the rule up to 650G per full backup. All its backups
 # together took 691G on 2026-12-28, 794G on 2027-01-02. Since then the image's
-# own limit is the cap this rule is about (imageG): 3200G and 1200G.
+# own limit is the cap this rule is about (imageG): 3350G and 1200G.
 #
 # Live commands after changing a number (both caps are imperative, never
 # disko-declared — see tm-pool.nix). A raised cap goes in BEFORE the switch, a
@@ -40,11 +40,12 @@
 #   zfs set refquota=1364G quota=1600G tm/mailina     # raised: before
 #   zfs set refquota=3300G quota=3600G tm/markus      # lowered: after
 # and for OPS-1181 (2027-01-02):
-#   zfs set refquota=3500G tm/markus                  # raised: before
-#   zfs set refquota=1500G quota=1700G tm/mailina     # raised: before
-#   zfs set quota=3600G tm/markus                     # lowered: after
+#   zfs set refquota=3640G quota=4330G tm/markus      # raised: before
+#   zfs set refquota=1500G quota=1600G tm/mailina     # raised: before
+# tm/markus keeps 4330G while two held snapshots of December stay. They go by
+# hand; only when the dataset uses less than 3300G: quota=3700G, here and live.
 #
-# 3600G + 1700G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
+# Then 3700G + 1600G = 5300G of the pool's 5456G usable (used + available, 2026-12-28);
 # of the other 156G, tm/agm2 may take 150G (it uses 2G), so there is no more to give away.
 #
 # THE LIMIT THAT COUNTS IS INSIDE THE IMAGE (OPS-1181, 2027-01-02): imageG is
@@ -57,7 +58,8 @@
 # goes by the smaller of the two numbers, and that is then the free room
 # inside, which rises with each deleted backup. Small model: after 40 backups
 # 1 was left without this limit; with it, 56 were left after 60.
-# Set on the Mac, once, as root, with the backup mounted and no backup running:
+# Set on the Mac, once, as root, with the backup mounted and no backup running
+# (macOS likes to start one as soon as the image is open; `… limits` shows the smallest size it allows):
 #   diskutil apfs resizeContainer <physical store> <imageG * 1073741824>B    (0 = back to the whole image)
 # The store is the image's whole disk, it has no partition map; diskutil's own
 # "g" would be 10^9 bytes. Tried on an encrypted image of the same make: the
@@ -66,16 +68,16 @@
   markus = {
     dataset = "tm/markus";
     path = "/srv/tm/markus";
-    refquotaG = 3500; # ≥ 2× the Mac's ~1.6T of data
-    quotaG = 3600; # 400G above the image for snapshots → sanoid keeps 3 dailies (tm-pool.nix)
-    maxSizeG = 3460;
-    imageG = 3200; # the data reached up to 3157G on 2027-01-02, so nothing had to move
+    refquotaG = 3640; # ≥ 2× the Mac's ~1.6T of data
+    quotaG = 4330; # for now, see above; then 3700 → sanoid keeps 3 dailies (tm-pool.nix)
+    maxSizeG = 3600;
+    imageG = 3350; # macOS allowed no less than 3319G on 2027-01-02 (the data reach up to 3157G)
   };
   mailina = {
     dataset = "tm/mailina";
     path = "/srv/tm/mailina";
     refquotaG = 1500;
-    quotaG = 1700; # 500G above the image for snapshots → 7 dailies
+    quotaG = 1600; # 400G above the image, of which tm-watch keeps 150G free → 7 dailies
     maxSizeG = 1460;
     imageG = 1200; # 794G in use and data up to 906G on 2027-01-02
   };
